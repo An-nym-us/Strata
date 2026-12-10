@@ -268,10 +268,11 @@ extern "C"
 		ST_NOT_IN,
 		/* Terms that combine other conditions instead of comparing a field. They
        come before what they apply to, as Odoo writes domains. */
-		ST_AND = 100, /* the next two conditions must both hold */
-		ST_OR,        /* one of the next two conditions must hold */
-		ST_NOT,       /* the next condition must not hold */
-		ST_TRUE       /* a condition every record meets */
+		ST_AND = 100,    /* the next two conditions must both hold */
+		ST_OR,           /* one of the next two conditions must hold */
+		ST_NOT,          /* the next condition must not hold */
+		ST_TRUE,         /* a condition every record meets */
+		ST_WITH_ARCHIVED /* the same, and it also lets a search find archived records (those whose "active" is off) */
 	};
 
 	typedef struct st_term

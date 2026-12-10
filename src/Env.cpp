@@ -534,6 +534,7 @@ namespace Strata::Core
 		{
 			Conn->Begin();
 			bInTx = true;
+			TxNow = FDatetimeValue::Now().Micros;
 		}
 		return *Conn;
 	}
@@ -1274,6 +1275,10 @@ namespace Strata::Core
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
 					const FField& Field = Model->Fields[Fi];
+					if (Fi == Model->CreateDateSlot || Fi == Model->WriteDateSlot)
+					{
+						continue; // kept by the base model itself; what a caller gives is ignored, as in Odoo
+					}
 					if (Field.bInherited)
 					{
 						Passed[Field.ParentModel].push_back(Kv);
@@ -1305,7 +1310,26 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					FVal Value = Own[Field.Slot] ? Checked(Model, Field, *Own[Field.Slot]) : Model->Defaults[Field.Slot];
+					FVal Value;
+					if (Own[Field.Slot])
+					{
+						Value = Checked(Model, Field, *Own[Field.Slot]);
+					}
+					else if (Field.DefaultMethodId)
+					{ // a method gives the default; it is called on the model, with no records
+						st_call Ask{&Env->Abi, st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
+						st_value Given{};
+						if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Given))
+						{
+							Env->Abi.error = 0;
+							throw FError(Env->Error);
+						}
+						Value = Checked(Model, Field, Given);
+					}
+					else
+					{
+						Value = Model->Defaults[Field.Slot];
+					}
 					if (Field.Required() && Value.IsNull())
 					{
 						throw FError("'" + Field.Label + "' is required on " + Model->Description);
@@ -1329,6 +1353,15 @@ namespace Strata::Core
 					}
 				}
 
+				IStore& Store = Env->Store();
+				for (const int Slot : {Model->CreateDateSlot, Model->WriteDateSlot})
+				{
+					if (Slot >= 0)
+					{
+						Row[Slot].Type = ST_DATETIME;
+						Row[Slot].IntValue = Env->TxNow;
+					}
+				}
 				FRow Stored;
 				for (const FField& Field : Model->Fields)
 				{
@@ -1338,7 +1371,7 @@ namespace Strata::Core
 					}
 				}
 
-				st_id Id = Env->Store().Insert(Model->Table, Stored);
+				st_id Id = Store.Insert(Model->Table, Stored);
 				uint32_t RowIndex = Cache->AddRow(Id);
 				std::vector<uint32_t> Given; // the fields that now have a value
 				for (const FField& Field : Model->Fields)
@@ -1415,6 +1448,10 @@ namespace Strata::Core
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
 					const FField& Field = Model->Fields[Fi];
+					if (Fi == Model->CreateDateSlot || Fi == Model->WriteDateSlot)
+					{
+						continue;
+					}
 					if (Field.bInherited)
 					{
 						Passed[Field.ParentModel].push_back(Kv);
@@ -1439,6 +1476,16 @@ namespace Strata::Core
 						Stored.emplace_back(Field.Column, Value);
 					}
 					Own.emplace_back(Field.Slot, std::move(Value));
+				}
+
+				if (Model->WriteDateSlot >= 0 && !Vals->Items.empty())
+				{
+					Env->Store();
+					FVal Now;
+					Now.Type = ST_DATETIME;
+					Now.IntValue = Env->TxNow;
+					Stored.emplace_back(Model->Fields[Model->WriteDateSlot].Column, Now);
+					Own.emplace_back(static_cast<uint32_t>(Model->WriteDateSlot), std::move(Now));
 				}
 
 				for (const auto& [Parent, Items] : Passed)
@@ -1838,6 +1885,8 @@ namespace Strata::Core
 				int Depth = 1;
 			};
 			std::vector<FEntry> Stack;
+			bool bArchivedToo = Model->ActiveSlot < 0; // set once the conditions name "active" themselves, or ask for archived records
+			static const st_name ActiveName = Intern("active");
 			const auto Pop = [&Stack]()
 			{
 				if (Stack.empty())
@@ -1892,12 +1941,14 @@ namespace Strata::Core
 					Entry.Depth = Part.Depth + 1;
 					Entry.Term.Parts.push_back(std::move(Part.Term));
 				}
-				else if (Term.op == ST_TRUE)
+				else if (Term.op == ST_TRUE || Term.op == ST_WITH_ARCHIVED)
 				{
 					Entry.Term.Group = FStoreTerm::All; // every one of no conditions holds
+					bArchivedToo = bArchivedToo || Term.op == ST_WITH_ARCHIVED;
 				}
 				else
 				{
+					bArchivedToo = bArchivedToo || Term.field == ActiveName;
 					Entry.Term = SearchTerm(Model, NameOf(Term.field), Term.op, Term.value);
 				}
 				if (Entry.Depth > 64)
@@ -1910,6 +1961,15 @@ namespace Strata::Core
 			for (auto It = Stack.rbegin(); It != Stack.rend(); ++It)
 			{
 				Terms.push_back(std::move(It->Term));
+			}
+			if (!bArchivedToo)
+			{ // archived records stay out of sight
+				FStoreTerm Active;
+				Active.Column = Model->Fields[Model->ActiveSlot].Column;
+				Active.Op = ST_EQ;
+				Active.Value.Type = ST_BOOL;
+				Active.Value.IntValue = 1;
+				Terms.push_back(std::move(Active));
 			}
 			return Terms;
 		}

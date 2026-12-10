@@ -678,6 +678,13 @@ namespace Strata::Core
 				}
 			}
 			Store->EnsureTable(Model->Table, Cols);
+			for (const FField& Field : Model->Fields)
+			{
+				if (Field.bIndex && !Field.bInherited && Field.Stored() && !IsMany(Field.Type))
+				{
+					Store->EnsureIndex(Model->Table, Field.Column);
+				}
+			}
 		}
 		for (const auto& Model : Next->Models)
 		{

@@ -21,7 +21,8 @@ namespace Strata::Core
 					Relation = Intern("relation"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
 					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order"), Digits = Intern("digits"),
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
-					Domain = Intern("domain"), DefaultMethod = Intern("default_method");
+					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
+					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active");
 		};
 		const FKeys& K()
 		{
@@ -354,6 +355,10 @@ namespace Strata::Core
 					if (const FVal* Value = ModelDef->Attr(K().Order))
 					{
 						Model->OrderSpec = Value->StringValue;
+					}
+					if (const FVal* Value = ModelDef->Attr(K().LogAccess))
+					{
+						Model->bLogAccess = Truthy(*Value);
 					}
 				}
 				for (const auto& Dl : ModelDef->Delegates)
@@ -788,6 +793,37 @@ namespace Strata::Core
 			Model->Fields.push_back(std::move(Field));
 		}
 
+		// When each record was created and last changed is kept for every model, as in Odoo.
+		Model->CreateDateSlot = Model->WriteDateSlot = Model->ActiveSlot = -1;
+		if (!Model->bAbstract && Model->bLogAccess)
+		{
+			const auto Magic = [&](st_name Name, const char* Label)
+			{
+				if (Model->Find(Name) < 0)
+				{
+					FField Field;
+					Field.Name = Name;
+					Field.Type = ST_F_DATETIME;
+					Field.Column = NameOf(Name);
+					Field.Label = Label;
+					Field.Flags = ST_FF_STORED | ST_FF_READONLY;
+					Field.bCopy = false;
+					Field.Apps = {"base"};
+					Field.Slot = static_cast<uint32_t>(Model->Fields.size());
+					Model->FieldIndex[Name] = Field.Slot;
+					Model->Fields.push_back(std::move(Field));
+				}
+				const FField& Found = Model->Fields[Model->Find(Name)];
+				return Found.Type == ST_F_DATETIME && Found.Stored() && !Found.Computed() ? static_cast<int>(Found.Slot) : -1;
+			};
+			Model->CreateDateSlot = Magic(K().CreateDate, "Created on");
+			Model->WriteDateSlot = Magic(K().WriteDate, "Last Updated on");
+		}
+		if (const int Active = Model->Find(K().Active); Active >= 0 && Model->Fields[Active].Type == ST_F_BOOL && Model->Fields[Active].Stored())
+		{
+			Model->ActiveSlot = Active; // records with it off are archived: searches leave them out
+		}
+
 		// Delegation: expose the parent's fields, stored on the linked parent record.
 		if (!Model->bAbstract)
 		{
@@ -979,6 +1015,27 @@ namespace Strata::Core
 			if (Model->bAbstract)
 			{
 				continue;
+			}
+			for (FField& Field : Model->Fields)
+			{ // a default that a method gives
+				if (Field.DefaultMethod.empty() || Field.bInherited)
+				{
+					continue;
+				}
+				const std::string Where = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+				Field.DefaultMethodId = MethodFind(Intern(Field.DefaultMethod));
+				if (!Field.DefaultMethodId || Field.DefaultMethodId >= Model->Chains.size() || Model->Chains[Field.DefaultMethodId].len == 0)
+				{
+					throw FError(Where + " takes its default from method '" + Field.DefaultMethod + "', which model '" + Model->NameS + "' does not have");
+				}
+				if (MethodSig(Field.DefaultMethodId) >> 4 != 0)
+				{
+					throw FError(Where + " takes its default from method '" + Field.DefaultMethod + "', which has to take no arguments");
+				}
+				if (Field.Computed() || IsMany(Field.Type))
+				{
+					throw FError(Where + " cannot have a default: it is computed or lists records");
+				}
 			}
 			for (uint32_t Slot = 0; Slot < Model->Fields.size(); ++Slot)
 			{

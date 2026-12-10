@@ -430,13 +430,47 @@ struct FTEvent : TModel<FTEvent>
 	FBinary Picture = Binary("picture");
 	FJson Extra = Json("extra");
 };
+
+// What the base model looks after by itself, and defaults that a method gives.
+struct FTTask : TModel<FTTask>
+{
+	static constexpr auto _name = "t.task";
+	static constexpr auto _description = "Task";
+
+	FChar Name = Char("name").Required().Index();
+	FBoolean Active = Boolean("active").Default(true);
+	FDate Due = Date("due").DefaultFrom("_default_due");
+	FInteger Priority = Integer("priority").DefaultFrom("_default_priority");
+
+	STRATA_METHOD("_default_due", DefaultDue)
+	FValue DefaultDue_Implementation()
+	{
+		return Today() + 7;
+	}
+	STRATA_METHOD("_default_priority", DefaultPriority)
+	int64_t DefaultPriority_Implementation()
+	{
+		return 3;
+	}
+};
+struct FTPlain : TModel<FTPlain>
+{
+	static constexpr auto _name = "t.plain";
+	static constexpr bool _log_access = false;
+
+	FChar Name = Char("name");
+};
 STRATA_STATIC_APP(AppTtypes, "ttypes", "1.0", "")
 {
-	App.Register<FTEvent>();
+	App.Register<FTEvent, FTTask, FTPlain>();
 }
 STRATA_STATIC_APP(AppTbadtypes, "tbadtypes", "1.0", "")
 {
 	App.Model("t.badtypes").Field("name", Char().Digits(2));
+}
+STRATA_STATIC_APP(AppTbaddefault, "tbaddefault", "1.0", "")
+{
+	App.Model("t.baddefault").Field("name", Char().DefaultFrom("_default_nowhere"));
 }
 
 STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
@@ -483,7 +517,7 @@ static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -895,7 +929,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(32)); // base + 28 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(33)); // base + 29 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1525,7 +1559,7 @@ static void RemoteTests(const std::string& Postgres)
 			Names.push_back(Item["name"]);
 			ByName[Names.back()] = Item;
 		}
-		CHECK_EQ(Names, (FStrings{"name", "points", "ratio", "done", "parent_id", "child_ids"})); // in the order they were declared
+		CHECK_EQ(Names, (FStrings{"name", "points", "ratio", "done", "parent_id", "child_ids", "create_date", "write_date"})); // in the order they were declared
 		CHECK(ByName["name"]["type"] == "char" && ByName["name"]["required"] == true);
 		CHECK(ByName["points"]["type"] == "integer" && ByName["points"]["default"] == 0);
 		CHECK(ByName["parent_id"]["model"] == "t.note" && ByName["parent_id"]["on_delete"] == "set null");
@@ -2092,6 +2126,60 @@ static void FieldTests(const std::string& Postgres)
 		CHECK_ERROR("'t.event.extra' expects JSON", Events.Create({{"name", "x"}, {"extra", "{oops"}}));
 		CHECK_ERROR("'t.event.fee' expects a number", Events.Create({{"name", "x"}, {"fee", "lots"}}));
 		CHECK_EQ(Host::Field("t.event", "starts_at").Type, std::string("datetime"));
+	});
+
+	Run("every record knows when it was created and last changed", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTask Tasks = Cast<FTTask>(Env["t.task"]);
+		const FDatetimeValue Before = Now();
+		FTTask Job = Tasks.Create({{"name", "Job"}, {"create_date", "2001-01-01 00:00:00"}}); // what a caller gives for these is ignored
+		const FDatetimeValue Made = Job.Get("create_date").AsDatetime();
+		CHECK(Made >= Before && Made <= Now());
+		CHECK(Job.Get("write_date").AsDatetime() == Made);
+		Env.Commit();
+		std::this_thread::sleep_for(std::chrono::milliseconds(3));
+		Job.Write({{"name", "Job 2"}, {"write_date", "2001-01-01 00:00:00"}});
+		CHECK(Job.Get("create_date").AsDatetime() == Made);
+		CHECK(Job.Get("write_date").AsDatetime() > Made);
+		Env.Commit();
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"write_date", ST_GT, Made}})), (FStrings{"Job 2"}));
+		CHECK_EQ(Tasks.Search(FDomain{{"create_date", ST_GT, Made}}).Num(), 0u);
+		const Host::FFieldInfo Info = Host::Field("t.task", "write_date");
+		CHECK(Info.bFound && Info.Type == "datetime" && Info.bReadonly && Info.Label == "Last Updated on");
+		CHECK(!Host::Field("t.plain", "create_date").bFound); // a model can say it wants neither
+		CHECK(!Host::Field("base", "create_date").bFound);
+		Job.Unlink();
+		Env.Commit();
+	});
+
+	Run("archived records stay out of searches unless asked for; a method can give a default", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTask Tasks = Cast<FTTask>(Env["t.task"]);
+		FTTask Open = Tasks.Create({{"name", "Open"}});
+		FTTask Done = Tasks.Create({{"name", "Done"}, {"priority", 9}, {"due", "2020-01-01"}});
+		CHECK(Open.Due == Today() + 7 && Open.Priority == 3 && Open.Active); // from the methods
+		CHECK(Done.Due == FDateValue::Of(2020, 1, 1) && Done.Priority == 9); // a given value wins
+		Done.Active = false;
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain())), (FStrings{"Open"}));
+		CHECK_EQ(Tasks.SearchCount(FDomain()), int64_t(1));
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"priority", ST_GT, 0}})), (FStrings{"Open"}));
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"active", ST_EQ, false}})), (FStrings{"Done"}));
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain().WithArchived())), (FStrings{"Open", "Done"}));
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"priority", ST_GT, 5}}.WithArchived())), (FStrings{"Done"}));
+		CHECK_EQ(Tasks.SearchCount(FDomain().WithArchived()), int64_t(2));
+		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"active", ST_EQ, true}} || FDomain{{"priority", ST_EQ, 9}})), (FStrings{"Open", "Done"}));
+		Env.Commit();
+		const std::string Path = "/api/models/t.task";
+		CHECK_EQ(Post(Path + "/search", J(R"({})")).Body["ids"].size(), size_t(1));
+		CHECK_EQ(Post(Path + "/search", J(R"({"active_test": false})")).Body["ids"].size(), size_t(2));
+		CHECK(Post(Path + "/count", J(R"({"active_test": false, "domain": [["priority", "=", 9]]})")).Body["count"] == 1);
+		CHECK(Post(Path + "/count", J(R"({"domain": [["priority", "=", 9]]})")).Body["count"] == 0);
+		std::string Why;
+		CHECK(!Install({"tbaddefault"}, &Why) && Has(Why, "takes its default from method '_default_nowhere', which model 't.baddefault' does not have"));
 	});
 
 	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]

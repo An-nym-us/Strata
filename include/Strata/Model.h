@@ -1272,6 +1272,10 @@ namespace Strata
 				{
 					Builder.Abstract(M::_abstract);
 				}
+				if constexpr (requires { M::_log_access; })
+				{
+					Builder.LogAccess(M::_log_access);
+				}
 				if constexpr (requires { M::_inherits; })
 				{ // {parent model, link field}: part of each record is kept on a parent record
 					Builder.Delegate(M::_inherits.first, M::_inherits.second);

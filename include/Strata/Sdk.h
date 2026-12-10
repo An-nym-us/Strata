@@ -1095,6 +1095,13 @@ namespace Strata
 			MaxRows = Count;
 			return *this;
 		}
+		// A model with an "active" field hides the records where it is off, unless
+		// the conditions name "active" themselves or this is asked for.
+		FDomain& WithArchived()
+		{
+			Terms.push_back(st_term{0, ST_WITH_ARCHIVED, st_value{}});
+			return *this;
+		}
 		// Skips this many records from the start of the result.
 		FDomain& Offset(uint32_t Count)
 		{
@@ -1986,6 +1993,11 @@ namespace Strata
 		FModelBuilder& Abstract(bool bOn = true)
 		{
 			return Attr("abstract", FValue(bOn));
+		}
+		// Off: the model does not keep create_date and write_date for its records.
+		FModelBuilder& LogAccess(bool bOn)
+		{
+			return Attr("log_access", FValue(bOn));
 		}
 
 		FModelBuilder& Field(std::string_view Name, const FFieldSpec& Spec)

@@ -306,6 +306,7 @@ namespace Strata::Core
 		std::string CurrencyField;     // Monetary: the many2one naming the currency
 		std::string Domain;            // links: which records a client offers, as declared
 		std::string DefaultMethod;     // the method that gives the default, if one does
+		uint32_t DefaultMethodId = 0;
 		// Relational fields, resolved once every model's fields are known.
 		FModelClass* Co = nullptr;              // the model the field refers to
 		st_name Inverse = 0;                    // one2many: the many2one on the other model
@@ -370,6 +371,9 @@ namespace Strata::Core
 		st_name Name = 0;
 		std::string NameS, Table, Description, OriginApp;
 		bool bAbstract = false;
+		bool bLogAccess = true; // keeps create_date and write_date
+		// Fields the base model looks after itself; -1: the model has none.
+		int CreateDateSlot = -1, WriteDateSlot = -1, ActiveSlot = -1;
 		st_name RecName = 0;
 		std::string OrderSpec;          // as declared: "name, id desc"
 		std::vector<FStoreOrder> Order; // the same, checked; empty: by id
@@ -485,6 +489,7 @@ namespace Strata::Core
 		// use of storage and end at commit or rollback.
 		std::unique_ptr<IStore> Conn;
 		bool bInTx = false;
+		int64_t TxNow = 0;                // when the transaction began: every record it touches gets this time
 		std::vector<uint32_t> Savepoints; // open ones, oldest first
 		uint32_t NextSavepoint = 0;
 		// Computed fields. `Todo`: stored values that are out of date, by (model index,

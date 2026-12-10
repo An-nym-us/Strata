@@ -883,7 +883,7 @@ namespace Strata::Server
 
 		FJson DoSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
-			Only(In, {"domain", "limit", "offset", "order", "fields"}, "search");
+			Only(In, {"domain", "limit", "offset", "order", "fields", "active_test"}, "search");
 			uint32_t Limit = DefaultLimit;
 			if (In.contains("limit"))
 			{
@@ -897,6 +897,10 @@ namespace Strata::Server
 			// One record more than asked for is fetched, to tell whether there are more.
 			static const FJson Everything; // no conditions
 			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit ? Limit + 1 : 0);
+			if (In.contains("active_test") && In["active_test"] == false)
+			{
+				Domain.WithArchived();
+			}
 			if (In.contains("offset"))
 			{
 				const FJson& Item = In["offset"];
@@ -945,9 +949,13 @@ namespace Strata::Server
 		// How many records a search would find, without fetching them.
 		FJson DoCount(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
-			Only(In, {"domain"}, "count");
+			Only(In, {"domain", "active_test"}, "count");
 			static const FJson Everything;
 			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+			if (In.contains("active_test") && In["active_test"] == false)
+			{
+				Domain.WithArchived();
+			}
 			FJson Out = FJson::object();
 			Out["count"] = Base::SearchCount(Rq.All(Model), Domain);
 			return Out;
