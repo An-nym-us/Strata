@@ -1181,6 +1181,22 @@ namespace Strata
 		{
 			return std::string(Base::DisplayName(*this));
 		}
+		// Many records in one go; the rows are sent to the database together.
+		ThisClass CreateMany(const std::vector<FVals>& Values) const
+		{
+			return Cast<ThisClass>(FRecordset::CreateMany(Values));
+		}
+		// Works through everything a search finds, a batch at a time, with flat memory:
+		//   Orders.ForEachBatch(FDomain{{"state", ST_EQ, "draft"}}, 10000, [](FSaleOrder& Batch) { ... });
+		template <class F>
+		void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
+		{
+			FRecordset::ForEachBatch(Conditions, BatchSize, [&Body](const FRecordset& Batch)
+			{
+				ThisClass Typed = Cast<ThisClass>(Batch);
+				Body(Typed);
+			});
+		}
 		// A copy of every record: Order.Copy({{"name", "Again"}}).
 		T Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
 		{
@@ -1326,6 +1342,22 @@ namespace Strata
 		D Search(const FDomain& Domain) const
 		{
 			return Cast<D>(Base::Search(*this, Domain));
+		}
+		// Many records in one go; the rows are sent to the database together.
+		ThisClass CreateMany(const std::vector<FVals>& Values) const
+		{
+			return Cast<ThisClass>(FRecordset::CreateMany(Values));
+		}
+		// Works through everything a search finds, a batch at a time, with flat memory:
+		//   Orders.ForEachBatch(FDomain{{"state", ST_EQ, "draft"}}, 10000, [](FSaleOrder& Batch) { ... });
+		template <class F>
+		void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
+		{
+			FRecordset::ForEachBatch(Conditions, BatchSize, [&Body](const FRecordset& Batch)
+			{
+				ThisClass Typed = Cast<ThisClass>(Batch);
+				Body(Typed);
+			});
 		}
 		// A copy of every record: Order.Copy({{"name", "Again"}}).
 		D Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const

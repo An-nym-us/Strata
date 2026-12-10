@@ -720,6 +720,192 @@ namespace Strata::Core
 				return Out;
 			}
 
+			// The start of the day, week, month, quarter or year a date falls in.
+			static FVal Truncated(const FVal& Value, const std::string& To)
+			{
+				if (To.empty() || Value.IsNull())
+				{
+					return Value;
+				}
+				constexpr int64_t DayMicros = 86400000000LL;
+				const bool bTime = Value.Type == ST_DATETIME;
+				int64_t Days = bTime ? (Value.IntValue >= 0 ? Value.IntValue / DayMicros : -((-Value.IntValue + DayMicros - 1) / DayMicros)) : Value.IntValue;
+				const FDateValue Day{Days};
+				if (To == "week")
+				{
+					Days -= ((Days % 7) + 7 + 3) % 7; // 1970-01-01 was a Thursday; weeks start on Monday
+				}
+				else if (To == "month")
+				{
+					Days = FDateValue::Of(Day.Year(), Day.Month(), 1).Days;
+				}
+				else if (To == "quarter")
+				{
+					Days = FDateValue::Of(Day.Year(), (Day.Month() - 1) / 3 * 3 + 1, 1).Days;
+				}
+				else if (To == "year")
+				{
+					Days = FDateValue::Of(Day.Year(), 1, 1).Days;
+				}
+				FVal Out = Value;
+				Out.IntValue = bTime ? Days * DayMicros : Days;
+				return Out;
+			}
+
+			std::vector<std::vector<FVal>> Group(const std::string& Table, const std::vector<FStoreTerm>& Terms, const std::vector<FStoreGroup>& By,
+			                                     const std::vector<FStoreAggregate>& Aggregates, const FStorePage& Page) override
+			{
+				FLock Lock(Shared->Mu);
+				struct FLess
+				{ // groups in the order of their values, those without one last
+					bool operator()(const std::vector<FVal>& Left, const std::vector<FVal>& Right) const
+					{
+						for (size_t Index = 0; Index < Left.size(); ++Index)
+						{
+							if (Left[Index].IsNull() != Right[Index].IsNull())
+							{
+								return Right[Index].IsNull();
+							}
+							const int Order = Left[Index].IsNull() ? 0 : Compare(Left[Index], Right[Index]);
+							if (Order != 0)
+							{
+								return Order < 0;
+							}
+						}
+						return false;
+					}
+				};
+				struct FOne
+				{
+					int64_t Filled = 0, Whole = 0;
+					double Sum = 0;
+					FVal Least, Most;
+					std::set<std::vector<FVal>, FLess> Seen;
+				};
+				struct FTotals
+				{
+					int64_t Records = 0;
+					std::vector<FOne> Each;
+				};
+				std::map<std::vector<FVal>, FTotals, FLess> Groups;
+				const auto Cell = [](st_id Id, const FFields& Row, const std::string& Column)
+				{
+					if (Column == "id")
+					{
+						return FVal::OfInt(Id);
+					}
+					auto Found = Row.find(Column);
+					return Found == Row.end() ? FVal{} : Found->second;
+				};
+				for (const auto& [Id, Row] : Shared->Tables[Table].Rows)
+				{
+					if (!Shared->Meets(Id, Row, Terms))
+					{
+						continue;
+					}
+					std::vector<FVal> Key;
+					for (const FStoreGroup& One : By)
+					{
+						Key.push_back(Truncated(Cell(Id, Row, One.Column), One.Granularity));
+					}
+					FTotals& Totals = Groups[Key];
+					Totals.Each.resize(Aggregates.size());
+					++Totals.Records;
+					for (size_t Index = 0; Index < Aggregates.size(); ++Index)
+					{
+						if (Aggregates[Index].Fn == EAggregate::Records)
+						{
+							continue;
+						}
+						const FVal Value = Cell(Id, Row, Aggregates[Index].Column);
+						if (Value.IsNull())
+						{
+							continue;
+						}
+						FOne& One = Totals.Each[Index];
+						++One.Filled;
+						One.Whole += Value.Type == ST_FLOAT ? 0 : Value.IntValue;
+						One.Sum += Value.Type == ST_FLOAT ? Value.FloatValue : static_cast<double>(Value.IntValue);
+						if (One.Least.IsNull() || Compare(Value, One.Least) < 0)
+						{
+							One.Least = Value;
+						}
+						if (One.Most.IsNull() || Compare(Value, One.Most) > 0)
+						{
+							One.Most = Value;
+						}
+						if (Aggregates[Index].Fn == EAggregate::Different)
+						{
+							One.Seen.insert({Value});
+						}
+					}
+				}
+				if (By.empty() && Groups.empty())
+				{ // totals over nothing are still one row, as in SQL
+					Groups[{}].Each.resize(Aggregates.size());
+				}
+				std::vector<std::vector<FVal>> Out;
+				uint32_t Skipped = 0;
+				for (const auto& [Key, Totals] : Groups)
+				{
+					if (Skipped < Page.Offset)
+					{
+						++Skipped;
+						continue;
+					}
+					if (Page.Limit && Out.size() >= Page.Limit)
+					{
+						break;
+					}
+					std::vector<FVal> Line = Key;
+					for (size_t Index = 0; Index < Aggregates.size(); ++Index)
+					{
+						const FOne& One = Totals.Each[Index];
+						const bool bWhole = Aggregates[Index].Ftype == ST_F_INT;
+						FVal Value;
+						switch (Aggregates[Index].Fn)
+						{
+							case EAggregate::Records:
+								Value = FVal::OfInt(Totals.Records);
+								break;
+							case EAggregate::Sum:
+								if (One.Filled)
+								{
+									Value = bWhole ? FVal::OfInt(One.Whole) : FVal{};
+									if (!bWhole)
+									{
+										Value.Type = ST_FLOAT;
+										Value.FloatValue = One.Sum;
+									}
+								}
+								break;
+							case EAggregate::Average:
+								if (One.Filled)
+								{
+									Value.Type = ST_FLOAT;
+									Value.FloatValue = One.Sum / static_cast<double>(One.Filled);
+								}
+								break;
+							case EAggregate::Least:
+								Value = One.Least;
+								break;
+							case EAggregate::Most:
+								Value = One.Most;
+								break;
+							case EAggregate::Filled:
+								Value = FVal::OfInt(One.Filled);
+								break;
+							case EAggregate::Different:
+								Value = FVal::OfInt(static_cast<int64_t>(One.Seen.size()));
+								break;
+						}
+						Line.push_back(std::move(Value));
+					}
+					Out.push_back(std::move(Line));
+				}
+				return Out;
+			}
+
 			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) override
 			{
 				FLock Lock(Shared->Mu);

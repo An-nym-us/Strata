@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 10u
+#define STRATA_ABI_VERSION 11u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -433,6 +433,20 @@ extern "C"
 
 		void(STRATA_CALL* def_constraint)(st_modeldef* m, uint32_t kind, st_name name, const st_name* fields, uint32_t nfields, const st_domain* check,
 		                                  const char* message, uint64_t len);
+
+		/* Many records in one go: the same as create for each set of values, with the rows sent to storage together. */
+		st_rs(STRATA_CALL* create_many)(st_env* env, st_rs model, st_vals* const* values, uint32_t n);
+		/* Totals worked out by storage. `groupby` are field names; a date field may be
+       followed by ":day", ":week", ":month", ":quarter" or ":year". `aggregates` are
+       "field:sum" (or avg, min, max, count, count_distinct) or "__count". `cells`
+       gets `rows` rows of (groupby values..., aggregate values...), kept by the environment. */
+		int(STRATA_CALL* read_group)(st_env* env, st_rs model, const st_domain* domain, const st_name* groupby, uint32_t ngroupby, const st_name* aggregates,
+		                             uint32_t naggregates, const st_value** cells, uint32_t* rows);
+		/* Calls `fn` with the records a search finds, `batch` at a time in id order. Each
+       batch lives in an environment of its own, inside the same transaction, that is
+       let go when `fn` returns: memory stays flat however many records there are. */
+		int(STRATA_CALL* for_each_batch)(st_env* env, st_rs model, const st_domain* domain, uint32_t batch,
+		                                 int(STRATA_CALL* fn)(st_env* env, st_rs records, void* user), void* user);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */

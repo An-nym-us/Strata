@@ -210,6 +210,29 @@ namespace Strata::Core
 		std::string Column;
 		bool bDescending = false;
 	};
+	// Grouping done by the store.
+	struct FStoreGroup
+	{
+		std::string Column;
+		std::string Granularity; // for dates: "", day, week, month, quarter or year
+		uint32_t Ftype = 0;
+	};
+	enum class EAggregate : uint32_t
+	{
+		Records, // how many records are in the group
+		Sum,
+		Average,
+		Least,
+		Most,
+		Filled,   // how many have a value
+		Different // how many different values
+	};
+	struct FStoreAggregate
+	{
+		std::string Column; // none for Records
+		EAggregate Fn = EAggregate::Records;
+		uint32_t Ftype = 0;
+	};
 	struct FStorePage
 	{
 		std::vector<FStoreOrder> Order; // none: by id
@@ -272,6 +295,17 @@ namespace Strata::Core
 		                                            const std::vector<std::string>& Cols) = 0;
 		virtual std::vector<st_id> Search(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page) = 0;
 		virtual int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) = 0;
+		// One row per group: the group's values, then the totals. Groups come in the order of their values, none last.
+		virtual std::vector<std::vector<FVal>> Group(const std::string& Table, const std::vector<FStoreTerm>& Terms, const std::vector<FStoreGroup>& By,
+		                                             const std::vector<FStoreAggregate>& Aggregates, const FStorePage& Page) = 0;
+		// Between the two, rows given to Insert may be held back and sent together.
+		// Ending with `bKeep` off drops the ones still held.
+		virtual void BeginBatch()
+		{
+		}
+		virtual void EndBatch(bool)
+		{
+		}
 		// Makes looking records up by `Column` fast. Stores that scan anyway ignore it.
 		virtual void EnsureIndex(const std::string&, const std::string&)
 		{
@@ -498,6 +532,7 @@ namespace Strata::Core
 		std::vector<std::unique_ptr<char[]>> Blocks;
 		char* Cur = nullptr;
 		size_t Left = 0;
+		size_t Total = 0; // bytes held
 		void* Alloc(size_t Count);
 	};
 
@@ -550,6 +585,9 @@ namespace Strata::Core
 		std::deque<std::vector<std::pair<st_name, FVal>>> Context;
 		st_id DefaultCompany = 0; // the first company there is, once looked up
 		bool bDraft = false;      // a form is being filled in: required fields may be empty, checking methods wait
+		bool bLent = false;       // its connection is with a batch being worked on: it cannot reach storage meanwhile
+		size_t MemoryUsed() const;
+		void CheckMemory(size_t More = 0) const; // throws when over the limit
 		const FVal* Ctx(st_name Key) const
 		{
 			for (auto Frame = Context.rbegin(); Frame != Context.rend(); ++Frame)
@@ -609,6 +647,7 @@ namespace Strata::Core
 
 	bool CellGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot, st_value* Out);
 	bool EnsureLoaded(FEnv* Env, FCache* Cache, uint32_t Slot);
+	extern std::atomic<size_t> GMemoryLimit; // bytes one environment may hold for records; 0: no limit
 	st_rs Browse(FEnv* Env, FCache* Cache, const st_id* Ids, uint32_t Count);
 	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot);
 	void Flush(FEnv* Env); // works out every stored computed value that is out of date; throws Strata::FError

@@ -46,4 +46,83 @@ namespace Strata
 		return Filtered([&Found](const FRecordset& Record)
 		{ return Found.Contains(Record.Id()); });
 	}
+
+	inline FRecordset FRecordset::CreateMany(const std::vector<FVals>& Values) const
+	{
+		std::vector<st_vals*> Raw;
+		Raw.reserve(Values.size());
+		for (const FVals& One : Values)
+		{
+			Raw.push_back(One.Raw());
+		}
+		const st_rs Made = GApi->create_many(EnvPtr, Rs, Raw.data(), static_cast<uint32_t>(Raw.size()));
+		if (EnvPtr->error)
+		{
+			Detail::Raise(EnvPtr);
+		}
+		return FRecordset(EnvPtr, Made);
+	}
+
+	inline std::vector<std::vector<FValue>> FRecordset::ReadGroup(const FDomain& Conditions, std::initializer_list<std::string_view> GroupBy,
+	                                                              std::initializer_list<std::string_view> Aggregates) const
+	{
+		std::vector<st_name> Keys, Totals;
+		for (std::string_view Name : GroupBy)
+		{
+			Keys.push_back(Detail::Intern(Name));
+		}
+		for (std::string_view Name : Aggregates)
+		{
+			Totals.push_back(Detail::Intern(Name));
+		}
+		const st_domain Raw = Conditions.Raw();
+		const st_value* Cells = nullptr;
+		uint32_t Rows = 0;
+		if (!GApi->read_group(EnvPtr, Rs, &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
+		{
+			Detail::Raise(EnvPtr);
+		}
+		const size_t Width = Keys.size() + Totals.size();
+		std::vector<std::vector<FValue>> Out(Rows);
+		for (uint32_t Row = 0; Row < Rows; ++Row)
+		{
+			Out[Row].reserve(Width);
+			for (size_t Column = 0; Column < Width; ++Column)
+			{
+				Out[Row].push_back(FValue(Cells[Row * Width + Column]));
+			}
+		}
+		return Out;
+	}
+
+	template <class F>
+	void FRecordset::ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
+	{
+		using FBody = std::remove_reference_t<F>;
+		struct FTramp
+		{
+			static int STRATA_CALL Fn(st_env* Env, st_rs Records, void* User) noexcept
+			{
+				try
+				{
+					(*static_cast<FBody*>(User))(FRecordset(Env, Records));
+					return 1;
+				}
+				catch (const std::exception& Exception)
+				{
+					Detail::SetError(Env, Exception.what());
+				}
+				catch (...)
+				{
+					Detail::SetError(Env, "unknown error");
+				}
+				return 0;
+			}
+		};
+		const st_domain Raw = Conditions.Raw();
+		if (!GApi->for_each_batch(EnvPtr, Rs, &Raw, BatchSize, &FTramp::Fn, const_cast<void*>(static_cast<const void*>(&Body))))
+		{
+			Detail::Raise(EnvPtr);
+		}
+	}
 } // namespace Strata

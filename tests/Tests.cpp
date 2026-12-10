@@ -1763,7 +1763,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 10);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 11);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2562,6 +2562,97 @@ static void ModelTests(const std::string& Postgres)
 		CHECK(Rpc.Status == 200 && Rpc.Body["result"]["result"].size() == 1);
 		REFUSED("/api/models/t.doc/default_get", R"({"fields": ["qty"]})", 400, "fields");
 		CHECK(Post("/api/models/t.doc/unlink", {{"ids", {CopyId}}}).Status == 200);
+	});
+
+	Run("big tables: many records in one go, totals from the database, a batch at a time", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FTLine Lines = Cast<FTLine>(Env["t.line"]);
+		Base::Unlink(Docs.Search(FDomain()));
+		std::vector<FVals> Many;
+		for (int Index = 0; Index < 2500; ++Index)
+		{
+			Many.push_back(Env.Vals({{"name", "Doc " + std::to_string(Index)}, {"qty", Index % 5}, {"price", 2.0}, {"ref", Index % 2 ? "odd" : "even"}}));
+		}
+		FTDoc Made = Docs.CreateMany(Many);
+		CHECK_EQ(Made.Num(), uint32_t(2500));
+		CHECK_EQ(Docs.SearchCount(FDomain()), int64_t(2500));
+		CHECK(Made[0].Get("name").AsStr() == "Doc 0" && Made[2499].Get("name").AsStr() == "Doc 2499" && Made[2499].Id() > Made[0].Id());
+		CHECK_EQ(Made[7].Get("total").AsFloat(), 4.0); // computed for each, as create does
+		CHECK(Made[7].Get("note").AsStr() == "new");   // and the model's own defaults apply
+		// All of them or none.
+		CHECK_ERROR("is required on Document", Docs.CreateMany({Env.Vals({{"name", "fine"}}), Env.Vals({{"qty", 1}})}));
+		CHECK_EQ(Docs.SearchCount(FDomain()), int64_t(2500));
+		CHECK(Docs.CreateMany({}).IsEmpty());
+
+		// Totals, worked out where the records are.
+		auto Groups = Docs.ReadGroup(FDomain(), {"ref"}, {"qty:sum", "__count", "price:avg", "qty:max", "qty:count_distinct", "qty:min"});
+		CHECK_EQ(Groups.size(), size_t(2));
+		CHECK(Groups[0][0].AsStr() == "even" && Groups[1][0].AsStr() == "odd");
+		CHECK(Groups[0][1].AsInt() == 2500 && Groups[0][2].AsInt() == 1250 && Groups[0][3].AsFloat() == 2.0 && Groups[0][4].AsInt() == 4 && Groups[0][5].AsInt() == 5 && Groups[0][6].AsInt() == 0);
+		auto Total = Docs.ReadGroup(FDomain{{"qty", ST_GT, 2}}, {}, {"__count", "total:sum"});
+		CHECK(Total.size() == 1 && Total[0][0].AsInt() == 1000 && Total[0][1].AsFloat() == 7000.0);
+		auto Nothing = Docs.ReadGroup(FDomain{{"qty", ST_GT, 99}}, {}, {"__count", "total:sum"});
+		CHECK(Nothing.size() == 1 && Nothing[0][0].AsInt() == 0 && Nothing[0][1].IsNull());
+		auto Years = Docs.ReadGroup(FDomain(), {"create_date:year", "ref"}, {"__count"});
+		CHECK(Years.size() == 2 && Years[0][0].AsDatetime().Date().Year() == Today().Year() && Years[0][0].AsDatetime().Date().Month() == 1 && Years[1][2].AsInt() == 1250);
+		CHECK_EQ(Docs.ReadGroup(FDomain().Limit(1), {"qty"}, {"__count"}).size(), size_t(1));
+		CHECK_EQ(Docs.ReadGroup(FDomain(), {"qty"}, {}).size(), size_t(5));
+		Lines.Create({{"name", "x"}, {"doc_id", FValue::Ref(Made[0].Id())}, {"amount", 1.5}});
+		Lines.Create({{"name", "y"}, {"doc_id", FValue::Ref(Made[0].Id())}, {"amount", 2.5}});
+		Lines.Create({{"name", "z"}, {"doc_id", FValue::Ref(Made[1].Id())}, {"amount", 10.0}});
+		auto PerDoc = Lines.ReadGroup(FDomain(), {"doc_id"}, {"amount:sum"});
+		CHECK(PerDoc.size() == 2 && PerDoc[0][0].AsInt() == Made[0].Id() && PerDoc[0][1].AsFloat() == 4.0 && PerDoc[1][1].AsFloat() == 10.0);
+		CHECK_ERROR("work on fields stored with the record itself", Docs.ReadGroup(FDomain(), {"line_ids"}, {}));
+		CHECK_ERROR("a date can be grouped by day, week, month, quarter or year", Docs.ReadGroup(FDomain(), {"qty:month"}, {}));
+		CHECK_ERROR("only numbers can be added up", Docs.ReadGroup(FDomain(), {}, {"name:sum"}));
+		CHECK_ERROR("a total is written", Docs.ReadGroup(FDomain(), {}, {"qty:median"}));
+
+		// A batch at a time: each batch is let go when the function returns.
+		int64_t Seen = 0, Batches = 0;
+		double Sum = 0;
+		Docs.ForEachBatch(FDomain{{"ref", ST_EQ, "odd"}}, 400, [&](FTDoc& Batch)
+		{
+			++Batches;
+			Seen += Batch.Num();
+			for (FTDoc& Doc : Batch)
+			{
+				Sum += Doc.Total;
+			}
+			Batch.Write({{"note", "seen"}}); // changes made in a batch are part of the same transaction
+		});
+		CHECK(Seen == 1250 && Batches == 4 && Sum == 5000.0);
+		CHECK_EQ(Docs.SearchCount(FDomain{{"note", ST_EQ, "seen"}}), int64_t(1250));
+		CHECK(Made[1].Get("note").AsStr() == "seen" && Made[0].Get("note").AsStr() == "new"); // and the records outside see them
+		CHECK_ERROR("inside it, use the batch itself", Docs.ForEachBatch(FDomain(), 1000, [&](FTDoc&)
+		{ Docs.SearchCount(FDomain()); }));
+		CHECK_ERROR("stop here", Docs.ForEachBatch(FDomain(), 1000, [&](FTDoc&)
+		{ throw FError("stop here"); }));
+		CHECK_EQ(Docs.SearchCount(FDomain()), int64_t(2500));
+
+		// A bound on the memory one piece of work may hold.
+		Host::SetMemoryLimit(1);
+		CHECK_ERROR("a batch at a time", Docs.Search(FDomain()));
+		int64_t Counted = 0;
+		Docs.ForEachBatch(FDomain(), 200, [&](FTDoc& Batch)
+		{ Counted += Batch.Num(); });
+		CHECK_EQ(Counted, int64_t(2500));
+		Host::SetMemoryLimit(0);
+		CHECK_EQ(Docs.Search(FDomain()).Num(), uint32_t(2500));
+		Env.Commit();
+
+		const std::string First = std::to_string(Made[0].Id());
+		const FRemote Bulk = Post("/api/models/t.line/create", {{"values", J((R"([{"name": "p", "doc_id": )" + First + R"(, "amount": 1}, {"name": "q", "doc_id": )" + First + R"(, "amount": 2}])").c_str())}});
+		CHECK(Bulk.Status == 200 && Bulk.Body["ids"].size() == 2);
+		const FRemote Grouped = Post("/api/models/t.line/read_group", {{"groupby", {"doc_id"}}, {"aggregates", FJsonDoc::array({"amount:sum", "__count"})}, {"limit", 1}});
+		CHECK(Grouped.Status == 200 && Grouped.Body["groups"].size() == 1);
+		CHECK(Grouped.Body["groups"][0][0] == FJsonDoc::array({Made[0].Id(), "Doc 0"}) && Grouped.Body["groups"][0][1] == 7.0 && Grouped.Body["groups"][0][2] == 4);
+		const FRemote Counts = Post("/api/models/t.doc/read_group", {{"domain", J(R"([["ref", "=", "odd"]])")}});
+		CHECK(Counts.Status == 200 && Counts.Body["groups"] == J("[[1250]]"));
+		REFUSED("/api/models/t.doc/read_group", R"({"aggregates": ["name:sum"]})", 422, "only numbers");
+		REFUSED("/api/models/t.doc/create", R"({"values": [{"name": "ok"}, {"qty": 3}]})", 422, "is required on Document");
 	});
 }
 

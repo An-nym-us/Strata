@@ -62,6 +62,10 @@ namespace Strata::Host
 	// Deletes the records of transient models (wizards) made more than this many
 	// seconds ago, as Odoo's vacuum does. Returns how many went.
 	int64_t Vacuum(int64_t OlderThanSeconds = 3600);
+	// The most memory one environment may hold for the records it has read, in
+	// megabytes; 0 is no limit. Work that goes over is stopped with an error that
+	// says to go a batch at a time. Starts from the environment variable STRATA_MEMORY_MB.
+	void SetMemoryLimit(size_t Megabytes);
 	std::vector<std::string> Chain(const std::string& Model, const std::string& Method);
 	FFieldInfo Field(const std::string& Model, const std::string& Field);
 	std::string Describe();

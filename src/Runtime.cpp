@@ -1111,6 +1111,11 @@ namespace Strata::Host
 		return Rt().Db().Reg->Get(Intern(Model));
 	}
 
+	void SetMemoryLimit(size_t Megabytes)
+	{
+		GMemoryLimit.store(Megabytes * 1024 * 1024);
+	}
+
 	int64_t Vacuum(int64_t OlderThanSeconds)
 	{
 		FEnvPtr Handle = NewEnv();

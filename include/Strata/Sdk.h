@@ -883,6 +883,22 @@ namespace Strata
 			return Acc;
 		}
 
+		// ---- big tables ----
+
+		// Many records in one go: the rows are sent to the database together, which
+		// is several times faster than one create after another.
+		FRecordset CreateMany(const std::vector<FVals>& Values) const;
+		// Totals worked out by the database, without loading the records:
+		//   Orders.ReadGroup(FDomain(), {"partner_id", "date_order:month"}, {"amount_total:sum", "__count"})
+		// gives one row per group: the group's values, then the totals, in the order asked for.
+		std::vector<std::vector<FValue>> ReadGroup(const FDomain& Conditions, std::initializer_list<std::string_view> GroupBy,
+		                                           std::initializer_list<std::string_view> Aggregates) const;
+		// Works through everything a search finds, `BatchSize` records at a time, in id
+		// order. Each batch is let go when the function returns, so memory stays flat
+		// however many records there are. Use the batch it is given, not records from outside.
+		template <class F>
+		void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const;
+
 		// ---- working with the set, as in Odoo ----
 
 		// Exactly one record, or an error: ensure_one().

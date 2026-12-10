@@ -1080,6 +1080,27 @@ namespace Strata::Server
 			{
 				Fail(400, "\"values\" is missing: the field values of the new record");
 			}
+			if (In["values"].is_array())
+			{ // a list of records: they are made together
+				std::vector<st_vals*> Raw;
+				for (const FJson& One : In["values"])
+				{
+					Raw.push_back(ValsFrom(Rq, Model, One, "each of \"values\"").Raw());
+				}
+				const st_rs Several = GApi->create_many(&Rq.Env->Abi, Rq.All(Model).Raw(), Raw.data(), static_cast<uint32_t>(Raw.size()));
+				if (Rq.Env->Abi.error)
+				{
+					Raise(Rq.Env);
+				}
+				FJson Ids = FJson::array();
+				for (uint32_t Index = 0; Index < Several.n; ++Index)
+				{
+					Ids.push_back(Several.cache->ids[Several.rows[Index]]);
+				}
+				FJson Out = FJson::object();
+				Out["ids"] = std::move(Ids);
+				return Out;
+			}
 			const FRecordset Made = Base::Create(Rq.All(Model), ValsFrom(Rq, Model, In["values"], "\"values\""));
 			if (Made.IsEmpty())
 			{
@@ -1329,10 +1350,106 @@ namespace Strata::Server
 			return Out;
 		}
 
+		FJson DoReadGroup(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"domain", "groupby", "aggregates", "limit", "offset"}, "read_group");
+			static const FJson Everything;
+			std::vector<std::string> KeyTexts, TotalTexts;
+			const auto Names = [&](const char* Key, std::vector<std::string>& Texts)
+			{
+				if (!In.contains(Key))
+				{
+					return;
+				}
+				if (!In[Key].is_array())
+				{
+					Fail(400, std::string("\"") + Key + "\" is a list of texts, like [\"partner_id\", \"date_order:month\"] or [\"amount_total:sum\", \"__count\"]");
+				}
+				for (const FJson& Item : In[Key])
+				{
+					if (!Item.is_string())
+					{
+						Fail(400, std::string("\"") + Key + "\" is a list of texts");
+					}
+					Texts.push_back(Item.get<std::string>());
+				}
+			};
+			Names("groupby", KeyTexts);
+			Names("aggregates", TotalTexts);
+			if (TotalTexts.empty())
+			{
+				TotalTexts.push_back("__count");
+			}
+			std::vector<st_name> Keys, Totals;
+			for (const std::string& Text : KeyTexts)
+			{
+				Keys.push_back(Intern(Text));
+			}
+			for (const std::string& Text : TotalTexts)
+			{
+				Totals.push_back(Intern(Text));
+			}
+			uint32_t Limit = 0;
+			if (In.contains("limit"))
+			{
+				if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000000)
+				{
+					Fail(400, "\"limit\" is a whole number; 0 means no limit");
+				}
+				Limit = static_cast<uint32_t>(In["limit"].get<int64_t>());
+			}
+			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit);
+			if (In.contains("offset"))
+			{
+				if (!In["offset"].is_number_integer() || In["offset"].get<int64_t>() < 0 || In["offset"].get<int64_t>() > 4000000000)
+				{
+					Fail(400, "\"offset\" is a whole number: how many groups to skip");
+				}
+				Domain.Offset(static_cast<uint32_t>(In["offset"].get<int64_t>()));
+			}
+			const st_domain Raw = Domain.Raw();
+			const st_value* Cells = nullptr;
+			uint32_t Rows = 0;
+			if (!GApi->read_group(&Rq.Env->Abi, Rq.All(Model).Raw(), &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
+			{
+				Raise(Rq.Env);
+			}
+			const size_t Width = Keys.size() + Totals.size();
+			FJson Groups = FJson::array();
+			for (uint32_t Row = 0; Row < Rows; ++Row)
+			{
+				FJson Line = FJson::array();
+				for (size_t Column = 0; Column < Width; ++Column)
+				{
+					const st_value& Cell = Cells[Row * Width + Column];
+					if (Cell.type == ST_REF && Column < Keys.size())
+					{ // a link: the record's id and its name, as a list shows it
+						const int Index = Model->Find(Intern(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
+						const FModelClass* Others = Index >= 0 ? Model->Fields[Index].Co : nullptr;
+						const st_id Id = Cell.u.i;
+						std::string Name;
+						if (Others)
+						{
+							Name = std::string(Base::DisplayName(FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(const_cast<FModelClass*>(Others)), &Id, 1))));
+						}
+						Line.push_back(FJson::array({Id, Name}));
+						continue;
+					}
+					Line.push_back(Plain(Cell));
+				}
+				Groups.push_back(std::move(Line));
+			}
+			FJson Out = FJson::object();
+			Out["groupby"] = KeyTexts;
+			Out["aggregates"] = TotalTexts;
+			Out["groups"] = std::move(Groups);
+			return Out;
+		}
+
 		const std::set<std::string>& BuiltIn()
 		{
 			static const std::set<std::string> Names{"search", "count", "read", "create", "write", "unlink", "copy", "default_get", "name_search",
-			                                         "onchange", "exists", "search_read", "fields_get"};
+			                                         "onchange", "exists", "search_read", "fields_get", "read_group"};
 			return Names;
 		}
 
@@ -1396,6 +1513,10 @@ namespace Strata::Server
 			if (Action == "exists")
 			{
 				return DoExists(Rq, Model, In);
+			}
+			if (Action == "read_group")
+			{
+				return DoReadGroup(Rq, Model, In);
 			}
 			if (Action == "fields_get")
 			{
@@ -1822,7 +1943,7 @@ namespace Strata::Server
 			const bool bPlainAction = Parts.size() == 4 && BuiltIn().count(Action) > 0;
 			if (!bCall && !bPlainAction)
 			{
-				Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, name_search, onchange, exists and call/<method>; there is no '" + Shown(Action) + "'");
+				Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, name_search, onchange, exists, read_group and call/<method>; there is no '" + Shown(Action) + "'");
 			}
 			if (!bPost)
 			{

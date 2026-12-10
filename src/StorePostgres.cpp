@@ -222,6 +222,7 @@ namespace Strata::Core
 			}
 			void Commit() override
 			{
+				SendHeld();
 				// After a failed statement PostgreSQL answers COMMIT by quietly rolling back; say so instead.
 				if (PQtransactionStatus(Conn) == PQTRANS_INERROR)
 				{
@@ -232,6 +233,8 @@ namespace Strata::Core
 			}
 			void Rollback() override
 			{
+				Held.clear();
+				BatchDepth = 0;
 				PQclear(PQexec(Conn, "ROLLBACK"));
 			}
 			void Savepoint(const std::string& Name) override
@@ -285,6 +288,7 @@ namespace Strata::Core
 
 			void Run(const std::string& Sql, const char* Doing)
 			{
+				SendHeld();
 				FRes Result(PQexec(Conn, Sql.c_str()));
 				Check(Result, Doing);
 			}
@@ -292,6 +296,7 @@ namespace Strata::Core
 			// Each distinct statement is prepared once on the server and then reused.
 			FRes Query(const std::string& Sql, const FParams& Params, const char* Doing)
 			{
+				SendHeld();
 				auto It = Prepared.find(Sql);
 				if (It == Prepared.end())
 				{
@@ -609,8 +614,157 @@ namespace Strata::Core
 				});
 			}
 
+			// ---- rows held back, to go out many to a statement ----
+
+			struct FHeld
+			{
+				std::string Table, Shape; // the columns, as one text
+				std::vector<std::string> Columns;
+				std::vector<std::vector<FVal>> Rows; // the id first
+			};
+			std::vector<FHeld> Held;
+			std::unordered_map<std::string, std::vector<st_id>> SpareIds; // ids taken from a table's sequence ahead of use
+			std::unordered_map<std::string, uint32_t> NextBlock;
+			int BatchDepth = 0;
+			bool bSending = false;
+
+			void BeginBatch() override
+			{
+				++BatchDepth;
+			}
+			void EndBatch(bool bKeep) override
+			{
+				if (BatchDepth > 0 && --BatchDepth == 0)
+				{
+					if (bKeep)
+					{
+						SendHeld();
+					}
+					else
+					{
+						Held.clear();
+					}
+				}
+			}
+			st_id NextId(const std::string& Table)
+			{
+				std::vector<st_id>& Spare = SpareIds[Table];
+				if (Spare.empty())
+				{
+					uint32_t& Block = NextBlock[Table];
+					Block = Block ? std::min<uint32_t>(Block * 2, 2048) : 16;
+					FParams Params;
+					Params.Add(FVal::OfStr(Ident(Table)));
+					Params.Add(FVal::OfInt(Block));
+					const bool bWas = bSending;
+					bSending = true; // this question must not send the held rows first
+					try
+					{
+						FRes Result = Query("SELECT nextval(pg_get_serial_sequence($1, 'id')) FROM generate_series(1, $2::int)", Params, "taking record ids");
+						for (int Row = PQntuples(Result.get()) - 1; Row >= 0; --Row)
+						{
+							Spare.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+						}
+					}
+					catch (...)
+					{
+						bSending = bWas;
+						throw;
+					}
+					bSending = bWas;
+				}
+				const st_id Id = Spare.back();
+				Spare.pop_back();
+				return Id;
+			}
+			// Every statement first sends the rows still held, so it sees them.
+			void SendHeld()
+			{
+				if (Held.empty() || bSending)
+				{
+					return;
+				}
+				bSending = true;
+				std::vector<FHeld> Work = std::move(Held);
+				Held.clear();
+				try
+				{
+					for (const FHeld& Group : Work)
+					{
+						const size_t Width = Group.Columns.size() + 1;
+						std::string Names = "id";
+						for (const std::string& Column : Group.Columns)
+						{
+							Names += "," + Ident(Column);
+						}
+						// Whole statements of the same size are prepared once: 512 rows, then halves for what is left.
+						size_t At = 0;
+						for (size_t Size = std::min<size_t>(512, 30000 / Width); Size >= 1; Size /= 2)
+						{
+							while (Group.Rows.size() - At >= Size)
+							{
+								std::string Sql = "INSERT INTO " + Ident(Group.Table) + " (" + Names + ") VALUES ";
+								FParams Params;
+								for (size_t Row = 0; Row < Size; ++Row)
+								{
+									Sql += Row ? ",(" : "(";
+									for (size_t Column = 0; Column < Width; ++Column)
+									{
+										Params.Add(Group.Rows[At + Row][Column]);
+										Sql += (Column ? ",$" : "$") + std::to_string(Params.Count());
+									}
+									Sql += ")";
+								}
+								Query(Sql, Params, "inserting records");
+								At += Size;
+							}
+						}
+					}
+				}
+				catch (...)
+				{
+					bSending = false;
+					throw;
+				}
+				bSending = false;
+			}
+
 			st_id Insert(const std::string& Table, const FRow& Row) override
 			{
+				if (BatchDepth > 0 && !Row.empty())
+				{
+					const st_id Id = NextId(Table);
+					std::string Shape;
+					for (const auto& [Key, Value] : Row)
+					{
+						Shape += Key;
+						Shape += ',';
+					}
+					if (Held.empty() || Held.back().Table != Table || Held.back().Shape != Shape)
+					{
+						FHeld Group;
+						Group.Table = Table;
+						Group.Shape = Shape;
+						for (const auto& [Key, Value] : Row)
+						{
+							Group.Columns.push_back(Key);
+						}
+						Held.push_back(std::move(Group));
+					}
+					std::vector<FVal> Line;
+					Line.reserve(Row.size() + 1);
+					Line.push_back(FVal::OfInt(Id));
+					for (const auto& [Key, Value] : Row)
+					{
+						Line.push_back(Value);
+					}
+					Held.back().Rows.push_back(std::move(Line));
+					if (Held.back().Rows.size() >= 4096)
+					{
+						SendHeld();
+					}
+					return Id;
+				}
 				std::string Sql = "INSERT INTO " + Ident(Table);
 				FParams Params;
 				if (Row.empty())
@@ -859,6 +1013,81 @@ namespace Strata::Core
 				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
 				{
 					Out.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+				}
+				return Out;
+			}
+
+			std::vector<std::vector<FVal>> Group(const std::string& Table, const std::vector<FStoreTerm>& Terms, const std::vector<FStoreGroup>& By,
+			                                     const std::vector<FStoreAggregate>& Aggregates, const FStorePage& Page) override
+			{
+				FParams Params;
+				int Aliases = 0;
+				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
+				std::string Select, Keys;
+				for (size_t Index = 0; Index < By.size(); ++Index)
+				{
+					std::string Column = "t0." + Ident(By[Index].Column);
+					if (!By[Index].Granularity.empty())
+					{ // one of a fixed set of words, checked by the caller
+						Column = "date_trunc('" + By[Index].Granularity + "', " + Column + ")" + (By[Index].Ftype == ST_F_DATE ? "::date" : "");
+					}
+					Select += (Select.empty() ? "" : ", ") + Column;
+					Keys += (Keys.empty() ? "" : ", ") + std::to_string(Index + 1);
+				}
+				for (const FStoreAggregate& Total : Aggregates)
+				{
+					const std::string Column = Total.Column.empty() ? std::string() : "t0." + Ident(Total.Column);
+					std::string Sql;
+					switch (Total.Fn)
+					{
+						case EAggregate::Records:
+							Sql = "count(*)";
+							break;
+						case EAggregate::Sum:
+							Sql = "sum(" + Column + ")" + (Total.Ftype == ST_F_INT ? "::bigint" : "::float8");
+							break;
+						case EAggregate::Average:
+							Sql = "avg(" + Column + ")::float8";
+							break;
+						case EAggregate::Least:
+							Sql = "min(" + Column + ")";
+							break;
+						case EAggregate::Most:
+							Sql = "max(" + Column + ")";
+							break;
+						case EAggregate::Filled:
+							Sql = "count(" + Column + ")";
+							break;
+						case EAggregate::Different:
+							Sql = "count(DISTINCT " + Column + ")";
+							break;
+					}
+					Select += (Select.empty() ? "" : ", ") + Sql;
+				}
+				std::string Sql = "SELECT " + (Select.empty() ? std::string("1") : Select) + " FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where);
+				if (!Keys.empty())
+				{
+					Sql += " GROUP BY " + Keys + " ORDER BY " + Keys;
+				}
+				if (Page.Limit)
+				{
+					Sql += " LIMIT " + std::to_string(Page.Limit);
+				}
+				if (Page.Offset)
+				{
+					Sql += " OFFSET " + std::to_string(Page.Offset);
+				}
+				FRes Result = Query(Sql, Params, "working out totals");
+				const int Width = static_cast<int>(By.size() + Aggregates.size());
+				std::vector<std::vector<FVal>> Out;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					std::vector<FVal> Line;
+					for (int Column = 0; Column < Width; ++Column)
+					{
+						Line.push_back(Value(Result.get(), Row, Column));
+					}
+					Out.push_back(std::move(Line));
 				}
 				return Out;
 			}
