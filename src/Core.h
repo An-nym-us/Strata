@@ -96,6 +96,23 @@ namespace Strata::Core
 		st_thunk Thunk;
 	};
 
+	// A rule as an app declares it.
+	struct FConstraintDef
+	{
+		uint32_t Kind = 0;
+		st_name Name = 0; // the rule's name, or the method's
+		std::vector<st_name> Fields;
+		struct FCondition
+		{
+			st_name Field;
+			uint32_t Op;
+			FVal Value;
+			std::vector<st_id> Ids;
+		};
+		std::vector<FCondition> Check;
+		std::string Message;
+	};
+
 	struct FModelDef
 	{
 		FAppDef* App = nullptr;
@@ -106,6 +123,7 @@ namespace Strata::Core
 		std::vector<std::pair<st_name, FVal>> Attrs;
 		std::deque<FFieldDef> Fields;
 		std::vector<FMethodImpl> Methods;
+		std::vector<FConstraintDef> Constraints;
 
 		const FVal* Attr(st_name Key) const;
 		FFieldDef& Field(st_name Name);
@@ -198,6 +216,14 @@ namespace Strata::Core
 		uint32_t Limit = 0;             // 0: no limit
 		uint32_t Offset = 0;
 	};
+	// A rule the store keeps for a table: either no two rows share the values of
+	// `Unique`, or every row meets `Check` (a condition on a row with no value passes, as in SQL).
+	struct FStoreConstraint
+	{
+		std::string Name;
+		std::vector<std::string> Unique;
+		std::vector<FStoreTerm> Check;
+	};
 	using FRow = std::vector<std::pair<std::string, FVal>>;
 	// A many2many relation table, seen from one side: col1 holds this side's ids.
 	struct FRelSpec
@@ -250,6 +276,11 @@ namespace Strata::Core
 		virtual void EnsureIndex(const std::string&, const std::string&)
 		{
 		}
+		// The rules of a table, all of them: a rule that is missing is added. Breaking
+		// one makes the change fail with a message that has the rule's name in double quotes.
+		virtual void EnsureConstraints(const std::string&, const std::vector<FStoreConstraint>&)
+		{
+		}
 		// Relation tables. Results are (col1 id, col2 id), sorted.
 		virtual void EnsureRelation(const FRelSpec& Rel) = 0;
 		virtual FIdPairs RelRead(const FRelSpec& Rel, const std::vector<st_id>& Ids1) = 0;
@@ -279,6 +310,8 @@ namespace Strata::Core
 
 	// The column a search on `Model` is ordered by when it names `Field`; throws if records cannot be ordered by it.
 	std::string OrderColumn(const FModelClass* Model, st_name Field);
+	// Search conditions on `Model`, as a store takes them; archived records are not left out.
+	std::vector<FStoreTerm> StoreTerms(FModelClass* Model, const st_domain& Domain);
 	// Reads an order written as "name desc, id".
 	std::vector<FStoreOrder> ParseOrder(const FModelClass* Model, std::string_view Spec);
 
@@ -394,7 +427,19 @@ namespace Strata::Core
 		std::vector<FField::FTrigger> GoneTriggers; // computed fields to work out again when a record of this model is deleted
 		std::vector<uint32_t> ComputedSlots;        // this model's own computed fields
 		std::vector<uint32_t> MonetarySlots;        // its own Monetary fields
-		bool bReacts = false;                       // some computed field depends on this model's fields
+		struct FRule
+		{ // kept by the store
+			FStoreConstraint Store;
+			std::string Message;
+		};
+		std::vector<FRule> Rules;
+		struct FCheck
+		{ // a method run when one of these fields is written
+			uint32_t Method;
+			std::vector<uint32_t> Slots;
+		};
+		std::vector<FCheck> Checks;
+		bool bReacts = false; // some computed field depends on this model's fields
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -440,6 +485,7 @@ namespace Strata::Core
 		void FinishFields(FModelClass* Model);
 		void SetupRelations();
 		void SetupComputed();
+		void SetupConstraints();
 	};
 
 	// ---- environment: one request's working state ---------------------------------

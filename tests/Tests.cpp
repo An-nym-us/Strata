@@ -444,6 +444,27 @@ struct FTTask : TModel<FTTask>
 	FBoolean Active = Boolean("active").Default(true);
 	FDate Due = Date("due").DefaultFrom("_default_due");
 	FInteger Priority = Integer("priority").DefaultFrom("_default_priority");
+	FDate DateStart = Date("date_start");
+	FDate DateEnd = Date("date_end");
+	FChar Code = Char("code");
+
+	// Rules the database keeps.
+	FConstraint NameUnique = Unique("name_uniq", {"name"}, "A task with this name already exists");
+	FConstraint CodeUnique = Unique("code_uniq", {"code", "priority"}, "That code is taken for this priority");
+	FConstraint PriorityRange = Check("priority_range", FDomain{{"priority", ST_GE, 0}} && FDomain{{"priority", ST_LE, 10}}, "The priority goes from 0 to 10");
+
+	// A rule a method keeps: run when a task is created, and when one of the two dates is written.
+	STRATA_CONSTRAINS("_check_dates", CheckDates, "date_start", "date_end")
+	void CheckDates_Implementation()
+	{
+		for (FTTask& Task : *this)
+		{
+			if (!Task.Get("date_start").IsNull() && !Task.Get("date_end").IsNull() && Task.DateEnd.Get() < Task.DateStart.Get())
+			{
+				throw FError("Task " + Task.Name + " cannot end before it starts");
+			}
+		}
+	}
 
 	STRATA_METHOD("_default_due", DefaultDue)
 	FValue DefaultDue_Implementation()
@@ -542,6 +563,10 @@ STRATA_STATIC_APP(AppTbadtypes, "tbadtypes", "1.0", "")
 {
 	App.Model("t.badtypes").Field("name", Char().Digits(2));
 }
+STRATA_STATIC_APP(AppTbadrule, "tbadrule", "1.0", "")
+{
+	App.Model("t.badrule").Field("name", Char()).Unique("nope_uniq", {"nope"}, "never");
+}
 STRATA_STATIC_APP(AppTbaddefault, "tbaddefault", "1.0", "")
 {
 	App.Model("t.baddefault").Field("name", Char().DefaultFrom("_default_nowhere"));
@@ -591,7 +616,7 @@ static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1003,7 +1028,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(35)); // base + 31 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(36)); // base + 32 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1610,7 +1635,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 7);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 8);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2336,7 +2361,7 @@ static void FieldTests(const std::string& Postgres)
 		CHECK(Env.Company().IsEmpty());
 		CHECK_ERROR("'Currency' is required on Companies", Companies.Create({{"name", "Nobody"}}));
 		FResCompany Acme = Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}});
-		Env.Rollback(); // looked up once per transaction: start over
+		Env.Rollback();                                                    // looked up once per transaction: start over
 		Usd.Rebind(Currencies.Create({{"name", "USD"}, {"symbol", "$"}})); // a model object is pointed at other records with Rebind
 		Jpy.Rebind(Currencies.Create({{"name", "JPY"}, {"symbol", "Y"}, {"rounding", 1.0}}));
 		Acme.Rebind(Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}}));
@@ -2415,6 +2440,49 @@ static void FieldTests(const std::string& Postgres)
 		Env.Rollback();
 	});
 
+	Run("rules: unique and check are kept by the database, a method checks what is written", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTask Tasks = Cast<FTTask>(Env["t.task"]);
+		FTTask Rule = Tasks.Create({{"name", "Rule"}, {"code", "A"}});
+		Env.Commit();
+		// A change the database refuses is undone with the step it was part of; the rest of the work stays.
+		CHECK_ERROR("A task with this name already exists", Env.Atomic([&]
+		{ Tasks.Create({{"name", "Rule"}}); }));
+		CHECK_ERROR("The priority goes from 0 to 10", Env.Atomic([&]
+		{ Tasks.Create({{"name", "Rule 2"}, {"priority", 11}}); }));
+		CHECK_ERROR("The priority goes from 0 to 10", Env.Atomic([&]
+		{ Rule.Priority = -1; }));
+		CHECK(Rule.Priority == 3 && Rule.Name == "Rule");
+		FTTask Other = Tasks.Create({{"name", "Rule 2"}, {"code", "A"}, {"priority", 4}}); // the same code under another priority is fine
+		CHECK_ERROR("A task with this name already exists", Env.Atomic([&]
+		{ Other.Name = "Rule"; }));
+		CHECK_ERROR("That code is taken for this priority", Env.Atomic([&]
+		{ Other.Priority = 3; }));
+		CHECK(Other.Name == "Rule 2" && Other.Priority == 4);
+		Tasks.Create({{"name", "Rule 3"}});
+		Tasks.Create({{"name", "Rule 4"}}); // neither has a code: records without a value never clash
+		Other.Active = false;
+		CHECK_ERROR("A task with this name already exists", Env.Atomic([&]
+		{ Tasks.Create({{"name", "Rule 2"}}); })); // an archived record still holds its name
+
+		// The method runs for a new record and when a date is written.
+		CHECK_ERROR("Task Bad cannot end before it starts", Env.Atomic([&]
+		{ Tasks.Create({{"name", "Bad"}, {"date_start", "2026-02-01"}, {"date_end", "2026-01-01"}}); }));
+		CHECK_EQ(Tasks.SearchCount(FDomain{{"name", ST_EQ, "Bad"}}), int64_t(0));
+		FTTask Span = Tasks.Create({{"name", "Span"}, {"date_start", "2026-01-01"}, {"date_end", "2026-01-31"}});
+		CHECK_ERROR("Task Span cannot end before it starts", Env.Atomic([&]
+		{ Span.DateEnd = FDateValue::Of(2025, 12, 1); }));
+		CHECK(Span.DateEnd == FDateValue::Of(2026, 1, 31));
+		Span.DateEnd = FDateValue::Of(2026, 3, 1);
+		Env.Commit();
+		REFUSED("/api/models/t.task/create", R"({"values": {"name": "Span"}})", 422, "A task with this name already exists");
+		REFUSED("/api/models/t.task/write", ("{\"ids\": [" + std::to_string(Rule.Id()) + "], \"values\": {\"priority\": 99}}").c_str(), 422, "The priority goes from 0 to 10");
+		std::string Why;
+		CHECK(!Install({"tbadrule"}, &Why) && Has(Why, "rule 'nope_uniq' of model 't.badrule' names the field 'nope', which the model does not have"));
+	});
+
 	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]
 	{
 		const std::string Path = "/api/models/t.event";
@@ -2446,6 +2514,7 @@ static void FieldTests(const std::string& Postgres)
 
 int main(int argc, char** argv)
 {
+	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
 	std::string AppsDir = STRATA_APPS_DIR, Postgres;
 	if (const char* FromEnv = std::getenv("STRATA_TEST_POSTGRES"))
 	{

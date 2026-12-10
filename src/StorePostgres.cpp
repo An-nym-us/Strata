@@ -444,6 +444,143 @@ namespace Strata::Core
 				});
 			}
 
+			// A value written into the text of a statement, for the one place parameters
+			// cannot go: the definition of a rule.
+			std::string Literal(const FVal& Value)
+			{
+				switch (Value.Type)
+				{
+					case ST_BOOL:
+						return Value.IntValue ? "TRUE" : "FALSE";
+					case ST_INT:
+					case ST_REF:
+					case ST_FLOAT:
+						return AsText(Value);
+					case ST_DATE:
+						return "'" + AsText(Value) + "'::date";
+					case ST_DATETIME:
+						return "'" + AsText(Value) + "'::timestamp";
+					default:
+					{
+						char* Quoted = PQescapeLiteral(Conn, Value.StringValue.data(), Value.StringValue.size());
+						if (!Quoted)
+						{
+							throw FError("database error while writing a rule: " + Message());
+						}
+						std::string Text = Quoted;
+						PQfreemem(Quoted);
+						return Text;
+					}
+				}
+			}
+			std::string CheckSql(const std::vector<FStoreTerm>& Terms, const char* Joiner)
+			{
+				std::string Sql;
+				for (const FStoreTerm& Term : Terms)
+				{
+					Sql += Sql.empty() ? "" : Joiner;
+					if (Term.Group != FStoreTerm::Leaf)
+					{
+						const std::string Inner = CheckSql(Term.Parts, Term.Group == FStoreTerm::Any ? " OR " : " AND ");
+						Sql += std::string(Term.Group == FStoreTerm::Not ? "NOT " : "") + "(" + (Inner.empty() ? (Term.Group == FStoreTerm::Any ? "FALSE" : "TRUE") : Inner) + ")";
+						continue;
+					}
+					const std::string Col = Ident(Term.Column);
+					if (Term.Op == ST_IN || Term.Op == ST_NOT_IN)
+					{
+						std::string List;
+						for (st_id Id : Term.Ids)
+						{
+							List += (List.empty() ? "" : ",") + std::to_string(Id);
+						}
+						Sql += List.empty() ? (Term.Op == ST_IN ? "FALSE" : "TRUE") : Col + (Term.Op == ST_IN ? " IN (" : " NOT IN (") + List + ")";
+						continue;
+					}
+					if (Term.Value.IsNull())
+					{
+						if (Term.Op != ST_EQ && Term.Op != ST_NE)
+						{
+							throw FError("a rule can compare with no value only with = or !=");
+						}
+						Sql += Col + (Term.Op == ST_EQ ? " IS NULL" : " IS NOT NULL");
+						continue;
+					}
+					const std::string Arg = Literal(Term.Value);
+					switch (Term.Op)
+					{
+						case ST_EQ:
+							Sql += Col + " = " + Arg;
+							break;
+						case ST_NE:
+							Sql += Col + " <> " + Arg;
+							break;
+						case ST_LT:
+							Sql += Col + " < " + Arg;
+							break;
+						case ST_LE:
+							Sql += Col + " <= " + Arg;
+							break;
+						case ST_GT:
+							Sql += Col + " > " + Arg;
+							break;
+						case ST_GE:
+							Sql += Col + " >= " + Arg;
+							break;
+						case ST_LIKE:
+							Sql += "strpos(" + Col + ", " + Arg + ") > 0";
+							break;
+						case ST_ILIKE:
+							Sql += "strpos(lower(" + Col + "), lower(" + Arg + ")) > 0";
+							break;
+						default:
+							throw FError("a rule cannot use this comparison");
+					}
+				}
+				return Sql;
+			}
+
+			// Rules that are missing are added. One that is there under the same name is left as it is.
+			void EnsureConstraints(const std::string& Table, const std::vector<FStoreConstraint>& Rules) override
+			{
+				if (Rules.empty())
+				{
+					return;
+				}
+				FParams Params;
+				Params.Add(FVal::OfStr(Ident(Table)));
+				FRes Result = Query("SELECT conname FROM pg_constraint WHERE conrelid = to_regclass($1)", Params, "checking the rules of a table");
+				std::set<std::string> Have;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					Have.insert(PQgetvalue(Result.get(), Row, 0));
+				}
+				for (const FStoreConstraint& Rule : Rules)
+				{
+					if (Have.count(Rule.Name))
+					{
+						continue;
+					}
+					std::string What;
+					if (!Rule.Unique.empty())
+					{
+						for (const std::string& Column : Rule.Unique)
+						{
+							What += (What.empty() ? "UNIQUE (" : ", ") + Ident(Column);
+						}
+						What += ")";
+					}
+					else
+					{
+						const std::string Sql = CheckSql(Rule.Check, " AND ");
+						What = "CHECK (" + (Sql.empty() ? std::string("TRUE") : Sql) + ")";
+					}
+					InTransaction([&]
+					{
+						Run("ALTER TABLE " + Ident(Table) + " ADD CONSTRAINT " + Ident(Rule.Name) + " " + What, ("adding the rule \"" + Rule.Name + "\"").c_str());
+					});
+				}
+			}
+
 			// A foreign key matching the field's delete rule. It is added without checking
 			// rows that are already there, so old data never blocks an install.
 			void EnsureReference(const std::string& Table, const std::string& Column, const std::string& Target, uint32_t Ondelete) override

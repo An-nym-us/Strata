@@ -704,7 +704,15 @@ namespace Strata
 		struct FMethodMember
 		{
 		};
+		struct FConstraintMember
+		{
+		};
 	} // namespace Detail
+
+	// A rule the database keeps for a model, declared as a member of its class:
+	//   FConstraint NameUnique = Unique("name_uniq", {"name"}, "That name is taken");
+	//   FConstraint NotNegative = Check("amount_positive", FDomain{{"amount", ST_GE, 0.0}}, "The amount cannot be negative");
+	using FConstraint = Detail::FConstraintMember;
 
 	// ---- field members -------------------------------------------------------------
 
@@ -1059,6 +1067,34 @@ namespace Strata
 			return Detail::TFieldDecl<FMany2many>(this, Name, Declaring ? new FFieldSpec(::Strata::Many2many(Comodel)) : nullptr);
 		}
 
+		// ---- rules the records must keep ----
+
+		STRATA_INLINE FConstraint Unique(std::string_view Name, std::initializer_list<std::string_view> Fields, std::string_view Message)
+		{
+			if (Declaring)
+			{
+				Declaring->Unique(Name, Fields, Message);
+			}
+			return {};
+		}
+		template <class D>
+		STRATA_INLINE FConstraint Check(std::string_view Name, D&& MustHold, std::string_view Message)
+		{
+			if (Declaring)
+			{
+				Declaring->Check(Name, FDomain(std::forward<D>(MustHold)), Message);
+			}
+			return {};
+		}
+		STRATA_INLINE Detail::FMethodMember DeclareConstrains(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			if (Declaring)
+			{
+				Declaring->Constrains(Method, Fields);
+			}
+			return {};
+		}
+
 		// ---- methods (used through STRATA_METHOD) ----
 
 		template <auto Fn>
@@ -1337,3 +1373,19 @@ namespace Strata
 	{                                                                                                                         \
 		return this->template CallMethod<&ThisClass::Func##_Implementation>(std::forward<ArgTypes>(Args)...);                 \
 	}
+
+// A method that checks records, as @api.constrains does in Odoo. It is run
+// when a record is created and when one of the named fields is written, and
+// throws to refuse the change:
+//
+//   STRATA_CONSTRAINS("_check_dates", CheckDates, "date_start", "date_end")
+//   void CheckDates_Implementation()
+//   {
+//       for (FTask& Task : *this)
+//       {
+//           if (Task.DateEnd.Get() < Task.DateStart.Get()) { throw FError("A task cannot end before it starts"); }
+//       }
+//   }
+#define STRATA_CONSTRAINS(OdooName, Func, ...)                                                      \
+	::Strata::Detail::FMethodMember Func##Watch = this->DeclareConstrains(OdooName, {__VA_ARGS__}); \
+	STRATA_METHOD(OdooName, Func)

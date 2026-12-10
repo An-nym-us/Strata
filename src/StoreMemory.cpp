@@ -69,6 +69,7 @@ namespace Strata::Core
 			std::mutex Mu;
 			std::unordered_map<std::string, FTable> Tables;
 			std::unordered_map<std::string, FRelation> Relations;
+			std::unordered_map<std::string, std::vector<FStoreConstraint>> Constraints;
 
 			FRelation& Relation(const FRelSpec& Rel, bool& bSwapped)
 			{
@@ -185,6 +186,95 @@ namespace Strata::Core
 				}
 				return Matches(Have, Term.Op, Term.Value);
 			}
+
+			// The same for a rule, where a condition on a missing value neither holds
+			// nor fails, as in SQL: 1 holds, 0 fails, -1 cannot be told.
+			int Holds(st_id Id, const FFields& Row, const FStoreTerm& Term)
+			{
+				if (Term.Group == FStoreTerm::All || Term.Group == FStoreTerm::Not)
+				{
+					int All = 1;
+					for (const FStoreTerm& Part : Term.Parts)
+					{
+						const int One = Holds(Id, Row, Part);
+						All = One == 0 ? 0 : (All == 0 ? 0 : (One < 0 ? -1 : All));
+					}
+					return Term.Group == FStoreTerm::Not && All >= 0 ? 1 - All : All;
+				}
+				if (Term.Group == FStoreTerm::Any)
+				{
+					int Any = 0;
+					for (const FStoreTerm& Part : Term.Parts)
+					{
+						const int One = Holds(Id, Row, Part);
+						Any = One == 1 ? 1 : (Any == 1 ? 1 : (One < 0 ? -1 : Any));
+					}
+					return Any;
+				}
+				auto Found = Row.find(Term.Column);
+				const bool bMissing = Term.Column != "id" && (Found == Row.end() || Found->second.IsNull());
+				const bool bAsksForNone = Term.Value.IsNull() && (Term.Op == ST_EQ || Term.Op == ST_NE);
+				if (bMissing && !bAsksForNone)
+				{
+					return -1;
+				}
+				return MeetsOne(Id, Row, Term) ? 1 : 0;
+			}
+
+			// Throws if the row breaks a rule of its table.
+			void Verify(const std::string& Table, const FTable& TableData, st_id Id, const FFields& Row, const char* Doing)
+			{
+				auto Rules = Constraints.find(Table);
+				if (Rules == Constraints.end())
+				{
+					return;
+				}
+				for (const FStoreConstraint& Rule : Rules->second)
+				{
+					for (const FStoreTerm& Term : Rule.Check)
+					{
+						if (Holds(Id, Row, Term) == 0)
+						{
+							throw FError(std::string("database error while ") + Doing + ": new row for relation \"" + Table + "\" violates check constraint \"" + Rule.Name + "\"");
+						}
+					}
+					if (Rule.Unique.empty())
+					{
+						continue;
+					}
+					std::vector<const FVal*> Mine;
+					for (const std::string& Column : Rule.Unique)
+					{
+						auto Found = Row.find(Column);
+						if (Found == Row.end() || Found->second.IsNull())
+						{
+							break; // a row with a missing value clashes with none, as in SQL
+						}
+						Mine.push_back(&Found->second);
+					}
+					if (Mine.size() != Rule.Unique.size())
+					{
+						continue;
+					}
+					for (const auto& [OtherId, Other] : TableData.Rows)
+					{
+						if (OtherId == Id)
+						{
+							continue;
+						}
+						bool bSame = true;
+						for (size_t Index = 0; bSame && Index < Rule.Unique.size(); ++Index)
+						{
+							auto Found = Other.find(Rule.Unique[Index]);
+							bSame = Found != Other.end() && !Found->second.IsNull() && Compare(Found->second, *Mine[Index]) == 0;
+						}
+						if (bSame)
+						{
+							throw FError(std::string("database error while ") + Doing + ": duplicate key value violates unique constraint \"" + Rule.Name + "\"");
+						}
+					}
+				}
+			}
 		};
 
 		struct FMemoryStore final : IStore
@@ -278,6 +368,19 @@ namespace Strata::Core
 			{
 				FLock Lock(Shared->Mu);
 				Shared->Tables[Table];
+			}
+
+			void EnsureConstraints(const std::string& Table, const std::vector<FStoreConstraint>& Rules) override
+			{
+				FLock Lock(Shared->Mu);
+				if (Rules.empty())
+				{
+					Shared->Constraints.erase(Table);
+				}
+				else
+				{
+					Shared->Constraints[Table] = Rules;
+				}
 			}
 
 			void EnsureRelation(const FRelSpec& Rel) override
@@ -390,6 +493,15 @@ namespace Strata::Core
 				{
 					Stored[Key] = Value;
 				}
+				try
+				{
+					Shared->Verify(Table, TableData, Id, Stored, "inserting a record");
+				}
+				catch (...)
+				{
+					TableData.Rows.erase(Id);
+					throw;
+				}
 				Remember([Table, Id](FData& Data)
 				{ Data.Tables[Table].Rows.erase(Id); });
 				return Id;
@@ -407,14 +519,30 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					if (bInTx)
-					{
-						Before.emplace_back(Id, It->second);
-					}
+					Before.emplace_back(Id, It->second);
 					for (const auto& [Key, Value] : Vals)
 					{
 						It->second[Key] = Value;
 					}
+				}
+				try
+				{
+					for (const auto& [Id, Fields] : Before)
+					{
+						Shared->Verify(Table, TableData, Id, TableData.Rows[Id], "updating records");
+					}
+				}
+				catch (...)
+				{ // a statement that fails changes nothing
+					for (const auto& [Id, Fields] : Before)
+					{
+						TableData.Rows[Id] = Fields;
+					}
+					throw;
+				}
+				if (!bInTx)
+				{
+					Before.clear();
 				}
 				if (!Before.empty())
 				{

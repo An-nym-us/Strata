@@ -414,6 +414,7 @@ namespace Strata::Core
 		}
 		SetupRelations();
 		SetupComputed();
+		SetupConstraints();
 
 		for (auto& Up : Models)
 		{
@@ -1027,6 +1028,134 @@ namespace Strata::Core
 
 	// Works out, for every computed field, which changes anywhere mean it has to be
 	// computed again, and leaves a note (a trigger) on each field it depends on.
+	// The rules each model's records must keep, from every definition of the model.
+	void FRegistry::SetupConstraints()
+	{
+		const uint64_t ReturnsNothing = Detail::Signature<void>();
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			Model->Rules.clear();
+			Model->Checks.clear();
+			if (Model->bAbstract)
+			{
+				continue;
+			}
+			const auto OwnColumn = [&](st_name Name, const std::string& Rule) -> const FField&
+			{
+				const int Index = Model->Find(Name);
+				if (Index < 0)
+				{
+					throw FError("rule '" + Rule + "' of model '" + Model->NameS + "' names the field '" + NameOf(Name) + "', which the model does not have");
+				}
+				const FField& Field = Model->Fields[Index];
+				if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
+				{
+					throw FError("rule '" + Rule + "' of model '" + Model->NameS + "' names the field '" + NameOf(Name) + "', which is not stored with the record");
+				}
+				return Field;
+			};
+			for (auto Def = Model->Defs.rbegin(); Def != Model->Defs.rend(); ++Def)
+			{
+				for (const FConstraintDef& Declared : (*Def)->Constraints)
+				{
+					const std::string RuleName = NameOf(Declared.Name);
+					if (Declared.Kind == ST_C_METHOD)
+					{
+						FModelClass::FCheck Check;
+						Check.Method = MethodFind(Declared.Name);
+						if (!Check.Method || Check.Method >= Model->Chains.size() || Model->Chains[Check.Method].len == 0)
+						{
+							throw FError("model '" + Model->NameS + "' is checked by method '" + RuleName + "', which it does not have");
+						}
+						if (MethodSig(Check.Method) != ReturnsNothing)
+						{
+							throw FError("model '" + Model->NameS + "' is checked by method '" + RuleName + "', which has to take and return nothing");
+						}
+						for (st_name Name : Declared.Fields)
+						{
+							const int Index = Model->Find(Name);
+							if (Index < 0)
+							{
+								throw FError("method '" + RuleName + "' checks the field '" + NameOf(Name) + "', which model '" + Model->NameS + "' does not have");
+							}
+							Check.Slots.push_back(static_cast<uint32_t>(Index));
+						}
+						bool bKnown = false;
+						for (FModelClass::FCheck& Existing : Model->Checks)
+						{
+							if (Existing.Method == Check.Method)
+							{ // declared again by another app: it watches those fields as well
+								Existing.Slots.insert(Existing.Slots.end(), Check.Slots.begin(), Check.Slots.end());
+								bKnown = true;
+							}
+						}
+						if (!bKnown)
+						{
+							Model->Checks.push_back(std::move(Check));
+						}
+						continue;
+					}
+					FModelClass::FRule Rule;
+					Rule.Store.Name = Model->Table + "_" + RuleName;
+					if (Rule.Store.Name.size() > 63)
+					{
+						Rule.Store.Name.resize(63); // PostgreSQL's limit for a name
+					}
+					Rule.Message = Declared.Message.empty() ? "a rule of " + Model->Description + " (" + RuleName + ") does not allow this" : Declared.Message;
+					if (Declared.Kind == ST_C_UNIQUE)
+					{
+						if (Declared.Fields.empty())
+						{
+							throw FError("rule '" + RuleName + "' of model '" + Model->NameS + "' names no fields");
+						}
+						for (st_name Name : Declared.Fields)
+						{
+							Rule.Store.Unique.push_back(OwnColumn(Name, RuleName).Column);
+						}
+					}
+					else
+					{
+						std::vector<st_term> Terms;
+						for (const FConstraintDef::FCondition& Condition : Declared.Check)
+						{
+							st_term Term{Condition.Field, Condition.Op, Condition.Value.View()};
+							if (!Condition.Ids.empty() || Condition.Op == ST_IN || Condition.Op == ST_NOT_IN)
+							{
+								Term.value.type = ST_IDS;
+								Term.value.len = static_cast<uint32_t>(Condition.Ids.size());
+								Term.value.u.ids = Condition.Ids.data();
+							}
+							if (Condition.Op < ST_AND)
+							{
+								if (NameOf(Condition.Field).find('.') != std::string::npos)
+								{
+									throw FError("rule '" + RuleName + "' of model '" + Model->NameS + "' can only look at the record's own fields");
+								}
+								OwnColumn(Condition.Field, RuleName);
+							}
+							Terms.push_back(Term);
+						}
+						Rule.Store.Check = StoreTerms(Model, st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), 0, 0, 0, nullptr});
+					}
+					bool bKnown = false;
+					for (FModelClass::FRule& Existing : Model->Rules)
+					{
+						if (Existing.Store.Name == Rule.Store.Name)
+						{ // a later definition replaces the rule
+							Existing = Rule;
+							bKnown = true;
+						}
+					}
+					if (!bKnown)
+					{
+						Model->Rules.push_back(std::move(Rule));
+					}
+				}
+			}
+		}
+	}
+
 	void FRegistry::SetupComputed()
 	{
 		using FKey = std::pair<FModelClass*, uint32_t>;

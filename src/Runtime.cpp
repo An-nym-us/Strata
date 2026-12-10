@@ -271,6 +271,26 @@ namespace Strata::Core
 		{
 			M(ModelDef)->Attrs.emplace_back(Key, FVal::From(Value));
 		}
+		void STRATA_CALL ApiDefConstraint(st_modeldef* ModelDef, uint32_t Kind, st_name Name, const st_name* Fields, uint32_t FieldCount, const st_domain* Check,
+		                                  const char* Message, uint64_t Length)
+		{
+			FConstraintDef Rule;
+			Rule.Kind = Kind;
+			Rule.Name = Name;
+			Rule.Fields.assign(Fields, Fields + FieldCount);
+			Rule.Message.assign(Message ? Message : "", Message ? static_cast<size_t>(Length) : 0);
+			for (uint32_t Index = 0; Check && Index < Check->n; ++Index)
+			{
+				const st_term& Term = Check->terms[Index];
+				FConstraintDef::FCondition Condition{Term.field, Term.op, FVal::From(Term.value), {}};
+				if (Term.value.type == ST_IDS)
+				{
+					Condition.Ids.assign(Term.value.u.ids, Term.value.u.ids + Term.value.len);
+				}
+				Rule.Check.push_back(std::move(Condition));
+			}
+			M(ModelDef)->Constraints.push_back(std::move(Rule));
+		}
 		void STRATA_CALL ApiDefField(st_modeldef* ModelDef, st_name Field, uint32_t Type)
 		{
 			FFieldDef& FieldDef = M(ModelDef)->Field(Field);
@@ -459,6 +479,7 @@ namespace Strata::Core
 		Api.def_inherit = &ApiDefInherit;
 		Api.def_delegate = &ApiDefDelegate;
 		Api.def_attr = &ApiDefAttr;
+		Api.def_constraint = &ApiDefConstraint;
 		Api.def_field = &ApiDefField;
 		Api.def_field_attr = &ApiDefFieldAttr;
 		Api.def_method = &ApiDefMethod;
@@ -686,6 +707,12 @@ namespace Strata::Core
 					Store->EnsureIndex(Model->Table, Field.Column);
 				}
 			}
+			std::vector<FStoreConstraint> Rules;
+			for (const FModelClass::FRule& Rule : Model->Rules)
+			{
+				Rules.push_back(Rule.Store);
+			}
+			Store->EnsureConstraints(Model->Table, Rules);
 		}
 		for (const auto& Model : Next->Models)
 		{

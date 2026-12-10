@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 7u
+#define STRATA_ABI_VERSION 8u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -298,6 +298,14 @@ extern "C"
 		const st_order* order; /* none: the model's own order, which is "id" unless it says otherwise */
 	} st_domain;
 
+	/* Rules a model's records must keep. */
+	enum st_constraint
+	{
+		ST_C_UNIQUE = 1, /* no two records have the same values in `fields`; kept by the database */
+		ST_C_CHECK = 2,  /* every record meets the conditions in `check`; kept by the database */
+		ST_C_METHOD = 3  /* the method called `name` is run when one of `fields` is written; it raises an error to refuse */
+	};
+
 	/* ---- callbacks an app can register ---- */
 
 	/* Calls a typed implementation with dynamically typed arguments. */
@@ -394,6 +402,9 @@ extern "C"
 		int(STRATA_CALL* context_get)(st_env* env, st_name key, st_value* out);  /* 1 = it has a value */
 		uint32_t(STRATA_CALL* context_push)(st_env* env, const st_vals* values); /* gives what context_pop takes */
 		void(STRATA_CALL* context_pop)(st_env* env, uint32_t pushed);
+
+		void(STRATA_CALL* def_constraint)(st_modeldef* m, uint32_t kind, st_name name, const st_name* fields, uint32_t nfields, const st_domain* check,
+		                                  const char* message, uint64_t len);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */

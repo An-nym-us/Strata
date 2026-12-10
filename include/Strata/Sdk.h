@@ -51,7 +51,7 @@ namespace Strata
 			FKey();
 
 		protected:
-			~FKey() = default;
+			~FKey();
 		};
 		inline FKey*& KeyHead()
 		{
@@ -61,6 +61,18 @@ namespace Strata
 		inline FKey::FKey() : Next(KeyHead())
 		{
 			KeyHead() = this;
+		}
+		// A key that goes away (one declared inside a function, say) leaves the list.
+		inline FKey::~FKey()
+		{
+			for (FKey** Link = &KeyHead(); *Link; Link = &(*Link)->Next)
+			{
+				if (*Link == this)
+				{
+					*Link = Next;
+					break;
+				}
+			}
 		}
 		inline void BindKeys()
 		{
@@ -2103,6 +2115,32 @@ namespace Strata
 		{
 			return Attr("abstract", FValue(bOn));
 		}
+		// No two records may have the same values in these fields. The database keeps
+		// the rule; breaking it gives `Message`. `Name` is the rule's own, as in Odoo: "name_uniq".
+		FModelBuilder& Unique(std::string_view Name, std::initializer_list<std::string_view> Fields, std::string_view Message)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_UNIQUE, Detail::Intern(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
+			return *this;
+		}
+		// Every record must meet these conditions (on its own fields). The database keeps the rule.
+		FModelBuilder& Check(std::string_view Name, const FDomain& MustHold, std::string_view Message);
+		// Runs `Method` (it takes and returns nothing) on records when one of
+		// `Fields` is written; it throws to refuse the change.
+		FModelBuilder& Constrains(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_METHOD, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			return *this;
+		}
 		// Off: the model does not keep create_date and write_date for its records.
 		FModelBuilder& LogAccess(bool bOn)
 		{
@@ -2233,6 +2271,13 @@ namespace Strata
 		}
 
 	} // namespace Detail
+	inline FModelBuilder& FModelBuilder::Check(std::string_view Name, const FDomain& MustHold, std::string_view Message)
+	{
+		const st_domain Raw = MustHold.Raw();
+		GApi->def_constraint(Def, ST_C_CHECK, Detail::Intern(Name), nullptr, 0, &Raw, Message.data(), Message.size());
+		return *this;
+	}
+
 } // namespace Strata
 
 // An app compiled into the host executable. `Ident` becomes its entry function.

@@ -1333,6 +1333,45 @@ namespace Strata::Core
 			return st_value{};
 		}
 
+		// A change the store refused: if it broke one of the model's rules, the rule's own message is given.
+		[[noreturn]] void Explain(const FModelClass* Model, const std::exception& Problem)
+		{
+			const std::string What = Problem.what();
+			for (const FModelClass::FRule& Rule : Model->Rules)
+			{
+				if (What.find('"' + Rule.Store.Name + '"') != std::string::npos)
+				{
+					throw FError(Rule.Message);
+				}
+			}
+			throw FError(What);
+		}
+
+		// Runs the methods that check records; `Slots` are the fields written, or null for a new record.
+		void RunChecks(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
+		{
+			FModelClass* Model = Cache->Cls;
+			for (const FModelClass::FCheck& Check : Model->Checks)
+			{
+				bool bWanted = !Slots;
+				for (size_t Index = 0; !bWanted && Index < Slots->size(); ++Index)
+				{
+					bWanted = std::find(Check.Slots.begin(), Check.Slots.end(), (*Slots)[Index]) != Check.Slots.end();
+				}
+				if (!bWanted)
+				{
+					continue;
+				}
+				st_call Call{&Env->Abi, Records, &Model->Chains[Check.Method], 0, Check.Method};
+				reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Check.Method][0])(&Call);
+				if (Env->Abi.error)
+				{
+					Env->Abi.error = 0;
+					throw FError(Env->Error);
+				}
+			}
+		}
+
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
 			FEnv* Env = E(Call->env);
@@ -1469,7 +1508,15 @@ namespace Strata::Core
 					}
 				}
 
-				st_id Id = Store.Insert(Model->Table, Stored);
+				st_id Id = 0;
+				try
+				{
+					Id = Store.Insert(Model->Table, Stored);
+				}
+				catch (const std::exception& Problem)
+				{
+					Explain(Model, Problem);
+				}
 				uint32_t RowIndex = Cache->AddRow(Id);
 				std::vector<uint32_t> Given; // the fields that now have a value
 				for (const FField& Field : Model->Fields)
@@ -1512,6 +1559,10 @@ namespace Strata::Core
 				{
 					Base::Write(FRecordset(&Env->Abi, Env->Rows(Cache, {RowIndex})), MakeVals(Env, Afterwards));
 				}
+				if (!Model->Checks.empty())
+				{
+					RunChecks(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
+				}
 				return Env->Rows(Cache, {RowIndex});
 			}
 			catch (const std::exception& Exception)
@@ -1543,6 +1594,7 @@ namespace Strata::Core
 				std::vector<std::pair<uint32_t, st_value>> Many;
 				std::vector<std::pair<uint32_t, FVal>> Inversed;    // computed fields that take a value through their inverse method
 				std::vector<std::pair<uint32_t, st_value>> Through; // related fields whose value goes to the record it is read from
+				std::vector<uint32_t> Written;                      // every field named
 				FPassed Passed;
 				for (const auto& Kv : Vals->Items)
 				{
@@ -1556,6 +1608,7 @@ namespace Strata::Core
 					{
 						continue;
 					}
+					Written.push_back(static_cast<uint32_t>(Fi));
 					if (Field.bInherited)
 					{
 						Passed[Field.ParentModel].push_back(Kv);
@@ -1689,7 +1742,14 @@ namespace Strata::Core
 					Touched(Env, Model, Slots, Ids, EWhen::Before);
 					if (!Stored.empty())
 					{
-						Env->Store().Update(Model->Table, Ids, Stored);
+						try
+						{
+							Env->Store().Update(Model->Table, Ids, Stored);
+						}
+						catch (const std::exception& Problem)
+						{
+							Explain(Model, Problem);
+						}
 					}
 					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
 					{
@@ -1779,6 +1839,10 @@ namespace Strata::Core
 						return 0;
 					}
 					Touched(Env, Model, {Slot}, Ids, EWhen::After);
+				}
+				if (!Model->Checks.empty())
+				{
+					RunChecks(Env, Cache, Call->self, &Written);
 				}
 				return 1;
 			}
@@ -2116,8 +2180,8 @@ namespace Strata::Core
 			std::vector<FEntry> Stack;
 			static const st_name ActiveName = Intern("active"), ActiveTest = Intern("active_test");
 			// Set once the conditions name "active" themselves or ask for archived records; the context can ask too.
-			bool bArchivedToo = Model->ActiveSlot < 0;
-			if (const FVal* Test = Env->Ctx(ActiveTest); Test && Test->Type == ST_BOOL && !Test->IntValue)
+			bool bArchivedToo = Model->ActiveSlot < 0 || !Env;
+			if (const FVal* Test = Env ? Env->Ctx(ActiveTest) : nullptr; Test && Test->Type == ST_BOOL && !Test->IntValue)
 			{
 				bArchivedToo = true;
 			}
@@ -2589,6 +2653,11 @@ namespace Strata::Core
 		}
 
 	} // namespace
+
+	std::vector<FStoreTerm> StoreTerms(FModelClass* Model, const st_domain& Domain)
+	{
+		return SearchTerms(nullptr, Model, Domain);
+	}
 
 	void Flush(FEnv* Env)
 	{
