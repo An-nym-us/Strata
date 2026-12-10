@@ -19,7 +19,9 @@ namespace Strata::Core
 					Comodel = Intern("comodel"), Selection = Intern("selection"), SelectionAdd = Intern("selection_add"),
 					Help = Intern("help"), Store = Intern("store"), Name = Intern("name"), Inverse = Intern("inverse"),
 					Relation = Intern("relation"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
-					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order");
+					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order"), Digits = Intern("digits"),
+					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
+					Domain = Intern("domain"), DefaultMethod = Intern("default_method");
 		};
 		const FKeys& K()
 		{
@@ -686,6 +688,40 @@ namespace Strata::Core
 				}
 			}
 			const std::string Where = "field '" + Model->NameS + "." + FnameS + "'";
+			if (Has(K().Digits))
+			{
+				Field.Digits = static_cast<int>(Attrs[K().Digits].IntValue);
+				if (Type != ST_F_FLOAT || Field.Digits < 0 || Field.Digits > 15)
+				{
+					throw FError(Where + ": Digits() takes 0 to 15 decimals, on a Float field");
+				}
+			}
+			if (Has(K().Size))
+			{
+				if (Type != ST_F_CHAR || Attrs[K().Size].IntValue < 1)
+				{
+					throw FError(Where + ": Size() takes a number of characters, on a Char field");
+				}
+				Field.Size = static_cast<uint32_t>(Attrs[K().Size].IntValue);
+			}
+			Field.bIndex = Has(K().Index) && Truthy(Attrs[K().Index]);
+			Field.bCopy = !Has(K().Copy) || Truthy(Attrs[K().Copy]);
+			if (Has(K().Domain))
+			{
+				Field.Domain = Attrs[K().Domain].StringValue;
+			}
+			if (Has(K().DefaultMethod))
+			{
+				Field.DefaultMethod = Attrs[K().DefaultMethod].StringValue;
+			}
+			if (Type == ST_F_MONETARY)
+			{
+				Field.CurrencyField = Has(K().CurrencyField) ? Attrs[K().CurrencyField].StringValue : "currency_id";
+			}
+			else if (Has(K().CurrencyField))
+			{
+				throw FError(Where + ": CurrencyField() belongs on a Monetary field");
+			}
 			if (Has(K().Related))
 			{
 				for (const std::string& Step : Split(Attrs[K().Related].StringValue, '.'))

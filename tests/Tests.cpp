@@ -415,6 +415,30 @@ STRATA_STATIC_APP(AppTclass2, "tclass2", "1.0", "tclass1")
 	App.Register<FTPetLoud, FTPetNote>();
 }
 
+// Every kind of field that is not a plain number, text or link.
+struct FTEvent : TModel<FTEvent>
+{
+	static constexpr auto _name = "t.event";
+	static constexpr auto _description = "Event";
+
+	FChar Name = Char("name").Required().Size(8);
+	FDate Day = Date("day");
+	FDatetime StartsAt = Datetime("starts_at");
+	FFloat Price = Float("price").Digits(2);
+	FMonetary Fee = Monetary("fee");
+	FHtml Body = Html("body");
+	FBinary Picture = Binary("picture");
+	FJson Extra = Json("extra");
+};
+STRATA_STATIC_APP(AppTtypes, "ttypes", "1.0", "")
+{
+	App.Register<FTEvent>();
+}
+STRATA_STATIC_APP(AppTbadtypes, "tbadtypes", "1.0", "")
+{
+	App.Model("t.badtypes").Field("name", Char().Digits(2));
+}
+
 STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 {
 	App.Model("t.note")
@@ -459,7 +483,7 @@ static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -871,7 +895,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(30)); // base + 26 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(32)); // base + 28 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1406,24 +1430,24 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 
 // ---- the remote interface (JSON over HTTP) ------------------------------------------
 
-using FJson = nlohmann::json;
+using FJsonDoc = nlohmann::json;
 
 struct FRemote
 {
 	int Status;
-	FJson Body;
+	FJsonDoc Body;
 	std::string Error() const
 	{
 		return Body.is_object() && Body.contains("error") ? Body["error"].value("message", std::string()) : std::string();
 	}
 };
-static FJson J(const char* Text)
+static FJsonDoc J(const char* Text)
 {
-	return FJson::parse(Text);
+	return FJsonDoc::parse(Text);
 }
-static FJson IdList(std::initializer_list<st_id> Ids)
+static FJsonDoc IdList(std::initializer_list<st_id> Ids)
 {
-	FJson Out = FJson::array();
+	FJsonDoc Out = FJsonDoc::array();
 	for (st_id Id : Ids)
 	{
 		Out.push_back(Id);
@@ -1431,12 +1455,12 @@ static FJson IdList(std::initializer_list<st_id> Ids)
 	return Out;
 }
 // A request answered in this process, without the network.
-static FRemote Remote(const char* Method, const std::string& Path, const FJson& Body = nullptr)
+static FRemote Remote(const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
 {
 	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump());
-	return FRemote{Reply.Status, Reply.Body.empty() ? FJson() : FJson::parse(Reply.Body)};
+	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body)};
 }
-static FRemote Post(const std::string& Path, const FJson& Body = FJson::object())
+static FRemote Post(const std::string& Path, const FJsonDoc& Body = FJsonDoc::object())
 {
 	return Remote("POST", Path, Body);
 }
@@ -1454,7 +1478,7 @@ static bool Has(const std::string& Text, const char* Part)
 static void Refused(int Line, const std::string& Path, const char* Body, int Code, const char* Part)
 {
 	const Server::FReply Reply = Server::Handle("POST", Path, Body);
-	const FRemote Remote{Reply.Status, FJson::parse(Reply.Body)};
+	const FRemote Remote{Reply.Status, FJsonDoc::parse(Reply.Body)};
 	++GChecks;
 	if (Remote.Status != Code || !Has(Remote.Error(), Part))
 	{
@@ -1467,8 +1491,8 @@ static void RemoteTests(const std::string& Postgres)
 	const std::string Notes = "/api/models/t.note";
 	auto Storage = [&](const char* Name)
 	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
-	auto Note = [&](const FJson& Values)
-	{ return Post(Notes + "/create", FJson{{"values", Values}}).Body["id"].get<st_id>(); };
+	auto Note = [&](const FJsonDoc& Values)
+	{ return Post(Notes + "/create", FJsonDoc{{"values", Values}}).Body["id"].get<st_id>(); };
 	auto AllIds = [&]
 	{ return Post(Notes + "/search", J(R"({"limit": 0})")).Body["ids"]; };
 
@@ -1478,10 +1502,10 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 5);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 6);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
-		for (const FJson& Item : Apps.Body)
+		for (const FJsonDoc& Item : Apps.Body)
 		{
 			if (Item["name"] == "tremote")
 			{
@@ -1495,8 +1519,8 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Described = Get(Notes);
 		CHECK_EQ(Described.Status, 200);
 		FStrings Names;
-		FJson ByName = FJson::object();
-		for (const FJson& Item : Described.Body["fields"])
+		FJsonDoc ByName = FJsonDoc::object();
+		for (const FJsonDoc& Item : Described.Body["fields"])
 		{
 			Names.push_back(Item["name"]);
 			ByName[Names.back()] = Item;
@@ -1506,8 +1530,8 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(ByName["points"]["type"] == "integer" && ByName["points"]["default"] == 0);
 		CHECK(ByName["parent_id"]["model"] == "t.note" && ByName["parent_id"]["on_delete"] == "set null");
 		CHECK(ByName["child_ids"]["type"] == "one2many" && ByName["child_ids"]["inverse"] == "parent_id");
-		FJson Methods = FJson::object();
-		for (const FJson& Item : Described.Body["methods"])
+		FJsonDoc Methods = FJsonDoc::object();
+		for (const FJsonDoc& Item : Described.Body["methods"])
 		{
 			Methods[Item["name"].get<std::string>()] = Item;
 		}
@@ -1540,26 +1564,26 @@ static void RemoteTests(const std::string& Postgres)
 		}
 		const st_id Second = Note({{"name", "second"}, {"parent_id", First}});
 
-		FRemote Read = Post(Notes + "/read", FJson{{"ids", IdList({First, Second})}});
+		FRemote Read = Post(Notes + "/read", FJsonDoc{{"ids", IdList({First, Second})}});
 		CHECK_EQ(Read.Status, 200);
-		FJson Item = Read.Body["records"][0], Entry = Read.Body["records"][1];
+		FJsonDoc Item = Read.Body["records"][0], Entry = Read.Body["records"][1];
 		CHECK(Item["id"] == First && Item["name"] == "first" && Item["points"] == 3 && Item["ratio"] == 0.5 && Item["done"] == true);
 		CHECK(Item["parent_id"].is_null());
 		CHECK(Item["child_ids"] == IdList({Second}));
-		CHECK(Entry["parent_id"] == (FJson{{"id", First}, {"name", "first"}})); // a link comes with the name to show
-		CHECK(Entry["points"] == 0);                                            // the default
-		CHECK(Entry["ratio"].is_null() && Entry["child_ids"] == FJson::array());
+		CHECK(Entry["parent_id"] == (FJsonDoc{{"id", First}, {"name", "first"}})); // a link comes with the name to show
+		CHECK(Entry["points"] == 0);                                               // the default
+		CHECK(Entry["ratio"].is_null() && Entry["child_ids"] == FJsonDoc::array());
 
 		FRemote Found = Post(Notes + "/search", J(R"({"domain": [["points", ">", 2]], "fields": ["name"]})"));
 		CHECK(Found.Body["ids"] == IdList({First}) && Found.Body["more"] == false);
-		CHECK(Found.Body["records"] == FJson::array({FJson{{"id", First}, {"name", "first"}}}));
+		CHECK(Found.Body["records"] == FJsonDoc::array({FJsonDoc{{"id", First}, {"name", "first"}}}));
 		CHECK(Post(Notes + "/search", J(R"({"domain": [["parent_id.name", "=", "first"]]})")).Body["ids"] == IdList({Second}));
 		CHECK(Post(Notes + "/search", J(R"({"domain": [["child_ids", "=", null]]})")).Body["ids"] == IdList({Second}));
 
 		// Pages: results come in id order, and "more" says whether to ask again.
-		FRemote Page = Post(Notes + "/search", FJson{{"domain", FJson::array({FJson::array({"id", "in", IdList({First, Second})})})}, {"limit", 1}});
+		FRemote Page = Post(Notes + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"id", "in", IdList({First, Second})})})}, {"limit", 1}});
 		CHECK(Page.Body["ids"] == IdList({First}) && Page.Body["more"] == true);
-		Page = Post(Notes + "/search", FJson{{"domain", FJson::array({FJson::array({"id", ">", First})})}, {"limit", 1}});
+		Page = Post(Notes + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"id", ">", First})})}, {"limit", 1}});
 		CHECK(Page.Body["ids"] == IdList({Second}) && Page.Body["more"] == false);
 		// "|", "&" and "!" stand before what they apply to; "order" and "offset" choose the page; count only counts.
 		const st_id Third = Note({{"name", "third"}, {"points", 7}});
@@ -1577,24 +1601,24 @@ static void RemoteTests(const std::string& Postgres)
 		Refused(__LINE__, Notes + "/search", R"({"domain": ["or", ["points", ">", 5], ["points", "<", 1]]})", 400, "only \"|\" (or)");
 		Refused(__LINE__, Notes + "/search", R"({"order": "name sideways"})", 400, "is not understood");
 		Refused(__LINE__, Notes + "/search", R"({"offset": -1})", 400, "\"offset\" is a whole number");
-		CHECK(Post(Notes + "/unlink", FJson{{"ids", IdList({Third})}}).Body["ok"] == true);
+		CHECK(Post(Notes + "/unlink", FJsonDoc{{"ids", IdList({Third})}}).Body["ok"] == true);
 
-		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"points", 10}, {"name", "renamed"}}}}).Body["ok"] == true);
-		Read = Post(Notes + "/read", FJson{{"ids", IdList({First})}, {"fields", {"name", "points"}}});
-		CHECK(Read.Body["records"] == FJson::array({FJson{{"id", First}, {"name", "renamed"}, {"points", 10}}}));
+		CHECK(Post(Notes + "/write", FJsonDoc{{"ids", IdList({First})}, {"values", {{"points", 10}, {"name", "renamed"}}}}).Body["ok"] == true);
+		Read = Post(Notes + "/read", FJsonDoc{{"ids", IdList({First})}, {"fields", {"name", "points"}}});
+		CHECK(Read.Body["records"] == FJsonDoc::array({FJsonDoc{{"id", First}, {"name", "renamed"}, {"points", 10}}}));
 
 		// Lists of records: remove some, add some, or replace the list.
 		auto ParentOfSecond = [&]
-		{ return Post(Notes + "/read", FJson{{"ids", IdList({Second})}, {"fields", {"parent_id"}}}).Body["records"][0]["parent_id"]; };
-		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", {{"remove", IdList({Second})}}}}}}).Status == 200);
+		{ return Post(Notes + "/read", FJsonDoc{{"ids", IdList({Second})}, {"fields", {"parent_id"}}}).Body["records"][0]["parent_id"]; };
+		CHECK(Post(Notes + "/write", FJsonDoc{{"ids", IdList({First})}, {"values", {{"child_ids", {{"remove", IdList({Second})}}}}}}).Status == 200);
 		CHECK(ParentOfSecond().is_null());
-		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", {{"add", IdList({Second})}}}}}}).Status == 200);
+		CHECK(Post(Notes + "/write", FJsonDoc{{"ids", IdList({First})}, {"values", {{"child_ids", {{"add", IdList({Second})}}}}}}).Status == 200);
 		CHECK(ParentOfSecond()["id"] == First);
-		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", FJson::array()}}}}).Status == 200);
+		CHECK(Post(Notes + "/write", FJsonDoc{{"ids", IdList({First})}, {"values", {{"child_ids", FJsonDoc::array()}}}}).Status == 200);
 		CHECK(ParentOfSecond().is_null());
 
-		CHECK(Post(Notes + "/unlink", FJson{{"ids", IdList({Second})}}).Body["ok"] == true);
-		FRemote Gone = Post(Notes + "/read", FJson{{"ids", IdList({Second})}});
+		CHECK(Post(Notes + "/unlink", FJsonDoc{{"ids", IdList({Second})}}).Body["ok"] == true);
+		FRemote Gone = Post(Notes + "/read", FJsonDoc{{"ids", IdList({Second})}});
 		CHECK_EQ(Gone.Status, 422);
 		CHECK(Has(Gone.Error(), "does not exist"));
 		CHECK(AllIds() == IdList({First}));
@@ -1604,10 +1628,10 @@ static void RemoteTests(const std::string& Postgres)
 	{
 		CHECK(Fresh({"tremote"}));
 		const st_id Keep = Note({{"name", "keep"}});
-		FRemote Spoiled = Post(Notes + "/call/t_spoil", FJson{{"ids", IdList({Keep})}}); // changes the name, then fails
+		FRemote Spoiled = Post(Notes + "/call/t_spoil", FJsonDoc{{"ids", IdList({Keep})}}); // changes the name, then fails
 		CHECK_EQ(Spoiled.Status, 422);
 		CHECK(Has(Spoiled.Error(), "spoiled on purpose"));
-		CHECK(Post(Notes + "/read", FJson{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
+		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
 		CHECK_EQ(Post(Notes + "/create", J(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
 		CHECK(AllIds() == IdList({Keep}));
 	});
@@ -1644,20 +1668,20 @@ static void RemoteTests(const std::string& Postgres)
 		REFUSED(Call + "_t_secret", R"({})", 403, "internal to its app");
 		REFUSED(Call + "t_merge", R"({"args": [[1]]})", 400, "takes records as an argument");
 		REFUSED(Call + "nothing", R"({})", 404, "model 't.note' has no method 'nothing'");
-		CHECK(AllIds() == FJson::array());
+		CHECK(AllIds() == FJsonDoc::array());
 	});
 
 	Run("remote: methods are called by name, with arguments of the right type", [&]
 	{
 		CHECK(Fresh({"tremote"}));
 		const st_id NoteA = Note({{"name", "a"}, {"points", 1}}), NoteB = Note({{"name", "b"}, {"points", 2}});
-		auto Call = [&](const char* Method, const FJson& Args, const FJson& Ids = FJson::array())
+		auto Call = [&](const char* Method, const FJsonDoc& Args, const FJsonDoc& Ids = FJsonDoc::array())
 		{
-			return Post(Notes + "/call/" + Method, FJson{{"ids", Ids}, {"args", Args}});
+			return Post(Notes + "/call/" + Method, FJsonDoc{{"ids", Ids}, {"args", Args}});
 		};
 		CHECK(Call("t_add", J("[5]"), IdList({NoteA, NoteB})).Body["result"] == 13); // 6 + 7
-		CHECK(Post(Notes + "/read", FJson{{"ids", IdList({NoteA, NoteB})}, {"fields", {"points"}}}).Body["records"] ==
-		      FJson::array({FJson{{"id", NoteA}, {"points", 6}}, FJson{{"id", NoteB}, {"points", 7}}}));
+		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({NoteA, NoteB})}, {"fields", {"points"}}}).Body["records"] ==
+		      FJsonDoc::array({FJsonDoc{{"id", NoteA}, {"points", 6}}, FJsonDoc{{"id", NoteB}, {"points", 7}}}));
 		CHECK(Call("t_rename", J(R"(["new"])"), IdList({NoteA})).Body["result"] == true);
 		CHECK(Call("display_name", J("[]"), IdList({NoteA})).Body["result"] == "new");
 		CHECK(Call("t_scale", J("[2.5]")).Body["result"] == 5.0);
@@ -1670,7 +1694,7 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Call("t_echo", J("[[1, 2]]")).Body["result"] == J("[1, 2]"));
 		CHECK(Call("t_find", J(R"([[["points", ">", 6]]])")).Body["result"] == IdList({NoteB}));
 		CHECK(Call("search", J("[[]]")).Body["result"] == IdList({NoteA, NoteB}));
-		const FJson Made = Call("t_make", J(R"([{"name": "made", "parent_id": 1}])")).Body["result"];
+		const FJsonDoc Made = Call("t_make", J(R"([{"name": "made", "parent_id": 1}])")).Body["result"];
 		CHECK(Made.is_array() && Made.size() == 1);
 		CHECK(AllIds().size() == 3);
 	});
@@ -1680,44 +1704,44 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Start(Storage("remote")));
 		CHECK(Install({"sale", "loyalty"}));
 		const std::string Partners = "/api/models/res.partner", Orders = "/api/models/sale.order", Lines = "/api/models/sale.order.line";
-		auto Make = [&](const std::string& Model, const FJson& Values)
-		{ return Post(Model + "/create", FJson{{"values", Values}}).Body["id"].get<st_id>(); };
+		auto Make = [&](const std::string& Model, const FJsonDoc& Values)
+		{ return Post(Model + "/create", FJsonDoc{{"values", Values}}).Body["id"].get<st_id>(); };
 		const st_id Ada = Make(Partners, {{"name", "Ada"}, {"email", "ada@example.com"}});
 		const st_id Order = Make(Orders, {{"name", "R-1"}, {"partner_id", Ada}, {"amount", 50}});
 		const st_id Desk = Make(Lines, {{"name", "Desk"}, {"order_id", Order}, {"price", 300.0}});
 		const st_id Lamp = Make(Lines, {{"name", "Lamp"}, {"order_id", Order}, {"price", 40}});
 
-		FJson Got = Post(Orders + "/read", FJson{{"ids", IdList({Order})}}).Body["records"][0];
-		CHECK(Got["partner_id"] == (FJson{{"id", Ada}, {"name", "Ada"}}));
+		FJsonDoc Got = Post(Orders + "/read", FJsonDoc{{"ids", IdList({Order})}}).Body["records"][0];
+		CHECK(Got["partner_id"] == (FJsonDoc{{"id", Ada}, {"name", "Ada"}}));
 		CHECK(Got["line_ids"] == IdList({Desk, Lamp}));
 		CHECK(Got["total_amount"] == 340.0);              // worked out from the lines
 		CHECK(Got["partner_email"] == "ada@example.com"); // read through the link
 		CHECK(Got["state"] == "draft");
 
-		CHECK(Post(Orders + "/call/confirm", FJson{{"ids", IdList({Order})}}).Body["result"] == true);
-		CHECK(Post(Orders + "/call/total", FJson{{"ids", IdList({Order})}}).Body["result"] == 340.0);
+		CHECK(Post(Orders + "/call/confirm", FJsonDoc{{"ids", IdList({Order})}}).Body["result"] == true);
+		CHECK(Post(Orders + "/call/total", FJsonDoc{{"ids", IdList({Order})}}).Body["result"] == 340.0);
 		const st_id Big = Make(Orders, {{"name", "R-2"}, {"partner_id", Ada}, {"amount", 500}});
-		FRemote Over = Post(Orders + "/call/confirm", FJson{{"ids", IdList({Big})}});
+		FRemote Over = Post(Orders + "/call/confirm", FJsonDoc{{"ids", IdList({Big})}});
 		CHECK_EQ(Over.Status, 422);
 		CHECK(Has(Over.Error(), "over the customer's credit limit"));
-		Got = Post(Orders + "/search", FJson{{"domain", FJson::array({FJson::array({"partner_id", "=", Ada})})}, {"fields", {"state"}}}).Body["records"];
-		CHECK(Got == FJson::array({FJson{{"id", Order}, {"state", "sale"}}, FJson{{"id", Big}, {"state", "draft"}}}));
-		CHECK(Post(Partners + "/call/greeting", FJson{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 100]"); // three apps, one method
+		Got = Post(Orders + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"partner_id", "=", Ada})})}, {"fields", {"state"}}}).Body["records"];
+		CHECK(Got == FJsonDoc::array({FJsonDoc{{"id", Order}, {"state", "sale"}}, FJsonDoc{{"id", Big}, {"state", "draft"}}}));
+		CHECK(Post(Partners + "/call/greeting", FJsonDoc{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 100]"); // three apps, one method
 
 		CHECK(Post(Orders + "/search", J(R"({"domain": [["line_ids.price", ">", 100]]})")).Body["ids"] == IdList({Order}));
 		CHECK(Post(Partners + "/search", J(R"({"domain": [["revenue", ">=", 340]]})")).Body["ids"] == IdList({Ada}));
-		FRemote Set = Post(Orders + "/write", FJson{{"ids", IdList({Order})}, {"values", {{"total_amount", 1}}}});
+		FRemote Set = Post(Orders + "/write", FJsonDoc{{"ids", IdList({Order})}, {"values", {{"total_amount", 1}}}});
 		CHECK_EQ(Set.Status, 422);
 		CHECK(Has(Set.Error(), "cannot be set directly"));
-		FRemote Choice = Post(Orders + "/write", FJson{{"ids", IdList({Order})}, {"values", {{"state", "nope"}}}});
+		FRemote Choice = Post(Orders + "/write", FJsonDoc{{"ids", IdList({Order})}, {"values", {{"state", "nope"}}}});
 		CHECK_EQ(Choice.Status, 422);
 		CHECK(Has(Choice.Error(), "does not have the choice 'nope'"));
-		CHECK_EQ(Post(Partners + "/unlink", FJson{{"ids", IdList({Ada})}}).Status, 422); // she has orders
+		CHECK_EQ(Post(Partners + "/unlink", FJsonDoc{{"ids", IdList({Ada})}}).Status, 422); // she has orders
 		CHECK(Post(Partners + "/search", J(R"({"domain": [["name", "=", "Ada"]]})")).Body["ids"] == IdList({Ada}));
 
 		const FRemote Described = Get(Orders);
-		FJson Fields = FJson::object();
-		for (const FJson& Item : Described.Body["fields"])
+		FJsonDoc Fields = FJsonDoc::object();
+		for (const FJsonDoc& Item : Described.Body["fields"])
 		{
 			Fields[Item["name"].get<std::string>()] = Item;
 		}
@@ -1728,21 +1752,21 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Fields["partner_id"]["on_delete"] == "restrict" && Fields["partner_id"]["model"] == "res.partner");
 
 		const st_id Card = Make("/api/models/loyalty.card", {{"name", "Nia"}, {"points", 7}, {"email", "nia@example.com"}});
-		Got = Post("/api/models/loyalty.card/read", FJson{{"ids", IdList({Card})}, {"fields", {"label", "name", "partner_id"}}}).Body["records"][0];
+		Got = Post("/api/models/loyalty.card/read", FJsonDoc{{"ids", IdList({Card})}, {"fields", {"label", "name", "partner_id"}}}).Body["records"][0];
 		CHECK(Got["label"] == "Nia (7)" && Got["name"] == "Nia" && Got["partner_id"]["name"] == "Nia");
 	});
 
 	Run("remote: JSON-RPC 2.0, one call or a batch in one request", [&]
 	{
 		CHECK(Fresh({"tremote"}));
-		auto Rpc = [&](const FJson& Body)
+		auto Rpc = [&](const FJsonDoc& Body)
 		{ return Remote("POST", "/api/rpc", Body); };
 		FRemote One = Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}})"));
 		CHECK_EQ(One.Status, 200);
 		CHECK(One.Body["jsonrpc"] == "2.0" && One.Body["id"] == 1 && !One.Body.contains("error"));
 		const st_id Created = One.Body["result"]["id"].get<st_id>();
 
-		FJson Calls = J(R"([
+		FJsonDoc Calls = J(R"([
             {"jsonrpc": "2.0", "id": "x", "method": "t.note.create", "params": {"values": {"name": "b"}}},
             {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"points": 5}}},
             {"jsonrpc": "2.0", "method": "t.note.create", "params": {"values": {"name": "quiet"}}},
@@ -1760,11 +1784,11 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Batch = Rpc(Calls);
 		CHECK_EQ(Batch.Status, 200);
 		CHECK(Batch.Body.is_array() && Batch.Body.size() == 10); // the call without an id gets no answer
-		const FJson& Item = Batch.Body;
+		const FJsonDoc& Item = Batch.Body;
 		CHECK(Item[0]["id"] == "x" && Item[0]["result"]["id"].is_number());
 		CHECK(Item[1]["id"] == 2 && Item[1]["error"]["code"] == -32000 && !Item[1].contains("result")); // refused by the model; the rest goes on
 		FStrings Names;
-		for (const FJson& Rec : Item[2]["result"]["records"])
+		for (const FJsonDoc& Rec : Item[2]["result"]["records"])
 		{
 			Names.push_back(Rec["name"]);
 		}
@@ -1780,7 +1804,7 @@ static void RemoteTests(const std::string& Postgres)
 		const Server::FReply Quiet = Server::Handle("POST", "/api/rpc", R"({"jsonrpc": "2.0", "method": "t.note.search"})");
 		CHECK_EQ(Quiet.Status, 204);
 		CHECK(Quiet.Body.empty());
-		CHECK(FJson::parse(Server::Handle("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
+		CHECK(FJsonDoc::parse(Server::Handle("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
 		CHECK(Rpc(J("[]")).Body["error"]["code"] == -32600);
 		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "model", "params": {"model": "t.note"}})")).Body["result"]["model"] == "t.note");
 		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "nothing"})")).Body["error"]["code"] == -32601);
@@ -1789,7 +1813,7 @@ static void RemoteTests(const std::string& Postgres)
 	Run("remote: an all-or-nothing batch is one transaction", [&]
 	{
 		CHECK(Fresh({"tremote"}));
-		auto Atomic = [&](const FJson& Body)
+		auto Atomic = [&](const FJsonDoc& Body)
 		{ return Remote("POST", "/api/rpc/atomic", Body); };
 		FRemote Bad = Atomic(J(R"([
             {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a"}}},
@@ -1799,7 +1823,7 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Bad.Body[0]["error"]["code"] == -32002 && Has(Bad.Body[0]["error"]["message"], "not kept: call 2"));
 		CHECK(Bad.Body[1]["error"]["code"] == -32000);
 		CHECK(Bad.Body[2]["error"]["code"] == -32002 && Has(Bad.Body[2]["error"]["message"], "not run: call 2"));
-		CHECK(AllIds() == FJson::array());
+		CHECK(AllIds() == FJsonDoc::array());
 
 		FRemote Good = Atomic(J(R"([
             {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}},
@@ -1833,10 +1857,10 @@ static void RemoteTests(const std::string& Postgres)
 
 		Server::FReply Info = Ask("GET", "/api");
 		CHECK_EQ(Info.Status, 200);
-		CHECK(FJson::parse(Info.Body)["name"] == "strata");
+		CHECK(FJsonDoc::parse(Info.Body)["name"] == "strata");
 		CHECK_EQ(Ask("POST", Create, One).Status, 200);
 		CHECK_EQ(Ask("GET", "/favicon.ico").Status, 404);
-		CHECK(FJson::parse(Ask("GET", "/favicon.ico").Body)["error"]["message"].is_string());
+		CHECK(FJsonDoc::parse(Ask("GET", "/favicon.ico").Body)["error"]["message"].is_string());
 
 		// What a page of another website can make a browser send is refused.
 		CHECK_EQ(Ask("POST", Create, One, {}, "text/plain").Status, 415);
@@ -1856,7 +1880,7 @@ static void RemoteTests(const std::string& Postgres)
 		Server::FReply Batch = Ask("POST", "/api/rpc", R"([{"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "x"}}},
                                                          {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"name": "y"}}}])");
 		CHECK_EQ(Batch.Status, 200);
-		CHECK(FJson::parse(Batch.Body).size() == 2);
+		CHECK(FJsonDoc::parse(Batch.Body).size() == 2);
 
 		// Many requests at once: each has its own environment, connection and transaction.
 		std::atomic<int> Ok{0};
@@ -1971,6 +1995,134 @@ static void PostgresTests(const std::string& Conninfo)
 	});
 }
 
+// ---- field types, and what fields can be told ------------------------------------
+
+static void FieldTests(const std::string& Postgres)
+{
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+	std::string AllBytes;
+	for (int Byte = 0; Byte < 256; ++Byte)
+	{
+		AllBytes += static_cast<char>(Byte);
+	}
+
+	Run("dates and times are values of their own, with their arithmetic", []
+	{
+		const FDateValue Leap = FDateValue::Of(2024, 2, 29);
+		CHECK_EQ(Leap.ToString(), std::string("2024-02-29"));
+		CHECK_EQ((Leap + 1).ToString(), std::string("2024-03-01"));
+		CHECK_EQ(FDateValue::Of(2025, 1, 1) - FDateValue::Of(2024, 1, 1), int64_t(366));
+		CHECK_EQ(FDateValue{0}.ToString(), std::string("1970-01-01"));
+		CHECK_EQ(FDateValue{-1}.ToString(), std::string("1969-12-31"));
+		CHECK(Leap.Year() == 2024 && Leap.Month() == 2 && Leap.Day() == 29);
+		FDateValue Read;
+		CHECK(FDateValue::Parse("1999-12-31", Read) && Read == FDateValue::Of(1999, 12, 31));
+		CHECK(!FDateValue::Parse("2026-02-30", Read) && !FDateValue::Parse("2026-13-01", Read) && !FDateValue::Parse("26-1-1", Read) && !FDateValue::Parse("2026-01-01x", Read));
+		const FDatetimeValue Late = FDatetimeValue::Of(2026, 12, 31, 23, 59, 59);
+		CHECK_EQ(Late.ToString(), std::string("2026-12-31 23:59:59"));
+		CHECK_EQ(Late.AddSeconds(1.5).ToString(), std::string("2027-01-01 00:00:00.500000"));
+		CHECK(Late.Date() == FDateValue::Of(2026, 12, 31));
+		CHECK_EQ(FDatetimeValue{-1}.ToString(), std::string("1969-12-31 23:59:59.999999"));
+		FDatetimeValue Moment;
+		CHECK(FDatetimeValue::Parse("2026-12-31T23:59:59.25Z", Moment) && Moment - Late == 0.25);
+		CHECK(FDatetimeValue::Parse("2026-12-31", Moment) && Moment == FDatetimeValue::Of(2026, 12, 31));
+		CHECK(!FDatetimeValue::Parse("2026-12-31 24:00:00", Moment) && !FDatetimeValue::Parse("2026-12-31 10", Moment));
+		CHECK(Today() == Now().Date());
+	});
+
+	Run("field types: dates, times, exact decimals, money, bytes and JSON", [&]
+	{
+		CHECK(Start(Storage("types")));
+		CHECK(Install({"ttypes"}));
+		std::string Why;
+		CHECK(!Install({"tbadtypes"}, &Why) && Has(Why, "Digits() takes 0 to 15 decimals, on a Float field"));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTEvent Events = Cast<FTEvent>(Env["t.event"]);
+
+		FTEvent Fair = Events.Create({{"name", "Summer fair"}, {"day", "2026-07-04"}, {"starts_at", "2026-07-04 09:30:00"}, {"price", 12.345}, {"fee", 7.5}, {"body", "<p>Hi</p>"}, {"picture", FValue::Bytes(AllBytes)}, {"extra", R"({"b": [1, 2], "a": null})"}});
+		const st_id FairId = Fair.Id();
+		Events.Create({{"name", "Winter"}, {"day", FDateValue::Of(2026, 12, 24)}, {"starts_at", FDatetimeValue::Of(2026, 12, 24, 18, 0, 0)}, {"price", -2.675}});
+		Events.Create({{"name", "Blank"}});
+		const auto Check = [&](FTEvent& Seen)
+		{
+			CHECK(Seen.Name == "Summer f"); // cut to its 8 characters
+			CHECK(Seen.Day == FDateValue::Of(2026, 7, 4));
+			CHECK(Seen.StartsAt == FDatetimeValue::Of(2026, 7, 4, 9, 30));
+			CHECK_EQ(static_cast<double>(Seen.Price), 12.35); // rounded to its 2 decimals
+			CHECK_EQ(static_cast<double>(Seen.Fee), 7.5);
+			CHECK(Seen.Body == "<p>Hi</p>");
+			CHECK(std::string(Seen.Picture) == AllBytes);
+			CHECK(FJsonDoc::parse(std::string(Seen.Extra)) == J(R"({"a": null, "b": [1, 2]})"));
+			CHECK_EQ(std::string(Seen.Get("day").AsDate().ToString()), std::string("2026-07-04")); // by name, too
+		};
+		Check(Fair);
+		Env.Commit();
+		{ // and the same once read back from storage
+			auto Second = Host::NewEnv();
+			FEnv Other(Second.get());
+			FTEvent Stored = Cast<FTEvent>(Other["t.event"].Browse({FairId}));
+			Check(Stored);
+			FTEvent Blank = Cast<FTEvent>(Other["t.event"]).Search(FDomain{{"name", ST_EQ, "Blank"}});
+			CHECK(Blank.Num() == 1 && Blank.Get("day").IsNull() && Blank.Get("starts_at").IsNull() && Blank.Get("picture").IsNull() && Blank.Get("extra").IsNull());
+			CHECK_EQ(Cast<FTEvent>(Other["t.event"]).Search(FDomain{{"name", ST_EQ, "Winter"}}).Get("price").AsFloat(), -2.68);
+		}
+
+		// Dates and times are searched and ordered as dates and times, given as values or as text.
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"day", ST_GT, "2026-08-01"}})), (FStrings{"Winter"}));
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"day", ST_LE, FDateValue::Of(2026, 7, 4)}})), (FStrings{"Summer f"}));
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"day", ST_EQ, FValue()}})), (FStrings{"Blank"}));
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"starts_at", ST_GE, "2026-07-04 09:30:00"}}.OrderBy("starts_at desc"))), (FStrings{"Winter", "Summer f"}));
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"starts_at", ST_LT, FDatetimeValue::Of(2026, 7, 4, 9, 30, 1)}})), (FStrings{"Summer f"}));
+		CHECK_EQ(NamesOf(Events.Search(FDomain().OrderBy("day desc"))), (FStrings{"Blank", "Winter", "Summer f"})); // largest first, and no date counts as the largest, as in PostgreSQL
+		CHECK_EQ(NamesOf(Events.Search(FDomain{{"price", ST_EQ, 12.35}})), (FStrings{"Summer f"}));
+
+		// Assigning through the members.
+		Fair.Day = Today();
+		Fair.StartsAt = FDatetimeValue::Of(2030, 1, 2, 3, 4, 5);
+		CHECK(Fair.Day == Today() && Fair.StartsAt.Get().ToString() == "2030-01-02 03:04:05");
+		Fair.Write({{"starts_at", FDateValue::Of(2031, 5, 6)}, {"day", FDatetimeValue::Of(2031, 5, 6, 23, 0, 0)}}); // each is turned into the other
+		CHECK(Fair.StartsAt == FDatetimeValue::Of(2031, 5, 6) && Fair.Day == FDateValue::Of(2031, 5, 6));
+
+		CHECK_ERROR("'t.event.day' expects a date, like 2026-12-31", Events.Create({{"name", "x"}, {"day", "tomorrow"}}));
+		CHECK_ERROR("expects a date, like", Events.Create({{"name", "x"}, {"day", "2026-02-30"}}));
+		CHECK_ERROR("expects a date, like", Events.Create({{"name", "x"}, {"day", 20260101}}));
+		CHECK_ERROR("expects a date and time, like 2026-12-31 23:59:59", Events.Create({{"name", "x"}, {"starts_at", "noon"}}));
+		CHECK_ERROR("'t.event.extra' expects JSON", Events.Create({{"name", "x"}, {"extra", "{oops"}}));
+		CHECK_ERROR("'t.event.fee' expects a number", Events.Create({{"name", "x"}, {"fee", "lots"}}));
+		CHECK_EQ(Host::Field("t.event", "starts_at").Type, std::string("datetime"));
+	});
+
+	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]
+	{
+		const std::string Path = "/api/models/t.event";
+		const st_id Id = Post(Path + "/create", J(R"({"values": {"name": "Gala", "day": "2026-03-01", "starts_at": "2026-03-01T20:00:00", "price": 1.005,
+			"fee": 3, "picture": "AAEC/w==", "extra": {"k": [1, {"z": true}]}}})"))
+		                     .Body["id"]
+		                     .get<st_id>();
+		const FJsonDoc Record = Post(Path + "/read", FJsonDoc{{"ids", IdList({Id})}}).Body["records"][0];
+		CHECK(Record["day"] == "2026-03-01");
+		CHECK(Record["starts_at"] == "2026-03-01 20:00:00");
+		CHECK(Record["price"] == 1.01);
+		CHECK(Record["fee"] == 3.0);
+		CHECK(Record["picture"] == "AAEC/w==");
+		CHECK(Record["extra"] == J(R"({"k": [1, {"z": true}]})"));
+		CHECK(Post(Path + "/search", J(R"({"domain": [["day", ">=", "2026-03-01"], ["day", "<", "2026-03-02"]]})")).Body["ids"] == IdList({Id}));
+		REFUSED(Path + "/create", R"({"values": {"name": "x", "day": 5}})", 400, "expects a date, like \"2026-12-31\"");
+		REFUSED(Path + "/create", R"({"values": {"name": "x", "day": "soon"}})", 422, "expects a date");
+		REFUSED(Path + "/create", R"({"values": {"name": "x", "picture": "not base64!"}})", 400, "expects its bytes as base64 text");
+		const FRemote Described = Get(Path);
+		FJsonDoc ByName = FJsonDoc::object();
+		for (const FJsonDoc& Item : Described.Body["fields"])
+		{
+			ByName[Item["name"].get<std::string>()] = Item;
+		}
+		CHECK(ByName["day"]["type"] == "date" && ByName["starts_at"]["type"] == "datetime" && ByName["picture"]["type"] == "binary" && ByName["extra"]["type"] == "json");
+		CHECK(ByName["price"]["digits"] == 2 && ByName["name"]["size"] == 8 && ByName["fee"]["type"] == "monetary" && ByName["fee"]["currency_field"] == "currency_id");
+	});
+}
+
 int main(int argc, char** argv)
 {
 	std::string AppsDir = STRATA_APPS_DIR, Postgres;
@@ -1994,6 +2146,7 @@ int main(int argc, char** argv)
 	std::cout << "apps mounted from " << AppsDir << (Postgres.empty() ? " (records in memory)" : " (records in PostgreSQL)") << "\n";
 	LibraryTests(AppsDir, Postgres);
 	RemoteTests(Postgres);
+	FieldTests(Postgres);
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

@@ -167,6 +167,9 @@ namespace Strata::Server
 			}
 		}
 
+		std::string Base64(std::string_view Bytes);
+		bool FromBase64(std::string_view Text, std::string& Out);
+
 		// A value for one field, as create and write take it.
 		st_value ForField(FRequest& Rq, const FModelClass* Model, const Core::FField& Field, const FJson& Json)
 		{
@@ -206,11 +209,39 @@ namespace Strata::Server
 					}
 					return FValue(Json.get<int64_t>()).Raw;
 				case ST_F_FLOAT:
+				case ST_F_MONETARY:
 					if (!Json.is_number())
 					{
 						Fail(400, What + " expects a number");
 					}
 					return FValue(Json.get<double>()).Raw;
+				case ST_F_DATE:
+					if (!Json.is_string())
+					{
+						Fail(400, What + " expects a date, like \"2026-12-31\"");
+					}
+					return TextValue(Json);
+				case ST_F_DATETIME:
+					if (!Json.is_string())
+					{
+						Fail(400, What + " expects a date and time, like \"2026-12-31 23:59:59\"");
+					}
+					return TextValue(Json);
+				case ST_F_BINARY:
+				{
+					std::string Bytes;
+					if (!Json.is_string() || !FromBase64(Json.get_ref<const std::string&>(), Bytes))
+					{
+						Fail(400, What + " expects its bytes as base64 text");
+					}
+					const st_blob* Kept = Rq.Env->Blob(Bytes);
+					return FValue::Bytes(std::string_view(Kept->data, Kept->len)).Raw;
+				}
+				case ST_F_JSON:
+				{ // any JSON, given as itself and not as text holding it
+					const st_blob* Kept = Rq.Env->Blob(Json.dump());
+					return FValue(std::string_view(Kept->data, Kept->len)).Raw;
+				}
 				case ST_F_MANY2ONE:
 				{
 					// A record id, or the {"id": ..., "name": ...} that reading the field gives.
@@ -403,6 +434,81 @@ namespace Strata::Server
 			return Out;
 		}
 
+		// Bytes travel in JSON as base64, as Odoo sends them.
+		std::string Base64(std::string_view Bytes)
+		{
+			static const char Table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+			std::string Out;
+			Out.reserve((Bytes.size() + 2) / 3 * 4);
+			for (size_t At = 0; At < Bytes.size(); At += 3)
+			{
+				const size_t Left = Bytes.size() - At;
+				const uint32_t Three = static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At])) << 16 |
+				                       (Left > 1 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 1])) << 8 : 0) |
+				                       (Left > 2 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 2])) : 0);
+				Out += Table[Three >> 18];
+				Out += Table[Three >> 12 & 63];
+				Out += Left > 1 ? Table[Three >> 6 & 63] : '=';
+				Out += Left > 2 ? Table[Three & 63] : '=';
+			}
+			return Out;
+		}
+		bool FromBase64(std::string_view Text, std::string& Out)
+		{
+			uint32_t Bits = 0;
+			int Have = 0;
+			size_t Pad = 0;
+			for (char Ch : Text)
+			{
+				int Value;
+				if (Ch >= 'A' && Ch <= 'Z')
+				{
+					Value = Ch - 'A';
+				}
+				else if (Ch >= 'a' && Ch <= 'z')
+				{
+					Value = Ch - 'a' + 26;
+				}
+				else if (Ch >= '0' && Ch <= '9')
+				{
+					Value = Ch - '0' + 52;
+				}
+				else if (Ch == '+' || Ch == '-')
+				{
+					Value = 62;
+				}
+				else if (Ch == '/' || Ch == '_')
+				{
+					Value = 63;
+				}
+				else if (Ch == '=')
+				{
+					++Pad;
+					continue;
+				}
+				else if (Ch == '\n' || Ch == '\r')
+				{
+					continue;
+				}
+				else
+				{
+					return false;
+				}
+				if (Pad)
+				{
+					return false; // data after the padding
+				}
+				Bits = Bits << 6 | static_cast<uint32_t>(Value);
+				Have += 6;
+				if (Have >= 8)
+				{
+					Have -= 8;
+					Out += static_cast<char>(Bits >> Have & 255);
+				}
+			}
+			return Pad <= 2;
+		}
+
 		FJson Plain(const st_value& Value)
 		{
 			switch (Value.type)
@@ -416,6 +522,12 @@ namespace Strata::Server
 					return Value.u.f;
 				case ST_STR:
 					return std::string(Value.u.s, Value.len);
+				case ST_DATE:
+					return FDateValue{Value.u.i}.ToString();
+				case ST_DATETIME:
+					return FDatetimeValue{Value.u.i}.ToString();
+				case ST_BYTES:
+					return Base64(std::string_view(Value.u.s, Value.len));
 				case ST_IDS:
 					return IdArray(Value.u.ids, Value.len);
 				default:
@@ -460,6 +572,11 @@ namespace Strata::Server
 					Link["name"] = DisplayName(Rq, Target, Value.u.i);
 				}
 				return Link;
+			}
+			if (Field.Type == ST_F_JSON && Value.type == ST_STR)
+			{
+				FJson Document = FJson::parse(std::string_view(Value.u.s, Value.len), nullptr, false);
+				return Document.is_discarded() ? FJson(nullptr) : Document;
 			}
 			return Plain(Value);
 		}
@@ -588,6 +705,9 @@ namespace Strata::Server
 					return Value.FloatValue;
 				case ST_STR:
 					return Value.StringValue;
+				case ST_DATE:
+				case ST_DATETIME:
+					return Value.Text();
 				default:
 					return nullptr;
 			}
@@ -634,6 +754,22 @@ namespace Strata::Server
 			if (Field.bHasDefault)
 			{
 				Json["default"] = ValJson(Field.Def);
+			}
+			if (Field.Digits >= 0)
+			{
+				Json["digits"] = Field.Digits;
+			}
+			if (Field.Size)
+			{
+				Json["size"] = Field.Size;
+			}
+			if (!Field.CurrencyField.empty())
+			{
+				Json["currency_field"] = Field.CurrencyField;
+			}
+			if (!Field.Domain.empty())
+			{
+				Json["domain"] = Field.Domain;
 			}
 			if (Field.Computed())
 			{

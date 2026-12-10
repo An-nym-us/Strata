@@ -2,6 +2,7 @@
 #include "Core.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace Strata::Core
@@ -18,12 +19,15 @@ namespace Strata::Core
 			case ST_BOOL:
 			case ST_INT:
 			case ST_REF:
+			case ST_DATE:
+			case ST_DATETIME:
 				Result.IntValue = Value.u.i;
 				break;
 			case ST_FLOAT:
 				Result.FloatValue = Value.u.f;
 				break;
 			case ST_STR:
+			case ST_BYTES:
 				Result.StringValue.assign(Value.u.s, Value.len);
 				break;
 			default:
@@ -42,12 +46,15 @@ namespace Strata::Core
 			case ST_BOOL:
 			case ST_INT:
 			case ST_REF:
+			case ST_DATE:
+			case ST_DATETIME:
 				Value.u.i = IntValue;
 				break;
 			case ST_FLOAT:
 				Value.u.f = FloatValue;
 				break;
 			case ST_STR:
+			case ST_BYTES:
 				Value.len = static_cast<uint32_t>(StringValue.size());
 				Value.u.s = StringValue.data();
 				break;
@@ -81,6 +88,12 @@ namespace Strata::Core
 			}
 			case ST_STR:
 				return StringValue;
+			case ST_DATE:
+				return FDateValue{IntValue}.ToString();
+			case ST_DATETIME:
+				return FDatetimeValue{IntValue}.ToString();
+			case ST_BYTES:
+				return std::to_string(StringValue.size()) + " bytes";
 			default:
 				return "";
 		}
@@ -92,13 +105,13 @@ namespace Strata::Core
 		{
 			return static_cast<int>(!Left.IsNull()) - static_cast<int>(!Right.IsNull());
 		}
-		if (Left.Type == ST_STR && Right.Type == ST_STR)
+		if (Left.IsText() && Right.IsText())
 		{
 			return Left.StringValue.compare(Right.StringValue) < 0 ? -1 : (Left.StringValue == Right.StringValue ? 0 : 1);
 		}
-		if (Left.Type == ST_STR || Right.Type == ST_STR)
+		if (Left.IsText() || Right.IsText())
 		{
-			return Left.Type == ST_STR ? 1 : -1;
+			return Left.IsText() ? 1 : -1;
 		}
 		double LeftNumber = Left.Num(), RightNumber = Right.Num();
 		return LeftNumber < RightNumber ? -1 : (LeftNumber > RightNumber ? 1 : 0);
@@ -126,6 +139,18 @@ namespace Strata::Core
 				return "one2many";
 			case ST_F_MANY2MANY:
 				return "many2many";
+			case ST_F_DATE:
+				return "date";
+			case ST_F_DATETIME:
+				return "datetime";
+			case ST_F_MONETARY:
+				return "monetary";
+			case ST_F_HTML:
+				return "html";
+			case ST_F_BINARY:
+				return "binary";
+			case ST_F_JSON:
+				return "json";
 			default:
 				return "?";
 		}
@@ -136,10 +161,14 @@ namespace Strata::Core
 		switch (Type)
 		{
 			case ST_F_FLOAT:
+			case ST_F_MONETARY:
 				return 'f';
 			case ST_F_CHAR:
 			case ST_F_TEXT:
 			case ST_F_SELECTION:
+			case ST_F_HTML:
+			case ST_F_BINARY:
+			case ST_F_JSON:
 				return 's';
 			default:
 				return 'i';
@@ -191,13 +220,79 @@ namespace Strata::Core
 				}
 				return true;
 			case ST_F_FLOAT:
-				if (In.Type == ST_STR)
+			case ST_F_MONETARY:
+				if (In.Type != ST_FLOAT && In.Type != ST_INT && In.Type != ST_BOOL)
 				{
 					Err = "expects a number";
 					return false;
 				}
 				Out.Type = ST_FLOAT;
 				Out.FloatValue = In.Num();
+				if (Field.Digits >= 0 && Out.FloatValue != 0)
+				{ // kept to its decimals, halves away from zero. 12.345 is held as a hair
+					// under it, so the value is nudged by its last bit first, as Odoo does.
+					const double Scale = std::pow(10.0, Field.Digits);
+					double Scaled = Out.FloatValue * Scale;
+					Scaled += std::copysign(std::ldexp(1.0, std::ilogb(Scaled) - 52), Scaled);
+					Out.FloatValue = std::round(Scaled) / Scale;
+				}
+				return true;
+			case ST_F_DATE:
+			{
+				FDateValue Date;
+				if (In.Type == ST_DATE)
+				{
+					Date.Days = In.IntValue;
+				}
+				else if (In.Type == ST_DATETIME)
+				{
+					Date = FDatetimeValue{In.IntValue}.Date();
+				}
+				else if (In.Type != ST_STR || !FDateValue::Parse(In.StringValue, Date))
+				{
+					Err = "expects a date, like 2026-12-31";
+					return false;
+				}
+				Out.Type = ST_DATE;
+				Out.IntValue = Date.Days;
+				return true;
+			}
+			case ST_F_DATETIME:
+			{
+				FDatetimeValue Moment;
+				if (In.Type == ST_DATETIME)
+				{
+					Moment.Micros = In.IntValue;
+				}
+				else if (In.Type == ST_DATE)
+				{
+					Moment.Micros = In.IntValue * Detail::MicrosPerDay;
+				}
+				else if (In.Type != ST_STR || !FDatetimeValue::Parse(In.StringValue, Moment))
+				{
+					Err = "expects a date and time, like 2026-12-31 23:59:59";
+					return false;
+				}
+				Out.Type = ST_DATETIME;
+				Out.IntValue = Moment.Micros;
+				return true;
+			}
+			case ST_F_BINARY:
+				if (!In.IsText())
+				{
+					Err = "expects bytes";
+					return false;
+				}
+				Out = In;
+				Out.Type = ST_BYTES;
+				return true;
+			case ST_F_JSON:
+				if (In.Type != ST_STR || !NormalizeJson(In.StringValue, Out.StringValue))
+				{
+					Err = "expects JSON";
+					return false;
+				}
+				Out.Type = ST_STR;
 				return true;
 			case ST_F_SELECTION:
 				if (In.Type != ST_STR)
@@ -220,6 +315,17 @@ namespace Strata::Core
 					return false;
 				}
 				Out = In;
+				if (Field.Size && Out.StringValue.size() > Field.Size)
+				{ // cut to its size, counted in characters, never inside one
+					size_t At = 0;
+					for (uint32_t Count = 0; At < Out.StringValue.size() && Count < Field.Size; ++Count)
+					{
+						for (++At; At < Out.StringValue.size() && (static_cast<unsigned char>(Out.StringValue[At]) & 0xC0) == 0x80; ++At)
+						{
+						}
+					}
+					Out.StringValue.resize(At);
+				}
 				return true;
 		}
 	}
@@ -369,11 +475,20 @@ namespace Strata::Core
 				Value.u.i = Cell.i;
 				break;
 			case ST_F_FLOAT:
+			case ST_F_MONETARY:
 				Value.type = ST_FLOAT;
 				Value.u.f = Cell.f;
 				break;
+			case ST_F_DATE:
+				Value.type = ST_DATE;
+				Value.u.i = Cell.i;
+				break;
+			case ST_F_DATETIME:
+				Value.type = ST_DATETIME;
+				Value.u.i = Cell.i;
+				break;
 			default:
-				Value.type = ST_STR;
+				Value.type = Field.Type == ST_F_BINARY ? ST_BYTES : ST_STR;
 				Value.len = Cell.p ? Cell.p->len : 0;
 				Value.u.s = Cell.p ? Cell.p->data : "";
 				break;

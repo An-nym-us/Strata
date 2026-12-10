@@ -51,6 +51,11 @@ namespace Strata::Core
 		{
 			return Type == ST_NULL;
 		}
+		// Text or bytes: the value is in StringValue.
+		bool IsText() const
+		{
+			return Type == ST_STR || Type == ST_BYTES;
+		}
 		double Num() const
 		{
 			return Type == ST_FLOAT ? FloatValue : static_cast<double>(IntValue);
@@ -58,6 +63,8 @@ namespace Strata::Core
 		std::string Text() const;
 	};
 	int Compare(const FVal& Left, const FVal& Right);
+	// Checks that `In` is JSON and gives it back in one fixed spelling; false if it is not JSON.
+	bool NormalizeJson(const std::string& In, std::string& Out);
 
 	// ---- names and methods (process-wide) ----------------------------------------
 
@@ -142,6 +149,7 @@ namespace Strata::Core
 		std::string Name;
 		uint32_t Type;
 		bool bRequired;
+		int Digits = -1; // a Float with a set number of decimals is stored exactly
 	};
 	struct FStoreLink;
 	// One search condition: either a comparison on a column of the searched table
@@ -291,6 +299,13 @@ namespace Strata::Core
 		st_name Comodel = 0;
 		std::vector<std::pair<std::string, std::string>> Selection;
 		std::vector<std::string> Apps; // apps that contributed a definition
+		int Digits = -1;               // Float: decimals kept; -1: as many as the number has
+		uint32_t Size = 0;             // Char: the most characters kept; 0: no limit
+		bool bIndex = false;           // the database keeps an index on it
+		bool bCopy = true;             // carried over when a record is duplicated
+		std::string CurrencyField;     // Monetary: the many2one naming the currency
+		std::string Domain;            // links: which records a client offers, as declared
+		std::string DefaultMethod;     // the method that gives the default, if one does
 		// Relational fields, resolved once every model's fields are known.
 		FModelClass* Co = nullptr;              // the model the field refers to
 		st_name Inverse = 0;                    // one2many: the many2one on the other model

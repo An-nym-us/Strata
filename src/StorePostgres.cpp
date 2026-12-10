@@ -36,9 +36,11 @@ namespace Strata::Core
 		using FRes = std::unique_ptr<PGresult, FClearResult>;
 
 		// PostgreSQL's ids for the column types this store reads back.
-		constexpr Oid OidBool = 16, OidInt8 = 20, OidInt2 = 21, OidInt4 = 23, OidFloat4 = 700, OidFloat8 = 701, OidNumeric = 1700;
+		constexpr Oid OidBool = 16, OidBytea = 17, OidInt8 = 20, OidInt2 = 21, OidInt4 = 23, OidFloat4 = 700, OidFloat8 = 701, OidDate = 1082,
+					  OidTimestamp = 1114, OidTimestampTz = 1184, OidNumeric = 1700;
 
-		const char* SqlType(uint32_t Ftype)
+		// The column types Odoo itself uses, so a table reads the same from either side.
+		const char* SqlType(uint32_t Ftype, int Digits = -1)
 		{
 			switch (Ftype)
 			{
@@ -48,7 +50,17 @@ namespace Strata::Core
 				case ST_F_MANY2ONE:
 					return "bigint";
 				case ST_F_FLOAT:
-					return "double precision";
+					return Digits >= 0 ? "numeric" : "double precision";
+				case ST_F_MONETARY:
+					return "numeric";
+				case ST_F_DATE:
+					return "date";
+				case ST_F_DATETIME:
+					return "timestamp";
+				case ST_F_BINARY:
+					return "bytea";
+				case ST_F_JSON:
+					return "jsonb";
 				default:
 					return "text";
 			}
@@ -71,6 +83,22 @@ namespace Strata::Core
 					char Buf[40];
 					std::snprintf(Buf, sizeof Buf, "%.17g", Value.FloatValue);
 					return Buf;
+				}
+				case ST_DATE:
+					return FDateValue{Value.IntValue}.ToString();
+				case ST_DATETIME:
+					return FDatetimeValue{Value.IntValue}.ToString();
+				case ST_BYTES:
+				{ // bytea reads its bytes as hexadecimal after "\x"
+					static const char Hex[] = "0123456789abcdef";
+					std::string Text = "\\x";
+					Text.reserve(2 + Value.StringValue.size() * 2);
+					for (unsigned char Byte : Value.StringValue)
+					{
+						Text += Hex[Byte >> 4];
+						Text += Hex[Byte & 15];
+					}
+					return Text;
 				}
 				default:
 					return Value.StringValue;
@@ -336,6 +364,42 @@ namespace Strata::Core
 						Value.Type = ST_FLOAT;
 						Value.FloatValue = std::strtod(Text, nullptr);
 						break;
+					case OidDate:
+					{
+						FDateValue Date;
+						FDateValue::Parse(Text, Date);
+						Value.Type = ST_DATE;
+						Value.IntValue = Date.Days;
+						break;
+					}
+					case OidTimestamp:
+					case OidTimestampTz:
+					{
+						FDatetimeValue Moment;
+						std::string_view Seen(Text);
+						if (const size_t Zone = Seen.find('+', 10); Zone != std::string_view::npos)
+						{
+							Seen = Seen.substr(0, Zone); // the session runs in UTC: the offset is +00
+						}
+						FDatetimeValue::Parse(Seen, Moment);
+						Value.Type = ST_DATETIME;
+						Value.IntValue = Moment.Micros;
+						break;
+					}
+					case OidBytea:
+					{
+						const auto Nibble = [](char Ch)
+						{
+							return Ch <= '9' ? Ch - '0' : (Ch | 32) - 'a' + 10;
+						};
+						const size_t Length = static_cast<size_t>(PQgetlength(Result, Row, Col));
+						Value.Type = ST_BYTES;
+						for (size_t At = 2; At + 1 < Length; At += 2)
+						{
+							Value.StringValue += static_cast<char>(Nibble(Text[At]) << 4 | Nibble(Text[At + 1]));
+						}
+						break;
+					}
 					default:
 						Value.Type = ST_STR;
 						Value.StringValue.assign(Text, static_cast<size_t>(PQgetlength(Result, Row, Col)));
@@ -375,7 +439,7 @@ namespace Strata::Core
 					}
 					for (const FColumnSpec* Column : Missing)
 					{
-						Run("ALTER TABLE " + Ident(Table) + " ADD COLUMN IF NOT EXISTS " + Ident(Column->Name) + " " + SqlType(Column->Type), "adding a column");
+						Run("ALTER TABLE " + Ident(Table) + " ADD COLUMN IF NOT EXISTS " + Ident(Column->Name) + " " + SqlType(Column->Type, Column->Digits), "adding a column");
 					}
 				});
 			}

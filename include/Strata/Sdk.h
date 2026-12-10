@@ -5,6 +5,8 @@
 // plain C contract in Abi.h at the edge.
 #pragma once
 
+#include <chrono>
+
 #include "Abi.h"
 
 #include <cstring>
@@ -104,6 +106,256 @@ namespace Strata
 		}
 	};
 
+	// ---- dates and times -------------------------------------------------------
+
+	namespace Detail
+	{
+		// Days since 1970-01-01 for a calendar date, and back.
+		constexpr int64_t DaysFromCivil(int64_t Year, unsigned Month, unsigned Day)
+		{
+			Year -= Month <= 2;
+			const int64_t Era = (Year >= 0 ? Year : Year - 399) / 400;
+			const unsigned YearOfEra = static_cast<unsigned>(Year - Era * 400);
+			const unsigned DayOfYear = (153 * (Month > 2 ? Month - 3 : Month + 9) + 2) / 5 + Day - 1;
+			const unsigned DayOfEra = YearOfEra * 365 + YearOfEra / 4 - YearOfEra / 100 + DayOfYear;
+			return Era * 146097 + static_cast<int64_t>(DayOfEra) - 719468;
+		}
+		constexpr void CivilFromDays(int64_t Days, int& Year, int& Month, int& Day)
+		{
+			Days += 719468;
+			const int64_t Era = (Days >= 0 ? Days : Days - 146096) / 146097;
+			const unsigned DayOfEra = static_cast<unsigned>(Days - Era * 146097);
+			const unsigned YearOfEra = (DayOfEra - DayOfEra / 1460 + DayOfEra / 36524 - DayOfEra / 146096) / 365;
+			const unsigned DayOfYear = DayOfEra - (365 * YearOfEra + YearOfEra / 4 - YearOfEra / 100);
+			const unsigned Shifted = (5 * DayOfYear + 2) / 153;
+			Day = static_cast<int>(DayOfYear - (153 * Shifted + 2) / 5 + 1);
+			Month = static_cast<int>(Shifted < 10 ? Shifted + 3 : Shifted - 9);
+			Year = static_cast<int>(static_cast<int64_t>(YearOfEra) + Era * 400 + (Month <= 2 ? 1 : 0));
+		}
+		// Reads exactly `Digits` digits at `At`; false if they are not there.
+		inline bool ReadDigits(std::string_view Text, size_t& At, size_t Digits, int& Out)
+		{
+			if (At + Digits > Text.size())
+			{
+				return false;
+			}
+			Out = 0;
+			for (size_t Index = 0; Index < Digits; ++Index)
+			{
+				const char Ch = Text[At + Index];
+				if (Ch < '0' || Ch > '9')
+				{
+					return false;
+				}
+				Out = Out * 10 + (Ch - '0');
+			}
+			At += Digits;
+			return true;
+		}
+		inline void PutDigits(std::string& Out, int64_t Number, int Digits)
+		{
+			char Buf[12];
+			for (int Index = Digits; Index-- > 0;)
+			{
+				Buf[Index] = static_cast<char>('0' + Number % 10);
+				Number /= 10;
+			}
+			Out.append(Buf, static_cast<size_t>(Digits));
+		}
+		constexpr int64_t MicrosPerDay = 86400000000LL;
+	} // namespace Detail
+
+	// A calendar date: what a Date field holds.
+	struct FDateValue
+	{
+		int64_t Days = 0; // since 1970-01-01
+
+		static FDateValue Of(int Year, int Month, int Day)
+		{
+			return FDateValue{Detail::DaysFromCivil(Year, static_cast<unsigned>(Month), static_cast<unsigned>(Day))};
+		}
+		// Today's date, in UTC.
+		static FDateValue Today()
+		{
+			const int64_t Seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+			return FDateValue{Seconds >= 0 ? Seconds / 86400 : -((-Seconds + 86399) / 86400)};
+		}
+		int Year() const
+		{
+			int Y, M, D;
+			Detail::CivilFromDays(Days, Y, M, D);
+			return Y;
+		}
+		int Month() const
+		{
+			int Y, M, D;
+			Detail::CivilFromDays(Days, Y, M, D);
+			return M;
+		}
+		int Day() const
+		{
+			int Y, M, D;
+			Detail::CivilFromDays(Days, Y, M, D);
+			return D;
+		}
+		// As Odoo writes it: "2026-12-31".
+		std::string ToString() const
+		{
+			int Y, M, D;
+			Detail::CivilFromDays(Days, Y, M, D);
+			std::string Out;
+			if (Y < 0)
+			{
+				Out += '-';
+				Y = -Y;
+			}
+			Detail::PutDigits(Out, Y, 4);
+			Out += '-';
+			Detail::PutDigits(Out, M, 2);
+			Out += '-';
+			Detail::PutDigits(Out, D, 2);
+			return Out;
+		}
+		// Reads "2026-12-31"; false if the text is not a date that exists.
+		static bool Parse(std::string_view Text, FDateValue& Out)
+		{
+			size_t At = 0;
+			int Y = 0, M = 0, D = 0;
+			if (!Detail::ReadDigits(Text, At, 4, Y) || At >= Text.size() || Text[At++] != '-' || !Detail::ReadDigits(Text, At, 2, M) || At >= Text.size() ||
+			    Text[At++] != '-' || !Detail::ReadDigits(Text, At, 2, D) || At != Text.size() || M < 1 || M > 12 || D < 1)
+			{
+				return false;
+			}
+			const FDateValue Made = Of(Y, M, D);
+			if (Made.Month() != M || Made.Day() != D)
+			{
+				return false; // such as the 31st of a month with 30 days
+			}
+			Out = Made;
+			return true;
+		}
+		FDateValue operator+(int64_t More) const
+		{
+			return FDateValue{Days + More};
+		}
+		FDateValue operator-(int64_t Fewer) const
+		{
+			return FDateValue{Days - Fewer};
+		}
+		// The number of days from `Other` to this date.
+		int64_t operator-(FDateValue Other) const
+		{
+			return Days - Other.Days;
+		}
+		auto operator<=>(const FDateValue&) const = default;
+	};
+
+	// A point in time, to the microsecond: what a Datetime field holds. It is kept in UTC, as Odoo keeps it.
+	struct FDatetimeValue
+	{
+		int64_t Micros = 0; // since 1970-01-01 00:00:00 UTC
+
+		static FDatetimeValue Now()
+		{
+			return FDatetimeValue{std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count()};
+		}
+		static FDatetimeValue Of(int Year, int Month, int Day, int Hour = 0, int Minute = 0, int Second = 0)
+		{
+			return FDatetimeValue{FDateValue::Of(Year, Month, Day).Days * Detail::MicrosPerDay + (Hour * 3600LL + Minute * 60LL + Second) * 1000000LL};
+		}
+		FDateValue Date() const
+		{
+			return FDateValue{Micros >= 0 ? Micros / Detail::MicrosPerDay : -((-Micros + Detail::MicrosPerDay - 1) / Detail::MicrosPerDay)};
+		}
+		// As Odoo writes it: "2026-12-31 23:59:59", with the fraction of a second after it when there is one.
+		std::string ToString() const
+		{
+			const FDateValue Day = Date();
+			int64_t Rest = Micros - Day.Days * Detail::MicrosPerDay;
+			std::string Out = Day.ToString();
+			Out += ' ';
+			Detail::PutDigits(Out, Rest / 3600000000LL, 2);
+			Out += ':';
+			Detail::PutDigits(Out, Rest / 60000000LL % 60, 2);
+			Out += ':';
+			Detail::PutDigits(Out, Rest / 1000000LL % 60, 2);
+			if (Rest % 1000000LL)
+			{
+				Out += '.';
+				Detail::PutDigits(Out, Rest % 1000000LL, 6);
+			}
+			return Out;
+		}
+		// Reads "2026-12-31 23:59:59", "2026-12-31T23:59:59.25", or a date alone (midnight).
+		static bool Parse(std::string_view Text, FDatetimeValue& Out)
+		{
+			FDateValue Day;
+			if (Text.size() < 10 || !FDateValue::Parse(Text.substr(0, 10), Day))
+			{
+				return false;
+			}
+			int64_t Micros = Day.Days * Detail::MicrosPerDay;
+			if (Text.size() > 10)
+			{
+				size_t At = 11;
+				int H = 0, M = 0, S = 0;
+				if ((Text[10] != ' ' && Text[10] != 'T') || !Detail::ReadDigits(Text, At, 2, H) || At >= Text.size() || Text[At++] != ':' ||
+				    !Detail::ReadDigits(Text, At, 2, M) || H > 23 || M > 59)
+				{
+					return false;
+				}
+				if (At < Text.size())
+				{
+					if (Text[At++] != ':' || !Detail::ReadDigits(Text, At, 2, S) || S > 59)
+					{
+						return false;
+					}
+				}
+				Micros += (H * 3600LL + M * 60LL + S) * 1000000LL;
+				if (At < Text.size() && Text[At] == '.')
+				{
+					int64_t Scale = 100000;
+					for (++At; At < Text.size() && Text[At] >= '0' && Text[At] <= '9'; ++At, Scale /= 10)
+					{
+						Micros += (Text[At] - '0') * Scale;
+					}
+				}
+				if (At < Text.size() && Text[At] == 'Z')
+				{
+					++At;
+				}
+				if (At != Text.size())
+				{
+					return false;
+				}
+			}
+			Out = FDatetimeValue{Micros};
+			return true;
+		}
+		FDatetimeValue AddSeconds(double Seconds) const
+		{
+			return FDatetimeValue{Micros + static_cast<int64_t>(Seconds * 1e6)};
+		}
+		FDatetimeValue AddDays(double Count) const
+		{
+			return FDatetimeValue{Micros + static_cast<int64_t>(Count * static_cast<double>(Detail::MicrosPerDay))};
+		}
+		// The seconds from `Other` to this moment.
+		double operator-(FDatetimeValue Other) const
+		{
+			return static_cast<double>(Micros - Other.Micros) / 1e6;
+		}
+		auto operator<=>(const FDatetimeValue&) const = default;
+	};
+	inline FDateValue Today()
+	{
+		return FDateValue::Today();
+	}
+	inline FDatetimeValue Now()
+	{
+		return FDatetimeValue::Now();
+	}
+
 	// ---- dynamic value ---------------------------------------------------------
 
 	struct FValue
@@ -144,6 +396,23 @@ namespace Strata
 		}
 		FValue(const std::string& Text) : FValue(std::string_view(Text))
 		{
+		}
+		FValue(FDateValue Date)
+		{
+			Raw.type = ST_DATE;
+			Raw.u.i = Date.Days;
+		}
+		FValue(FDatetimeValue Moment)
+		{
+			Raw.type = ST_DATETIME;
+			Raw.u.i = Moment.Micros;
+		}
+		// Any bytes, for a Binary field. They are not copied here.
+		static FValue Bytes(std::string_view Data)
+		{
+			FValue Result(Data);
+			Result.Raw.type = ST_BYTES;
+			return Result;
 		}
 		static FValue Ref(st_id Id)
 		{
@@ -189,13 +458,25 @@ namespace Strata
 		{
 			return Raw.type == ST_NULL;
 		}
+		bool IsText() const
+		{
+			return Raw.type == ST_STR || Raw.type == ST_BYTES;
+		}
 		bool AsBool() const
 		{
-			return Raw.type == ST_FLOAT ? Raw.u.f != 0 : (Raw.type != ST_NULL && Raw.type != ST_STR && Raw.u.i != 0);
+			return Raw.type == ST_FLOAT ? Raw.u.f != 0 : (Raw.type != ST_NULL && !IsText() && !IsIds() && Raw.u.i != 0);
 		}
 		int64_t AsInt() const
 		{
-			return Raw.type == ST_FLOAT ? static_cast<int64_t>(Raw.u.f) : (Raw.type == ST_NULL || Raw.type == ST_STR ? 0 : Raw.u.i);
+			return Raw.type == ST_FLOAT ? static_cast<int64_t>(Raw.u.f) : (Raw.type == ST_NULL || IsText() || IsIds() ? 0 : Raw.u.i);
+		}
+		FDateValue AsDate() const
+		{
+			return Raw.type == ST_DATE ? FDateValue{Raw.u.i} : (Raw.type == ST_DATETIME ? FDatetimeValue{Raw.u.i}.Date() : FDateValue{});
+		}
+		FDatetimeValue AsDatetime() const
+		{
+			return Raw.type == ST_DATETIME ? FDatetimeValue{Raw.u.i} : (Raw.type == ST_DATE ? FDatetimeValue{Raw.u.i * Detail::MicrosPerDay} : FDatetimeValue{});
 		}
 		double AsFloat() const
 		{
@@ -203,7 +484,7 @@ namespace Strata
 		}
 		std::string_view AsStr() const
 		{
-			return Raw.type == ST_STR ? std::string_view(Raw.u.s, Raw.len) : std::string_view();
+			return IsText() ? std::string_view(Raw.u.s, Raw.len) : std::string_view();
 		}
 	};
 	static_assert(sizeof(FValue) == sizeof(st_value), "Value must be layout-compatible with st_value");
@@ -251,7 +532,7 @@ namespace Strata
 		{
 			static bool Ok(uint32_t Type)
 			{
-				return Type == ST_F_FLOAT;
+				return Type == ST_F_FLOAT || Type == ST_F_MONETARY;
 			}
 			static double Get(st_cell Cell)
 			{
@@ -267,7 +548,7 @@ namespace Strata
 		{
 			static bool Ok(uint32_t Type)
 			{
-				return Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION;
+				return Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION || Type == ST_F_HTML || Type == ST_F_BINARY || Type == ST_F_JSON;
 			}
 			static std::string_view Get(st_cell Cell)
 			{
@@ -278,10 +559,42 @@ namespace Strata
 				return FValue(Value).AsStr();
 			}
 		};
+		template <>
+		struct TCellCodec<FDateValue>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_DATE;
+			}
+			static FDateValue Get(st_cell Cell)
+			{
+				return FDateValue{Cell.i};
+			}
+			static FDateValue Val(const st_value& Value)
+			{
+				return FValue(Value).AsDate();
+			}
+		};
+		template <>
+		struct TCellCodec<FDatetimeValue>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_DATETIME;
+			}
+			static FDatetimeValue Get(st_cell Cell)
+			{
+				return FDatetimeValue{Cell.i};
+			}
+			static FDatetimeValue Val(const st_value& Value)
+			{
+				return FValue(Value).AsDatetime();
+			}
+		};
 	} // namespace Detail
 
-	// TField<double> CreditLimit{"credit_limit"};  T is bool, int64_t, double or std::string_view,
-	// or Recordset for a many2one, one2many or many2many field read as records.
+	// TField<double> CreditLimit{"credit_limit"};  T is bool, int64_t, double, std::string_view,
+	// FDateValue or FDatetimeValue, or FRecordset for a many2one, one2many or many2many field read as records.
 	template <class T>
 	struct TField : Detail::FKey
 	{
@@ -1439,6 +1752,42 @@ namespace Strata
 		{
 			return Attr("default", Value);
 		}
+		// A method that gives the default when a record is created: one that takes
+		// nothing and returns a value, so other apps can override it.
+		FFieldSpec& DefaultFrom(std::string_view Method)
+		{
+			return Attr("default_method", FValue(Method));
+		}
+		// How many decimals a Float keeps: values are rounded to it, and the database stores them exactly.
+		FFieldSpec& Digits(int Decimals)
+		{
+			return Attr("digits", FValue(Decimals));
+		}
+		// The most characters a Char holds; longer text is cut to it, as in Odoo.
+		FFieldSpec& Size(int Characters)
+		{
+			return Attr("size", FValue(Characters));
+		}
+		// Asks the database for an index on the field, for tables that are searched by it.
+		FFieldSpec& Index(bool bOn = true)
+		{
+			return Attr("index", FValue(bOn));
+		}
+		// Whether duplicating a record carries the field over (it does unless told otherwise).
+		FFieldSpec& Copy(bool bOn = true)
+		{
+			return Attr("copy", FValue(bOn));
+		}
+		// Monetary only: the many2one field naming the currency of the amount ("currency_id" if not said).
+		FFieldSpec& CurrencyField(std::string_view Field)
+		{
+			return Attr("currency_field", FValue(Field));
+		}
+		// For links: which records a client offers to choose from, written as Odoo writes a domain.
+		FFieldSpec& Domain(std::string_view Text)
+		{
+			return Attr("domain", FValue(Text));
+		}
 		// Many2one only: what happens to records pointing at a record that is deleted.
 		// Without it the link is cleared, or the delete is refused if the link is required.
 		FFieldSpec& OnDelete(st_ondelete What)
@@ -1517,6 +1866,33 @@ namespace Strata
 	inline FFieldSpec Text()
 	{
 		return FFieldSpec(ST_F_TEXT);
+	}
+	inline FFieldSpec Date()
+	{
+		return FFieldSpec(ST_F_DATE);
+	}
+	inline FFieldSpec Datetime()
+	{
+		return FFieldSpec(ST_F_DATETIME);
+	}
+	// An amount of money. Its currency is the record's "currency_id" unless CurrencyField() names another field.
+	inline FFieldSpec Monetary()
+	{
+		return FFieldSpec(ST_F_MONETARY);
+	}
+	inline FFieldSpec Html()
+	{
+		return FFieldSpec(ST_F_HTML);
+	}
+	// Any bytes: a file, a picture.
+	inline FFieldSpec Binary()
+	{
+		return FFieldSpec(ST_F_BINARY);
+	}
+	// A JSON document, read and written as its text.
+	inline FFieldSpec Json()
+	{
+		return FFieldSpec(ST_F_JSON);
 	}
 	inline FFieldSpec Many2one(std::string_view Comodel)
 	{

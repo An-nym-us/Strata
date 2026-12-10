@@ -281,6 +281,63 @@ namespace Strata
 				}
 				return *this;
 			}
+			// A method that gives the default: DefaultFrom("_default_date").
+			STRATA_INLINE TFieldDecl& DefaultFrom(std::string_view Method)
+			{
+				if (Spec)
+				{
+					Spec->DefaultFrom(Method);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& Digits(int Decimals)
+			{
+				if (Spec)
+				{
+					Spec->Digits(Decimals);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& Size(int Characters)
+			{
+				if (Spec)
+				{
+					Spec->Size(Characters);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& Index(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Index(bOn);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& Copy(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Copy(bOn);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& CurrencyField(std::string_view Field)
+			{
+				if (Spec)
+				{
+					Spec->CurrencyField(Field);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& Domain(std::string_view Text)
+			{
+				if (Spec)
+				{
+					Spec->Domain(Text);
+				}
+				return *this;
+			}
 			// The method that works the value out, by its Odoo name: "_compute_total".
 			STRATA_INLINE TFieldDecl& Compute(std::string_view Method)
 			{
@@ -706,6 +763,12 @@ namespace Strata
 	using FChar = TValueField<std::string_view, ST_F_CHAR>;
 	using FText = TValueField<std::string_view, ST_F_TEXT>;
 	using FSelection = TValueField<std::string_view, ST_F_SELECTION>;
+	using FDate = TValueField<FDateValue, ST_F_DATE>;             // Order.DateOrder = Today();
+	using FDatetime = TValueField<FDatetimeValue, ST_F_DATETIME>; // Order.ConfirmedAt = Now();
+	using FMonetary = TValueField<double, ST_F_MONETARY>;
+	using FHtml = TValueField<std::string_view, ST_F_HTML>;
+	using FBinary = TValueField<std::string_view, ST_F_BINARY>;
+	using FJson = TValueField<std::string_view, ST_F_JSON>;
 
 	// A link to one record of another model. Reads as that record (empty when there is none).
 	class FMany2one : public Detail::TFieldMember<FRecordset>
@@ -931,6 +994,30 @@ namespace Strata
 		STRATA_INLINE Detail::TFieldDecl<FBoolean> Boolean(const char* Name)
 		{
 			return Decl<FBoolean>(Name, &::Strata::Boolean);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FDate> Date(const char* Name)
+		{
+			return Decl<FDate>(Name, &::Strata::Date);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FDatetime> Datetime(const char* Name)
+		{
+			return Decl<FDatetime>(Name, &::Strata::Datetime);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FMonetary> Monetary(const char* Name)
+		{
+			return Decl<FMonetary>(Name, &::Strata::Monetary);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FHtml> Html(const char* Name)
+		{
+			return Decl<FHtml>(Name, &::Strata::Html);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FBinary> Binary(const char* Name)
+		{
+			return Decl<FBinary>(Name, &::Strata::Binary);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FJson> Json(const char* Name)
+		{
+			return Decl<FJson>(Name, &::Strata::Json);
 		}
 		STRATA_INLINE Detail::TFieldDecl<FSelection> Selection(const char* Name, std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
 		{

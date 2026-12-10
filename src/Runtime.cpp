@@ -389,7 +389,7 @@ namespace Strata::Core
 				Value = It->second;
 			}
 			*Out = Value.View();
-			if (Value.Type == ST_STR)
+			if (Value.IsText())
 			{
 				Out->u.s = Env->Blob(Value.StringValue)->data; // the caller's own copy: another thread may change the setting
 			}
@@ -674,7 +674,7 @@ namespace Strata::Core
 			{
 				if (!Field.bInherited && Field.Stored())
 				{
-					Cols.push_back({Field.Column, Field.Type, Field.Required()});
+					Cols.push_back({Field.Column, Field.Type, Field.Required(), Field.Digits});
 				}
 			}
 			Store->EnsureTable(Model->Table, Cols);

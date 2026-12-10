@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 5u
+#define STRATA_ABI_VERSION 6u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -52,8 +52,11 @@ extern "C"
 		ST_REF = 5,
 		ST_IDS = 6, /* a list of record ids; written to a to-many field it replaces the links */
 		ST_PTR = 7,
-		ST_IDS_ADD = 8,   /* written to a to-many field: add these links */
-		ST_IDS_REMOVE = 9 /* written to a to-many field: remove these links */
+		ST_IDS_ADD = 8,    /* written to a to-many field: add these links */
+		ST_IDS_REMOVE = 9, /* written to a to-many field: remove these links */
+		ST_DATE = 10,      /* u.i: days since 1970-01-01 */
+		ST_DATETIME = 11,  /* u.i: microseconds since 1970-01-01 00:00:00 UTC */
+		ST_BYTES = 12      /* like ST_STR, but any bytes rather than text */
 	};
 
 	typedef struct st_value
@@ -100,7 +103,13 @@ extern "C"
 		ST_F_MANY2ONE = 7,
 		ST_F_ONE2MANY = 8,  /* the records of another model whose link field points here */
 		ST_F_MANY2MANY = 9, /* links kept in a relation table */
-		ST_F_RELATED = 10   /* in a definition only: the field takes the type of the field its path ends at */
+		ST_F_RELATED = 10,  /* in a definition only: the field takes the type of the field its path ends at */
+		ST_F_DATE = 11,     /* a calendar date; its cell holds days since 1970-01-01 */
+		ST_F_DATETIME = 12, /* a point in time; its cell holds microseconds since 1970-01-01 00:00:00 UTC */
+		ST_F_MONETARY = 13, /* an amount of money, in the currency another field of the record names */
+		ST_F_HTML = 14,
+		ST_F_BINARY = 15,
+		ST_F_JSON = 16 /* a JSON document, held as its text */
 	};
 
 	enum st_fflags

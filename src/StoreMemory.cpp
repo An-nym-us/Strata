@@ -41,9 +41,9 @@ namespace Strata::Core
 				case ST_GE:
 					return !Have.IsNull() && Compare(Have, Want) >= 0;
 				case ST_LIKE:
-					return Have.Type == ST_STR && Have.StringValue.find(Want.StringValue) != std::string::npos;
+					return Have.IsText() && Have.StringValue.find(Want.StringValue) != std::string::npos;
 				case ST_ILIKE:
-					return Have.Type == ST_STR && Lower(Have.StringValue).find(Lower(Want.StringValue)) != std::string::npos;
+					return Have.IsText() && Lower(Have.StringValue).find(Lower(Want.StringValue)) != std::string::npos;
 				default:
 					return false;
 			}
