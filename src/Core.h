@@ -358,6 +358,7 @@ namespace Strata::Core
 		bool bWriteThrough = false;       // a related field that may be set: the value goes to the record it is read from
 		std::vector<st_name> ContextKeys; // a computed field that is not stored: context values it is worked out from
 		st_name CurrencyName = 0;         // Monetary: CurrencyField as a name
+		st_name ContextDefault = 0;       // "default_<name>": the context key that gives this field its default
 		// "When this field changes on some records, work `Slot` of `Target` out again
 		// for the records of `Target` that reach them through `Path`" (an empty path:
 		// for those same records). `bBoth`: the change moves links, so the records
@@ -439,7 +440,8 @@ namespace Strata::Core
 			std::vector<uint32_t> Slots;
 		};
 		std::vector<FCheck> Checks;
-		bool bReacts = false; // some computed field depends on this model's fields
+		std::vector<FCheck> Onchanges; // methods run when a form changes one of these fields
+		bool bReacts = false;          // some computed field depends on this model's fields
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -546,6 +548,7 @@ namespace Strata::Core
 		// Context values in force, newest last; each entry is one WithContext().
 		std::deque<std::vector<std::pair<st_name, FVal>>> Context;
 		st_id DefaultCompany = 0; // the first company there is, once looked up
+		bool bDraft = false;      // a form is being filled in: required fields may be empty, checking methods wait
 		const FVal* Ctx(st_name Key) const
 		{
 			for (auto Frame = Context.rbegin(); Frame != Context.rend(); ++Frame)

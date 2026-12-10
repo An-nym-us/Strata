@@ -716,7 +716,8 @@ namespace Strata::Core
 				Field.Size = static_cast<uint32_t>(Attrs[K().Size].IntValue);
 			}
 			Field.bIndex = Has(K().Index) && Truthy(Attrs[K().Index]);
-			Field.bCopy = !Has(K().Copy) || Truthy(Attrs[K().Copy]);
+			Field.bCopy = Has(K().Copy) ? Truthy(Attrs[K().Copy]) : Type != ST_F_ONE2MANY; // lines are copied only when asked, as in Odoo
+			Field.ContextDefault = Intern("default_" + NameOf(Field.Name));
 			if (Has(K().Domain))
 			{
 				Field.Domain = Attrs[K().Domain].StringValue;
@@ -1037,6 +1038,7 @@ namespace Strata::Core
 			FModelClass* Model = Up.get();
 			Model->Rules.clear();
 			Model->Checks.clear();
+			Model->Onchanges.clear();
 			if (Model->bAbstract)
 			{
 				continue;
@@ -1060,8 +1062,9 @@ namespace Strata::Core
 				for (const FConstraintDef& Declared : (*Def)->Constraints)
 				{
 					const std::string RuleName = NameOf(Declared.Name);
-					if (Declared.Kind == ST_C_METHOD)
+					if (Declared.Kind == ST_C_METHOD || Declared.Kind == ST_C_ONCHANGE)
 					{
+						std::vector<FModelClass::FCheck>& List = Declared.Kind == ST_C_METHOD ? Model->Checks : Model->Onchanges;
 						FModelClass::FCheck Check;
 						Check.Method = MethodFind(Declared.Name);
 						if (!Check.Method || Check.Method >= Model->Chains.size() || Model->Chains[Check.Method].len == 0)
@@ -1082,7 +1085,7 @@ namespace Strata::Core
 							Check.Slots.push_back(static_cast<uint32_t>(Index));
 						}
 						bool bKnown = false;
-						for (FModelClass::FCheck& Existing : Model->Checks)
+						for (FModelClass::FCheck& Existing : List)
 						{
 							if (Existing.Method == Check.Method)
 							{ // declared again by another app: it watches those fields as well
@@ -1092,7 +1095,7 @@ namespace Strata::Core
 						}
 						if (!bKnown)
 						{
-							Model->Checks.push_back(std::move(Check));
+							List.push_back(std::move(Check));
 						}
 						continue;
 					}

@@ -1114,9 +1114,169 @@ namespace Strata::Server
 			return Out;
 		}
 
-		// search, count, read, create, write and unlink are the built-in actions; any other name is a method of the model.
+		FJson ValsJson(const FVals& Vals)
+		{
+			FJson Out = FJson::object();
+			if (Vals.Raw())
+			{
+				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
+				{
+					Out[NameOf(Key)] = Value.type == ST_IDS ? IdArray(Value.u.ids, Value.len) : Plain(Value);
+				}
+			}
+			return Out;
+		}
+		FJson IdsJson(const FRecordset& Records)
+		{
+			FJson Out = FJson::array();
+			for (uint32_t Index = 0; Index < Records.Num(); ++Index)
+			{
+				Out.push_back(Records.Id(Index));
+			}
+			return Out;
+		}
+		FVals ValsOrNone(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			return In.contains("values") ? ValsFrom(Rq, Model, In["values"], "\"values\"") : FVals(GApi->vals_new(&Rq.Env->Abi));
+		}
+
+		FJson DoCopy(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids", "values"}, "copy");
+			const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+			FJson Out = FJson::object();
+			Out["ids"] = IdsJson(Base::Copy(Records, ValsOrNone(Rq, Model, In)));
+			return Out;
+		}
+
+		FJson DoDefaultGet(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {}, "default_get");
+			FJson Out = FJson::object();
+			Out["values"] = ValsJson(Base::DefaultGet(Rq.All(Model)));
+			return Out;
+		}
+
+		FJson DoNameSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"name", "domain", "limit"}, "name_search");
+			static const FJson Everything;
+			std::string Name;
+			if (In.contains("name"))
+			{
+				if (!In["name"].is_string())
+				{
+					Fail(400, "\"name\" is the text to look for");
+				}
+				Name = In["name"].get<std::string>();
+			}
+			int64_t Limit = 100;
+			if (In.contains("limit"))
+			{
+				if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000)
+				{
+					Fail(400, "\"limit\" is a whole number; 0 means no limit");
+				}
+				Limit = In["limit"].get<int64_t>();
+			}
+			const FDomain& Conditions = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+			const FRecordset Found = Base::NameSearch(Rq.All(Model), Name, Conditions, Limit);
+			FJson Out = FJson::object();
+			FJson Pairs = FJson::array();
+			for (uint32_t Index = 0; Index < Found.Num(); ++Index)
+			{
+				Pairs.push_back(FJson::array({Found.Id(Index), std::string(Base::DisplayName(Found[Index]))}));
+			}
+			Out["result"] = std::move(Pairs);
+			return Out;
+		}
+
+		FJson DoOnchange(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"id", "values", "field"}, "onchange");
+			FRecordset Record = Rq.All(Model);
+			if (In.contains("id") && !In["id"].is_null())
+			{
+				if (!In["id"].is_number_integer())
+				{
+					Fail(400, "\"id\" is the id of the record being edited; leave it out for a new record");
+				}
+				const st_id Id = In["id"].get<int64_t>();
+				Record = FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1));
+			}
+			std::string Field;
+			if (In.contains("field"))
+			{
+				if (!In["field"].is_string())
+				{
+					Fail(400, "\"field\" is the name of the field that was changed");
+				}
+				Field = In["field"].get<std::string>();
+			}
+			FJson Out = FJson::object();
+			Out["value"] = ValsJson(Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
+			return Out;
+		}
+
+		FJson DoExists(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids"}, "exists");
+			FJson Out = FJson::object();
+			Out["ids"] = IdsJson(RecordsFrom(Rq, Model, In, true).Exists());
+			return Out;
+		}
+
+		const std::set<std::string>& BuiltIn()
+		{
+			static const std::set<std::string> Names{"search", "count", "read", "create", "write", "unlink", "copy", "default_get", "name_search",
+			                                         "onchange", "exists", "search_read", "fields_get"};
+			return Names;
+		}
+
+		// The built-in actions come first; any other name is a method of the model.
 		FJson Act(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
 		{
+			if (Action == "copy")
+			{
+				return DoCopy(Rq, Model, In);
+			}
+			if (Action == "default_get")
+			{
+				return DoDefaultGet(Rq, Model, In);
+			}
+			if (Action == "name_search")
+			{
+				return DoNameSearch(Rq, Model, In);
+			}
+			if (Action == "onchange")
+			{
+				return DoOnchange(Rq, Model, In);
+			}
+			if (Action == "exists")
+			{
+				return DoExists(Rq, Model, In);
+			}
+			if (Action == "fields_get")
+			{
+				Only(In, {}, "fields_get");
+				FJson Out = FJson::object();
+				Out["fields"] = ModelJson(Model)["fields"];
+				return Out;
+			}
+			if (Action == "search_read")
+			{ // a search that always gives the records; without "fields", all of them
+				FJson With = In.is_object() ? In : FJson::object();
+				if (!With.contains("fields"))
+				{
+					FJson All = FJson::array();
+					for (const FField& Field : Model->Fields)
+					{
+						All.push_back(NameOf(Field.Name));
+					}
+					With["fields"] = std::move(All);
+				}
+				return DoSearch(Rq, Model, With);
+			}
 			if (Action == "search")
 			{
 				return DoSearch(Rq, Model, In);
@@ -1518,10 +1678,10 @@ namespace Strata::Server
 			FModelClass* Model = FindModel(Rq, Parts[2]);
 			const std::string& Action = Parts[3];
 			const bool bCall = Action == "call" && Parts.size() == 5;
-			const bool bPlainAction = Parts.size() == 4 && (Action == "search" || Action == "count" || Action == "read" || Action == "create" || Action == "write" || Action == "unlink");
+			const bool bPlainAction = Parts.size() == 4 && BuiltIn().count(Action) > 0;
 			if (!bCall && !bPlainAction)
 			{
-				Fail(404, "a model has search, count, read, create, write, unlink and call/<method>; there is no '" + Shown(Action) + "'");
+				Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, name_search, onchange, exists and call/<method>; there is no '" + Shown(Action) + "'");
 			}
 			if (!bPost)
 			{

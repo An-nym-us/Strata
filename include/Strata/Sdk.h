@@ -5,8 +5,10 @@
 // plain C contract in Abi.h at the edge.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <unordered_set>
 
 #include "Abi.h"
 
@@ -657,6 +659,26 @@ namespace Strata
 
 	// ---- recordsets ------------------------------------------------------------
 
+	namespace Detail
+	{
+		// How two values sort: nothing first, text by its letters, the rest as numbers.
+		inline int ValueOrder(const st_value& Left, const st_value& Right)
+		{
+			if (Left.type == ST_NULL || Right.type == ST_NULL)
+			{
+				return (Left.type != ST_NULL) - (Right.type != ST_NULL);
+			}
+			if (Left.type == ST_STR && Right.type == ST_STR)
+			{
+				const int Order = std::string_view(Left.u.s, Left.len).compare(std::string_view(Right.u.s, Right.len));
+				return (Order > 0) - (Order < 0);
+			}
+			const double First = Left.type == ST_FLOAT ? Left.u.f : static_cast<double>(Left.u.i);
+			const double Second = Right.type == ST_FLOAT ? Right.u.f : static_cast<double>(Right.u.i);
+			return (First > Second) - (First < Second);
+		}
+	} // namespace Detail
+
 	class FRecordset
 	{
 		st_env* EnvPtr = nullptr;
@@ -861,6 +883,200 @@ namespace Strata
 			return Acc;
 		}
 
+		// ---- working with the set, as in Odoo ----
+
+		// Exactly one record, or an error: ensure_one().
+		const FRecordset& EnsureOne() const
+		{
+			if (Rs.n != 1)
+			{
+				throw FError("expected one record" + (Rs.cache ? " of '" + Model() + "'" : std::string()) + ", got " + std::to_string(Rs.n));
+			}
+			return *this;
+		}
+		bool Contains(st_id Wanted) const
+		{
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				if (Id(Index) == Wanted)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		// Those that are still stored: exists(). One may have been deleted since the set was made.
+		FRecordset Exists() const;
+		// Those the function says yes to: filtered(). The function is given one record at a time.
+		template <class F>
+		FRecordset Filtered(F&& Keep) const
+		{
+			std::vector<st_id> Kept;
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				if (Keep((*this)[Index]))
+				{
+					Kept.push_back(Id(Index));
+				}
+			}
+			return Rs.cache ? Browse(Kept.data(), static_cast<uint32_t>(Kept.size())) : *this;
+		}
+		// In the order of what the function gives for each record: sorted(key=...).
+		template <class F>
+			requires std::is_invocable_v<F&, FRecordset>
+		FRecordset Sorted(F&& Key, bool bDescending = false) const
+		{
+			using FKeyType = std::decay_t<std::invoke_result_t<F&, FRecordset>>;
+			std::vector<std::pair<FKeyType, st_id>> Keyed;
+			Keyed.reserve(Rs.n);
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				Keyed.emplace_back(Key((*this)[Index]), Id(Index));
+			}
+			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
+			{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
+			std::vector<st_id> Ordered;
+			Ordered.reserve(Keyed.size());
+			for (const auto& Entry : Keyed)
+			{
+				Ordered.push_back(Entry.second);
+			}
+			return Rs.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
+		}
+		// In the order of one field: sorted("name").
+		FRecordset Sorted(std::string_view Field, bool bDescending = false) const
+		{
+			std::vector<std::pair<st_value, st_id>> Keyed;
+			Keyed.reserve(Rs.n);
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				Keyed.emplace_back((*this)[Index].Get(Field).Raw, Id(Index));
+			}
+			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
+			{ return (bDescending ? Detail::ValueOrder(Right.first, Left.first) : Detail::ValueOrder(Left.first, Right.first)) < 0; });
+			std::vector<st_id> Ordered;
+			Ordered.reserve(Keyed.size());
+			for (const auto& Entry : Keyed)
+			{
+				Ordered.push_back(Entry.second);
+			}
+			return Rs.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
+		}
+		// The records a link leads to, from all of these, each once: mapped("order_id.partner_id").
+		FRecordset Mapped(std::string_view Path) const
+		{
+			FRecordset Current = *this;
+			while (!Path.empty() && !Current.IsEmpty())
+			{
+				const size_t Dot = Path.find('.');
+				const std::string_view Step = Path.substr(0, Dot);
+				Path = Dot == std::string_view::npos ? std::string_view() : Path.substr(Dot + 1);
+				FRecordset Other;
+				std::vector<st_id> Found;
+				std::unordered_set<st_id> Seen;
+				for (uint32_t Index = 0; Index < Current.Num(); ++Index)
+				{
+					Other = Current[Index].Related(Step);
+					for (uint32_t Linked = 0; Linked < Other.Num(); ++Linked)
+					{
+						if (Seen.insert(Other.Id(Linked)).second)
+						{
+							Found.push_back(Other.Id(Linked));
+						}
+					}
+				}
+				Current = Other.Browse(Found.data(), static_cast<uint32_t>(Found.size()));
+			}
+			return Path.empty() ? Current : FRecordset();
+		}
+		// One field of every record, in order: mapped("amount").
+		std::vector<FValue> Values(std::string_view Field) const
+		{
+			std::vector<FValue> Out;
+			Out.reserve(Rs.n);
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				Out.push_back((*this)[Index].Get(Field));
+			}
+			return Out;
+		}
+		// Both sets together, each record once: a | b.
+		FRecordset operator|(const FRecordset& Other) const
+		{
+			if (!Rs.cache || !Other.Rs.cache)
+			{
+				return Rs.cache ? *this : Other;
+			}
+			SameModel(Other);
+			std::vector<st_id> All = Ids();
+			std::unordered_set<st_id> Seen(All.begin(), All.end());
+			for (uint32_t Index = 0; Index < Other.Rs.n; ++Index)
+			{
+				if (Seen.insert(Other.Id(Index)).second)
+				{
+					All.push_back(Other.Id(Index));
+				}
+			}
+			return Browse(All.data(), static_cast<uint32_t>(All.size()));
+		}
+		// The records in both: a & b.
+		FRecordset operator&(const FRecordset& Other) const
+		{
+			return Common(Other, true);
+		}
+		// The records of this set that are not in the other: a - b.
+		FRecordset operator-(const FRecordset& Other) const
+		{
+			return Common(Other, false);
+		}
+		// The same records, in any order.
+		bool SameAs(const FRecordset& Other) const
+		{
+			if (Rs.n != Other.Rs.n || (Rs.n && Rs.cache != Other.Rs.cache))
+			{
+				return false;
+			}
+			std::vector<st_id> Mine = Ids(), Theirs = Other.Ids();
+			std::sort(Mine.begin(), Mine.end());
+			std::sort(Theirs.begin(), Theirs.end());
+			return Mine == Theirs;
+		}
+
+	private:
+		void SameModel(const FRecordset& Other) const
+		{
+			if (Rs.cache != Other.Rs.cache)
+			{
+				throw FError("records of '" + Model() + "' and of '" + Other.Model() + "' cannot be put together");
+			}
+		}
+		FRecordset Common(const FRecordset& Other, bool bWanted) const
+		{
+			if (!Rs.cache)
+			{
+				return *this;
+			}
+			std::unordered_set<st_id> Theirs;
+			if (Other.Rs.cache)
+			{
+				SameModel(Other);
+				for (uint32_t Index = 0; Index < Other.Rs.n; ++Index)
+				{
+					Theirs.insert(Other.Id(Index));
+				}
+			}
+			std::vector<st_id> Kept;
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				if ((Theirs.count(Id(Index)) > 0) == bWanted)
+				{
+					Kept.push_back(Id(Index));
+				}
+			}
+			return Browse(Kept.data(), static_cast<uint32_t>(Kept.size()));
+		}
+
+	public:
 		FRecordset Browse(std::initializer_list<st_id> Ids) const
 		{
 			return Browse(Ids.begin(), static_cast<uint32_t>(Ids.size()));
@@ -2139,6 +2355,18 @@ namespace Strata
 				Names.push_back(Detail::Intern(Field));
 			}
 			GApi->def_constraint(Def, ST_C_METHOD, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			return *this;
+		}
+		// Runs `Method` (it takes and returns nothing) on the record a form is
+		// showing when the user changes one of `Fields`, before anything is saved.
+		FModelBuilder& Onchange(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
 			return *this;
 		}
 		// Off: the model does not keep create_date and write_date for its records.

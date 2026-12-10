@@ -563,6 +563,84 @@ STRATA_STATIC_APP(AppTbadtypes, "tbadtypes", "1.0", "")
 {
 	App.Model("t.badtypes").Field("name", Char().Digits(2));
 }
+// Documents with lines: copy, defaults, onchange and the recordset helpers.
+struct FTLine;
+struct FTDoc : TModel<FTDoc>
+{
+	static constexpr auto _name = "t.doc";
+	static constexpr auto _description = "Document";
+
+	FChar Name = Char("name").Required();
+	FChar Ref = Char("ref").Copy(false);
+	FInteger Qty = Integer("qty").Default(1);
+	FFloat Price = Float("price");
+	FFloat Total = Float("total").Compute("_compute_total").Depends({"qty", "price"}).Store();
+	FChar Note = Char("note");
+	TMany2one<FTDoc> ParentId = Many2one("parent_id", "t.doc");
+	TOne2many<FTLine> LineIds = One2many("line_ids", "t.line", "doc_id").Copy(true);
+	FMany2many FriendIds = Many2many("friend_ids", "t.doc").Relation("t_doc_friend_rel");
+
+	STRATA_METHOD("_compute_total", ComputeTotal)
+	void ComputeTotal_Implementation()
+	{
+		for (FTDoc& Doc : *this)
+		{
+			Doc.Total = static_cast<double>(Doc.Qty) * Doc.Price;
+		}
+	}
+
+	// Run in a form when the quantity changes.
+	STRATA_ONCHANGE("_onchange_qty", OnchangeQty, "qty")
+	void OnchangeQty_Implementation()
+	{
+		for (FTDoc& Doc : *this)
+		{
+			if (Doc.Qty > 10)
+			{
+				Doc.Note = "bulk";
+			}
+		}
+	}
+	STRATA_ONCHANGE("_onchange_ref", OnchangeRef, "ref")
+	void OnchangeRef_Implementation()
+	{
+		for (FTDoc& Doc : *this)
+		{
+			Doc.Note = "ref " + Doc.Ref;
+		}
+	}
+
+	STRATA_METHOD("copy", OnCopy)
+	FRecordset OnCopy_Implementation(FSuper Super, FVals Values)
+	{
+		if (!Values.Has("name"))
+		{
+			Values.Set("name", Name + " (copy)");
+		}
+		return Super(Values);
+	}
+
+	STRATA_METHOD("default_get", OnDefaultGet)
+	FVals OnDefaultGet_Implementation(FSuper Super)
+	{
+		FVals Values = Super();
+		Values.Set("note", "new");
+		return Values;
+	}
+};
+struct FTLine : TModel<FTLine>
+{
+	static constexpr auto _name = "t.line";
+	static constexpr auto _description = "Document Line";
+
+	FChar Name = Char("name");
+	TMany2one<FTDoc> DocId = Many2one("doc_id", "t.doc").Required().OnDelete(Cascade);
+	FFloat Amount = Float("amount");
+};
+STRATA_STATIC_APP(AppTdoc, "tdoc", "1.0", "")
+{
+	App.Register<FTDoc, FTLine>();
+}
 STRATA_STATIC_APP(AppTbadrule, "tbadrule", "1.0", "")
 {
 	App.Model("t.badrule").Field("name", Char()).Unique("nope_uniq", {"nope"}, "never");
@@ -616,7 +694,7 @@ static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1028,7 +1106,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(36)); // base + 32 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(37)); // base + 33 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1635,7 +1713,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 8);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 9);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2130,6 +2208,181 @@ static void PostgresTests(const std::string& Conninfo)
 
 // ---- field types, and what fields can be told ------------------------------------
 
+static void ModelTests(const std::string& Postgres)
+{
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+
+	Run("recordsets: filtered, sorted, mapped, the set operations, exists and ensure_one", [&]
+	{
+		CHECK(Start(Storage("models")));
+		CHECK(Install({"tdoc"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FTDoc Apple = Docs.Create({{"name", "Apple"}, {"qty", 2}, {"price", 5.0}});
+		FTDoc Banana = Docs.Create({{"name", "Banana"}, {"qty", 20}, {"price", 1.0}, {"parent_id", FValue::Ref(Apple.Id())}});
+		FTDoc Cherry = Docs.Create({{"name", "Cherry"}, {"qty", 3}, {"price", 2.0}, {"parent_id", FValue::Ref(Apple.Id())}});
+		FTDoc All = Docs.Search(FDomain().OrderBy("name"));
+		CHECK_EQ(All.Num(), uint32_t(3));
+
+		FTDoc Many = All.Filtered([](FTDoc& Doc)
+		{ return Doc.Qty > 2; });
+		CHECK_EQ(NamesOf(Many), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(NamesOf(All.Sorted([](FTDoc& Doc)
+		{ return Doc.Total.Get(); })),
+		         (FStrings{"Cherry", "Apple", "Banana"}));
+		CHECK_EQ(NamesOf(All.Sorted([](FTDoc& Doc)
+		{ return Doc.Total.Get(); }, true)),
+		         (FStrings{"Banana", "Apple", "Cherry"}));
+		CHECK_EQ(NamesOf(All.Sorted("qty", true)), (FStrings{"Banana", "Cherry", "Apple"}));
+		CHECK_EQ(All.Mapped([](FTDoc& Doc)
+		{ return Doc.Qty.Get(); }),
+		         (std::vector<int64_t>{2, 20, 3}));
+		CHECK_EQ(NamesOf(All.Mapped("parent_id")), (FStrings{"Apple"}));
+		CHECK_EQ(NamesOf(Many.Mapped("parent_id.parent_id")), FStrings{}); // Apple has no parent
+		const FRecordset Plain = All;
+		CHECK_EQ(Plain.Values("name").size(), size_t(3));
+		CHECK(Plain.Values("name")[1].AsStr() == "Banana");
+		CHECK_EQ(NamesOf(Plain.Filtered([](FRecordset Record)
+		{ return Record.Get("qty").AsInt() < 10; })),
+		         (FStrings{"Apple", "Cherry"}));
+		CHECK_EQ(NamesOf(Plain.Sorted([](FRecordset Record)
+		{ return Record.Get("price").AsFloat(); })),
+		         (FStrings{"Banana", "Cherry", "Apple"}));
+
+		CHECK_EQ(NamesOf(Apple | Many), (FStrings{"Apple", "Banana", "Cherry"}));
+		CHECK_EQ(NamesOf(Many | All), (FStrings{"Banana", "Cherry", "Apple"})); // each once, in the order met
+		CHECK_EQ(NamesOf(All & Many), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(NamesOf(All - Many), (FStrings{"Apple"}));
+		CHECK((Many - All).IsEmpty());
+		CHECK(All.SameAs(Many | Apple) && !All.SameAs(Many));
+		CHECK(All.Contains(Banana.Id()) && !Many.Contains(Apple.Id()));
+		CHECK_ERROR("records of 't.doc' and of 't.line' cannot be put together", All | Env["t.line"]);
+
+		CHECK_EQ(Apple.EnsureOne().Id(), Apple.Id());
+		CHECK_ERROR("expected one record of 't.doc', got 3", All.EnsureOne());
+		CHECK_ERROR("expected one record of 't.doc', got 0", Docs.EnsureOne());
+		Cherry.Unlink();
+		CHECK_EQ(NamesOf(All.Exists()), (FStrings{"Apple", "Banana"}));
+		CHECK_EQ(NamesOf(Docs.Browse({Banana.Id(), 999999, Apple.Id()}).Exists()), (FStrings{"Banana", "Apple"}));
+		Env.Rollback();
+	});
+
+	Run("copy duplicates a record: lines come along when asked, some fields start over", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FTLine Lines = Cast<FTLine>(Env["t.line"]);
+		FTDoc Friend = Docs.Create({{"name", "Friend"}});
+		FTDoc First = Docs.Create({{"name", "First"}, {"ref", "R-1"}, {"qty", 4}, {"price", 2.5}, {"friend_ids", FValue::Ids({Friend.Id()})}});
+		Lines.Create({{"name", "one"}, {"doc_id", FValue::Ref(First.Id())}, {"amount", 1.5}});
+		Lines.Create({{"name", "two"}, {"doc_id", FValue::Ref(First.Id())}, {"amount", 2.5}});
+		FTDoc Second = First.Copy();
+		CHECK(Second.Id() != First.Id() && Second.Name == "First (copy)"); // the model's own copy names it
+		CHECK(Second.Ref == "" && Second.Qty == 4);                        // ref is declared Copy(false)
+		CHECK_EQ(static_cast<double>(Second.Total), 10.0);
+		CHECK_EQ(NamesOf(Second.FriendIds), (FStrings{"Friend"}));
+		CHECK_EQ(Second.LineIds.Num(), uint32_t(2));
+		CHECK_EQ(First.LineIds.Num(), uint32_t(2));
+		CHECK_EQ(Second.LineIds.Sum(&FTLine::Amount), 4.0);
+		CHECK(!FRecordset(First.LineIds).Contains(FRecordset(Second.LineIds).Id(0)));
+		FTDoc Third = First.Copy({{"name", "Third"}, {"qty", 1}});
+		CHECK(Third.Name == "Third" && Third.Qty == 1);
+		CHECK_EQ(NamesOf((First | Friend).Copy({{"name", "Twin"}})), (FStrings{"Twin", "Twin"})); // several at once
+		Env.Rollback();
+	});
+
+	Run("defaults: default_get, an override of it, and default_<field> in the context", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FVals Start = Base::DefaultGet(Docs);
+		CHECK(Start.Get("qty").AsInt() == 1 && Start.Get("note").AsStr() == "new" && !Start.Has("price"));
+		FTDoc Plain = Docs.Create({{"name", "Plain"}});
+		CHECK(Plain.Note == "new" && Plain.Qty == 1); // create asks default_get, since the model overrides it
+		{
+			const FContextScope Scope = Env.WithContext({{"default_price", 9.5}, {"default_qty", 7}});
+			FTDoc Priced = Docs.Create({{"name", "Priced"}});
+			CHECK(Priced.Qty == 7 && static_cast<double>(Priced.Price) == 9.5);
+			FTDoc Said = Docs.Create({{"name", "Said"}, {"qty", 2}});
+			CHECK(Said.Qty == 2); // a value given wins over a default
+		}
+		FTLine Lines = Cast<FTLine>(Env["t.line"]);
+		{
+			const FContextScope Scope = Env.WithContext({{"default_doc_id", static_cast<int64_t>(Plain.Id())}});
+			FTLine Line = Lines.Create({{"name", "in context"}}); // t.line has no default_get of its own
+			CHECK_EQ(Line.DocId.Id(), Plain.Id());
+		}
+		CHECK_ERROR("is required", Lines.Create({{"name", "nowhere"}}));
+		Env.Rollback();
+	});
+
+	Run("name_search finds records by their name; onchange shows what a form would hold", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		Docs.Create({{"name", "Red apple"}, {"qty", 1}});
+		Docs.Create({{"name", "Green APPLE"}, {"qty", 5}});
+		Docs.Create({{"name", "Pear"}, {"qty", 5}});
+		CHECK_EQ(Docs.NameSearch("apple").Num(), uint32_t(2));
+		CHECK_EQ(NamesOf(Docs.NameSearch("apple", FDomain{{"qty", ST_GT, 2}})), (FStrings{"Green APPLE"}));
+		CHECK_EQ(Docs.NameSearch("", FDomain(), 2).Num(), uint32_t(2));
+		CHECK_EQ(Docs.NameSearch("").Num(), uint32_t(3));
+		Env.Commit();
+
+		// A new form: nothing is saved, required fields may still be empty.
+		FVals Shown = Base::Onchange(Docs, Env.Vals({{"qty", 50}, {"price", 2.0}}), "qty");
+		CHECK(Shown.Get("note").AsStr() == "bulk");
+		CHECK_EQ(Shown.Get("total").AsFloat(), 100.0);
+		CHECK(!Shown.Has("qty") && !Shown.Has("price")); // as the form has them
+		CHECK_EQ(Docs.SearchCount(FDomain()), int64_t(3));
+		// Only the methods watching the changed field run.
+		Shown = Base::Onchange(Docs, Env.Vals({{"qty", 50}, {"ref", "X"}}), "ref");
+		CHECK(Shown.Get("note").AsStr() == "ref X");
+		// A record being edited: its stored values stay as they are.
+		FTDoc Pear = Docs.Search(FDomain{{"name", ST_EQ, "Pear"}});
+		Shown = Base::Onchange(Pear, Env.Vals({{"qty", 11}}), "qty");
+		CHECK(Shown.Get("note").AsStr() == "bulk" && Shown.Get("name").AsStr() == "Pear");
+		CHECK(Pear.Qty == 5 && Pear.Note == "new");
+		CHECK_ERROR("has no field 'nope'", Base::Onchange(Docs, Env.Vals({}), "nope"));
+		CHECK_EQ(Docs.SearchCount(FDomain()), int64_t(3));
+		Env.Rollback();
+	});
+
+	Run("remote: copy, default_get, name_search, onchange, search_read, fields_get, exists", [&]
+	{
+		const FRemote Defaults = Post("/api/models/t.doc/default_get");
+		CHECK(Defaults.Status == 200 && Defaults.Body["values"]["qty"] == 1 && Defaults.Body["values"]["note"] == "new");
+		const FRemote Found = Post("/api/models/t.doc/name_search", {{"name", "APPLE"}, {"limit", 1}});
+		CHECK(Found.Status == 200 && Found.Body["result"].size() == 1 && Found.Body["result"][0][1].get<std::string>().find("apple") != std::string::npos);
+		const int64_t Id = Found.Body["result"][0][0].get<int64_t>();
+		const FRemote Copied = Post("/api/models/t.doc/copy", {{"ids", {Id}}, {"values", {{"qty", 9}}}});
+		CHECK(Copied.Status == 200 && Copied.Body["ids"].size() == 1);
+		const int64_t CopyId = Copied.Body["ids"][0].get<int64_t>();
+		const FRemote Read = Post("/api/models/t.doc/search_read", {{"domain", {{"id", "=", CopyId}}}, {"fields", {"name", "qty"}}});
+		CHECK(Read.Status == 200 && Read.Body["records"].size() == 1 && Read.Body["records"][0]["qty"] == 9);
+		CHECK(Read.Body["records"][0]["name"].get<std::string>().find("(copy)") != std::string::npos);
+		const FRemote Everything = Post("/api/models/t.doc/search_read", {{"limit", 1}});
+		CHECK(Everything.Status == 200 && Everything.Body["records"][0].contains("total") && Everything.Body["records"][0].contains("create_date"));
+		const FRemote Form = Post("/api/models/t.doc/onchange", {{"values", {{"qty", 12}, {"price", 3}}}, {"field", "qty"}});
+		CHECK(Form.Status == 200 && Form.Body["value"]["note"] == "bulk" && Form.Body["value"]["total"] == 36.0);
+		const FRemote Edited = Post("/api/models/t.doc/onchange", {{"id", Id}, {"values", {{"ref", "Z"}}}, {"field", "ref"}});
+		CHECK(Edited.Status == 200 && Edited.Body["value"]["note"] == "ref Z");
+		const FRemote Fields = Post("/api/models/t.doc/fields_get");
+		CHECK(Fields.Status == 200 && Fields.Body["fields"].size() >= 10);
+		const FRemote Still = Post("/api/models/t.doc/exists", {{"ids", {CopyId, 987654}}});
+		CHECK(Still.Status == 200 && Still.Body["ids"] == FJsonDoc::array({CopyId}));
+		const FRemote Rpc = Post("/api/rpc", {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "t.doc.name_search"}, {"params", {{"name", "pear"}}}});
+		CHECK(Rpc.Status == 200 && Rpc.Body["result"]["result"].size() == 1);
+		REFUSED("/api/models/t.doc/default_get", R"({"fields": ["qty"]})", 400, "fields");
+		CHECK(Post("/api/models/t.doc/unlink", {{"ids", {CopyId}}}).Status == 200);
+	});
+}
+
 static void FieldTests(const std::string& Postgres)
 {
 	auto Storage = [&](const char* Name)
@@ -2537,6 +2790,7 @@ int main(int argc, char** argv)
 	LibraryTests(AppsDir, Postgres);
 	RemoteTests(Postgres);
 	FieldTests(Postgres);
+	ModelTests(Postgres);
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

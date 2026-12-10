@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 8u
+#define STRATA_ABI_VERSION 9u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -301,9 +301,10 @@ extern "C"
 	/* Rules a model's records must keep. */
 	enum st_constraint
 	{
-		ST_C_UNIQUE = 1, /* no two records have the same values in `fields`; kept by the database */
-		ST_C_CHECK = 2,  /* every record meets the conditions in `check`; kept by the database */
-		ST_C_METHOD = 3  /* the method called `name` is run when one of `fields` is written; it raises an error to refuse */
+		ST_C_UNIQUE = 1,  /* no two records have the same values in `fields`; kept by the database */
+		ST_C_CHECK = 2,   /* every record meets the conditions in `check`; kept by the database */
+		ST_C_METHOD = 3,  /* the method called `name` is run when one of `fields` is written; it raises an error to refuse */
+		ST_C_ONCHANGE = 4 /* the method called `name` is run when a form changes one of `fields` */
 	};
 
 	/* ---- callbacks an app can register ---- */

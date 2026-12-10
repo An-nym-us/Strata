@@ -1351,6 +1351,10 @@ namespace Strata::Core
 		void RunChecks(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
 		{
 			FModelClass* Model = Cache->Cls;
+			if (Env->bDraft)
+			{
+				return; // a form being filled in is checked when it is saved
+			}
 			for (const FModelClass::FCheck& Check : Model->Checks)
 			{
 				bool bWanted = !Slots;
@@ -1432,6 +1436,12 @@ namespace Strata::Core
 						FromParent[Li] = 1; // filled in below, with a new parent record
 					}
 				}
+				// A model that overrides default_get decides the defaults itself.
+				const FValsObj* Decided = nullptr;
+				if (Base::DefaultGet.Id < Model->Chains.size() && Model->Chains[Base::DefaultGet.Id].len > 1)
+				{
+					Decided = reinterpret_cast<const FValsObj*>(Base::DefaultGet(FRecordset(&Env->Abi, st_rs{&Cache->Abi, nullptr, 0, 0})).Raw());
+				}
 				// This record's own values are checked first, so a mistake in them stops the create before anything is stored.
 				for (const FField& Field : Model->Fields)
 				{
@@ -1443,6 +1453,20 @@ namespace Strata::Core
 					if (Own[Field.Slot])
 					{
 						Value = Checked(Model, Field, *Own[Field.Slot]);
+					}
+					else if (Decided)
+					{
+						for (const auto& [Key, Given] : Decided->Items)
+						{
+							if (Key == Field.Name)
+							{
+								Value = Checked(Model, Field, Given);
+							}
+						}
+					}
+					else if (const FVal* FromContext = Env->Context.empty() ? nullptr : Env->Ctx(Field.ContextDefault))
+					{ // {"default_<field>": value} in the context, as in Odoo
+						Value = Checked(Model, Field, FromContext->View());
 					}
 					else if (Field.DefaultMethodId)
 					{ // a method gives the default; it is called on the model, with no records
@@ -1459,7 +1483,7 @@ namespace Strata::Core
 					{
 						Value = Model->Defaults[Field.Slot];
 					}
-					if (Field.Required() && Value.IsNull())
+					if (Field.Required() && Value.IsNull() && !Env->bDraft)
 					{
 						throw FError("'" + Field.Label + "' is required on " + Model->Description);
 					}
@@ -1636,7 +1660,7 @@ namespace Strata::Core
 						continue;
 					}
 					FVal Value = Checked(Model, Field, Kv.second);
-					if (Field.Required() && Value.IsNull())
+					if (Field.Required() && Value.IsNull() && !Env->bDraft)
 					{
 						throw FError("'" + Field.Label + "' is required on " + Model->Description);
 					}

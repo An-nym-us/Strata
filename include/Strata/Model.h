@@ -43,6 +43,7 @@
 
 #include "Base.h"
 
+#include <algorithm>
 #include <atomic>
 #include <concepts>
 #include <cstring>
@@ -1086,6 +1087,14 @@ namespace Strata
 			}
 			return {};
 		}
+		STRATA_INLINE Detail::FMethodMember DeclareOnchange(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			if (Declaring)
+			{
+				Declaring->Onchange(Method, Fields);
+			}
+			return {};
+		}
 		STRATA_INLINE Detail::FMethodMember DeclareConstrains(std::string_view Method, std::initializer_list<std::string_view> Fields)
 		{
 			if (Declaring)
@@ -1172,6 +1181,89 @@ namespace Strata
 		{
 			return std::string(Base::DisplayName(*this));
 		}
+		// A copy of every record: Order.Copy({{"name", "Again"}}).
+		T Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
+		{
+			return Cast<T>(Base::Copy(*this, this->Env().Vals(Values)));
+		}
+		T Browse(std::initializer_list<st_id> Ids) const
+		{
+			return Cast<T>(FRecordset::Browse(Ids));
+		}
+		T Exists() const
+		{
+			return Cast<T>(FRecordset::Exists());
+		}
+		T NameSearch(std::string_view Name, const FDomain& Conditions = FDomain(), int64_t Limit = 100) const
+		{
+			return Cast<T>(Base::NameSearch(*this, Name, Conditions, Limit));
+		}
+		// The records the function says yes to: Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; }).
+		template <class F>
+		T Filtered(F&& Keep) const
+		{
+			std::vector<st_id> Kept;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				if (Keep(*Row))
+				{
+					Kept.push_back((*Row).Id());
+				}
+			}
+			return Cast<T>(FRecordset::Browse(Kept.data(), static_cast<uint32_t>(Kept.size())));
+		}
+		// In the order of what the function gives: Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }).
+		template <class F>
+			requires std::is_invocable_v<F&, T&>
+		T Sorted(F&& Key, bool bDescending = false) const
+		{
+			using FKeyType = std::decay_t<std::invoke_result_t<F&, T&>>;
+			std::vector<std::pair<FKeyType, st_id>> Keyed;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				Keyed.emplace_back(Key(*Row), (*Row).Id());
+			}
+			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
+			{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
+			std::vector<st_id> Ordered;
+			for (const auto& Entry : Keyed)
+			{
+				Ordered.push_back(Entry.second);
+			}
+			return Cast<T>(FRecordset::Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())));
+		}
+		T Sorted(std::string_view Field, bool bDescending = false) const
+		{
+			return Cast<T>(FRecordset::Sorted(Field, bDescending));
+		}
+		// What the function gives for each record, in order: Orders.Mapped([](FSaleOrder& Order) { return Order.Name.Get(); }).
+		template <class F>
+			requires std::is_invocable_v<F&, T&>
+		auto Mapped(F&& Value) const
+		{
+			std::vector<std::decay_t<std::invoke_result_t<F&, T&>>> Out;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				Out.push_back(Value(*Row));
+			}
+			return Out;
+		}
+		FRecordset Mapped(std::string_view Path) const
+		{
+			return FRecordset::Mapped(Path);
+		}
+		T operator|(const FRecordset& Other) const
+		{
+			return Cast<T>(FRecordset::operator|(Other));
+		}
+		T operator&(const FRecordset& Other) const
+		{
+			return Cast<T>(FRecordset::operator&(Other));
+		}
+		T operator-(const FRecordset& Other) const
+		{
+			return Cast<T>(FRecordset::operator-(Other));
+		}
 	};
 
 	// Adds to a model whose class another app publishes in a header. It is
@@ -1234,6 +1326,89 @@ namespace Strata
 		D Search(const FDomain& Domain) const
 		{
 			return Cast<D>(Base::Search(*this, Domain));
+		}
+		// A copy of every record: Order.Copy({{"name", "Again"}}).
+		D Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
+		{
+			return Cast<D>(Base::Copy(*this, this->Env().Vals(Values)));
+		}
+		D Browse(std::initializer_list<st_id> Ids) const
+		{
+			return Cast<D>(FRecordset::Browse(Ids));
+		}
+		D Exists() const
+		{
+			return Cast<D>(FRecordset::Exists());
+		}
+		D NameSearch(std::string_view Name, const FDomain& Conditions = FDomain(), int64_t Limit = 100) const
+		{
+			return Cast<D>(Base::NameSearch(*this, Name, Conditions, Limit));
+		}
+		// The records the function says yes to: Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; }).
+		template <class F>
+		D Filtered(F&& Keep) const
+		{
+			std::vector<st_id> Kept;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				if (Keep(*Row))
+				{
+					Kept.push_back((*Row).Id());
+				}
+			}
+			return Cast<D>(FRecordset::Browse(Kept.data(), static_cast<uint32_t>(Kept.size())));
+		}
+		// In the order of what the function gives: Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }).
+		template <class F>
+			requires std::is_invocable_v<F&, D&>
+		D Sorted(F&& Key, bool bDescending = false) const
+		{
+			using FKeyType = std::decay_t<std::invoke_result_t<F&, D&>>;
+			std::vector<std::pair<FKeyType, st_id>> Keyed;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				Keyed.emplace_back(Key(*Row), (*Row).Id());
+			}
+			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
+			{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
+			std::vector<st_id> Ordered;
+			for (const auto& Entry : Keyed)
+			{
+				Ordered.push_back(Entry.second);
+			}
+			return Cast<D>(FRecordset::Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())));
+		}
+		D Sorted(std::string_view Field, bool bDescending = false) const
+		{
+			return Cast<D>(FRecordset::Sorted(Field, bDescending));
+		}
+		// What the function gives for each record, in order: Orders.Mapped([](FSaleOrder& Order) { return Order.Name.Get(); }).
+		template <class F>
+			requires std::is_invocable_v<F&, D&>
+		auto Mapped(F&& Value) const
+		{
+			std::vector<std::decay_t<std::invoke_result_t<F&, D&>>> Out;
+			for (auto Row = begin(); Row != end(); ++Row)
+			{
+				Out.push_back(Value(*Row));
+			}
+			return Out;
+		}
+		FRecordset Mapped(std::string_view Path) const
+		{
+			return FRecordset::Mapped(Path);
+		}
+		D operator|(const FRecordset& Other) const
+		{
+			return Cast<D>(FRecordset::operator|(Other));
+		}
+		D operator&(const FRecordset& Other) const
+		{
+			return Cast<D>(FRecordset::operator&(Other));
+		}
+		D operator-(const FRecordset& Other) const
+		{
+			return Cast<D>(FRecordset::operator-(Other));
 		}
 	};
 
@@ -1388,4 +1563,17 @@ namespace Strata
 //   }
 #define STRATA_CONSTRAINS(OdooName, Func, ...)                                                      \
 	::Strata::Detail::FMethodMember Func##Watch = this->DeclareConstrains(OdooName, {__VA_ARGS__}); \
+	STRATA_METHOD(OdooName, Func)
+
+// A method run on the record a form is showing, when the user changes one of
+// the named fields: @api.onchange in Odoo. It sets other fields of the record;
+// nothing is saved until the user saves.
+//
+//   STRATA_ONCHANGE("_onchange_partner", OnchangePartner, "partner_id")
+//   void OnchangePartner_Implementation()
+//   {
+//       for (FSaleOrder& Order : *this) { Order.Note = Order.PartnerId->Comment; }
+//   }
+#define STRATA_ONCHANGE(OdooName, Func, ...)                                                      \
+	::Strata::Detail::FMethodMember Func##Watch = this->DeclareOnchange(OdooName, {__VA_ARGS__}); \
 	STRATA_METHOD(OdooName, Func)
