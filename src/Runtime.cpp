@@ -478,6 +478,7 @@ namespace Strata::Core
 		Detail::BindKeys(); // the host's own method and field keys
 		Apps.emplace_back();
 		DefineBaseApp(Apps.back());
+		DefineBaseModels(Apps.back());
 		ByName["base"] = &Apps.back();
 	}
 

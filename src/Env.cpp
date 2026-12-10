@@ -228,14 +228,7 @@ namespace Strata::Core
 				}
 				Out.Type = ST_FLOAT;
 				Out.FloatValue = In.Num();
-				if (Field.Digits >= 0 && Out.FloatValue != 0)
-				{ // kept to its decimals, halves away from zero. 12.345 is held as a hair
-					// under it, so the value is nudged by its last bit first, as Odoo does.
-					const double Scale = std::pow(10.0, Field.Digits);
-					double Scaled = Out.FloatValue * Scale;
-					Scaled += std::copysign(std::ldexp(1.0, std::ilogb(Scaled) - 52), Scaled);
-					Out.FloatValue = std::round(Scaled) / Scale;
-				}
+				Out.FloatValue = RoundDigits(Out.FloatValue, Field.Digits);
 				return true;
 			case ST_F_DATE:
 			{
@@ -633,6 +626,7 @@ namespace Strata::Core
 				std::fill(Column.begin(), Column.end(), uint8_t(0));
 			}
 			std::fill(Cache->Gone.begin(), Cache->Gone.end(), uint8_t(0));
+			DefaultCompany = 0;
 			Cache->RowOf.clear();
 			for (uint32_t Row = 0; Row < Cache->Ids.size(); ++Row)
 			{
@@ -1266,6 +1260,79 @@ namespace Strata::Core
 			}
 		}
 
+		// The company the work is being done for: the one in the context, else the first there is. 0: there is none.
+		st_id CompanyOf(FEnv* Env)
+		{
+			static const st_name Key = Intern("company_id"), ModelName = Intern("res.company");
+			if (const FVal* Set = Env->Ctx(Key))
+			{
+				return Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
+			}
+			if (!Env->DefaultCompany)
+			{
+				if (FModelClass* Companies = Env->Reg->Get(ModelName))
+				{
+					FStoreTerm Active;
+					Active.Column = "active";
+					Active.Op = ST_EQ;
+					Active.Value.Type = ST_BOOL;
+					Active.Value.IntValue = 1;
+					FStorePage Page;
+					Page.Order = {{"sequence", false}, {"id", false}};
+					Page.Limit = 1;
+					const std::vector<st_id> Found = Env->Store().Search(Companies->Table, {Active}, Page);
+					Env->DefaultCompany = Found.empty() ? 0 : Found[0];
+				}
+			}
+			return Env->DefaultCompany;
+		}
+
+		// An amount of money is kept to the decimals of its currency.
+		void RoundMoney(FEnv* Env, st_id Currency, FVal& Amount)
+		{
+			static const st_name ModelName = Intern("res.currency"), PlacesName = Intern("decimal_places");
+			FModelClass* Currencies = Env->Reg->Get(ModelName);
+			const int Places = Currencies ? Currencies->Find(PlacesName) : -1;
+			if (Places < 0 || Currency <= 0 || Amount.Type != ST_FLOAT)
+			{
+				return;
+			}
+			FCache* Cache = Env->Cache(Currencies);
+			st_value Decimals{};
+			if (!CellGet(Env, Cache, Cache->Row(Currency), static_cast<uint32_t>(Places), &Decimals))
+			{
+				Env->Abi.error = 0; // no such currency: the amount stays as given
+				return;
+			}
+			if (Decimals.type == ST_INT)
+			{
+				Amount.FloatValue = RoundDigits(Amount.FloatValue, static_cast<int>(Decimals.u.i));
+			}
+		}
+
+		st_value STRATA_CALL BaseDefaultToday(st_call*) noexcept
+		{
+			return FValue(Today()).Raw;
+		}
+		st_value STRATA_CALL BaseDefaultNow(st_call*) noexcept
+		{
+			return FValue(Now()).Raw;
+		}
+		st_value STRATA_CALL BaseDefaultCompany(st_call* Call) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				const st_id Company = CompanyOf(Env);
+				return Company ? FValue::Ref(Company).Raw : st_value{};
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return st_value{};
+		}
+
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
 			FEnv* Env = E(Call->env);
@@ -1358,6 +1425,14 @@ namespace Strata::Core
 						throw FError("'" + Field.Label + "' is required on " + Model->Description);
 					}
 					Row[Field.Slot] = std::move(Value);
+				}
+				for (const uint32_t Slot : Model->MonetarySlots)
+				{
+					const int Currency = Model->Find(Model->Fields[Slot].CurrencyName);
+					if (Currency >= 0 && Row[Currency].Type == ST_REF)
+					{
+						RoundMoney(Env, Row[Currency].IntValue, Row[Slot]);
+					}
 				}
 				for (const auto& [Parent, Link] : Model->Delegates)
 				{
@@ -1519,6 +1594,46 @@ namespace Strata::Core
 					Own.emplace_back(Field.Slot, std::move(Value));
 				}
 
+				for (auto& [Slot, Value] : Own)
+				{ // money is kept to the decimals of its currency: the one being written, or the one the record has
+					const FField& Field = Model->Fields[Slot];
+					if (Field.Type != ST_F_MONETARY || Value.IsNull())
+					{
+						continue;
+					}
+					const int Currency = Model->Find(Field.CurrencyName);
+					if (Currency < 0)
+					{
+						continue;
+					}
+					st_id Which = 0;
+					bool bGiven = false;
+					for (const auto& [OtherSlot, OtherValue] : Own)
+					{
+						if (static_cast<int>(OtherSlot) == Currency)
+						{
+							bGiven = true;
+							Which = OtherValue.Type == ST_REF ? OtherValue.IntValue : 0;
+						}
+					}
+					if (!bGiven)
+					{
+						st_value Has{};
+						if (!CellGet(Env, Cache, Call->self.rows[0], static_cast<uint32_t>(Currency), &Has))
+						{
+							return 0;
+						}
+						Which = Has.type == ST_REF ? Has.u.i : 0;
+					}
+					RoundMoney(Env, Which, Value);
+					for (auto& [Column, Kept] : Stored)
+					{
+						if (Column == Field.Column)
+						{
+							Kept = Value;
+						}
+					}
+				}
 				if (Model->WriteDateSlot >= 0 && !Vals->Items.empty())
 				{
 					Env->Store();
@@ -1987,7 +2102,7 @@ namespace Strata::Core
 		// The conditions of a search, as the store understands them: all must hold.
 		// An "and", "or" or "not" stands before the conditions it applies to, so the
 		// list is read from its end: what each one applies to is then already known.
-		std::vector<FStoreTerm> SearchTerms(FModelClass* Model, const st_domain& Domain)
+		std::vector<FStoreTerm> SearchTerms(FEnv* Env, FModelClass* Model, const st_domain& Domain)
 		{
 			if (Model->bAbstract)
 			{
@@ -1999,8 +2114,13 @@ namespace Strata::Core
 				int Depth = 1;
 			};
 			std::vector<FEntry> Stack;
-			bool bArchivedToo = Model->ActiveSlot < 0; // set once the conditions name "active" themselves, or ask for archived records
-			static const st_name ActiveName = Intern("active");
+			static const st_name ActiveName = Intern("active"), ActiveTest = Intern("active_test");
+			// Set once the conditions name "active" themselves or ask for archived records; the context can ask too.
+			bool bArchivedToo = Model->ActiveSlot < 0;
+			if (const FVal* Test = Env->Ctx(ActiveTest); Test && Test->Type == ST_BOOL && !Test->IntValue)
+			{
+				bArchivedToo = true;
+			}
 			const auto Pop = [&Stack]()
 			{
 				if (Stack.empty())
@@ -2124,7 +2244,7 @@ namespace Strata::Core
 			{
 				FCache* Cache = C(Call->self.cache);
 				FModelClass* Model = Cache->Cls;
-				const std::vector<FStoreTerm> Terms = SearchTerms(Model, Domain);
+				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				const FStorePage Page = SearchPage(Model, Domain);
 				Flush(Env); // stored computed values that are out of date are settled first
 				std::vector<st_id> Ids = Env->Store().Search(Model->Table, Terms, Page);
@@ -2143,7 +2263,7 @@ namespace Strata::Core
 			try
 			{
 				FModelClass* Model = C(Call->self.cache)->Cls;
-				const std::vector<FStoreTerm> Terms = SearchTerms(Model, Domain);
+				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				Flush(Env);
 				return Env->Store().Count(Model->Table, Terms);
 			}
@@ -2385,6 +2505,70 @@ namespace Strata::Core
 			E(Env)->Abi.error = 0;
 		}
 
+		// A context value changes: what was worked out from it is worked out again when next read.
+		void ContextChanged(FEnv* Env, const std::vector<std::pair<st_name, FVal>>& Frame)
+		{
+			for (const auto& [Key, Value] : Frame)
+			{
+				auto Found = Env->Reg->ContextDependents.find(Key);
+				if (Found != Env->Reg->ContextDependents.end())
+				{
+					Invalidate(Env, Found->second);
+				}
+			}
+		}
+		int STRATA_CALL ApiContextGet(st_env* RawEnv, st_name Key, st_value* Out)
+		{
+			FEnv* Env = E(RawEnv);
+			static const st_name Company = Intern("company_id");
+			try
+			{
+				if (const FVal* Set = Env->Ctx(Key))
+				{
+					*Out = Set->View();
+					return 1;
+				}
+				if (Key == Company)
+				{
+					if (const st_id Id = CompanyOf(Env))
+					{
+						*Out = FValue(static_cast<int64_t>(Id)).Raw;
+						return 1;
+					}
+				}
+			}
+			catch (const std::exception&)
+			{ // no storage to ask: as if not set
+			}
+			*Out = st_value{};
+			return 0;
+		}
+		uint32_t STRATA_CALL ApiContextPush(st_env* RawEnv, const st_vals* Values)
+		{
+			FEnv* Env = E(RawEnv);
+			std::vector<std::pair<st_name, FVal>> Frame;
+			if (Values)
+			{
+				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Values)->Items)
+				{
+					Frame.emplace_back(Key, FVal::From(Value));
+				}
+			}
+			Env->Context.push_back(std::move(Frame));
+			ContextChanged(Env, Env->Context.back());
+			return static_cast<uint32_t>(Env->Context.size());
+		}
+		void STRATA_CALL ApiContextPop(st_env* RawEnv, uint32_t Pushed)
+		{
+			FEnv* Env = E(RawEnv);
+			while (Pushed && Env->Context.size() >= Pushed)
+			{
+				const std::vector<std::pair<st_name, FVal>> Frame = std::move(Env->Context.back());
+				Env->Context.pop_back();
+				ContextChanged(Env, Frame);
+			}
+		}
+
 		int STRATA_CALL ApiCallDynamic(st_env* RawEnv, st_rs Self, st_name Method, const st_value* Args, uint32_t Count, st_value* Ret)
 		{
 			FEnv* Env = E(RawEnv);
@@ -2507,6 +2691,9 @@ namespace Strata::Core
 		Api.get_error = &ApiGetError;
 		Api.clear_error = &ApiClearError;
 		Api.call_dynamic = &ApiCallDynamic;
+		Api.context_get = &ApiContextGet;
+		Api.context_push = &ApiContextPush;
+		Api.context_pop = &ApiContextPop;
 	}
 
 	void DefineBaseApp(FAppDef& App)
@@ -2528,6 +2715,9 @@ namespace Strata::Core
 		ModelDef.Methods.push_back({Base::Search.Id, reinterpret_cast<void*>(&BaseSearch), &Detail::TThunk<FRecordset, FDomain>::Fn});
 		ModelDef.Methods.push_back({Base::SearchCount.Id, reinterpret_cast<void*>(&BaseSearchCount), &Detail::TThunk<int64_t, FDomain>::Fn});
 		ModelDef.Methods.push_back({Base::DisplayName.Id, reinterpret_cast<void*>(&BaseDisplayName), &Detail::TThunk<std::string_view>::Fn});
+		ModelDef.Methods.push_back({Base::DefaultToday.Id, reinterpret_cast<void*>(&BaseDefaultToday), &Detail::TThunk<FValue>::Fn});
+		ModelDef.Methods.push_back({Base::DefaultNow.Id, reinterpret_cast<void*>(&BaseDefaultNow), &Detail::TThunk<FValue>::Fn});
+		ModelDef.Methods.push_back({Base::DefaultCompany.Id, reinterpret_cast<void*>(&BaseDefaultCompany), &Detail::TThunk<FValue>::Fn});
 	}
 
 } // namespace Strata::Core

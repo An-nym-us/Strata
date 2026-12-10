@@ -166,9 +166,79 @@ cmake -S apps/todo -B build-todo -DSTRATA_ROOT=<this folder>
 ```
 
 Drop the resulting library in the folder the host mounts. The host looks for
-one symbol, `strata_app_entry`, checks the interface version (now 5) and data
+one symbol, `strata_app_entry`, checks the interface version (now 7) and data
 layout, and lets the app register its models. A library built for another
 interface version is refused with a message saying so; rebuild it.
+
+## Fields
+
+| Odoo | Strata | Holds | PostgreSQL column |
+| --- | --- | --- | --- |
+| `fields.Char(size=8)` | `FChar Name = Char("name").Size(8);` | text | `text` |
+| `fields.Text()` | `FText Notes = Text("notes");` | text | `text` |
+| `fields.Html()` | `FHtml Body = Html("body");` | text | `text` |
+| `fields.Integer()` | `FInteger Count = Integer("count");` | `int64_t` | `bigint` |
+| `fields.Float(digits=(16, 2))` | `FFloat Price = Float("price").Digits(2);` | `double` | `numeric` (`double precision` without digits) |
+| `fields.Monetary()` | `FMonetary Total = Monetary("total");` | `double`, kept to its currency's decimals | `numeric` |
+| `fields.Boolean()` | `FBoolean Done = Boolean("done");` | `bool` | `boolean` |
+| `fields.Date()` | `FDate Day = Date("day");` | `FDateValue` | `date` |
+| `fields.Datetime()` | `FDatetime At = Datetime("at");` | `FDatetimeValue` (UTC) | `timestamp` |
+| `fields.Selection([...])` | `FSelection State = Selection("state", {{"draft", "Draft"}});` | text | `text` |
+| `fields.Binary()` | `FBinary Picture = Binary("picture");` | bytes | `bytea` |
+| `fields.Json()` | `FJson Extra = Json("extra");` | JSON text | `jsonb` |
+| `fields.Many2one('res.partner')` | `TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner");` | a record | `bigint` with a foreign key and an index |
+| `fields.One2many('sale.order.line', 'order_id')` | `TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");` | records | none |
+| `fields.Many2many('res.partner.tag')` | `TMany2many<FResPartnerTag> TagIds = Many2many("tag_ids", "res.partner.tag");` | records | a relation table |
+
+What a field can be told, after its type: `.Required()`, `.Readonly()`,
+`.String("Label")`, `.Help(...)`, `.Default(value)`,
+`.DefaultFrom("_default_method")`, `.Index()`, `.Copy(false)`, `.Digits(2)`,
+`.Size(8)`, `.OnDelete(Cascade)`, `.Domain("[('active', '=', True)]")`,
+`.CurrencyField("currency_id")`, `.Compute("_compute_x")`,
+`.Depends({"a", "line_ids.b"})`, `.DependsContext({"company_id"})`,
+`.Store()`, `.Inverse("_inverse_x")`, `.Related("partner_id.email")`,
+`.SelectionAdd({...})`.
+
+Dates and times are small values with their own arithmetic:
+
+```cpp
+Order.DateOrder = Today();                              // FDateValue, in UTC
+Order.ValidUntil = Order.DateOrder.Get() + 30;          // thirty days on
+if (Order.ConfirmedAt.Get() < Now().AddDays(-7)) { ... }
+FDateValue::Of(2026, 12, 31).ToString();                // "2026-12-31"
+Orders.Search(FDomain{{"date_order", ST_GE, "2026-01-01"}});   // text is read as a date
+```
+
+Every model that holds records also has `create_date` and `write_date`, kept by
+the base model (`static constexpr bool _log_access = false;` turns that off).
+A model with an `active` field hides the records where it is off from every
+search, unless the conditions name `active`, the search is made
+`.WithArchived()`, or the context has `active_test` off.
+
+### Currencies, companies and context
+
+`res.currency`, `res.currency.rate` and `res.company` are part of every
+database, with Odoo's fields; their classes are in `<Strata/BaseModels.h>`.
+
+```cpp
+double Rounded = Order.CurrencyId->Round(12.345);               // 12.35 for a currency with cents
+double InYen = Usd.Convert(10.0, Jpy, Company, Today(), true);  // at the rate of that company and day
+FMonetary Total = Monetary("total");                            // rounded like its "currency_id" on every write
+FMany2one CompanyId = Many2one("company_id", "res.company").DefaultFrom("_default_company");
+```
+
+What Odoo keeps in the context travels with the work here too, for a stretch
+of code:
+
+```cpp
+FRecordset Company = Env().Company();                 // the company the work is done for
+{
+	auto Scope = Env().WithCompany(Branch);           // until Scope goes away
+	auto Dated = Env().WithContext({{"date", "2026-02-15"}, {"active_test", false}});
+	double Rate = Jpy.Rate;                           // the rate for Branch on that day
+}
+Env().Context("lang");                                // null when nothing set it
+```
 
 ## Use it from a host program
 
@@ -291,6 +361,12 @@ it is worked out when read. With it, the value is a column that can be
 searched; out-of-date values are settled a batch at a time, when read and
 before a search or a commit. A stored computed field added by a newly
 installed app is filled in for the records that already exist.
+
+A compute method can also give a list of records (a `One2many` or `Many2many`
+with `.Compute(...)`; such a list is not stored). A computed field with
+`.Inverse("_inverse_x")` can be set: the records take the value and the method
+carries it over to the fields it is worked out from. A related field declared
+with `.Readonly(false)` writes the value to the record it reads it from.
 
 ## Remote calls
 
@@ -425,4 +501,3 @@ both from the rule files in this folder.
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - A limit on the number of pooled connections
 - The Linux build (the code is written for it, but untested)
-- Computed fields that are lists of records, and writing through a related field

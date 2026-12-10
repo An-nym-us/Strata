@@ -16,4 +16,9 @@ namespace Strata::Base
 	inline TMethod<int64_t(FDomain)> SearchCount{"search_count"}; // how many records a search would find; limit and offset do not apply
 	inline TMethod<std::string_view()> DisplayName{"display_name"};
 
+	// Defaults any field can take: Date("day").DefaultFrom("_default_today").
+	inline TMethod<FValue()> DefaultToday{"_default_today"};     // today's date
+	inline TMethod<FValue()> DefaultNow{"_default_now"};         // this moment
+	inline TMethod<FValue()> DefaultCompany{"_default_company"}; // the company the work is being done for
+
 } // namespace Strata::Base

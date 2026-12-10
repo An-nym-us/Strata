@@ -6,6 +6,7 @@
 #pragma once
 
 #include <chrono>
+#include <cmath>
 
 #include "Abi.h"
 
@@ -164,6 +165,39 @@ namespace Strata
 		}
 		constexpr int64_t MicrosPerDay = 86400000000LL;
 	} // namespace Detail
+
+	// A number kept to so many decimals, halves away from zero: RoundDigits(2.675, 2)
+	// is 2.68. 2.675 is held as a hair under it, so the value is nudged by its last
+	// bit first, as Odoo does.
+	inline double RoundDigits(double Value, int Digits)
+	{
+		if (Value == 0 || Digits < 0 || Digits > 15)
+		{
+			return Value;
+		}
+		static constexpr double Powers[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+		double Scaled = Value * Powers[Digits];
+		Scaled += std::copysign(std::ldexp(1.0, std::ilogb(Scaled) - 52), Scaled);
+		return std::round(Scaled) / Powers[Digits];
+	}
+	// The same, to the nearest multiple of `Rounding`: 0.01 for cents, 0.05 for five-cent steps, 1 for whole units.
+	inline double RoundTo(double Value, double Rounding)
+	{
+		if (Value == 0 || !(Rounding > 0))
+		{
+			return Value;
+		}
+		const double Inverse = 1 / Rounding;
+		if (Inverse >= 1 && Inverse <= 1e15 && std::fabs(Inverse - std::round(Inverse)) < 1e-9 * Inverse)
+		{ // so many steps to the unit: dividing by a whole number keeps 12.35 exactly 12.35
+			double Scaled = Value * std::round(Inverse);
+			Scaled += std::copysign(std::ldexp(1.0, std::ilogb(Scaled) - 52), Scaled);
+			return std::round(Scaled) / std::round(Inverse);
+		}
+		double Steps = Value / Rounding;
+		Steps += std::copysign(std::ldexp(1.0, std::ilogb(Steps) - 52), Steps);
+		return std::round(Steps) * Rounding;
+	}
 
 	// A calendar date: what a Date field holds.
 	struct FDateValue
@@ -1123,6 +1157,31 @@ namespace Strata
 		}
 	};
 
+	// Keeps context values in force until it goes out of scope; see FEnv::WithContext.
+	class FContextScope
+	{
+		st_env* Env;
+		uint32_t Pushed;
+
+	public:
+		FContextScope(st_env* RawEnv, uint32_t Token) : Env(RawEnv), Pushed(Token)
+		{
+		}
+		FContextScope(FContextScope&& Other) noexcept : Env(Other.Env), Pushed(Other.Pushed)
+		{
+			Other.Env = nullptr;
+		}
+		FContextScope(const FContextScope&) = delete;
+		FContextScope& operator=(const FContextScope&) = delete;
+		~FContextScope()
+		{
+			if (Env)
+			{
+				GApi->context_pop(Env, Pushed);
+			}
+		}
+	};
+
 	class FEnv
 	{
 		st_env* Ptr;
@@ -1193,6 +1252,35 @@ namespace Strata
 		void SetSetting(std::string_view Key, const FValue& Value) const
 		{
 			GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw);
+		}
+
+		// What travels with the work being done, as Odoo's context does: the company,
+		// a date, whether archived records show ("active_test"). Null when not set.
+		FValue Context(std::string_view Key) const
+		{
+			st_value Value{};
+			GApi->context_get(Ptr, Detail::Intern(Key), &Value);
+			return FValue(Value);
+		}
+		// Sets context values for as long as the result is kept:
+		//   auto Scope = Env().WithContext({{"active_test", false}});
+		// Everything called until Scope goes away sees them, then the earlier values are back.
+		[[nodiscard]] FContextScope WithContext(std::initializer_list<std::pair<std::string_view, FValue>> Items) const
+		{
+			return FContextScope(Ptr, GApi->context_push(Ptr, Vals(Items).Raw()));
+		}
+		// The same, for the company the work is done for.
+		[[nodiscard]] FContextScope WithCompany(const FRecordset& Company) const
+		{
+			return WithContext({{"company_id", FValue(static_cast<int64_t>(Company.IsEmpty() ? 0 : Company.Id()))}});
+		}
+		// The company the work is being done for: the one set with WithCompany, or
+		// else the first company there is. Empty when there are no companies.
+		FRecordset Company() const
+		{
+			const FRecordset Companies = (*this)["res.company"];
+			const int64_t Id = Context("company_id").AsInt();
+			return Id > 0 ? Companies.Browse({Id}) : Companies;
 		}
 
 		// Everything changed through an environment is one transaction: nobody else
@@ -1814,6 +1902,17 @@ namespace Strata
 		FFieldSpec& Inverse(std::string_view Method)
 		{
 			return Attr("inverse_method", FValue(Method));
+		}
+		// For a computed field that is not stored: context values it is worked out
+		// from, so it is worked out again when one of them changes.
+		FFieldSpec& DependsContext(std::initializer_list<std::string_view> Keys)
+		{
+			std::string All;
+			for (std::string_view Key : Keys)
+			{
+				All.append(All.empty() ? "" : ",").append(Key);
+			}
+			return Attr("depends_context", FValue(All));
 		}
 		FFieldSpec& Depends(std::initializer_list<std::string_view> Paths)
 		{

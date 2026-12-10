@@ -23,7 +23,7 @@ namespace Strata::Core
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
-					InverseMethod = Intern("inverse_method");
+					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context");
 		};
 		const FKeys& K()
 		{
@@ -727,6 +727,14 @@ namespace Strata::Core
 			if (Type == ST_F_MONETARY)
 			{
 				Field.CurrencyField = Has(K().CurrencyField) ? Attrs[K().CurrencyField].StringValue : "currency_id";
+				Field.CurrencyName = Intern(Field.CurrencyField);
+			}
+			if (Has(K().DependsContext))
+			{
+				for (const std::string& Key : Split(Attrs[K().DependsContext].StringValue, ','))
+				{
+					Field.ContextKeys.push_back(Intern(Key));
+				}
 			}
 			else if (Has(K().CurrencyField))
 			{
@@ -888,11 +896,20 @@ namespace Strata::Core
 		}
 
 		Model->Defaults.assign(Model->Fields.size(), FVal{});
+		Model->MonetarySlots.clear();
 		for (const FField& Field : Model->Fields)
 		{
 			if (Field.bHasDefault)
 			{
 				Model->Defaults[Field.Slot] = Field.Def;
+			}
+			if (Field.Type == ST_F_MONETARY && !Field.bInherited && !Field.Computed())
+			{
+				Model->MonetarySlots.push_back(Field.Slot);
+			}
+			if (!Field.ContextKeys.empty() && (!Field.Computed() || Field.Stored()))
+			{
+				throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "': DependsContext() belongs on a computed field that is not stored");
 			}
 		}
 
@@ -1032,6 +1049,7 @@ namespace Strata::Core
 			Up->GoneTriggers.clear();
 			Up->ComputedSlots.clear();
 		}
+		ContextDependents.clear();
 
 		for (auto& Up : Models)
 		{
@@ -1070,6 +1088,10 @@ namespace Strata::Core
 				}
 				const std::string Where = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
 				Model->ComputedSlots.push_back(Slot);
+				for (st_name Key : Field.ContextKeys)
+				{
+					ContextDependents[Key].emplace_back(Model, Slot);
+				}
 				if (Field.Related.empty())
 				{
 					Field.Compute = MethodFind(Intern(Field.ComputeName));

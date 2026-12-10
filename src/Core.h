@@ -322,7 +322,9 @@ namespace Strata::Core
 		std::vector<std::string> Depends; // the paths the value is worked out from, as declared
 		std::string InverseName;          // the method that takes a value given for a computed field
 		uint32_t InverseId = 0;
-		bool bWriteThrough = false; // a related field that may be set: the value goes to the record it is read from
+		bool bWriteThrough = false;       // a related field that may be set: the value goes to the record it is read from
+		std::vector<st_name> ContextKeys; // a computed field that is not stored: context values it is worked out from
+		st_name CurrencyName = 0;         // Monetary: CurrencyField as a name
 		// "When this field changes on some records, work `Slot` of `Target` out again
 		// for the records of `Target` that reach them through `Path`" (an empty path:
 		// for those same records). `bBoth`: the change moves links, so the records
@@ -391,6 +393,7 @@ namespace Strata::Core
 		FField::FTargets Referrers;                 // stored many2one fields anywhere that point at this model
 		std::vector<FField::FTrigger> GoneTriggers; // computed fields to work out again when a record of this model is deleted
 		std::vector<uint32_t> ComputedSlots;        // this model's own computed fields
+		std::vector<uint32_t> MonetarySlots;        // its own Monetary fields
 		bool bReacts = false;                       // some computed field depends on this model's fields
 
 		std::vector<FField> Fields;
@@ -417,7 +420,8 @@ namespace Strata::Core
 		std::vector<std::unique_ptr<FModelClass>> Models;
 		std::unordered_map<st_name, FModelClass*> ByName;
 		std::vector<const FAppDef*> Apps;
-		std::unordered_map<st_name, std::vector<FSubDef>> Subs; // event subscribers of the installed apps
+		std::unordered_map<st_name, std::vector<FSubDef>> Subs;          // event subscribers of the installed apps
+		std::unordered_map<st_name, FField::FTargets> ContextDependents; // context key -> computed fields worked out from it
 
 		FModelClass* Get(st_name Name) const
 		{
@@ -492,7 +496,24 @@ namespace Strata::Core
 		// use of storage and end at commit or rollback.
 		std::unique_ptr<IStore> Conn;
 		bool bInTx = false;
-		int64_t TxNow = 0;                // when the transaction began: every record it touches gets this time
+		int64_t TxNow = 0; // when the transaction began: every record it touches gets this time
+		// Context values in force, newest last; each entry is one WithContext().
+		std::deque<std::vector<std::pair<st_name, FVal>>> Context;
+		st_id DefaultCompany = 0; // the first company there is, once looked up
+		const FVal* Ctx(st_name Key) const
+		{
+			for (auto Frame = Context.rbegin(); Frame != Context.rend(); ++Frame)
+			{
+				for (const auto& [Name, Value] : *Frame)
+				{
+					if (Name == Key)
+					{
+						return &Value;
+					}
+				}
+			}
+			return nullptr;
+		}
 		std::vector<uint32_t> Savepoints; // open ones, oldest first
 		uint32_t NextSavepoint = 0;
 		// Computed fields. `Todo`: stored values that are out of date, by (model index,
@@ -542,6 +563,7 @@ namespace Strata::Core
 	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot);
 	void Flush(FEnv* Env); // works out every stored computed value that is out of date; throws Strata::FError
 	void DefineBaseApp(FAppDef& App);
+	void DefineBaseModels(FAppDef& App); // currencies, rates and companies
 	const char* TypeName(uint32_t Ftype);
 
 	// ---- the database and the process-wide runtime --------------------------------

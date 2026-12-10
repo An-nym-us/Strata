@@ -3,6 +3,7 @@
 #include <contacts/Contacts.h>
 #include <sale/Sale.h>
 #include <Strata/Base.h>
+#include <Strata/BaseModels.h>
 #include <Strata/Model.h>
 #include <Strata/Host.h>
 #include <Strata/Sdk.h>
@@ -429,6 +430,8 @@ struct FTEvent : TModel<FTEvent>
 	FHtml Body = Html("body");
 	FBinary Picture = Binary("picture");
 	FJson Extra = Json("extra");
+	TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency");
+	FMany2one CompanyId = Many2one("company_id", "res.company").DefaultFrom("_default_company");
 };
 
 // What the base model looks after by itself, and defaults that a method gives.
@@ -1607,7 +1610,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 6);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 7);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2307,6 +2310,109 @@ static void FieldTests(const std::string& Postgres)
 		std::string Why;
 		CHECK(!Install({"tbadinverse"}, &Why) && Has(Why, "Inverse() belongs on a computed field that holds one value"));
 		CHECK(!Install({"tbadlist"}, &Why) && Has(Why, "a computed list of records cannot be stored"));
+	});
+
+	Run("currencies round, convert at the rate of the day, and keep money to their decimals; a company travels with the work", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FResCurrency Currencies = Cast<FResCurrency>(Env["res.currency"]);
+		FResCurrency Usd = Currencies.Create({{"name", "USD"}, {"symbol", "$"}});
+		FResCurrency Jpy = Currencies.Create({{"name", "JPY"}, {"symbol", "Y"}, {"rounding", 1.0}});
+		FResCurrency Bhd = Currencies.Create({{"name", "BHD dinar"}, {"symbol", "BD"}, {"rounding", 0.001}});
+		CHECK(Usd.DecimalPlaces == 2 && Jpy.DecimalPlaces == 0 && Bhd.DecimalPlaces == 3);
+		CHECK(Bhd.Name == "BHD"); // a currency code has 3 letters
+		CHECK_EQ(Usd.Round(2.675), 2.68);
+		CHECK_EQ(Usd.Round(-2.675), -2.68);
+		CHECK_EQ(Jpy.Round(1234.5), 1235.0);
+		CHECK_EQ(Bhd.Round(0.0005), 0.001);
+		CHECK(Usd.IsZero(0.004) && !Usd.IsZero(0.006) && Usd.IsZero(0.0));
+		CHECK(Usd.CompareAmounts(1.001, 1.004) == 0 && Usd.CompareAmounts(1.0, 1.01) == -1 && Usd.CompareAmounts(2.0, 1.99) == 1);
+		CHECK_EQ(RoundTo(1.13, 0.05), 1.15);
+		CHECK_EQ(RoundDigits(1.005, 2), 1.01);
+
+		// The company the work is done for: the first one, unless another is said.
+		FResCompany Companies = Cast<FResCompany>(Env["res.company"]);
+		CHECK(Env.Company().IsEmpty());
+		CHECK_ERROR("'Currency' is required on Companies", Companies.Create({{"name", "Nobody"}}));
+		FResCompany Acme = Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}});
+		Env.Rollback(); // looked up once per transaction: start over
+		Usd.Rebind(Currencies.Create({{"name", "USD"}, {"symbol", "$"}})); // a model object is pointed at other records with Rebind
+		Jpy.Rebind(Currencies.Create({{"name", "JPY"}, {"symbol", "Y"}, {"rounding", 1.0}}));
+		Acme.Rebind(Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}}));
+		FResCompany Branch = Companies.Create({{"name", "Branch"}, {"currency_id", FValue::Ref(Jpy.Id())}, {"parent_id", FValue::Ref(Acme.Id())}, {"sequence", 20}});
+		CHECK_EQ(Env.Company().Id(), Acme.Id());
+		CHECK(Branch.ParentId->Name == "Acme" && Branch.CurrencyId->Symbol == "Y");
+		{
+			const FContextScope Scope = Env.WithCompany(Branch);
+			CHECK_EQ(Env.Company().Id(), Branch.Id());
+			CHECK_EQ(Env.Context("company_id").AsInt(), Branch.Id());
+			{
+				const FContextScope Inner = Env.WithContext({{"lang", "fr_FR"}});
+				CHECK(Env.Context("lang").AsStr() == "fr_FR" && Env.Company().Id() == Branch.Id()); // what is not named stays
+			}
+			CHECK(Env.Context("lang").IsNull());
+		}
+		CHECK_EQ(Env.Company().Id(), Acme.Id());
+
+		// Rates: the newest one not after the day; a company's own before one shared by all.
+		FResCurrencyRate Rates = Cast<FResCurrencyRate>(Env["res.currency.rate"]);
+		FResCurrencyRate First = Rates.Create({{"currency_id", FValue::Ref(Jpy.Id())}, {"name", "2026-01-01"}, {"rate", 150.0}, {"company_id", FValue()}});
+		Rates.Create({{"currency_id", FValue::Ref(Jpy.Id())}, {"name", "2026-06-01"}, {"rate", 160.0}, {"company_id", FValue()}});
+		CHECK(First.Get("company_id").IsNull() && First.CurrencyId->Name == "JPY");
+		const FRecordset Nobody;
+		CHECK_EQ(Usd.Convert(10.0, Jpy, Nobody, FDateValue::Of(2026, 3, 1), true), 1500.0);
+		CHECK_EQ(Usd.Convert(10.0, Jpy, Nobody, "2026-07-01", true), 1600.0);
+		CHECK_EQ(Usd.Convert(10.0, Jpy, Nobody, "2025-01-01", true), 1500.0); // before any rate: the first one there will be
+		CHECK_EQ(Jpy.Convert(100.0, Usd, Nobody, "2026-07-01", true), 0.63);
+		CHECK_EQ(Jpy.Convert(100.0, Usd, Nobody, "2026-07-01", false), 0.625);
+		CHECK_EQ(Usd.Convert(10.0, Usd, Nobody, FValue(), true), 10.0);
+		CHECK_ERROR("is not a date", Usd.Convert(10.0, Jpy, Nobody, "someday", true));
+		Rates.Create({{"currency_id", FValue::Ref(Jpy.Id())}, {"name", "2026-02-01"}, {"rate", 200.0}, {"company_id", FValue::Ref(Branch.Id())}});
+		CHECK_EQ(Usd.Convert(10.0, Jpy, Branch, "2026-07-01", true), 2000.0);
+		CHECK_EQ(Usd.Convert(10.0, Jpy, Acme, "2026-07-01", true), 1600.0);
+		{ // a new rate takes the company the work is done for, and today's date
+			const FContextScope Scope = Env.WithCompany(Branch);
+			FResCurrencyRate Now = Rates.Create({{"currency_id", FValue::Ref(Usd.Id())}, {"rate", 1.0}});
+			CHECK(Now.CompanyId.Id() == Branch.Id() && Now.Name == Today());
+		}
+		// The current rate follows the company and the day the work is done for.
+		CHECK_EQ(static_cast<double>(Jpy.Rate), 160.0);
+		{
+			const FContextScope Scope = Env.WithContext({{"date", "2026-02-15"}});
+			CHECK_EQ(static_cast<double>(Jpy.Rate), 150.0);
+			const FContextScope Other = Env.WithCompany(Branch);
+			CHECK_EQ(static_cast<double>(Jpy.Rate), 200.0);
+		}
+		CHECK_EQ(static_cast<double>(Jpy.Rate), 160.0);
+		First.Rate = 155.0; // and a changed rate
+		{
+			const FContextScope Scope = Env.WithContext({{"date", "2026-02-15"}});
+			CHECK_EQ(static_cast<double>(Jpy.Rate), 155.0);
+		}
+
+		// Money is kept to the decimals of its currency.
+		FTEvent Events = Cast<FTEvent>(Env["t.event"]);
+		FTEvent Paid = Events.Create({{"name", "Paid"}, {"fee", 7.005}, {"currency_id", FValue::Ref(Usd.Id())}});
+		CHECK_EQ(static_cast<double>(Paid.Fee), 7.01);
+		CHECK_EQ(Paid.CompanyId.Id(), Acme.Id()); // from _default_company
+		Paid.Fee = 1.999;
+		CHECK_EQ(static_cast<double>(Paid.Fee), 2.0);
+		Paid.Write({{"fee", 1234.5}, {"currency_id", FValue::Ref(Jpy.Id())}});
+		CHECK_EQ(static_cast<double>(Paid.Fee), 1235.0);
+		CHECK(Paid.CurrencyId->Round(0.4) == 0.0 && Paid.CurrencyId->Name == "JPY");
+		FTEvent Free = Events.Create({{"name", "Free"}, {"fee", 0.12345}});
+		CHECK_EQ(static_cast<double>(Free.Fee), 0.12345); // no currency: as given
+
+		// The context can also ask for archived records.
+		Jpy.Active = false;
+		CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(1));
+		{
+			const FContextScope Scope = Env.WithContext({{"active_test", false}});
+			CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(2));
+		}
+		CHECK_EQ(NamesOf(Currencies.Search(FDomain().WithArchived())), (FStrings{"USD", "JPY"})); // active first, as the model orders them
+		Env.Rollback();
 	});
 
 	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]

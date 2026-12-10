@@ -14,7 +14,7 @@ endif()
 set(STRATA_APPS_OUT "${CMAKE_BINARY_DIR}/apps" CACHE PATH "Output folder for app libraries")
 include(cmake/StrataApp.cmake)
 
-add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp)
+add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp)
 target_include_directories(strata_core PRIVATE third_party/nlohmann)
 
 # PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake

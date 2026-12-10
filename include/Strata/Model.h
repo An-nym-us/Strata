@@ -148,6 +148,7 @@ namespace Strata
 				bCollecting = CollectFor == Level;
 				Declaring = DeclareFor == Level ? Builder : nullptr;
 			}
+			// Points this object at other records. (Assigning one model object to another is not possible: use this, or a new variable.)
 			STRATA_INLINE void Rebind(const FRecordset& Records)
 			{
 				static_cast<FRecordset&>(*this) = Records;
@@ -353,6 +354,14 @@ namespace Strata
 				if (Spec)
 				{
 					Spec->Inverse(Method);
+				}
+				return *this;
+			}
+			STRATA_INLINE TFieldDecl& DependsContext(std::initializer_list<std::string_view> Keys)
+			{
+				if (Spec)
+				{
+					Spec->DependsContext(Keys);
 				}
 				return *this;
 			}

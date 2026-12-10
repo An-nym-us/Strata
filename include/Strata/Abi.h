@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 6u
+#define STRATA_ABI_VERSION 7u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -388,6 +388,12 @@ extern "C"
 		uint32_t(STRATA_CALL* savepoint)(st_env* env);                              /* 0 = failed */
 		int(STRATA_CALL* savepoint_end)(st_env* env, uint32_t savepoint, int keep); /* keep = 0 undoes everything since */
 		int(STRATA_CALL* flush)(st_env* env);                                       /* brings stored computed fields up to date */
+
+		/* What travels with the work being done: the company, the language, whether
+     * archived records show. A value pushed here holds until it is popped. */
+		int(STRATA_CALL* context_get)(st_env* env, st_name key, st_value* out);  /* 1 = it has a value */
+		uint32_t(STRATA_CALL* context_push)(st_env* env, const st_vals* values); /* gives what context_pop takes */
+		void(STRATA_CALL* context_pop)(st_env* env, uint32_t pushed);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */
