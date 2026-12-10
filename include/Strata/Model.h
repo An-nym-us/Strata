@@ -103,38 +103,119 @@ namespace Strata
 		{
 			st_env* Env = nullptr;
 			st_rs Rs{};
-			FModelBuilder* Declaring = nullptr; // set: the object is read for what it declares
-			bool bCollecting = false;           // set: the object is the one that names the fields
-			bool bSet = false;                  // unset: the next object starts out empty
+			FModelBuilder* Builder = nullptr; // where declarations go
+			FClassInfo* DeclareFor = nullptr; // set: the object is read for what this class declares
+			FClassInfo* CollectFor = nullptr; // set: the object is the one that names this class's fields
+			bool bSet = false;                // unset: the next object starts out empty
 		};
 		inline thread_local FBirth GBirth;
 
 		// The part of a model object that does not depend on its class.
 		class FModelCore : public FRecordset
 		{
+			FModelBuilder* Builder = nullptr;
+			FClassInfo* DeclareFor = nullptr;
+			FClassInfo* CollectFor = nullptr;
+
 		public:
-			FModelBuilder* Declaring;
+			// These hold for the class whose members are being set up right now:
+			// a class that extends another is set up in two steps, base first.
+			FModelBuilder* Declaring = nullptr;
 			FClassInfo* Info = nullptr;
 			uint32_t NextField = 0;
-			bool bCollecting;
+			bool bCollecting = false;
 
-			STRATA_INLINE FModelCore() : Declaring(nullptr), bCollecting(false)
+			STRATA_INLINE FModelCore()
 			{
 				if (GBirth.bSet)
 				{
 					const FBirth Birth = GBirth;
 					GBirth = FBirth{};
 					static_cast<FRecordset&>(*this) = FRecordset(Birth.Env, Birth.Rs);
-					Declaring = Birth.Declaring;
-					bCollecting = Birth.bCollecting;
+					Builder = Birth.Builder;
+					DeclareFor = Birth.DeclareFor;
+					CollectFor = Birth.CollectFor;
 				}
 			}
 			FModelCore(const FModelCore&) = delete;
 			FModelCore& operator=(const FModelCore&) = delete;
 
+			// The members that follow belong to the class `Level` describes.
+			STRATA_INLINE void EnterLevel(FClassInfo* Level)
+			{
+				Info = Level;
+				NextField = 0;
+				bCollecting = CollectFor == Level;
+				Declaring = DeclareFor == Level ? Builder : nullptr;
+			}
 			STRATA_INLINE void Rebind(const FRecordset& Records)
 			{
 				static_cast<FRecordset&>(*this) = Records;
+			}
+		};
+
+		// The first object of a class in a program names its fields and methods, once.
+		template <class C>
+		void PrepareClass(FClassInfo& Info)
+		{
+			std::lock_guard<std::recursive_mutex> Lock(Info.Mu);
+			if (Info.bReady.load() || Info.bPreparing)
+			{
+				return;
+			}
+			Info.bPreparing = true;
+			Info.Fields.clear();
+			GBirth = FBirth{};
+			GBirth.CollectFor = &Info;
+			GBirth.bSet = true;
+			try
+			{
+				Info.Proto = new C();
+			}
+			catch (...)
+			{
+				GBirth = FBirth{};
+				Info.bPreparing = false;
+				throw;
+			}
+			Info.bPreparing = false;
+			Info.bReady.store(true);
+		}
+
+		// Walks records one at a time, as objects of the model class C.
+		struct FRowEnd
+		{
+		};
+		template <class C>
+		class TRowIterator
+		{
+			C Row;
+			FRecordset All;
+			uint32_t Index = 0;
+
+		public:
+			explicit TRowIterator(const FRecordset& Records) : All(Records)
+			{
+				if (All.Num() > 0)
+				{
+					Row.Rebind(All[0]);
+				}
+			}
+			C& operator*()
+			{
+				return Row;
+			}
+			TRowIterator& operator++()
+			{
+				if (++Index < All.Num())
+				{
+					Row.Rebind(All[Index]);
+				}
+				return *this;
+			}
+			bool operator!=(FRowEnd) const
+			{
+				return Index < All.Num();
 			}
 		};
 
@@ -581,7 +662,9 @@ namespace Strata
 		{
 			return *this = Other.Get();
 		}
-		friend bool operator==(const TValueField& Left, std::type_identity_t<V> Right)
+		template <class X>
+			requires(!std::derived_from<X, Detail::TFieldMember<V>>) && requires(V Mine, const X& Theirs) { Mine == Theirs; }
+		friend bool operator==(const TValueField& Left, const X& Right)
 		{
 			return Left.Get() == Right;
 		}
@@ -769,11 +852,11 @@ namespace Strata
 		}
 		auto begin() const
 		{
-			return typename TModel<M>::FIterator(this->Get());
+			return Detail::TRowIterator<M>(this->Get());
 		}
 		auto end() const
 		{
-			return typename TModel<M>::FEnd{};
+			return Detail::FRowEnd{};
 		}
 		// Straight from the column: no record is visited one by one.
 		double Sum(FFloat M::* Member) const
@@ -795,33 +878,6 @@ namespace Strata
 	{
 		static inline Detail::FClassInfo SharedInfo;
 
-		// The first object of a class in a program names its fields and methods, once.
-		static void Prepare()
-		{
-			Detail::FClassInfo& Info = SharedInfo;
-			std::lock_guard<std::recursive_mutex> Lock(Info.Mu);
-			if (Info.bReady.load() || Info.bPreparing)
-			{
-				return;
-			}
-			Info.bPreparing = true;
-			Info.Fields.clear();
-			Detail::GBirth = Detail::FBirth{};
-			Detail::GBirth.bCollecting = true;
-			Detail::GBirth.bSet = true;
-			try
-			{
-				Info.Proto = new T();
-			}
-			catch (...)
-			{
-				Detail::GBirth = Detail::FBirth{};
-				Info.bPreparing = false;
-				throw;
-			}
-			Info.bPreparing = false;
-			Info.bReady.store(true);
-		}
 		template <class Accessor>
 		STRATA_INLINE Detail::TFieldDecl<Accessor> Decl(const char* Name, FFieldSpec (*Make)())
 		{
@@ -833,19 +889,23 @@ namespace Strata
 
 		STRATA_INLINE TModel()
 		{
-			Info = &SharedInfo;
-			if (!Info->bReady.load(std::memory_order_acquire) && !bCollecting)
+			EnterLevel(&SharedInfo);
+			if (!SharedInfo.bReady.load(std::memory_order_acquire) && !bCollecting)
 			{
-				Prepare();
+				Detail::PrepareClass<T>(SharedInfo);
 			}
 		}
 
+		static Detail::FClassInfo& LevelInfo()
+		{
+			return SharedInfo;
+		}
 		// The object whose members name this class's fields; never used for records.
 		static const T& Prototype()
 		{
 			if (!SharedInfo.bReady.load(std::memory_order_acquire))
 			{
-				Prepare();
+				Detail::PrepareClass<T>(SharedInfo);
 			}
 			return *static_cast<const T*>(SharedInfo.Proto);
 		}
@@ -919,7 +979,7 @@ namespace Strata
 			using FResult = typename Detail::TMemberSig<decltype(Fn)>::FResult;
 			if (!Detail::TMethodSlot<Fn>::Key)
 			{
-				Prototype();
+				Detail::TMemberSig<decltype(Fn)>::FClass::Prototype();
 			}
 			if constexpr (std::is_void_v<FResult>)
 			{
@@ -933,40 +993,8 @@ namespace Strata
 
 		// ---- the records, as objects of this class ----
 
-		struct FEnd
-		{
-		};
-		class FIterator
-		{
-			T Row;
-			FRecordset All;
-			uint32_t Index = 0;
-
-		public:
-			explicit FIterator(const FRecordset& Records) : All(Records)
-			{
-				if (All.Num() > 0)
-				{
-					Row.Rebind(All[0]);
-				}
-			}
-			T& operator*()
-			{
-				return Row;
-			}
-			FIterator& operator++()
-			{
-				if (++Index < All.Num())
-				{
-					Row.Rebind(All[Index]);
-				}
-				return *this;
-			}
-			bool operator!=(FEnd) const
-			{
-				return Index < All.Num();
-			}
-		};
+		using FIterator = Detail::TRowIterator<T>;
+		using FEnd = Detail::FRowEnd;
 		// for (FSaleOrder& Order : *this): one record at a time.
 		FIterator begin() const
 		{
@@ -1005,6 +1033,69 @@ namespace Strata
 		}
 	};
 
+	// Adds to a model whose class another app publishes in a header. It is
+	// _inherit with that class in hand: its fields and methods are members here
+	// too, next to the ones this class adds.
+	//
+	//   struct FSalePartner : TExtend<FSalePartner, FResPartner>
+	//   {
+	//       FFloat CreditLimit = Float("credit_limit").Default(100.0);
+	//
+	//       STRATA_METHOD("greeting", Greeting)
+	//       std::string Greeting_Implementation(FSuper Super)
+	//       {
+	//           return Super() + " (" + Email + ")";    // Email is declared by FResPartner
+	//       }
+	//   };
+	template <class D, class B>
+	class TExtend : public B
+	{
+		static inline Detail::FClassInfo SharedInfo;
+
+	public:
+		using ThisClass = D;
+		using FExtends = B;
+
+		STRATA_INLINE TExtend()
+		{
+			this->EnterLevel(&SharedInfo);
+			if (!SharedInfo.bReady.load(std::memory_order_acquire) && !this->bCollecting)
+			{
+				Detail::PrepareClass<D>(SharedInfo);
+			}
+		}
+		static Detail::FClassInfo& LevelInfo()
+		{
+			return SharedInfo;
+		}
+		static const D& Prototype()
+		{
+			if (!SharedInfo.bReady.load(std::memory_order_acquire))
+			{
+				Detail::PrepareClass<D>(SharedInfo);
+			}
+			return *static_cast<const D*>(SharedInfo.Proto);
+		}
+
+		using FIterator = Detail::TRowIterator<D>;
+		FIterator begin() const
+		{
+			return FIterator(*this);
+		}
+		Detail::FRowEnd end() const
+		{
+			return {};
+		}
+		D Create(std::initializer_list<std::pair<std::string_view, FValue>> Values) const
+		{
+			return Cast<D>(Base::Create(*this, this->Env().Vals(Values)));
+		}
+		D Search(const FDomain& Domain) const
+		{
+			return Cast<D>(Base::Search(*this, Domain));
+		}
+	};
+
 	// Records of any kind, as an object of the model class M:
 	//   FResPartner Partners = Cast<FResPartner>(Env["res.partner"]);
 	template <class M>
@@ -1020,57 +1111,89 @@ namespace Strata
 
 	namespace Detail
 	{
+		// The model a class is about: its own _name, or the one it adds to.
+		template <class M>
+		const char* ModelNameOf()
+		{
+			if constexpr (requires { typename M::FExtends; })
+			{
+				return ModelNameOf<typename M::FExtends>();
+			}
+			else if constexpr (requires { M::_name; })
+			{
+				return M::_name;
+			}
+			else
+			{
+				return M::_inherit;
+			}
+		}
+
 		// Sends a model class's name, options, fields and methods to the host.
 		template <class M>
 		void DeclareModel(FApp& App)
 		{
 			const char* Name = nullptr;
 			const char* Inherit = nullptr;
-			if constexpr (requires { M::_name; })
+			bool bExtends = false;
+			if constexpr (requires { typename M::FExtends; })
 			{
-				Name = M::_name;
+				Inherit = ModelNameOf<M>();
+				bExtends = true;
 			}
-			if constexpr (requires { M::_inherit; })
+			else
 			{
-				Inherit = M::_inherit;
+				if constexpr (requires { M::_name; })
+				{
+					Name = M::_name;
+				}
+				if constexpr (requires { M::_inherit; })
+				{
+					Inherit = M::_inherit;
+				}
+				if (!Name && !Inherit)
+				{
+					throw FError("a model class says which model it is with _name, or which one it adds to with _inherit");
+				}
+				bExtends = !Name || (Inherit && std::strcmp(Name, Inherit) == 0);
 			}
-			if (!Name && !Inherit)
-			{
-				throw FError("a model class says which model it is with _name, or which one it adds to with _inherit");
-			}
-			const bool bExtends = !Name || (Inherit && std::strcmp(Name, Inherit) == 0);
 			FModelBuilder Builder = bExtends ? App.Extend(Inherit) : App.Model(Name);
 			if (!bExtends && Inherit)
 			{
 				Builder.Inherit(Inherit);
 			}
-			if constexpr (requires { M::_description; })
+			// A class made with TExtend sees the options of the class it extends: those are not its own.
+			if constexpr (!requires { typename M::FExtends; })
 			{
-				Builder.Description(M::_description);
-			}
-			if constexpr (requires { M::_order; })
-			{
-				Builder.Order(M::_order);
-			}
-			if constexpr (requires { M::_rec_name; })
-			{
-				Builder.RecName(M::_rec_name);
-			}
-			if constexpr (requires { M::_table; })
-			{
-				Builder.Table(M::_table);
-			}
-			if constexpr (requires { M::_abstract; })
-			{
-				Builder.Abstract(M::_abstract);
-			}
-			if constexpr (requires { M::_inherits; })
-			{ // {parent model, link field}: part of each record is kept on a parent record
-				Builder.Delegate(M::_inherits.first, M::_inherits.second);
+				if constexpr (requires { M::_description; })
+				{
+					Builder.Description(M::_description);
+				}
+				if constexpr (requires { M::_order; })
+				{
+					Builder.Order(M::_order);
+				}
+				if constexpr (requires { M::_rec_name; })
+				{
+					Builder.RecName(M::_rec_name);
+				}
+				if constexpr (requires { M::_table; })
+				{
+					Builder.Table(M::_table);
+				}
+				if constexpr (requires { M::_abstract; })
+				{
+					Builder.Abstract(M::_abstract);
+				}
+				if constexpr (requires { M::_inherits; })
+				{ // {parent model, link field}: part of each record is kept on a parent record
+					Builder.Delegate(M::_inherits.first, M::_inherits.second);
+				}
 			}
 			M::Prototype();
 			GBirth = FBirth{};
-			GBirth.Declaring = &Builder;
+			GBirth.Builder = &Builder;
+			GBirth.DeclareFor = &M::LevelInfo();
 			GBirth.bSet = true;
 			M Declared; // its members declare themselves
 			(void)Declared;

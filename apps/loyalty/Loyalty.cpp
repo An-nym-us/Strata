@@ -1,15 +1,11 @@
 #include <contacts/Contacts.h>
 
-#include <Strata/Model.h>
-
 using namespace Strata;
 
 // class ResPartner(models.Model):
 //     _inherit = 'res.partner'
-struct FResPartner : TModel<FResPartner>
+struct FLoyaltyPartner : TExtend<FLoyaltyPartner, FResPartner>
 {
-	static constexpr auto _inherit = "res.partner";
-
 	STRATA_METHOD("greeting", Greeting)
 	std::string Greeting_Implementation(FSuper Super)
 	{
@@ -28,7 +24,7 @@ struct FLoyaltyCard : TModel<FLoyaltyCard>
 	static constexpr auto _description = "Loyalty card";
 	static constexpr std::pair _inherits{"res.partner", "partner_id"};
 
-	FMany2one PartnerId = Many2one("partner_id", "res.partner");
+	TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner");
 	FInteger Points = Integer("points").Default(0);
 	// "name" is kept on the linked contact; the label follows it there as well.
 	FChar Label = Char("label").Compute("loyalty_compute_label").Depends({"name", "points"}).Store();
@@ -38,12 +34,12 @@ struct FLoyaltyCard : TModel<FLoyaltyCard>
 	{
 		for (FLoyaltyCard& Card : *this)
 		{
-			Card.Label = std::string(Card.Get(Contacts::Name)) + " (" + std::to_string(Card.Points) + ")";
+			Card.Label = Card.PartnerId->Name + " (" + std::to_string(Card.Points) + ")";
 		}
 	}
 };
 
 STRATA_APP()
 {
-	App.Register<FResPartner, FLoyaltyCard>();
+	App.Register<FLoyaltyPartner, FLoyaltyCard>();
 }

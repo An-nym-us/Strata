@@ -365,11 +365,9 @@ struct FTPet : TModel<FTPet>
 		return Total;
 	}
 };
-// A second app adds to the same model: _inherit without _name.
-struct FTPetLoud : TModel<FTPetLoud>
+// A second app adds to the same model, building on the first app's class: its fields are members here too.
+struct FTPetLoud : TExtend<FTPetLoud, FTPet>
 {
-	static constexpr auto _inherit = "t.pet";
-
 	FBoolean Loud = Boolean("loud");
 
 	STRATA_METHOD("describe", Describe)
@@ -388,8 +386,8 @@ struct FTPetLoud : TModel<FTPetLoud>
 	STRATA_METHOD("t_pet_rename", Rename)
 	std::string Rename_Implementation(FSuper Super, std::string NewName)
 	{
-		const std::string Old(Get("name").AsStr()); // a field the other class declares
-		Set("name", FValue(std::string_view(NewName)));
+		const std::string Old = Name; // a field the other class declares
+		Name = NewName;
 		Super(NewName); // nothing to run before this one; the result is not used
 		return Old;
 	}
@@ -405,9 +403,16 @@ STRATA_STATIC_APP(AppTclass1, "tclass1", "1.0", "")
 {
 	App.Register<FTPet>();
 }
+// Adding to a model by its name alone also works, without the other app's class.
+struct FTPetNote : TModel<FTPetNote>
+{
+	static constexpr auto _inherit = "t.pet";
+
+	FChar Note = Char("note");
+};
 STRATA_STATIC_APP(AppTclass2, "tclass2", "1.0", "tclass1")
 {
-	App.Register<FTPetLoud>();
+	App.Register<FTPetLoud, FTPetNote>();
 }
 
 STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
@@ -760,7 +765,16 @@ static void ComputedTests()
 		CHECK_EQ(Loud.Rename("Max"), std::string("Rex"));
 		CHECK_EQ(Loud.Describe(), std::string("Max is 4!"));
 		CHECK_EQ(std::string(Loud.CallDynamic("t_pet_rename", {FValue("Rex")}).AsStr()), std::string("Max")); // by name, as a remote caller would
-		CHECK_EQ(Cast<FTPet>(Loud).Grow(1), 6);                                                               // the override doubles the years: 4 + 2
+		// The extending class has the first class's fields and methods, and walks records as itself.
+		CHECK(Loud.Name == "Rex" && Loud.Age == 4 && Loud.Loud);
+		for (FTPetLoud& Each : Loud.Search(FDomain{{"owner_id", ST_NE, FValue()}}))
+		{
+			CHECK(Each.Name == "Tom" && !Each.Loud && Each.OwnerId->Name == "Rex");
+		}
+		FTPetNote Noted = Cast<FTPetNote>(Loud);
+		Noted.Note = "barks";
+		CHECK(Noted.Note == "barks");
+		CHECK_EQ(Cast<FTPet>(Loud).Grow(1), 6); // the override doubles the years: 4 + 2
 		CHECK_ERROR("Super() is used as another type", Loud.BadSuper());
 	});
 

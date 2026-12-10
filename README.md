@@ -46,28 +46,44 @@ An app is a folder with `app.json` (name, version, dependencies), a five-line
 way Odoo declares one:
 
 ```cpp
-#include <Strata/Model.h>
+#include <contacts/Contacts.h>   // the contacts app's classes: FResPartner
 using namespace Strata;
 
+// class ResPartner(models.Model):
+//     _inherit = 'res.partner'
+struct FSalePartner : TExtend<FSalePartner, FResPartner>
+{
+	FFloat CreditLimit = Float("credit_limit").Default(100.0);
+	FChar  Email       = Char("email").Required();   // declared again: only what is named here changes
+
+	STRATA_METHOD("greeting", Greeting)              // contacts defines it; this overrides it
+	std::string Greeting_Implementation(FSuper Super)
+	{
+		return Super() + " <" + Email + ">";         // Super(): the version this one replaces
+	}
+};
+
+// class SaleOrder(models.Model):
+//     _name = 'sale.order'
 struct FSaleOrder : TModel<FSaleOrder>
 {
-	static constexpr const char* _name = "sale.order";
-	static constexpr const char* _description = "Sales order";
-	static constexpr const char* _order = "name";
+	static constexpr auto _name = "sale.order";
+	static constexpr auto _description = "Sales order";
+	static constexpr auto _order = "name";
 
-	FChar      Name        = Char("name").Required();
-	FMany2one  PartnerId   = Many2one("partner_id", "res.partner").Required().OnDelete(Restrict);
-	FFloat     Amount      = Float("amount").Default(0.0);
-	FSelection State       = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
-	FOne2many  LineIds     = One2many("line_ids", "sale.order.line", "order_id");
-	FFloat     TotalAmount = Float("total_amount").Compute("_compute_total").Depends({"line_ids.price"}).Store();
+	FChar                     Name        = Char("name").Required();
+	TMany2one<FSalePartner>   PartnerId   = Many2one("partner_id", "res.partner").Required().OnDelete(Restrict);
+	FFloat                    Amount      = Float("amount").Default(0.0);
+	FSelection                State       = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
+	TOne2many<FSaleOrderLine> LineIds     = One2many("line_ids", "sale.order.line", "order_id");
+	FFloat                    TotalAmount = Float("total_amount").Compute("_compute_total").Depends({"line_ids.price"}).Store();
 
 	STRATA_METHOD("_compute_total", ComputeTotal)
 	void ComputeTotal_Implementation()
 	{
 		for (FSaleOrder& Order : *this)
 		{
-			Order.TotalAmount = Order.LineIds.Sum("price");
+			Order.TotalAmount = Order.LineIds.Sum(&FSaleOrderLine::Price);
 		}
 	}
 
@@ -76,57 +92,59 @@ struct FSaleOrder : TModel<FSaleOrder>
 	{
 		for (FSaleOrder& Order : *this)
 		{
-			if (Order.Amount > Order.PartnerId.As<FResPartner>().CreditLimit)
+			if (Order.Amount > Order.PartnerId->CreditLimit)
 			{
-				throw FError("order " + std::string(Order.Name) + " is over the customer's credit limit");
+				throw FError("order " + Order.Name + " is over the customer's credit limit");
 			}
 		}
 		return Write({{"state", "sale"}});
 	}
 };
 
-// Adds to a model another app owns: _inherit, and no _name.
-struct FResPartner : TModel<FResPartner>
-{
-	static constexpr const char* _inherit = "res.partner";
-
-	FFloat CreditLimit = Float("credit_limit").Default(100.0);
-	FChar  Email       = Char("email").Required();          // declared again: only what is named here changes
-
-	STRATA_METHOD("greeting", Greeting)                     // the contacts app defines it; this overrides it
-	std::string_view Greeting_Implementation()
-	{
-		std::string Text(Super<std::string_view>());        // the version this one replaces
-		return Env().Hold(Text + "!");
-	}
-};
-
 STRATA_APP()
 {
-	App.Register<FSaleOrder, FResPartner>();
+	App.Register<FSalePartner, FSaleOrder>();
 }
 ```
 
 | Odoo | Strata |
 | --- | --- |
 | `class SaleOrder(models.Model):` | `struct FSaleOrder : TModel<FSaleOrder>` |
-| `_name`, `_inherit`, `_description`, `_order`, `_rec_name`, `_table` | the same names, as `static constexpr` members |
-| `_inherits = {'res.partner': 'partner_id'}` | `static constexpr std::pair<const char*, const char*> _inherits{"res.partner", "partner_id"};` |
+| `_name`, `_description`, `_order`, `_rec_name`, `_table` | the same names: `static constexpr auto _name = "sale.order";` |
+| `_inherit = 'res.partner'` | `struct FSalePartner : TExtend<FSalePartner, FResPartner>` with the other app's class, or `static constexpr auto _inherit = "res.partner";` without it |
+| `_inherits = {'res.partner': 'partner_id'}` | `static constexpr std::pair _inherits{"res.partner", "partner_id"};` |
 | `name = fields.Char(required=True)` | `FChar Name = Char("name").Required();` |
 | `string=`, `help=`, `default=`, `readonly=`, `ondelete=`, `compute=`, `store=`, `related=`, `selection_add=` | `.String()`, `.Help()`, `.Default()`, `.Readonly()`, `.OnDelete()`, `.Compute()`, `.Store()`, `.Related()`, `.SelectionAdd()` |
 | `@api.depends('line_ids.price')` | `.Depends({"line_ids.price"})` on the field |
 | `def action_confirm(self):` | `STRATA_METHOD("action_confirm", Confirm)` above `bool Confirm_Implementation()` |
+| `super().greeting()` | take `FSuper Super` as the first parameter, then `Super()` |
 | `for order in self:` | `for (FSaleOrder& Order : *this)` |
 | `order.amount`, `order.amount = 5` | `Order.Amount`, `Order.Amount = 5.0` |
-| `order.partner_id.name` | `Order.PartnerId.As<FResPartner>().Name` |
-| `super().greeting()` | `Super<std::string_view>()` |
+| `order.partner_id.credit_limit` | `Order.PartnerId->CreditLimit` |
+| `for line in order.line_ids:` | `for (FSaleOrderLine& Line : Order.LineIds)` |
+| `sum(order.line_ids.mapped('price'))` | `Order.LineIds.Sum(&FSaleOrderLine::Price)` or `.Sum("price")` |
 | `self.write({...})`, `self.search([...])`, `self.create({...})` | `Write({...})`, `Search(FDomain{...})`, `Create({...})` |
 | `self.env['sale.order']` | `Cast<FSaleOrder>(Env()["sale.order"])` |
 
-`Order.Confirm()` runs the newest override first, as a method call does in
-Odoo; the body you write is `Confirm_Implementation`, the way Unreal splits
-native events. Records come one at a time out of a `for` loop, and a field
-read there costs a few nanoseconds.
+Things worth knowing:
+
+- `Order.Confirm()` runs the newest override first, as a method call does in
+  Odoo; the body you write is `Confirm_Implementation`, the way Unreal splits
+  native events.
+- Text is plain `std::string`, in parameters and results. Text fields join
+  with `+` and compare with `==`.
+- `Super()` becomes whatever the method returns: `return Super(Vals);`,
+  `std::string Text = Super();`. Give a number a name before doing sums with
+  it: `int64_t Before = Super(Count);`.
+- A link written as `TMany2one<FOther>` or `TOne2many<FOther>` knows the class
+  on the other side; plain `FMany2one` and `FOne2many` give records without one.
+- A model class holds field members and methods, nothing else, and has no
+  constructor. One object per thread is reused for every call, so calling a
+  method through a class costs about 5 ns; a field read in a `for` loop about
+  6 ns per record.
+- An app that publishes its classes in a header (as `apps/contacts/Contacts.h`
+  does) lets others build on them. Apps are still compiled separately and
+  agree only on model, field and method names.
 
 Underneath, a class is a list of calls to a plainer interface, which is there
 to use directly and can be mixed with classes, also on one model:
@@ -405,9 +423,6 @@ both from the rule files in this folder.
   grouping done by the database, reading a large result a batch at a time, and a
   bound on the memory one request can use
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
-- Model classes shared between apps through a header, and making a call through
-  a model class as cheap as one through the plain interface (now about 10 ns
-  against 2.5 ns)
 - A limit on the number of pooled connections
 - The Linux build (the code is written for it, but untested)
 - Computed fields that are lists of records, and writing through a related field
