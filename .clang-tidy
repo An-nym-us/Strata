@@ -1,0 +1,35 @@
+# Unreal Engine naming for Strata. Abi.h is the plain-C boundary and keeps C names.
+Checks: '-*,readability-identifier-naming'
+HeaderFilterRegex: '.*[/\\](include[/\\]Strata|src|apps[/\\][a-z_]+|tests|tests[/\\]fixtures|bench)[/\\][A-Za-z]+\.h$'
+ExcludeHeaderFilterRegex: '.*[/\\]Abi\.h$'
+CheckOptions:
+  readability-identifier-naming.AggressiveDependentMemberLookup: true
+  readability-identifier-naming.NamespaceCase: CamelCase
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.ClassPrefix: F
+  readability-identifier-naming.ClassIgnoredRegexp: '^[TI][A-Z].*'
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.StructPrefix: F
+  readability-identifier-naming.StructIgnoredRegexp: '^[TI][A-Z].*'
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.UnionPrefix: F
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumPrefix: E
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.ScopedEnumConstantCase: CamelCase
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.FunctionIgnoredRegexp: '^(begin|end|strata_app_entry)$'
+  readability-identifier-naming.MethodCase: CamelCase
+  readability-identifier-naming.MethodIgnoredRegexp: '^(begin|end|[A-Z][A-Za-z0-9]*_Implementation)$'
+  readability-identifier-naming.VariableCase: CamelCase
+  readability-identifier-naming.VariableIgnoredRegexp: '^(b[A-Z][A-Za-z0-9]*|_[a-z_]+)$'
+  readability-identifier-naming.ParameterCase: CamelCase
+  readability-identifier-naming.ParameterIgnoredRegexp: '^(b[A-Z][A-Za-z0-9]*|_[a-z_]+)$'
+  readability-identifier-naming.MemberCase: CamelCase
+  readability-identifier-naming.MemberIgnoredRegexp: '^(b[A-Z][A-Za-z0-9]*|_[a-z_]+)$'
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.TypeAliasPrefix: F
+  readability-identifier-naming.TypeAliasIgnoredRegexp: '^(Raw|T[A-Z].*)$'
+  readability-identifier-naming.TypedefCase: CamelCase
+  readability-identifier-naming.TypedefPrefix: F
+  readability-identifier-naming.TemplateParameterCase: CamelCase

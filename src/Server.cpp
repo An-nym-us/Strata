@@ -1,0 +1,1653 @@
+// The remote interface: JSON over HTTP. See Strata/Server.h for the requests.
+//
+// Everything a client sends is checked against the models before it reaches
+// them: names are looked up, never added, and each value is converted to the
+// type its field or method argument has.
+#ifdef _WIN32
+#	ifndef NOMINMAX
+#		define NOMINMAX
+#	endif
+#endif
+#include <httplib.h>
+#include <json.hpp>
+
+#include "Core.h"
+#include "Strata/Server.h"
+
+#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <thread>
+
+namespace Strata::Server
+{
+
+	using namespace Strata::Core;
+
+	namespace
+	{
+
+		using FJson = nlohmann::ordered_json; // keeps fields in the order they were declared
+
+		// ---- replies ----------------------------------------------------------------------
+
+		struct FProblem
+		{ // a request that cannot be carried out, and the status to answer with
+			int Status;
+			std::string Message;
+		};
+		[[noreturn]] void Fail(int Status, std::string Message)
+		{
+			throw FProblem{Status, std::move(Message)};
+		}
+
+		FReply Reply(const FJson& Json, int Status = 200)
+		{
+			FReply Reply;
+			Reply.Status = Status;
+			Reply.Body = Json.dump(-1, ' ', false, FJson::error_handler_t::replace); // text that is not UTF-8 never fails the reply
+			return Reply;
+		}
+		FReply Problem(int Status, const std::string& Message)
+		{
+			FJson Error = FJson::object();
+			Error["message"] = Message;
+			FJson Json = FJson::object();
+			Json["error"] = std::move(Error);
+			return Reply(Json, Status);
+		}
+
+		// A name the client sent, as shown back in a message.
+		std::string Shown(std::string_view Text)
+		{
+			return Text.size() > 80 ? std::string(Text.substr(0, 80)) + "..." : std::string(Text);
+		}
+
+		// ---- one request ------------------------------------------------------------------
+
+		struct FRequest
+		{
+			Host::FEnvPtr Handle = Host::NewEnv();
+			Core::FEnv* Env = E(Handle.get());
+			std::deque<std::vector<st_id>> Lists; // id lists that values point at
+			std::deque<FDomain> Domains;
+			std::deque<st_domain> RawDomains;
+			std::map<std::pair<const FModelClass*, st_id>, std::string> Names; // display names looked up so far
+
+			FRecordset All(FModelClass* Model)
+			{
+				return FRecordset(&Env->Abi, st_rs{&Env->Cache(Model)->Abi, nullptr, 0, 0});
+			}
+		};
+
+		[[noreturn]] void Raise(Core::FEnv* Env)
+		{
+			std::string Message = Env->Error;
+			Env->Abi.error = 0;
+			throw FError(Message.empty() ? "the request failed" : Message);
+		}
+
+		FModelClass* FindModel(FRequest& Rq, const std::string& Name)
+		{
+			const st_name NameId = FindName(Name);
+			FModelClass* Model = NameId ? Rq.Env->Reg->Get(NameId) : nullptr;
+			if (!Model)
+			{
+				Fail(404, "there is no model '" + Shown(Name) + "'");
+			}
+			return Model;
+		}
+
+		int FindField(const FModelClass* Model, std::string_view Name)
+		{
+			const st_name NameId = FindName(Name);
+			return NameId ? Model->Find(NameId) : -1;
+		}
+
+		const Core::FField& FieldOf(const FModelClass* Model, std::string_view Name)
+		{
+			const int Fi = FindField(Model, Name);
+			if (Fi < 0)
+			{
+				Fail(400, "model '" + Model->NameS + "' has no field '" + Shown(Name) + "'");
+			}
+			return Model->Fields[Fi];
+		}
+
+		FModelClass* TargetOf(FRequest& Rq, const Core::FField& Field)
+		{
+			return Field.Co ? Field.Co : (Field.Comodel ? Rq.Env->Reg->Get(Field.Comodel) : nullptr);
+		}
+
+		// ---- what the client sent, turned into values --------------------------------------
+
+		st_value IdList(FRequest& Rq, const FJson& Json, const std::string& What, uint32_t Type = ST_IDS)
+		{
+			if (!Json.is_array())
+			{
+				Fail(400, What + " expects a list of record ids");
+			}
+			std::vector<st_id>& List = Rq.Lists.emplace_back();
+			for (const FJson& Item : Json)
+			{
+				if (!Item.is_number_integer())
+				{
+					Fail(400, What + " expects a list of record ids");
+				}
+				List.push_back(Item.get<int64_t>());
+			}
+			return FValue::Ids(List.data(), static_cast<uint32_t>(List.size()), Type).Raw;
+		}
+
+		st_value TextValue(const FJson& Json)
+		{
+			return FValue(std::string_view(Json.get_ref<const std::string&>())).Raw;
+		}
+
+		// A value whose type the request itself decides (search values, "any value" arguments).
+		st_value Loose(FRequest& Rq, const FJson& Json, const std::string& What)
+		{
+			switch (Json.type())
+			{
+				case FJson::value_t::null:
+					return st_value{};
+				case FJson::value_t::boolean:
+					return FValue(Json.get<bool>()).Raw;
+				case FJson::value_t::number_integer:
+				case FJson::value_t::number_unsigned:
+					return FValue(Json.get<int64_t>()).Raw;
+				case FJson::value_t::number_float:
+					return FValue(Json.get<double>()).Raw;
+				case FJson::value_t::string:
+					return TextValue(Json);
+				case FJson::value_t::array:
+					return IdList(Rq, Json, What);
+				default:
+					Fail(400, What + " cannot be an object");
+			}
+		}
+
+		// A value for one field, as create and write take it.
+		st_value ForField(FRequest& Rq, const FModelClass* Model, const Core::FField& Field, const FJson& Json)
+		{
+			const std::string What = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+			if (Json.is_null())
+			{
+				return st_value{};
+			}
+			if (IsMany(Field.Type))
+			{
+				if (Json.is_object())
+				{
+					if (Json.size() == 1 && Json.contains("add"))
+					{
+						return IdList(Rq, Json["add"], What, ST_IDS_ADD);
+					}
+					if (Json.size() == 1 && Json.contains("remove"))
+					{
+						return IdList(Rq, Json["remove"], What, ST_IDS_REMOVE);
+					}
+					Fail(400, What + " expects a list of record ids, or {\"add\": [...]} or {\"remove\": [...]}");
+				}
+				return IdList(Rq, Json, What);
+			}
+			switch (Field.Type)
+			{
+				case ST_F_BOOL:
+					if (!Json.is_boolean())
+					{
+						Fail(400, What + " expects true or false");
+					}
+					return FValue(Json.get<bool>()).Raw;
+				case ST_F_INT:
+					if (!Json.is_number_integer())
+					{
+						Fail(400, What + " expects a whole number");
+					}
+					return FValue(Json.get<int64_t>()).Raw;
+				case ST_F_FLOAT:
+					if (!Json.is_number())
+					{
+						Fail(400, What + " expects a number");
+					}
+					return FValue(Json.get<double>()).Raw;
+				case ST_F_MANY2ONE:
+				{
+					// A record id, or the {"id": ..., "name": ...} that reading the field gives.
+					const FJson* Id = &Json;
+					if (Json.is_object() && Json.contains("id"))
+					{
+						Id = &Json["id"];
+					}
+					if (!Id->is_number_integer())
+					{
+						Fail(400, What + " expects a record id");
+					}
+					const int64_t Count = Id->get<int64_t>();
+					return Count > 0 ? FValue::Ref(Count).Raw : st_value{};
+				}
+				default:
+					if (!Json.is_string())
+					{
+						Fail(400, What + " expects text");
+					}
+					return TextValue(Json);
+			}
+		}
+
+		FVals ValsFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, const std::string& What)
+		{
+			if (!Json.is_object())
+			{
+				Fail(400, What + " must be an object of field names and values, like {\"name\": \"Ada\"}");
+			}
+			FVals Vals(GApi->vals_new(&Rq.Env->Abi));
+			for (auto It = Json.begin(); It != Json.end(); ++It)
+			{
+				const Core::FField& Field = FieldOf(Model, It.key());
+				GApi->vals_set(Vals.Raw(), Field.Name, ForField(Rq, Model, Field, It.value()));
+			}
+			return Vals;
+		}
+
+		// A search path names a field, "id", or a walk through links ("line_ids.price").
+		// It is checked here so that only names the models really have are ever kept.
+		void CheckPath(FRequest& Rq, const FModelClass* Model, std::string_view Path)
+		{
+			for (int Depth = 0;; ++Depth)
+			{
+				if (Depth == 8)
+				{
+					Fail(400, "a search path goes through at most 8 fields");
+				}
+				const size_t Dot = Path.find('.');
+				const std::string_view Head = Path.substr(0, Dot);
+				if (Head == "id" && Dot == std::string_view::npos)
+				{
+					return;
+				}
+				const Core::FField& Field = FieldOf(Model, Head);
+				if (Dot == std::string_view::npos)
+				{
+					return;
+				}
+				Model = TargetOf(Rq, Field);
+				if (!Model)
+				{
+					Fail(400, "'" + Shown(Head) + "' does not lead to other records, so nothing can follow it in a search path");
+				}
+				Path = Path.substr(Dot + 1);
+			}
+		}
+
+		st_op OpFrom(const FJson& Json)
+		{
+			static const std::pair<const char*, st_op> Ops[] = {{"=", ST_EQ}, {"!=", ST_NE}, {"<", ST_LT}, {"<=", ST_LE}, {">", ST_GT}, {">=", ST_GE}, {"like", ST_LIKE}, {"ilike", ST_ILIKE}, {"in", ST_IN}, {"not in", ST_NOT_IN}};
+			const std::string& Text = Json.get_ref<const std::string&>();
+			for (const auto& [Name, Op] : Ops)
+			{
+				if (Text == Name)
+				{
+					return Op;
+				}
+			}
+			Fail(400, "'" + Shown(Text) + "' is not a search operator; use =, !=, <, <=, >, >=, like, ilike, in or not in");
+		}
+
+		FDomain& DomainFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, uint32_t Limit)
+		{
+			FDomain& Domain = Rq.Domains.emplace_back();
+			if (!Json.is_null())
+			{
+				if (!Json.is_array())
+				{
+					Fail(400, "search conditions are a list, like [[\"name\", \"=\", \"Ada\"]]");
+				}
+				int64_t Open = 0; // conditions still owed to the "|", "&" and "!" read so far
+				for (const FJson& Item : Json)
+				{
+					if (Open == 0)
+					{
+						Open = 1;
+					}
+					if (Item.is_string())
+					{ // as Odoo writes them: "|" and "&" apply to the next two conditions, "!" to the next one
+						const std::string& Sign = Item.get_ref<const std::string&>();
+						if (Sign != "|" && Sign != "&" && Sign != "!")
+						{
+							Fail(400, "between search conditions only \"|\" (or), \"&\" (and) and \"!\" (not) may stand, each before what it applies to");
+						}
+						Domain.Operator(Sign == "|" ? ST_OR : (Sign == "&" ? ST_AND : ST_NOT));
+						Open += Sign == "!" ? 0 : 1;
+						continue;
+					}
+					--Open;
+					if (!Item.is_array() || Item.size() != 3 || !Item[0].is_string() || !Item[1].is_string())
+					{
+						Fail(400, "a search condition is [field, operator, value], like [\"name\", \"=\", \"Ada\"]");
+					}
+					const std::string& Path = Item[0].get_ref<const std::string&>();
+					CheckPath(Rq, Model, Path);
+					const st_op Op = OpFrom(Item[1]);
+					const std::string What = "the value searched for in '" + Shown(Path) + "'";
+					Domain.Where(Path, Op, FValue((Op == ST_IN || Op == ST_NOT_IN) ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
+				}
+				if (Open != 0)
+				{
+					Fail(400, "the search conditions are incomplete: a \"|\", \"&\" or \"!\" has nothing after it to apply to");
+				}
+			}
+			Domain.Limit(Limit);
+			return Domain;
+		}
+
+		std::vector<st_id> IdsFrom(const FJson& In, bool bRequired)
+		{
+			std::vector<st_id> Ids;
+			if (!In.contains("ids"))
+			{
+				if (bRequired)
+				{
+					Fail(400, "\"ids\" is missing: the list of record ids this applies to");
+				}
+				return Ids;
+			}
+			const FJson& Json = In["ids"];
+			if (!Json.is_array())
+			{
+				Fail(400, "\"ids\" is a list of record ids");
+			}
+			for (const FJson& Item : Json)
+			{
+				if (!Item.is_number_integer() || Item.get<int64_t>() <= 0)
+				{
+					Fail(400, "\"ids\" is a list of record ids");
+				}
+				Ids.push_back(Item.get<int64_t>());
+			}
+			return Ids;
+		}
+
+		FRecordset RecordsFrom(FRequest& Rq, FModelClass* Model, const FJson& In, bool bRequired)
+		{
+			const std::vector<st_id> Ids = IdsFrom(In, bRequired);
+			return FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), Ids.data(), static_cast<uint32_t>(Ids.size())));
+		}
+
+		void Only(const FJson& In, std::initializer_list<const char*> Known, const char* Action)
+		{
+			for (auto It = In.begin(); It != In.end(); ++It)
+			{
+				if (std::none_of(Known.begin(), Known.end(), [&](const char* Key)
+				{ return It.key() == Key; }))
+				{
+					std::string List;
+					for (const char* Key : Known)
+					{
+						List += (List.empty() ? "" : ", ") + std::string("\"") + Key + "\"";
+					}
+					Fail(400, "'" + Shown(It.key()) + "' is not understood by " + Action + ", which takes " + List);
+				}
+			}
+		}
+
+		// ---- values on their way out -------------------------------------------------------
+
+		FJson IdArray(const st_id* Ids, uint32_t Count)
+		{
+			FJson Out = FJson::array();
+			for (uint32_t Index = 0; Index < Count; ++Index)
+			{
+				Out.push_back(Ids[Index]);
+			}
+			return Out;
+		}
+
+		FJson Plain(const st_value& Value)
+		{
+			switch (Value.type)
+			{
+				case ST_BOOL:
+					return Value.u.i != 0;
+				case ST_INT:
+				case ST_REF:
+					return Value.u.i;
+				case ST_FLOAT:
+					return Value.u.f;
+				case ST_STR:
+					return std::string(Value.u.s, Value.len);
+				case ST_IDS:
+					return IdArray(Value.u.ids, Value.len);
+				default:
+					return nullptr;
+			}
+		}
+
+		const std::string& DisplayName(FRequest& Rq, FModelClass* Model, st_id Id)
+		{
+			auto [It, Fresh] = Rq.Names.try_emplace({Model, Id});
+			if (Fresh)
+			{
+				try
+				{
+					It->second = std::string(Base::DisplayName(FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1))));
+				}
+				catch (const FError&)
+				{ // the record is gone: the link is shown without a name
+				}
+			}
+			return It->second;
+		}
+
+		FJson FieldValue(FRequest& Rq, FCache* Cache, uint32_t Row, uint32_t Slot)
+		{
+			const Core::FField& Field = Cache->Cls->Fields[Slot];
+			st_value Value{};
+			if (!CellGet(Rq.Env, Cache, Row, Slot, &Value))
+			{
+				Raise(Rq.Env);
+			}
+			if (Value.type == ST_NULL)
+			{
+				return IsMany(Field.Type) ? FJson::array() : FJson(nullptr);
+			}
+			if (Value.type == ST_REF)
+			{
+				FJson Link = FJson::object();
+				Link["id"] = Value.u.i;
+				if (FModelClass* Target = TargetOf(Rq, Field))
+				{
+					Link["name"] = DisplayName(Rq, Target, Value.u.i);
+				}
+				return Link;
+			}
+			return Plain(Value);
+		}
+
+		std::vector<uint32_t> SlotsFrom(const FModelClass* Model, const FJson* Fields)
+		{
+			std::vector<uint32_t> Slots;
+			if (!Fields || Fields->is_null())
+			{ // every field
+				for (uint32_t Index = 0; Index < Model->Fields.size(); ++Index)
+				{
+					Slots.push_back(Index);
+				}
+				return Slots;
+			}
+			if (!Fields->is_array())
+			{
+				Fail(400, "\"fields\" is a list of field names");
+			}
+			for (const FJson& Name : *Fields)
+			{
+				if (!Name.is_string())
+				{
+					Fail(400, "\"fields\" is a list of field names");
+				}
+				const std::string& Text = Name.get_ref<const std::string&>();
+				if (Text == "id")
+				{
+					continue; // always there
+				}
+				const Core::FField& Field = FieldOf(Model, Text);
+				Slots.push_back(static_cast<uint32_t>(&Field - Model->Fields.data()));
+			}
+			return Slots;
+		}
+
+		FJson RecordsJson(FRequest& Rq, const st_rs& Rs, const std::vector<uint32_t>& Slots)
+		{
+			FJson Out = FJson::array();
+			if (!Rs.cache)
+			{
+				return Out;
+			}
+			FCache* Cache = C(Rs.cache);
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				const uint32_t Row = Rs.rows[Index];
+				FJson Record = FJson::object();
+				Record["id"] = Cache->Ids[Row];
+				for (uint32_t Slot : Slots)
+				{
+					Record[NameOf(Cache->Cls->Fields[Slot].Name)] = FieldValue(Rq, Cache, Row, Slot);
+				}
+				Out.push_back(std::move(Record));
+			}
+			return Out;
+		}
+
+		// ---- describing the models ---------------------------------------------------------
+
+		const char* SigName(uint64_t Code)
+		{
+			switch (Code)
+			{
+				case ST_SIG_NOTHING:
+					return "nothing";
+				case ST_SIG_BOOL:
+					return "boolean";
+				case ST_SIG_INT:
+					return "integer";
+				case ST_SIG_FLOAT:
+					return "float";
+				case ST_SIG_TEXT:
+					return "text";
+				case ST_SIG_VALUE:
+					return "value";
+				case ST_SIG_VALS:
+					return "values";
+				case ST_SIG_RECORDS:
+					return "records";
+				case ST_SIG_DOMAIN:
+					return "conditions";
+				default:
+					return "?";
+			}
+		}
+
+		std::vector<uint64_t> ArgCodes(uint64_t Sig)
+		{
+			std::vector<uint64_t> Codes;
+			for (Sig >>= 4; Sig; Sig >>= 4)
+			{
+				Codes.push_back(Sig & 15);
+			}
+			return Codes;
+		}
+
+		// Methods whose name starts with '_' are an app's own helpers. Records cannot
+		// be passed as an argument from outside (the records a method runs on can).
+		bool Remote(const std::string& Name, uint64_t Sig)
+		{
+			if (Name.empty() || Name[0] == '_')
+			{
+				return false;
+			}
+			for (uint64_t Code : ArgCodes(Sig))
+			{
+				if (Code == ST_SIG_RECORDS)
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		FJson ValJson(const FVal& Value)
+		{
+			switch (Value.Type)
+			{
+				case ST_BOOL:
+					return Value.IntValue != 0;
+				case ST_INT:
+				case ST_REF:
+					return Value.IntValue;
+				case ST_FLOAT:
+					return Value.FloatValue;
+				case ST_STR:
+					return Value.StringValue;
+				default:
+					return nullptr;
+			}
+		}
+
+		FJson FieldJson(const Core::FField& Field)
+		{
+			FJson Json = FJson::object();
+			Json["name"] = NameOf(Field.Name);
+			Json["type"] = TypeName(Field.Type);
+			Json["label"] = Field.Label;
+			if (!Field.Help.empty())
+			{
+				Json["help"] = Field.Help;
+			}
+			Json["required"] = Field.Required();
+			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0 || Field.Computed();
+			Json["searchable"] = !Field.Computed() || Field.Stored();
+			if (Field.Comodel)
+			{
+				Json["model"] = NameOf(Field.Comodel);
+			}
+			if (Field.Inverse)
+			{
+				Json["inverse"] = NameOf(Field.Inverse);
+			}
+			if (Field.Type == ST_F_MANY2ONE)
+			{
+				Json["on_delete"] = Field.Ondelete == ST_OD_CASCADE ? "cascade" : Field.Ondelete == ST_OD_RESTRICT ? "restrict"
+				                                                                                                   : "set null";
+			}
+			if (!Field.Selection.empty())
+			{
+				FJson Choices = FJson::array();
+				for (const auto& [Value, Label] : Field.Selection)
+				{
+					FJson Choice = FJson::object();
+					Choice["value"] = Value;
+					Choice["label"] = Label;
+					Choices.push_back(std::move(Choice));
+				}
+				Json["selection"] = std::move(Choices);
+			}
+			if (Field.bHasDefault)
+			{
+				Json["default"] = ValJson(Field.Def);
+			}
+			if (Field.Computed())
+			{
+				Json["computed"] = true;
+				Json["stored"] = Field.Stored();
+				Json["depends"] = Field.Depends;
+				if (!Field.Related.empty())
+				{
+					std::string Path;
+					for (st_name Step : Field.Related)
+					{
+						Path += (Path.empty() ? "" : ".") + NameOf(Step);
+					}
+					Json["related"] = Path;
+				}
+			}
+			if (Field.bInherited)
+			{
+				Json["kept_on"] = NameOf(Field.ParentModel);
+			}
+			Json["apps"] = Field.Apps;
+			return Json;
+		}
+
+		FJson ModelSummary(const FModelClass* Model)
+		{
+			FJson Json = FJson::object();
+			Json["model"] = Model->NameS;
+			Json["description"] = Model->Description;
+			Json["order"] = Model->OrderSpec.empty() ? "id" : Model->OrderSpec;
+			Json["abstract"] = Model->bAbstract;
+			return Json;
+		}
+
+		FJson ModelJson(const FModelClass* Model)
+		{
+			FJson Json = ModelSummary(Model);
+			if (Model->RecName)
+			{
+				Json["name_field"] = NameOf(Model->RecName);
+			}
+			FJson Fields = FJson::array();
+			for (const Core::FField& Field : Model->Fields)
+			{
+				Fields.push_back(FieldJson(Field));
+			}
+			Json["fields"] = std::move(Fields);
+			FJson Methods = FJson::array();
+			for (uint32_t Id = 1; Id < Model->ChainOwner.size(); ++Id)
+			{
+				if (Model->ChainOwner[Id].empty())
+				{
+					continue;
+				}
+				const uint64_t Sig = MethodSig(Id);
+				const std::string Name = NameOf(MethodName(Id));
+				FJson Method = FJson::object();
+				Method["name"] = Name;
+				FJson Args = FJson::array();
+				for (uint64_t Code : ArgCodes(Sig))
+				{
+					Args.push_back(SigName(Code));
+				}
+				Method["args"] = std::move(Args);
+				Method["returns"] = SigName(Sig & 15);
+				Method["remote"] = Remote(Name, Sig);
+				Method["apps"] = Model->ChainOwner[Id]; // newest override first
+				Methods.push_back(std::move(Method));
+			}
+			Json["methods"] = std::move(Methods);
+			return Json;
+		}
+
+		FJson InfoJson(FRequest& Rq)
+		{
+			FJson Json = FJson::object();
+			Json["name"] = "strata";
+			Json["interface"] = STRATA_ABI_VERSION;
+			FJson Apps = FJson::array();
+			for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
+			{
+				Apps.push_back(AppDef->Name);
+			}
+			Json["installed"] = std::move(Apps);
+			Json["default_limit"] = DefaultLimit;
+			return Json;
+		}
+
+		FJson AppsJson(FRequest& Rq)
+		{
+			std::set<std::string> Installed;
+			for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
+			{
+				Installed.insert(AppDef->Name);
+			}
+			FJson Out = FJson::array();
+			for (const Host::FAppInfo& Info : Host::Apps())
+			{
+				FJson Json = FJson::object();
+				Json["name"] = Info.Name;
+				Json["version"] = Info.Version;
+				Json["summary"] = Info.Summary;
+				Json["depends"] = Info.Depends;
+				Json["installed"] = Installed.count(Info.Name) != 0;
+				Out.push_back(std::move(Json));
+			}
+			return Out;
+		}
+
+		// ---- the actions --------------------------------------------------------------------
+
+		FJson DoSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"domain", "limit", "offset", "order", "fields"}, "search");
+			uint32_t Limit = DefaultLimit;
+			if (In.contains("limit"))
+			{
+				const FJson& Item = In["limit"];
+				if (!Item.is_number_integer() || Item.get<int64_t>() < 0 || Item.get<int64_t>() > 1000000000)
+				{
+					Fail(400, "\"limit\" is a whole number; 0 means no limit");
+				}
+				Limit = static_cast<uint32_t>(Item.get<int64_t>());
+			}
+			// One record more than asked for is fetched, to tell whether there are more.
+			static const FJson Everything; // no conditions
+			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit ? Limit + 1 : 0);
+			if (In.contains("offset"))
+			{
+				const FJson& Item = In["offset"];
+				if (!Item.is_number_integer() || Item.get<int64_t>() < 0 || Item.get<int64_t>() > 4000000000)
+				{
+					Fail(400, "\"offset\" is a whole number: how many records to skip");
+				}
+				Domain.Offset(static_cast<uint32_t>(Item.get<int64_t>()));
+			}
+			if (In.contains("order"))
+			{
+				if (!In["order"].is_string())
+				{
+					Fail(400, "\"order\" is text, like \"name desc, id\"");
+				}
+				try
+				{
+					Domain.OrderBy(In["order"].get<std::string>());
+				}
+				catch (const FError& Exception)
+				{
+					Fail(400, Exception.what());
+				}
+			}
+			st_rs Found = Base::Search(Rq.All(Model), Domain).Raw();
+			const bool bMore = Limit && Found.n > Limit;
+			if (bMore)
+			{
+				Found.n = Limit;
+			}
+			FJson Out = FJson::object();
+			FJson Ids = FJson::array();
+			for (uint32_t Index = 0; Index < Found.n; ++Index)
+			{
+				Ids.push_back(Found.cache->ids[Found.rows[Index]]);
+			}
+			Out["ids"] = std::move(Ids);
+			Out["more"] = bMore; // the next page: the same search with "offset" raised, or with ["id", ">", <last id>] when in id order
+			if (In.contains("fields"))
+			{
+				Out["records"] = RecordsJson(Rq, Found, SlotsFrom(Model, &In["fields"]));
+			}
+			return Out;
+		}
+
+		// How many records a search would find, without fetching them.
+		FJson DoCount(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"domain"}, "count");
+			static const FJson Everything;
+			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+			FJson Out = FJson::object();
+			Out["count"] = Base::SearchCount(Rq.All(Model), Domain);
+			return Out;
+		}
+
+		FJson DoRead(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids", "fields"}, "read");
+			const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+			FJson Out = FJson::object();
+			Out["records"] = RecordsJson(Rq, Records.Raw(), SlotsFrom(Model, In.contains("fields") ? &In["fields"] : nullptr));
+			return Out;
+		}
+
+		FJson DoCreate(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"values"}, "create");
+			if (!In.contains("values"))
+			{
+				Fail(400, "\"values\" is missing: the field values of the new record");
+			}
+			const FRecordset Made = Base::Create(Rq.All(Model), ValsFrom(Rq, Model, In["values"], "\"values\""));
+			if (Made.IsEmpty())
+			{
+				throw FError("create did not return a record");
+			}
+			FJson Out = FJson::object();
+			Out["id"] = Made.Id();
+			return Out;
+		}
+
+		FJson DoWrite(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids", "values"}, "write");
+			if (!In.contains("values"))
+			{
+				Fail(400, "\"values\" is missing: the field values to change");
+			}
+			const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+			FJson Out = FJson::object();
+			Out["ok"] = static_cast<bool>(Base::Write(Records, ValsFrom(Rq, Model, In["values"], "\"values\"")));
+			return Out;
+		}
+
+		FJson DoUnlink(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids"}, "unlink");
+			const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+			FJson Out = FJson::object();
+			Out["ok"] = static_cast<bool>(Base::Unlink(Records));
+			return Out;
+		}
+
+		FJson DoCall(FRequest& Rq, FModelClass* Model, const std::string& Name, const FJson& In)
+		{
+			Only(In, {"ids", "args"}, "call");
+			const st_name NameId = FindName(Name);
+			const uint32_t Id = NameId ? MethodFind(NameId) : 0;
+			if (!Id || Id >= Model->Chains.size() || Model->Chains[Id].len == 0)
+			{
+				Fail(404, "model '" + Model->NameS + "' has no method '" + Shown(Name) + "'");
+			}
+			const uint64_t Sig = MethodSig(Id);
+			if (Name[0] == '_')
+			{
+				Fail(403, "method '" + Name + "' is internal to its app (its name starts with '_') and cannot be called from outside");
+			}
+
+			static const FJson None = FJson::array();
+			const FJson& Args = In.contains("args") ? In["args"] : None;
+			const std::vector<uint64_t> Codes = ArgCodes(Sig);
+			if (!Args.is_array() || Args.size() != Codes.size())
+			{
+				Fail(400, "method '" + Name + "' takes " + std::to_string(Codes.size()) + (Codes.size() == 1 ? " argument" : " arguments") +
+				              ", given as the list \"args\"");
+			}
+			std::vector<st_value> Raw;
+			for (size_t Index = 0; Index < Codes.size(); ++Index)
+			{
+				const FJson& Item = Args[Index];
+				const std::string What = "argument " + std::to_string(Index + 1) + " of '" + Name + "'";
+				st_value Value{};
+				switch (Codes[Index])
+				{
+					case ST_SIG_BOOL:
+						if (!Item.is_boolean())
+						{
+							Fail(400, What + " expects true or false");
+						}
+						Value = FValue(Item.get<bool>()).Raw;
+						break;
+					case ST_SIG_INT:
+						if (!Item.is_number_integer())
+						{
+							Fail(400, What + " expects a whole number");
+						}
+						Value = FValue(Item.get<int64_t>()).Raw;
+						break;
+					case ST_SIG_FLOAT:
+						if (!Item.is_number())
+						{
+							Fail(400, What + " expects a number");
+						}
+						Value = FValue(Item.get<double>()).Raw;
+						break;
+					case ST_SIG_TEXT:
+						if (!Item.is_string())
+						{
+							Fail(400, What + " expects text");
+						}
+						Value = TextValue(Item);
+						break;
+					case ST_SIG_VALUE:
+						Value = Loose(Rq, Item, What);
+						break;
+					case ST_SIG_VALS:
+						Value.type = ST_PTR;
+						Value.u.p = ValsFrom(Rq, Model, Item, What).Raw();
+						break;
+					case ST_SIG_DOMAIN:
+						Rq.RawDomains.push_back(DomainFrom(Rq, Model, Item, 0).Raw());
+						Value.type = ST_PTR;
+						Value.u.p = &Rq.RawDomains.back();
+						break;
+					default:
+						Fail(400, "method '" + Name + "' takes records as an argument, which a remote call cannot pass");
+				}
+				Raw.push_back(Value);
+			}
+
+			const FRecordset Self = RecordsFrom(Rq, Model, In, false);
+			st_value Ret{};
+			if (!GApi->call_dynamic(&Rq.Env->Abi, Self.Raw(), NameId, Raw.data(), static_cast<uint32_t>(Raw.size()), &Ret))
+			{
+				Raise(Rq.Env);
+			}
+			FJson Out = FJson::object();
+			switch (Sig & 15)
+			{
+				case ST_SIG_BOOL:
+					Out["result"] = Ret.u.i != 0;
+					break;
+				case ST_SIG_RECORDS:
+					Out["result"] = Ret.type == ST_IDS ? IdArray(Ret.u.ids, Ret.len) : FJson::array();
+					break;
+				case ST_SIG_INT:
+				case ST_SIG_FLOAT:
+				case ST_SIG_TEXT:
+				case ST_SIG_VALUE:
+					Out["result"] = Plain(Ret);
+					break;
+				default:
+					Out["result"] = nullptr;
+					break;
+			}
+			return Out;
+		}
+
+		// search, count, read, create, write and unlink are the built-in actions; any other name is a method of the model.
+		FJson Act(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
+		{
+			if (Action == "search")
+			{
+				return DoSearch(Rq, Model, In);
+			}
+			if (Action == "count")
+			{
+				return DoCount(Rq, Model, In);
+			}
+			if (Action == "read")
+			{
+				return DoRead(Rq, Model, In);
+			}
+			if (Action == "create")
+			{
+				return DoCreate(Rq, Model, In);
+			}
+			if (Action == "write")
+			{
+				return DoWrite(Rq, Model, In);
+			}
+			if (Action == "unlink")
+			{
+				return DoUnlink(Rq, Model, In);
+			}
+			return DoCall(Rq, Model, Action, In);
+		}
+
+		// ---- finding the action for a request ------------------------------------------------
+
+		std::vector<std::string> SplitPath(const std::string& Path)
+		{
+			std::vector<std::string> Parts;
+			size_t At = 0;
+			const size_t End = std::min(Path.find('?'), Path.size());
+			while (At < End)
+			{
+				size_t Next = Path.find('/', At);
+				if (Next == std::string::npos || Next > End)
+				{
+					Next = End;
+				}
+				if (Next > At)
+				{
+					Parts.push_back(Path.substr(At, Next - At));
+				}
+				At = Next + 1;
+			}
+			return Parts;
+		}
+
+		FJson Parse(const std::string& Body)
+		{
+			if (Body.find_first_not_of(" \t\r\n") == std::string::npos)
+			{
+				return FJson::object();
+			}
+			FJson In;
+			try
+			{
+				In = FJson::parse(Body);
+			}
+			catch (const FJson::parse_error& Exception)
+			{
+				Fail(400, "the request body is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")");
+			}
+			if (!In.is_object())
+			{
+				Fail(400, "the request body must be a JSON object, like {\"ids\": [1]}");
+			}
+			return In;
+		}
+
+		// Nothing a request did is kept unless this succeeds.
+		void Commit(FRequest& Rq)
+		{
+			try
+			{
+				Rq.Env->Commit();
+			}
+			catch (const FError& Exception)
+			{
+				Fail(409, Exception.what());
+			}
+		}
+
+		// ---- JSON-RPC 2.0 ---------------------------------------------------------------------
+		//
+		// POST /api/rpc takes one call or a list of them (a batch):
+		//   {"jsonrpc": "2.0", "id": 1, "method": "res.partner.search", "params": {"domain": [["name", "like", "A%"]]}}
+		// "method" is "<model>.<action>", where the action is search, read, create,
+		// write, unlink or a method of the model; "params" is what the plain route for
+		// that action takes as its body. "info", "apps", "models" and "model" (with
+		// {"model": ...}) describe the server.
+		//
+		// The calls of a batch run in the order given. On /api/rpc each is its own
+		// transaction, so one can fail while the others are kept. On /api/rpc/atomic
+		// the whole batch is one transaction: if a call fails, nothing is kept.
+
+		struct FRpcError
+		{
+			int Code;
+			std::string Message;
+		};
+
+		// Runs `Body`, turning whatever stops it into a JSON-RPC error. False if it was stopped.
+		template <class F>
+		bool RpcGuard(F&& Body, FRpcError& Err)
+		{
+			try
+			{
+				Body();
+				return true;
+			}
+			catch (const FProblem& Problem)
+			{
+				Err = {Problem.Status == 404 || Problem.Status == 403 ? -32601 : Problem.Status == 409 ? -32001
+				                                                                                       : -32602,
+				       Problem.Message};
+			}
+			catch (const FError& Exception)
+			{ // a model refused
+				Err = {-32000, Exception.what()};
+			}
+			catch (const FJson::exception&)
+			{
+				Err = {-32602, "the params are not shaped the way this method expects"};
+			}
+			catch (const std::exception& Exception)
+			{
+				std::cerr << "strata server: a JSON-RPC call failed: " << Exception.what() << "\n";
+				Err = {-32603, "the server could not carry out the call"};
+			}
+			return false;
+		}
+
+		FJson RpcReply(const FJson& Id, const FJson* Result, const FRpcError* Err)
+		{
+			FJson Json = FJson::object();
+			Json["jsonrpc"] = "2.0";
+			if (Err)
+			{
+				FJson Item = FJson::object();
+				Item["code"] = Err->Code;
+				Item["message"] = Err->Message;
+				Json["error"] = std::move(Item);
+			}
+			else
+			{
+				Json["result"] = *Result;
+			}
+			Json["id"] = Id;
+			return Json;
+		}
+
+		FJson RpcRun(FRequest& Rq, const std::string& Method, const FJson& Params)
+		{
+			if (!Params.is_object())
+			{
+				Fail(400, "\"params\" must be an object, like {\"ids\": [1]}");
+			}
+			const size_t Dot = Method.rfind('.');
+			if (Dot == std::string::npos)
+			{
+				if (Method == "info")
+				{
+					return InfoJson(Rq);
+				}
+				if (Method == "apps")
+				{
+					return AppsJson(Rq);
+				}
+				if (Method == "models")
+				{
+					FJson Out = FJson::array();
+					for (const auto& Model : Rq.Env->Reg->Models)
+					{
+						Out.push_back(ModelSummary(Model.get()));
+					}
+					return Out;
+				}
+				if (Method == "model")
+				{
+					if (!Params.contains("model") || !Params["model"].is_string())
+					{
+						Fail(400, "\"model\" is missing: the name of the model to describe");
+					}
+					return ModelJson(FindModel(Rq, Params["model"].get_ref<const std::string&>()));
+				}
+				Fail(404, "there is no method '" + Shown(Method) + "'; call '<model>.<action>', or info, apps, models or model");
+			}
+			FModelClass* Model = FindModel(Rq, Method.substr(0, Dot));
+			return Act(Rq, Model, Method.substr(Dot + 1), Params);
+		}
+
+		FReply Rpc(const std::string& Body, bool bAtomic)
+		{
+			static const FJson NoId = nullptr, NoParams = FJson::object();
+			FJson In;
+			try
+			{
+				In = FJson::parse(Body);
+			}
+			catch (const FJson::parse_error& Exception)
+			{
+				const FRpcError Err{-32700, "the request is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")"};
+				return Reply(RpcReply(NoId, nullptr, &Err));
+			}
+			const bool bBatch = In.is_array();
+			if (bBatch && In.empty())
+			{
+				const FRpcError Err{-32600, "a batch needs at least one call"};
+				return Reply(RpcReply(NoId, nullptr, &Err));
+			}
+			const size_t Count = bBatch ? In.size() : 1;
+
+			struct FOutcome
+			{
+				const FJson* Id = &NoId;
+				bool bAnswer = true; // false for a notification: a call without "id" gets no reply
+				bool bRan = false, bOk = false;
+				FJson Result;
+				FRpcError Err{0, ""};
+			};
+			std::vector<FOutcome> Outcomes(Count);
+
+			// One call: checks its shape, then runs it in `Rq`.
+			const auto RunOne = [&](size_t Index, FRequest* Shared)
+			{
+				const FJson& Call = bBatch ? In[Index] : In;
+				FOutcome& Outcome = Outcomes[Index];
+				if (!Call.is_object() || !Call.contains("jsonrpc") || Call["jsonrpc"] != "2.0" || !Call.contains("method") || !Call["method"].is_string() ||
+				    (Call.contains("id") && !Call["id"].is_string() && !Call["id"].is_number() && !Call["id"].is_null()))
+				{
+					if (Call.is_object() && Call.contains("id") && (Call["id"].is_string() || Call["id"].is_number()))
+					{
+						Outcome.Id = &Call["id"];
+					}
+					Outcome.Err = {-32600, "a call looks like {\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"res.partner.search\", \"params\": {}}"};
+					return;
+				}
+				Outcome.bAnswer = Call.contains("id");
+				if (Outcome.bAnswer)
+				{
+					Outcome.Id = &Call["id"];
+				}
+				const FJson& Params = Call.contains("params") ? Call["params"] : NoParams;
+				Outcome.bRan = true;
+				Outcome.bOk = RpcGuard(
+					[&]
+				{
+					if (Shared)
+					{
+						Outcome.Result = RpcRun(*Shared, Call["method"].get_ref<const std::string&>(), Params);
+					}
+					else
+					{
+						FRequest Rq; // its own environment and transaction
+						Outcome.Result = RpcRun(Rq, Call["method"].get_ref<const std::string&>(), Params);
+						Commit(Rq);
+					}
+				},
+					Outcome.Err);
+			};
+
+			if (!bAtomic)
+			{
+				for (size_t Index = 0; Index < Count; ++Index)
+				{
+					RunOne(Index, nullptr);
+				}
+			}
+			else
+			{
+				size_t Failed = Count;
+				FRpcError All{0, ""};
+				const bool bUp = RpcGuard(
+					[&]
+				{
+					FRequest Rq; // one environment and one transaction for the whole batch
+					for (size_t Index = 0; Index < Count && Failed == Count; ++Index)
+					{
+						RunOne(Index, &Rq);
+						if (!Outcomes[Index].bOk)
+						{
+							Failed = Index;
+						}
+					}
+					if (Failed == Count)
+					{
+						Commit(Rq);
+					}
+				},
+					All);
+				if (!bUp)
+				{ // the environment could not be opened, or the changes could not be saved
+					for (FOutcome& Outcome : Outcomes)
+					{
+						Outcome.bOk = false;
+						Outcome.Err = All;
+					}
+				}
+				else if (Failed < Count)
+				{
+					for (size_t Index = 0; Index < Count; ++Index)
+					{
+						if (Index == Failed)
+						{
+							continue;
+						}
+						Outcomes[Index].bOk = false;
+						Outcomes[Index].Err = {-32002, std::string(Index < Failed ? "not kept" : "not run") + ": call " + std::to_string(Failed + 1) +
+						                                   " of this batch failed, and the batch is all-or-nothing"};
+					}
+				}
+			}
+
+			FJson Out = FJson::array();
+			for (const FOutcome& Outcome : Outcomes)
+			{
+				if (Outcome.bAnswer)
+				{
+					Out.push_back(RpcReply(*Outcome.Id, &Outcome.Result, Outcome.bOk ? nullptr : &Outcome.Err));
+				}
+			}
+			if (Out.empty())
+			{ // only notifications: there is nothing to say
+				FReply None;
+				None.Status = 204;
+				return None;
+			}
+			return Reply(bBatch ? Out : Out[0]);
+		}
+
+		FReply Route(const std::string& Method, const std::string& Path, const std::string& Body)
+		{
+			const std::vector<std::string> Parts = SplitPath(Path);
+			if (Parts.empty() || Parts[0] != "api")
+			{
+				Fail(404, "nothing lives here; the interface is under /api");
+			}
+			const bool bGet = Method == "GET", bPost = Method == "POST";
+			if (!bGet && !bPost)
+			{
+				Fail(405, "use GET or POST");
+			}
+			if (Parts.size() >= 2 && Parts[1] == "rpc")
+			{
+				const bool bAtomic = Parts.size() == 3 && Parts[2] == "atomic";
+				if (Parts.size() > 2 && !bAtomic)
+				{
+					Fail(404, "JSON-RPC lives at /api/rpc and /api/rpc/atomic");
+				}
+				if (!bPost)
+				{
+					Fail(405, "use POST for JSON-RPC");
+				}
+				return Rpc(Body, bAtomic);
+			}
+
+			FRequest Rq;
+			if (Parts.size() <= 3)
+			{ // descriptions: nothing changes
+				FJson Out;
+				if (Parts.size() == 1)
+				{
+					Out = InfoJson(Rq);
+				}
+				else if (Parts.size() == 2 && Parts[1] == "apps")
+				{
+					Out = AppsJson(Rq);
+				}
+				else if (Parts.size() == 2 && Parts[1] == "models")
+				{
+					Out = FJson::array();
+					for (const auto& Model : Rq.Env->Reg->Models)
+					{
+						Out.push_back(ModelSummary(Model.get()));
+					}
+				}
+				else if (Parts.size() == 3 && Parts[1] == "models")
+				{
+					Out = ModelJson(FindModel(Rq, Parts[2]));
+				}
+				else
+				{
+					Fail(404, "there is no '" + Shown(Parts[1]) + "' under /api; there are /api/apps and /api/models");
+				}
+				if (!bGet)
+				{
+					Fail(405, "use GET to read a description");
+				}
+				return Reply(Out);
+			}
+
+			if (Parts[1] != "models")
+			{
+				Fail(404, "there is no '" + Shown(Parts[1]) + "' under /api; there are /api/apps and /api/models");
+			}
+			FModelClass* Model = FindModel(Rq, Parts[2]);
+			const std::string& Action = Parts[3];
+			const bool bCall = Action == "call" && Parts.size() == 5;
+			const bool bPlainAction = Parts.size() == 4 && (Action == "search" || Action == "count" || Action == "read" || Action == "create" || Action == "write" || Action == "unlink");
+			if (!bCall && !bPlainAction)
+			{
+				Fail(404, "a model has search, count, read, create, write, unlink and call/<method>; there is no '" + Shown(Action) + "'");
+			}
+			if (!bPost)
+			{
+				Fail(405, "use POST for '" + Action + "'");
+			}
+
+			const FJson In = Parse(Body);
+			const FJson Out = bCall ? DoCall(Rq, Model, Parts[4], In) : Act(Rq, Model, Action, In);
+			Commit(Rq);
+			return Reply(Out);
+		}
+
+		// ---- who may ask -----------------------------------------------------------------------
+
+		std::string Lower(std::string Text)
+		{
+			std::transform(Text.begin(), Text.end(), Text.begin(), [](unsigned char Ch)
+			{ return static_cast<char>(std::tolower(Ch)); });
+			return Text;
+		}
+
+		// "localhost", "127.0.0.1:8700", "[::1]:8700": this computer, with or without a port.
+		bool LocalAuthority(const std::string& Given)
+		{
+			const std::string Address = Lower(Given);
+			std::string Name, Rest;
+			if (!Address.empty() && Address[0] == '[')
+			{
+				const size_t End = Address.find(']');
+				if (End == std::string::npos)
+				{
+					return false;
+				}
+				Name = Address.substr(0, End + 1);
+				Rest = Address.substr(End + 1);
+			}
+			else
+			{
+				const size_t End = Address.find(':');
+				Name = Address.substr(0, End);
+				Rest = End == std::string::npos ? "" : Address.substr(End);
+			}
+			if (Name != "localhost" && Name != "127.0.0.1" && Name != "[::1]")
+			{
+				return false;
+			}
+			if (Rest.empty())
+			{
+				return true;
+			}
+			if (Rest[0] != ':' || Rest.size() < 2 || Rest.size() > 6)
+			{
+				return false;
+			}
+			return std::all_of(Rest.begin() + 1, Rest.end(), [](unsigned char Ch)
+			{ return std::isdigit(Ch) != 0; });
+		}
+
+		bool LocalOrigin(const std::string& Origin)
+		{
+			for (const char* Scheme : {"http://", "https://"})
+			{
+				if (Origin.rfind(Scheme, 0) == 0)
+				{
+					return LocalAuthority(Origin.substr(std::strlen(Scheme)));
+				}
+			}
+			return false;
+		}
+
+		bool LocalAddress(const std::string& Address)
+		{
+			return Address == "127.0.0.1" || Address == "localhost" || Address == "::1";
+		}
+
+		void Send(httplib::Response& Res, const FReply& Reply)
+		{
+			Res.status = Reply.Status;
+			Res.set_content(Reply.Body, "application/json");
+		}
+
+	} // namespace
+
+	// ---- the public functions ----------------------------------------------------------------
+
+	std::string FReply::Header(const std::string& Name) const
+	{
+		for (const auto& [Key, Value] : Headers)
+		{
+			if (Lower(Key) == Lower(Name))
+			{
+				return Value;
+			}
+		}
+		return std::string();
+	}
+
+	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body)
+	{
+		try
+		{
+			return Route(Method, Path, Body);
+		}
+		catch (const FProblem& Refusal)
+		{
+			return Problem(Refusal.Status, Refusal.Message);
+		}
+		catch (const FError& Exception)
+		{ // a model refused: a missing value, a delete rule, an app's own check
+			return Problem(422, Exception.what());
+		}
+		catch (const FJson::exception&)
+		{
+			return Problem(400, "the request is not shaped the way this action expects");
+		}
+		catch (const std::exception& Exception)
+		{
+			std::cerr << "strata server: " << Method << " " << Path << " failed: " << Exception.what() << "\n";
+			return Problem(500, "the server could not carry out the request");
+		}
+		catch (...)
+		{
+			return Problem(500, "the server could not carry out the request");
+		}
+	}
+
+	struct FServer::FImpl
+	{
+		httplib::Server Http;
+		std::thread Thread;
+		int Port = 0;
+	};
+
+	FServer::FServer() : Impl(std::make_unique<FImpl>())
+	{
+	}
+	FServer::~FServer()
+	{
+		Stop();
+	}
+	int FServer::Port() const
+	{
+		return Impl->Port;
+	}
+
+	bool FServer::Start(const std::string& Address, int Port, std::string& Err)
+	{
+		if (Impl->Thread.joinable())
+		{
+			Err = "the server is already running";
+			return false;
+		}
+		if (!LocalAddress(Address))
+		{
+			Err = "Strata has no logins yet, so the server only listens on this computer: use 127.0.0.1";
+			return false;
+		}
+		Host::Api(); // the runtime is up before the first request arrives
+		httplib::Server& Http = Impl->Http;
+		Http.set_payload_max_length(32 * 1024 * 1024); // room for a large batch
+
+		Http.set_pre_routing_handler([](const httplib::Request& Req, httplib::Response& Res)
+		{
+			using FResult = httplib::Server::HandlerResponse;
+			// A web page on another site can make the browser send requests here. Those are refused:
+			// by the name the request was addressed to, and by the site the page came from.
+			if (!LocalAuthority(Req.get_header_value("Host")))
+			{
+				Send(Res, Problem(403, "this server only answers requests addressed to this computer"));
+				return FResult::Handled;
+			}
+			const std::string Origin = Req.get_header_value("Origin");
+			if (!Origin.empty())
+			{
+				if (!LocalOrigin(Origin))
+				{
+					Send(Res, Problem(403, "requests made by pages of other websites are refused"));
+					return FResult::Handled;
+				}
+				Res.set_header("Access-Control-Allow-Origin", Origin);
+				Res.set_header("Vary", "Origin");
+			}
+			if (Req.method == "OPTIONS")
+			{ // a browser asking whether a page served from this computer may call
+				Res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+				Res.set_header("Access-Control-Allow-Headers", "Content-Type");
+				Res.set_header("Access-Control-Max-Age", "600");
+				Res.status = 204;
+				return FResult::Handled;
+			}
+			if (Req.method == "POST" && Lower(Req.get_header_value("Content-Type")).rfind("application/json", 0) != 0)
+			{
+				Send(Res, Problem(415, "send the request body as JSON, with the header Content-Type: application/json"));
+				return FResult::Handled;
+			}
+			return FResult::Unhandled;
+		});
+		const auto Serve = [](const httplib::Request& Req, httplib::Response& Res)
+		{ Send(Res, Handle(Req.method, Req.path, Req.body)); };
+		Http.Get(".*", Serve);
+		Http.Post(".*", Serve);
+		Http.set_error_handler([](const httplib::Request&, httplib::Response& Res)
+		{
+			if (Res.body.empty())
+			{
+				Send(Res, Problem(Res.status, Res.status == 413 ? "the request is too large" : Res.status == 404 ? "nothing lives here; the interface is under /api"
+				                                                                                                 : "the request could not be handled"));
+			}
+		});
+
+		Impl->Port = Port ? (Http.bind_to_port(Address, Port) ? Port : -1) : Http.bind_to_any_port(Address);
+		if (Impl->Port <= 0)
+		{
+			Impl->Port = 0;
+			Err = "could not listen on " + Address + (Port ? ":" + std::to_string(Port) : "") + " (is another program using that port?)";
+			return false;
+		}
+		Impl->Thread = std::thread([this]
+		{ Impl->Http.listen_after_bind(); });
+		Http.wait_until_ready();
+		return true;
+	}
+
+	void FServer::Wait()
+	{
+		if (Impl->Thread.joinable())
+		{
+			Impl->Thread.join();
+		}
+	}
+
+	void FServer::RequestStop()
+	{
+		Impl->Http.stop();
+	}
+
+	void FServer::Stop()
+	{
+		RequestStop();
+		Wait();
+	}
+
+	FReply Request(const std::string& Address, int Port, const std::string& Method, const std::string& Path, const std::string& Body,
+	               const FHeaders& Headers, const std::string& ContentType)
+	{
+		FReply Out;
+		httplib::Client Client(Address, Port);
+		Client.set_connection_timeout(5, 0);
+		Client.set_read_timeout(60, 0);
+		httplib::Headers Sent;
+		for (const auto& [Key, Value] : Headers)
+		{
+			Sent.emplace(Key, Value);
+		}
+		const httplib::Result Result = Method == "GET"       ? Client.Get(Path, Sent)
+		                               : Method == "OPTIONS" ? Client.Options(Path, Sent)
+		                                                     : Client.Post(Path, Sent, Body, ContentType);
+		if (!Result)
+		{
+			Out.Status = 0;
+			Out.Body = httplib::to_string(Result.error());
+			return Out;
+		}
+		Out.Status = Result->status;
+		Out.Body = Result->body;
+		for (const auto& [Key, Value] : Result->headers)
+		{
+			Out.Headers.emplace_back(Key, Value);
+		}
+		return Out;
+	}
+
+} // namespace Strata::Server

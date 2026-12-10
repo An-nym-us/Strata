@@ -1,0 +1,566 @@
+// Internal declarations of the Strata host runtime.
+#pragma once
+
+#include "Strata/Base.h"
+#include "Strata/Host.h"
+#include "Strata/Sdk.h"
+
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace Strata::Core
+{
+
+	// ---- owned dynamic value ----------------------------------------------------
+
+	struct FVal
+	{
+		uint32_t Type = ST_NULL;
+		int64_t IntValue = 0;
+		double FloatValue = 0;
+		std::string StringValue;
+
+		static FVal From(const st_value& Value);
+		static FVal OfInt(int64_t Value)
+		{
+			FVal Result;
+			Result.Type = ST_INT;
+			Result.IntValue = Value;
+			return Result;
+		}
+		static FVal OfStr(std::string Text)
+		{
+			FVal Result;
+			Result.Type = ST_STR;
+			Result.StringValue = std::move(Text);
+			return Result;
+		}
+		st_value View() const;
+		bool IsNull() const
+		{
+			return Type == ST_NULL;
+		}
+		double Num() const
+		{
+			return Type == ST_FLOAT ? FloatValue : static_cast<double>(IntValue);
+		}
+		std::string Text() const;
+	};
+	int Compare(const FVal& Left, const FVal& Right);
+
+	// ---- names and methods (process-wide) ----------------------------------------
+
+	st_name Intern(std::string_view Text);
+	st_name FindName(std::string_view Text); // 0 if nothing has used this name yet; never adds it
+	std::string NameOf(st_name Name);
+	st_str NameView(st_name Name);
+	uint32_t MethodId(st_name Name, uint64_t Sig);
+	uint32_t MethodFind(st_name Name);
+	uint32_t MethodCount();
+	uint64_t MethodSig(uint32_t Id);
+	st_name MethodName(uint32_t Id);
+
+	// ---- definitions (what apps declare; shared by every database) ----------------
+
+	struct FAppDef;
+
+	struct FFieldDef
+	{
+		st_name Name = 0;
+		uint32_t Type = ST_F_KEEP;
+		std::vector<std::pair<st_name, FVal>> Attrs;
+	};
+
+	struct FMethodImpl
+	{
+		uint32_t Method;
+		void* Fn;
+		st_thunk Thunk;
+	};
+
+	struct FModelDef
+	{
+		FAppDef* App = nullptr;
+		st_name Name = 0;
+		bool bExtends = false;
+		std::vector<st_name> Inherit;
+		std::vector<std::pair<st_name, st_name>> Delegates; // parent model -> link field
+		std::vector<std::pair<st_name, FVal>> Attrs;
+		std::deque<FFieldDef> Fields;
+		std::vector<FMethodImpl> Methods;
+
+		const FVal* Attr(st_name Key) const;
+		FFieldDef& Field(st_name Name);
+	};
+
+	struct FServiceDef
+	{
+		st_name Name;
+		uint32_t Scope;
+		st_service_new Make;
+		st_service_free Free;
+	};
+	struct FHookDef
+	{
+		uint32_t Kind;
+		st_hook_fn Fn;
+	};
+	struct FSubDef
+	{
+		st_name Event;
+		st_event_fn Fn;
+		void* User;
+	};
+
+	struct FAppDef
+	{
+		std::string Name, Version, Summary, Path, Error;
+		std::vector<std::string> Depends;
+		std::deque<FModelDef> Models;
+		std::vector<FServiceDef> Services;
+		std::vector<FHookDef> Hooks;
+		std::vector<FSubDef> Subs;
+		std::vector<std::pair<st_name, FVal>> Settings;
+		void* Lib = nullptr;
+	};
+
+	// ---- storage interface --------------------------------------------------------
+
+	struct FColumnSpec
+	{
+		std::string Name;
+		uint32_t Type;
+		bool bRequired;
+	};
+	struct FStoreLink;
+	// One search condition: either a comparison on a column of the searched table
+	// ("id" included), or a condition on the records it is linked to.
+	struct FStoreTerm
+	{
+		std::string Column;
+		uint32_t Op = 0;
+		FVal Value;
+		std::vector<st_id> Ids;           // the list for ST_IN / ST_NOT_IN
+		std::shared_ptr<FStoreLink> Link; // set: this is a condition on linked records
+		// Not `Leaf`: this combines the conditions in `Parts` and compares nothing itself.
+		enum EGroup
+		{
+			Leaf,
+			All, // every part holds (no parts: always true)
+			Any, // at least one part holds
+			Not  // the parts do not all hold
+		} Group = Leaf;
+		std::vector<FStoreTerm> Parts;
+	};
+	// "A linked record exists that meets `Terms`" (or, with `bNegate`, none does).
+	struct FStoreLink
+	{
+		enum EKind
+		{
+			Parent,   // the record this table's `Column` points at, in `Table`
+			Children, // the records of `Table` whose `Column` points at this record
+			Related   // the records of `Table` linked through the relation table `Rel`
+		} Kind = Parent;
+		std::string Table, Column;
+		std::string Rel, RelMine, RelOther; // Related: relation table and its two columns
+		std::vector<FStoreTerm> Terms;
+		bool bNegate = false;
+	};
+	// The order of a search result and the slice of it wanted. Records without a
+	// value come after those with one, as PostgreSQL has it.
+	struct FStoreOrder
+	{
+		std::string Column;
+		bool bDescending = false;
+	};
+	struct FStorePage
+	{
+		std::vector<FStoreOrder> Order; // none: by id
+		uint32_t Limit = 0;             // 0: no limit
+		uint32_t Offset = 0;
+	};
+	using FRow = std::vector<std::pair<std::string, FVal>>;
+	// A many2many relation table, seen from one side: col1 holds this side's ids.
+	struct FRelSpec
+	{
+		std::string Table, Col1, Col2;
+	};
+	using FIdPairs = std::vector<std::pair<st_id, st_id>>;
+
+	struct IStore
+	{
+		virtual ~IStore() = default;
+		// Another connection to the same data. Every environment works on one of
+		// its own, inside a transaction: begin, then commit or rollback.
+		virtual std::unique_ptr<IStore> Connect() = 0;
+		virtual void Begin() = 0;
+		virtual void Commit() = 0;
+		virtual void Rollback() = 0; // never throws
+		virtual void Savepoint(const std::string& Name) = 0;
+		virtual void RollbackTo(const std::string& Name) = 0; // the savepoint stays until released
+		virtual void Release(const std::string& Name) = 0;
+		// False once a connection is broken or stuck mid-transaction; it is then not used again.
+		virtual bool Reusable()
+		{
+			return true;
+		}
+		virtual void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) = 0;
+		// Tells the database itself that `Column` refers to records of `Target`, so
+		// it guards the link even against changes made outside Strata.
+		virtual void EnsureReference(const std::string&, const std::string&, const std::string&, uint32_t)
+		{
+		}
+		virtual st_id Insert(const std::string& Table, const FRow& Row) = 0;
+		virtual void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) = 0;
+		// One column, a different value for each record (an id appears once). `Ftype` is the field's type.
+		virtual void UpdateEach(const std::string& Table, const std::string& Column, uint32_t Ftype, const std::vector<std::pair<st_id, FVal>>& Values)
+		{
+			(void)Ftype;
+			for (const auto& [Id, Value] : Values)
+			{
+				Update(Table, {Id}, FRow{{Column, Value}});
+			}
+		}
+		virtual void Remove(const std::string& Table, const std::vector<st_id>& Ids) = 0;
+		// One entry per id, in order; an empty entry means the record does not exist.
+		virtual std::vector<std::vector<FVal>> Read(const std::string& Table, const std::vector<st_id>& Ids,
+		                                            const std::vector<std::string>& Cols) = 0;
+		virtual std::vector<st_id> Search(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page) = 0;
+		virtual int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) = 0;
+		// Makes looking records up by `Column` fast. Stores that scan anyway ignore it.
+		virtual void EnsureIndex(const std::string&, const std::string&)
+		{
+		}
+		// Relation tables. Results are (col1 id, col2 id), sorted.
+		virtual void EnsureRelation(const FRelSpec& Rel) = 0;
+		virtual FIdPairs RelRead(const FRelSpec& Rel, const std::vector<st_id>& Ids1) = 0;
+		virtual void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) = 0;
+		// ids2 == nullptr removes every link of ids1.
+		virtual void RelRemove(const FRelSpec& Rel, const std::vector<st_id>& Ids1, const std::vector<st_id>* Ids2) = 0;
+		// For one2many: (parent id, child id) of the rows of `Table` whose `Column` is one of `Parents`, sorted.
+		virtual FIdPairs Children(const std::string& Table, const std::string& Column, const std::vector<st_id>& Parents) = 0;
+		// The installed apps, for stores that outlive the process.
+		virtual std::vector<std::string> LoadApps()
+		{
+			return {};
+		}
+		virtual void SaveApps(const std::set<std::string>&)
+		{
+		}
+	};
+	std::unique_ptr<IStore> MakeMemoryStore();
+	// Connects with libpq. `Schema` may be empty; both throw Strata::FError on failure.
+	std::unique_ptr<IStore> MakePostgresStore(const std::string& Conninfo, const std::string& Schema);
+
+	// ---- registry: the model classes of one database ------------------------------
+
+	struct FModelClass;
+	struct FRegistry;
+	struct FDatabase;
+
+	// The column a search on `Model` is ordered by when it names `Field`; throws if records cannot be ordered by it.
+	std::string OrderColumn(const FModelClass* Model, st_name Field);
+	// Reads an order written as "name desc, id".
+	std::vector<FStoreOrder> ParseOrder(const FModelClass* Model, std::string_view Spec);
+
+	inline bool IsMany(uint32_t Ftype)
+	{
+		return Ftype == ST_F_ONE2MANY || Ftype == ST_F_MANY2MANY;
+	}
+
+	struct FField
+	{
+		st_name Name = 0;
+		uint32_t Type = 0;
+		uint32_t Slot = 0;
+		uint32_t Flags = 0;
+		std::string Label, Column, Help;
+		bool bHasDefault = false;
+		FVal Def;
+		st_name Comodel = 0;
+		std::vector<std::pair<std::string, std::string>> Selection;
+		std::vector<std::string> Apps; // apps that contributed a definition
+		// Relational fields, resolved once every model's fields are known.
+		FModelClass* Co = nullptr;              // the model the field refers to
+		st_name Inverse = 0;                    // one2many: the many2one on the other model
+		uint32_t Ondelete = 0;                  // many2one: an st_ondelete
+		std::string RelTable, RelCol1, RelCol2; // many2many
+		using FTargets = std::vector<std::pair<FModelClass*, uint32_t>>;
+		FTargets Watchers; // many2one: one2many fields elsewhere that list records by this field
+		FTargets Mirrors;  // many2many: other fields showing the same relation table
+		// Computed and related fields.
+		std::string ComputeName;          // the method that works the value out
+		uint32_t Compute = 0;             // its method id; 0 for a related field
+		std::vector<st_name> Related;     // a related field: the path it reads
+		std::vector<std::string> Depends; // the paths the value is worked out from, as declared
+		// "When this field changes on some records, work `Slot` of `Target` out again
+		// for the records of `Target` that reach them through `Path`" (an empty path:
+		// for those same records). `bBoth`: the change moves links, so the records
+		// reached before the change count as well as those reached after it.
+		struct FTrigger
+		{
+			FModelClass* Target;
+			uint32_t Slot;
+			std::string Path;
+			bool bBoth;
+		};
+		std::vector<FTrigger> Triggers;
+		bool bInherited = false; // reached through a delegation link
+		st_name ViaLink = 0;
+		st_name ParentModel = 0;
+
+		bool Required() const
+		{
+			return (Flags & ST_FF_REQUIRED) != 0;
+		}
+		bool Computed() const
+		{
+			return (Flags & ST_FF_COMPUTED) != 0;
+		}
+		bool Stored() const
+		{
+			return (Flags & ST_FF_STORED) != 0;
+		}
+	};
+
+	// Converts a value to the field's storage type; false with a message if it cannot.
+	bool Coerce(const FField& Field, const FVal& In, FVal& Out, std::string& Err);
+
+	// A base of a model class: either one of its own definitions, or another model class.
+	struct FNode
+	{
+		FModelClass* Cls = nullptr;
+		const FModelDef* Def = nullptr;
+		bool operator==(const FNode& Other) const
+		{
+			return Cls == Other.Cls && Def == Other.Def;
+		}
+	};
+
+	struct FModelClass
+	{
+		st_model Abi{}; // must stay first: apps read this header directly
+		FRegistry* Reg = nullptr;
+		st_name Name = 0;
+		std::string NameS, Table, Description, OriginApp;
+		bool bAbstract = false;
+		st_name RecName = 0;
+		std::string OrderSpec;          // as declared: "name, id desc"
+		std::vector<FStoreOrder> Order; // the same, checked; empty: by id
+
+		std::vector<FNode> Bases;
+		std::vector<FNode> Mro;
+		std::vector<const FModelDef*> Defs;  // own and inherited definitions, in resolution order
+		std::vector<FModelClass*> Ancestors; // sorted, for IsA()
+		std::vector<std::pair<st_name, st_name>> Delegates;
+		std::vector<FRelSpec> RelCleanup;           // relation rows to drop when a record of this model is deleted
+		FField::FTargets RelDependents;             // many2many fields anywhere that may list records of this model
+		FField::FTargets Referrers;                 // stored many2one fields anywhere that point at this model
+		std::vector<FField::FTrigger> GoneTriggers; // computed fields to work out again when a record of this model is deleted
+		std::vector<uint32_t> ComputedSlots;        // this model's own computed fields
+		bool bReacts = false;                       // some computed field depends on this model's fields
+
+		std::vector<FField> Fields;
+		std::unordered_map<st_name, uint32_t> FieldIndex;
+		std::vector<st_field_slot> Ftab;
+		std::vector<FVal> Defaults; // the default row, by slot
+		bool bFieldsDone = false, bFieldsBusy = false;
+
+		std::vector<st_chain> Chains;
+		std::vector<std::vector<void*>> ChainFns;
+		std::vector<std::vector<st_thunk>> ChainThunks;
+		std::vector<std::vector<std::string>> ChainOwner;
+
+		int Find(st_name Field) const
+		{
+			auto It = FieldIndex.find(Field);
+			return It == FieldIndex.end() ? -1 : static_cast<int>(It->second);
+		}
+		bool IsA(const FModelClass* Other) const;
+	};
+
+	struct FRegistry
+	{
+		std::vector<std::unique_ptr<FModelClass>> Models;
+		std::unordered_map<st_name, FModelClass*> ByName;
+		std::vector<const FAppDef*> Apps;
+		std::unordered_map<st_name, std::vector<FSubDef>> Subs; // event subscribers of the installed apps
+
+		FModelClass* Get(st_name Name) const
+		{
+			auto It = ByName.find(Name);
+			return It == ByName.end() ? nullptr : It->second;
+		}
+		void Add(const FModelDef& Def); // one definition; throws Strata::FError
+		void Setup();                   // resolve order, method chains and fields
+
+	private:
+		std::map<FModelClass*, std::vector<FNode>> Memo;
+		std::set<FModelClass*> Busy;
+		const std::vector<FNode>& Linearize(FModelClass* Model);
+		void SetupFields(FModelClass* Model);
+		void ResolveRelated();
+		void FinishFields(FModelClass* Model);
+		void SetupRelations();
+		void SetupComputed();
+	};
+
+	// ---- environment: one request's working state ---------------------------------
+
+	struct FArena
+	{
+		std::vector<std::unique_ptr<char[]>> Blocks;
+		char* Cur = nullptr;
+		size_t Left = 0;
+		void* Alloc(size_t Count);
+	};
+
+	struct FEnv;
+
+	struct FCache
+	{
+		st_cache Abi{}; // must stay first
+		FEnv* Env;
+		FModelClass* Cls;
+		std::vector<st_column> Cols;
+		std::vector<std::vector<st_cell>> Cells;
+		std::vector<std::vector<uint8_t>> States;
+		std::vector<st_id> Ids;
+		std::vector<uint8_t> Gone;
+		std::unordered_map<st_id, uint32_t> RowOf;
+
+		FCache(FEnv* Env, FModelClass* Other);
+		uint32_t AddRow(st_id Id);
+		uint32_t Row(st_id Id);
+		void Set(uint32_t Row, uint32_t Slot, const FVal& Value);
+		FVal Get(uint32_t Row, uint32_t Slot) const;
+		void Sync();
+	};
+
+	struct FValsObj
+	{
+		FEnv* Env;
+		std::vector<std::pair<st_name, st_value>> Items;
+	};
+
+	struct FEnv
+	{
+		st_env Abi{}; // must stay first
+		FDatabase* Db;
+		std::shared_ptr<FRegistry> Reg;
+		FArena Arena;
+		std::vector<std::unique_ptr<FCache>> Caches;
+		std::vector<st_cache*> CachePtrs;
+		std::deque<FValsObj> Vals;
+		std::string Error;
+		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services;
+		std::set<std::pair<uint32_t, st_id>> Deleting; // (model index, id) of records being deleted right now
+		// The environment's own connection and transaction. Both start at the first
+		// use of storage and end at commit or rollback.
+		std::unique_ptr<IStore> Conn;
+		bool bInTx = false;
+		std::vector<uint32_t> Savepoints; // open ones, oldest first
+		uint32_t NextSavepoint = 0;
+		// Computed fields. `Todo`: stored values that are out of date, by (model index,
+		// slot); they are worked out when read, before a search, and before commit.
+		std::map<std::pair<uint32_t, uint32_t>, std::set<st_id>> Todo;
+		struct FComputing
+		{ // a compute method that is running
+			FModelClass* Cls;
+			uint32_t Method, Slot;
+			std::map<uint32_t, std::vector<st_id>> Assigned; // slot -> records it has set
+		};
+		std::vector<FComputing> Computing;
+		struct FComputed
+		{ // a computed value on its way to storage
+			uint32_t Model, Slot;
+			st_id Id;
+			FVal Value;
+		};
+		std::vector<FComputed> Computed;
+
+		explicit FEnv(FDatabase* Database);
+		~FEnv(); // changes that were not committed are thrown away
+		IStore& Store();
+		void Commit();
+		void Rollback();
+		uint32_t Savepoint();
+		void SavepointEnd(uint32_t Savepoint, bool bKeep);
+		void Forget(); // drops every cached value, so the next read asks storage again
+		FCache* Cache(FModelClass* Cls);
+		const st_blob* Blob(std::string_view Text);
+		void SetError(std::string_view Msg);
+		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
+	};
+
+	inline FEnv* E(st_env* Env)
+	{
+		return reinterpret_cast<FEnv*>(Env);
+	}
+	inline FCache* C(st_cache* Cache)
+	{
+		return reinterpret_cast<FCache*>(Cache);
+	}
+
+	bool CellGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot, st_value* Out);
+	bool EnsureLoaded(FEnv* Env, FCache* Cache, uint32_t Slot);
+	st_rs Browse(FEnv* Env, FCache* Cache, const st_id* Ids, uint32_t Count);
+	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot);
+	void Flush(FEnv* Env); // works out every stored computed value that is out of date; throws Strata::FError
+	void DefineBaseApp(FAppDef& App);
+	const char* TypeName(uint32_t Ftype);
+
+	// ---- the database and the process-wide runtime --------------------------------
+
+	struct FDatabase
+	{
+		std::unique_ptr<IStore> Store; // the connection that changes tables and the list of installed apps
+		std::set<std::string> Installed{"base"};
+		std::atomic<int> OpenEnvs{0};
+		std::shared_ptr<FRegistry> Reg;
+		std::unordered_map<st_name, FVal> Settings;                              // guarded by Runtime::SharedMu
+		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by Runtime::SharedMu
+		// Connections that environments are not using at the moment.
+		std::mutex PoolMu;
+		std::vector<std::unique_ptr<IStore>> Idle;
+
+		~FDatabase();
+		std::unique_ptr<IStore> Lease();
+		void GiveBack(std::unique_ptr<IStore> Connection);
+		void Rebuild(const std::set<std::string>& Want); // throws Strata::FError, leaves state untouched on failure
+	};
+
+	struct FRuntime
+	{
+		st_host_api Api{};
+		std::deque<FAppDef> Apps;
+		std::unordered_map<std::string, FAppDef*> ByName;
+		std::unique_ptr<FDatabase> Database;                                     // the one database of this process
+		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by SharedMu
+		// Mounting, installing, opening and closing take `Mu` alone; opening an
+		// environment shares it. Environments then run without it: each keeps the
+		// model classes it was opened with, and those never change.
+		std::shared_mutex Mu;
+		std::mutex SharedMu; // settings, and services shared between environments
+
+		FRuntime();
+		~FRuntime();
+		bool RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err);
+		std::vector<FAppDef*> Order(const std::set<std::string>& Want); // dependency order; throws
+		FDatabase& Db();                                                // opened in memory on first use, unless Host::Open() chose other storage
+	};
+	FRuntime& Rt();
+	void FillEnvApi(st_host_api& Api);
+
+} // namespace Strata::Core

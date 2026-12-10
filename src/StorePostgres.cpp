@@ -1,0 +1,789 @@
+// PostgreSQL storage through libpq, PostgreSQL's own client library. Nothing
+// here speaks the database protocol itself; every statement goes through libpq,
+// and every value travels as a statement parameter, never as SQL text.
+#include "Core.h"
+
+#if !defined(STRATA_HAVE_POSTGRES)
+
+namespace Strata::Core
+{
+	std::unique_ptr<IStore> MakePostgresStore(const std::string&, const std::string&)
+	{
+		throw FError("this build of Strata has no PostgreSQL support (libpq was not found when it was built)");
+	}
+} // namespace Strata::Core
+
+#else
+
+#	include <libpq-fe.h>
+
+#	include <cstdio>
+#	include <cstdlib>
+
+namespace Strata::Core
+{
+
+	namespace
+	{
+
+		struct FClearResult
+		{
+			void operator()(PGresult* Result) const
+			{
+				PQclear(Result);
+			}
+		};
+		using FRes = std::unique_ptr<PGresult, FClearResult>;
+
+		// PostgreSQL's ids for the column types this store reads back.
+		constexpr Oid OidBool = 16, OidInt8 = 20, OidInt2 = 21, OidInt4 = 23, OidFloat4 = 700, OidFloat8 = 701, OidNumeric = 1700;
+
+		const char* SqlType(uint32_t Ftype)
+		{
+			switch (Ftype)
+			{
+				case ST_F_BOOL:
+					return "boolean";
+				case ST_F_INT:
+				case ST_F_MANY2ONE:
+					return "bigint";
+				case ST_F_FLOAT:
+					return "double precision";
+				default:
+					return "text";
+			}
+		}
+
+		// Statement parameters in text form. The server works out each one's type
+		// from the column it is compared with or stored in.
+		// A value in the text form PostgreSQL reads; not for null.
+		std::string AsText(const FVal& Value)
+		{
+			switch (Value.Type)
+			{
+				case ST_BOOL:
+					return Value.IntValue ? "t" : "f";
+				case ST_INT:
+				case ST_REF:
+					return std::to_string(Value.IntValue);
+				case ST_FLOAT:
+				{
+					char Buf[40];
+					std::snprintf(Buf, sizeof Buf, "%.17g", Value.FloatValue);
+					return Buf;
+				}
+				default:
+					return Value.StringValue;
+			}
+		}
+
+		struct FParams
+		{
+			std::deque<std::string> Text;
+			std::vector<const char*> Ptr;
+
+			void Push(std::string Str)
+			{
+				Text.push_back(std::move(Str));
+				Ptr.push_back(Text.back().c_str());
+			}
+			void Add(const FVal& Value)
+			{
+				if (Value.IsNull())
+				{
+					Ptr.push_back(nullptr);
+				}
+				else
+				{
+					Push(AsText(Value));
+				}
+			}
+			void AddTexts(const std::vector<std::pair<st_id, FVal>>& Values)
+			{ // the values as a text[] literal
+				std::string Text = "{";
+				for (size_t Index = 0; Index < Values.size(); ++Index)
+				{
+					if (Index)
+					{
+						Text += ',';
+					}
+					if (Values[Index].second.IsNull())
+					{
+						Text += "NULL";
+						continue;
+					}
+					Text += '"';
+					for (char Ch : AsText(Values[Index].second))
+					{
+						if (Ch == '"' || Ch == '\\')
+						{
+							Text += '\\';
+						}
+						Text += Ch;
+					}
+					Text += '"';
+				}
+				Push(Text + "}");
+			}
+			void AddIds(const std::vector<st_id>& Ids)
+			{ // as a bigint[] literal
+				std::string Text = "{";
+				for (size_t Index = 0; Index < Ids.size(); ++Index)
+				{
+					Text += (Index ? "," : "") + std::to_string(Ids[Index]);
+				}
+				Push(Text + "}");
+			}
+			int Count() const
+			{
+				return static_cast<int>(Ptr.size());
+			}
+		};
+
+		struct FPgStore final : IStore
+		{
+			PGconn* Conn = nullptr;
+			const std::string Conninfo, Schema;                    // kept to open further connections; never shown to anyone
+			std::unordered_map<std::string, std::string> Prepared; // statement text -> server-side name
+
+			// `First` is the connection that opens the database; it creates what Strata itself needs.
+			FPgStore(const std::string& Settings, const std::string& InSchema, bool bFirst) : Conninfo(Settings), Schema(InSchema)
+			{
+				Conn = PQconnectdb(Conninfo.c_str());
+				if (PQstatus(Conn) != CONNECTION_OK)
+				{
+					std::string Why = Message();
+					PQfinish(Conn);
+					throw FError("could not connect to PostgreSQL: " + Why);
+				}
+				try
+				{
+					Run("SET client_min_messages TO warning", "preparing the connection");
+					if (!Schema.empty())
+					{
+						if (bFirst)
+						{
+							Run("CREATE SCHEMA IF NOT EXISTS " + Ident(Schema), "creating the schema");
+						}
+						Run("SET search_path TO " + Ident(Schema), "selecting the schema");
+					}
+					if (bFirst)
+					{
+						Run("CREATE TABLE IF NOT EXISTS strata_app (name text PRIMARY KEY)", "preparing the database");
+					}
+				}
+				catch (...)
+				{
+					PQfinish(Conn);
+					throw;
+				}
+			}
+
+			~FPgStore() override
+			{
+				PQfinish(Conn);
+			}
+
+			std::unique_ptr<IStore> Connect() override
+			{
+				return std::make_unique<FPgStore>(Conninfo, Schema, false);
+			}
+			void Begin() override
+			{
+				Run("BEGIN", "starting a transaction");
+			}
+			void Commit() override
+			{
+				// After a failed statement PostgreSQL answers COMMIT by quietly rolling back; say so instead.
+				if (PQtransactionStatus(Conn) == PQTRANS_INERROR)
+				{
+					Rollback();
+					throw FError("the changes were not saved: an earlier database error had already ended this transaction");
+				}
+				Run("COMMIT", "saving the changes");
+			}
+			void Rollback() override
+			{
+				PQclear(PQexec(Conn, "ROLLBACK"));
+			}
+			void Savepoint(const std::string& Name) override
+			{
+				Run("SAVEPOINT " + Ident(Name), "setting a savepoint");
+			}
+			void RollbackTo(const std::string& Name) override
+			{
+				Run("ROLLBACK TO SAVEPOINT " + Ident(Name), "going back to a savepoint");
+			}
+			void Release(const std::string& Name) override
+			{
+				Run("RELEASE SAVEPOINT " + Ident(Name), "ending a savepoint");
+			}
+			bool Reusable() override
+			{
+				return PQstatus(Conn) == CONNECTION_OK && PQtransactionStatus(Conn) == PQTRANS_IDLE;
+			}
+
+			std::string Message() const
+			{
+				std::string Message = Conn ? PQerrorMessage(Conn) : "out of memory";
+				while (!Message.empty() && (Message.back() == '\n' || Message.back() == '\r'))
+				{
+					Message.pop_back();
+				}
+				return Message;
+			}
+
+			void Check(const FRes& Result, const char* Doing) const
+			{
+				ExecStatusType Status = Result ? PQresultStatus(Result.get()) : PGRES_FATAL_ERROR;
+				if (Status != PGRES_COMMAND_OK && Status != PGRES_TUPLES_OK)
+				{
+					throw FError(std::string("database error while ") + Doing + ": " + Message());
+				}
+			}
+
+			// Table and column names come from app definitions; libpq quotes them.
+			std::string Ident(const std::string& Name) const
+			{
+				char* Ptr = PQescapeIdentifier(Conn, Name.data(), Name.size());
+				if (!Ptr)
+				{
+					throw FError("database error while quoting a name: " + Message());
+				}
+				std::string Out(Ptr);
+				PQfreemem(Ptr);
+				return Out;
+			}
+
+			void Run(const std::string& Sql, const char* Doing)
+			{
+				FRes Result(PQexec(Conn, Sql.c_str()));
+				Check(Result, Doing);
+			}
+
+			// Each distinct statement is prepared once on the server and then reused.
+			FRes Query(const std::string& Sql, const FParams& Params, const char* Doing)
+			{
+				auto It = Prepared.find(Sql);
+				if (It == Prepared.end())
+				{
+					std::string Name = "strata_" + std::to_string(Prepared.size());
+					FRes Made(PQprepare(Conn, Name.c_str(), Sql.c_str(), 0, nullptr));
+					Check(Made, Doing);
+					It = Prepared.emplace(Sql, Name).first;
+				}
+				FRes Result(PQexecPrepared(Conn, It->second.c_str(), Params.Count(), Params.Ptr.data(), nullptr, nullptr, 0));
+				Check(Result, Doing);
+				return Result;
+			}
+
+			// For changes to tables and to the list of installed apps. A table that an
+			// open environment is working on cannot be changed; rather than wait for it
+			// for ever, the change gives up after a while.
+			template <class F>
+			void InTransaction(F&& Body)
+			{
+				Run("BEGIN", "starting a transaction");
+				try
+				{
+					Run("SET LOCAL lock_timeout = '10s'", "starting a transaction");
+					Body();
+				}
+				catch (const std::exception& Exception)
+				{
+					const std::string Why = Exception.what();
+					PQclear(PQexec(Conn, "ROLLBACK"));
+					if (Why.find("lock timeout") != std::string::npos)
+					{
+						throw FError(Why + " (an open environment is using that table: commit or close it, then try again)");
+					}
+					throw;
+				}
+				Run("COMMIT", "committing");
+			}
+
+			bool Exists(const std::string& Table)
+			{
+				FParams Params;
+				Params.Add(FVal::OfStr(Ident(Table)));
+				FRes Result = Query("SELECT to_regclass($1) IS NOT NULL", Params, "checking a table");
+				return PQgetvalue(Result.get(), 0, 0)[0] == 't';
+			}
+
+			static FVal Value(const PGresult* Result, int Row, int Col)
+			{
+				FVal Value;
+				if (PQgetisnull(Result, Row, Col))
+				{
+					return Value;
+				}
+				const char* Text = PQgetvalue(Result, Row, Col);
+				switch (PQftype(Result, Col))
+				{
+					case OidBool:
+						Value.Type = ST_BOOL;
+						Value.IntValue = Text[0] == 't';
+						break;
+					case OidInt8:
+					case OidInt2:
+					case OidInt4:
+						Value.Type = ST_INT;
+						Value.IntValue = std::strtoll(Text, nullptr, 10);
+						break;
+					case OidFloat4:
+					case OidFloat8:
+					case OidNumeric:
+						Value.Type = ST_FLOAT;
+						Value.FloatValue = std::strtod(Text, nullptr);
+						break;
+					default:
+						Value.Type = ST_STR;
+						Value.StringValue.assign(Text, static_cast<size_t>(PQgetlength(Result, Row, Col)));
+						break;
+				}
+				return Value;
+			}
+
+			// Only what is missing is created, so a table that is already right is not locked.
+			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) override
+			{
+				FParams Params;
+				Params.Add(FVal::OfStr(Ident(Table)));
+				FRes Result = Query("SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped", Params, "checking a table");
+				std::set<std::string> Have;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					Have.insert(PQgetvalue(Result.get(), Row, 0));
+				}
+				std::vector<const FColumnSpec*> Missing;
+				for (const FColumnSpec& Column : Cols)
+				{
+					if (!Have.count(Column.Name))
+					{
+						Missing.push_back(&Column);
+					}
+				}
+				if (!Have.empty() && Missing.empty())
+				{
+					return;
+				}
+				InTransaction([&]
+				{
+					if (Have.empty())
+					{
+						Run("CREATE TABLE IF NOT EXISTS " + Ident(Table) + " (id bigserial PRIMARY KEY)", "creating a table");
+					}
+					for (const FColumnSpec* Column : Missing)
+					{
+						Run("ALTER TABLE " + Ident(Table) + " ADD COLUMN IF NOT EXISTS " + Ident(Column->Name) + " " + SqlType(Column->Type), "adding a column");
+					}
+				});
+			}
+
+			// A foreign key matching the field's delete rule. It is added without checking
+			// rows that are already there, so old data never blocks an install.
+			void EnsureReference(const std::string& Table, const std::string& Column, const std::string& Target, uint32_t Ondelete) override
+			{
+				std::string Name = Table + "_" + Column + "_fkey";
+				if (Name.size() > 63)
+				{
+					Name.resize(63); // PostgreSQL's limit for a name
+				}
+				const char Want = Ondelete == ST_OD_CASCADE ? 'c' : (Ondelete == ST_OD_RESTRICT ? 'r' : 'n');
+				FParams Params;
+				Params.Add(FVal::OfStr(Name));
+				Params.Add(FVal::OfStr(Ident(Table)));
+				FRes Have = Query("SELECT confdeltype FROM pg_constraint WHERE conname = $1 AND conrelid = to_regclass($2)", Params, "checking a link between tables");
+				if (PQntuples(Have.get()) == 1 && PQgetvalue(Have.get(), 0, 0)[0] == Want)
+				{
+					return;
+				}
+				const char* Action = Want == 'c' ? "CASCADE" : (Want == 'r' ? "RESTRICT" : "SET NULL");
+				InTransaction([&]
+				{
+					Run("ALTER TABLE " + Ident(Table) + " DROP CONSTRAINT IF EXISTS " + Ident(Name), "linking two tables");
+					Run("ALTER TABLE " + Ident(Table) + " ADD CONSTRAINT " + Ident(Name) + " FOREIGN KEY (" + Ident(Column) + ") REFERENCES " +
+					        Ident(Target) + " (id) ON DELETE " + Action + " NOT VALID",
+					    "linking two tables");
+				});
+			}
+
+			st_id Insert(const std::string& Table, const FRow& Row) override
+			{
+				std::string Sql = "INSERT INTO " + Ident(Table);
+				FParams Params;
+				if (Row.empty())
+				{
+					Sql += " DEFAULT VALUES";
+				}
+				else
+				{
+					std::string Names, Marks;
+					for (const auto& [Key, Value] : Row)
+					{
+						Params.Add(Value);
+						Names += (Names.empty() ? "" : ",") + Ident(Key);
+						Marks += (Marks.empty() ? "$" : ",$") + std::to_string(Params.Count());
+					}
+					Sql += " (" + Names + ") VALUES (" + Marks + ")";
+				}
+				FRes Result = Query(Sql + " RETURNING id", Params, "inserting a record");
+				return std::strtoll(PQgetvalue(Result.get(), 0, 0), nullptr, 10);
+			}
+
+			void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) override
+			{
+				if (Vals.empty() || Ids.empty())
+				{
+					return;
+				}
+				std::string Sql = "UPDATE " + Ident(Table) + " SET ";
+				FParams Params;
+				for (const auto& [Key, Value] : Vals)
+				{
+					Params.Add(Value);
+					Sql += (Params.Count() > 1 ? "," : "") + Ident(Key) + "=$" + std::to_string(Params.Count());
+				}
+				Params.AddIds(Ids);
+				Query(Sql + " WHERE id = ANY($" + std::to_string(Params.Count()) + "::bigint[])", Params, "updating records");
+			}
+
+			// Every value travels in one statement, as two arrays side by side.
+			void UpdateEach(const std::string& Table, const std::string& Column, uint32_t Ftype, const std::vector<std::pair<st_id, FVal>>& Values) override
+			{
+				if (Values.empty())
+				{
+					return;
+				}
+				std::vector<st_id> Ids;
+				for (const auto& Kv : Values)
+				{
+					Ids.push_back(Kv.first);
+				}
+				FParams Params;
+				Params.AddIds(Ids);
+				Params.AddTexts(Values);
+				Query("UPDATE " + Ident(Table) + " t SET " + Ident(Column) + " = v.val::" + SqlType(Ftype) +
+				          " FROM unnest($1::bigint[], $2::text[]) AS v(id, val) WHERE t.id = v.id",
+				      Params, "storing computed values");
+			}
+
+			void Remove(const std::string& Table, const std::vector<st_id>& Ids) override
+			{
+				if (Ids.empty())
+				{
+					return;
+				}
+				FParams Params;
+				Params.AddIds(Ids);
+				Query("DELETE FROM " + Ident(Table) + " WHERE id = ANY($1::bigint[])", Params, "deleting records");
+			}
+
+			std::vector<std::vector<FVal>> Read(const std::string& Table, const std::vector<st_id>& Ids,
+			                                    const std::vector<std::string>& Cols) override
+			{
+				std::vector<std::vector<FVal>> Out(Ids.size());
+				if (Ids.empty())
+				{
+					return Out;
+				}
+				std::string Sql = "SELECT id";
+				for (const std::string& Column : Cols)
+				{
+					Sql += "," + Ident(Column);
+				}
+				FParams Params;
+				Params.AddIds(Ids);
+				FRes Result = Query(Sql + " FROM " + Ident(Table) + " WHERE id = ANY($1::bigint[])", Params, "reading records");
+
+				std::unordered_map<st_id, std::vector<size_t>> Where; // an id may be asked for more than once
+				for (size_t Index = 0; Index < Ids.size(); ++Index)
+				{
+					Where[Ids[Index]].push_back(Index);
+				}
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					st_id Id = std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10);
+					for (size_t Index : Where[Id])
+					{
+						for (size_t Count = 0; Count < Cols.size(); ++Count)
+						{
+							Out[Index].push_back(Value(Result.get(), Row, static_cast<int>(Count + 1)));
+						}
+						if (Cols.empty())
+						{
+							Out[Index].push_back(FVal{});
+						}
+					}
+				}
+				return Out;
+			}
+
+			// The conditions on the table known as `Alias`, as SQL. Conditions on linked
+			// records become EXISTS sub-selects, so the whole search stays one statement.
+			std::string Conditions(const std::vector<FStoreTerm>& Terms, const std::string& Alias, int& Aliases, FParams& Params)
+			{
+				std::string Sql;
+				for (const FStoreTerm& Term : Terms)
+				{
+					if (!Sql.empty())
+					{
+						Sql += " AND ";
+					}
+					if (Term.Group != FStoreTerm::Leaf)
+					{
+						std::string Inner;
+						if (Term.Group == FStoreTerm::Any)
+						{
+							for (const FStoreTerm& Part : Term.Parts)
+							{
+								Inner += std::string(Inner.empty() ? "" : " OR ") + "(" + Conditions({Part}, Alias, Aliases, Params) + ")";
+							}
+							if (Inner.empty())
+							{
+								Inner = "FALSE";
+							}
+						}
+						else
+						{
+							Inner = Conditions(Term.Parts, Alias, Aliases, Params);
+							if (Inner.empty())
+							{
+								Inner = "TRUE";
+							}
+						}
+						// A comparison with a missing value is neither true nor false to PostgreSQL:
+						// "not" counts it as not holding, the same as the comparison itself does.
+						Sql += Term.Group == FStoreTerm::Not ? "((" + Inner + ") IS NOT TRUE)" : "(" + Inner + ")";
+						continue;
+					}
+					if (Term.Link)
+					{
+						const FStoreLink& Link = *Term.Link;
+						const std::string Number = std::to_string(++Aliases), LinkAlias = "t" + Number;
+						std::string From = Ident(Link.Table) + " " + LinkAlias, Join;
+						if (Link.Kind == FStoreLink::Parent)
+						{
+							Join = LinkAlias + ".id = " + Alias + "." + Ident(Link.Column);
+						}
+						else if (Link.Kind == FStoreLink::Children)
+						{
+							Join = LinkAlias + "." + Ident(Link.Column) + " = " + Alias + ".id";
+						}
+						else
+						{
+							From = Ident(Link.Rel) + " r" + Number + " JOIN " + From + " ON " + LinkAlias + ".id = r" + Number + "." + Ident(Link.RelOther);
+							Join = "r" + Number + "." + Ident(Link.RelMine) + " = " + Alias + ".id";
+						}
+						const std::string Inner = Conditions(Link.Terms, LinkAlias, Aliases, Params);
+						Sql += std::string(Link.bNegate ? "NOT " : "") + "EXISTS (SELECT 1 FROM " + From + " WHERE " + Join + (Inner.empty() ? "" : " AND " + Inner) + ")";
+						continue;
+					}
+					const std::string Col = Alias + "." + Ident(Term.Column);
+					if (Term.Op == ST_IN || Term.Op == ST_NOT_IN)
+					{
+						Params.AddIds(Term.Ids);
+						const std::string List = "$" + std::to_string(Params.Count()) + "::bigint[]";
+						Sql += Term.Op == ST_IN ? Col + " = ANY(" + List + ")" : "(" + Col + " IS NULL OR " + Col + " <> ALL(" + List + "))";
+						continue;
+					}
+					Params.Add(Term.Value);
+					const std::string Arg = "$" + std::to_string(Params.Count());
+					switch (Term.Op)
+					{
+						case ST_EQ:
+							Sql += Col + " IS NOT DISTINCT FROM " + Arg;
+							break;
+						case ST_NE:
+							Sql += Col + " IS DISTINCT FROM " + Arg;
+							break;
+						case ST_LT:
+							Sql += Col + " < " + Arg;
+							break;
+						case ST_LE:
+							Sql += Col + " <= " + Arg;
+							break;
+						case ST_GT:
+							Sql += Col + " > " + Arg;
+							break;
+						case ST_GE:
+							Sql += Col + " >= " + Arg;
+							break;
+						case ST_LIKE:
+							Sql += "strpos(" + Col + ", " + Arg + "::text) > 0";
+							break;
+						case ST_ILIKE:
+							Sql += "strpos(lower(" + Col + "), lower(" + Arg + "::text)) > 0";
+							break;
+						default:
+							throw FError("unknown search operator");
+					}
+				}
+				return Sql;
+			}
+
+			std::vector<st_id> Search(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page) override
+			{
+				FParams Params;
+				int Aliases = 0;
+				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
+				std::string Order;
+				for (const FStoreOrder& Key : Page.Order)
+				{
+					Order += std::string(Order.empty() ? "" : ", ") + "t0." + Ident(Key.Column) + (Key.bDescending ? " DESC" : "");
+				}
+				std::string Sql = "SELECT t0.id FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where) + " ORDER BY " + (Order.empty() ? "t0.id" : Order);
+				if (Page.Limit)
+				{
+					Sql += " LIMIT " + std::to_string(Page.Limit);
+				}
+				if (Page.Offset)
+				{
+					Sql += " OFFSET " + std::to_string(Page.Offset);
+				}
+				FRes Result = Query(Sql, Params, "searching");
+				std::vector<st_id> Out;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					Out.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+				}
+				return Out;
+			}
+
+			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) override
+			{
+				FParams Params;
+				int Aliases = 0;
+				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
+				FRes Result = Query("SELECT count(*) FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where), Params, "counting");
+				return std::strtoll(PQgetvalue(Result.get(), 0, 0), nullptr, 10);
+			}
+
+			void EnsureIndex(const std::string& Table, const std::string& Column) override
+			{
+				std::string Name = Table + "_" + Column + "_idx";
+				if (Name.size() > 63)
+				{
+					Name.resize(63); // PostgreSQL's limit for a name
+				}
+				Run("CREATE INDEX IF NOT EXISTS " + Ident(Name) + " ON " + Ident(Table) + " (" + Ident(Column) + ")", "indexing a link between tables");
+			}
+
+			static FIdPairs Pairs(const FRes& Result)
+			{
+				FIdPairs Out;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					Out.emplace_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10), std::strtoll(PQgetvalue(Result.get(), Row, 1), nullptr, 10));
+				}
+				return Out;
+			}
+
+			void EnsureRelation(const FRelSpec& Rel) override
+			{
+				if (Exists(Rel.Table))
+				{
+					return;
+				}
+				const std::string Text = Ident(Rel.Table), C1 = Ident(Rel.Col1), C2 = Ident(Rel.Col2);
+				InTransaction([&]
+				{
+					Run("CREATE TABLE IF NOT EXISTS " + Text + " (" + C1 + " bigint NOT NULL, " + C2 + " bigint NOT NULL, PRIMARY KEY (" + C1 + ", " + C2 + "))",
+					    "creating a relation table");
+					Run("CREATE INDEX IF NOT EXISTS " + Ident(Rel.Table + "_" + Rel.Col2 + "_idx") + " ON " + Text + " (" + C2 + ")", "indexing a relation table");
+				});
+			}
+
+			FIdPairs RelRead(const FRelSpec& Rel, const std::vector<st_id>& Ids1) override
+			{
+				if (Ids1.empty())
+				{
+					return {};
+				}
+				const std::string C1 = Ident(Rel.Col1), C2 = Ident(Rel.Col2);
+				FParams Params;
+				Params.AddIds(Ids1);
+				return Pairs(Query("SELECT " + C1 + ", " + C2 + " FROM " + Ident(Rel.Table) + " WHERE " + C1 + " = ANY($1::bigint[]) ORDER BY 1, 2", Params,
+				                   "reading links"));
+			}
+
+			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) override
+			{
+				if (Ids2.empty())
+				{
+					return;
+				}
+				FParams Params;
+				Params.Add(FVal::OfInt(Id1));
+				Params.AddIds(Ids2);
+				Query("INSERT INTO " + Ident(Rel.Table) + " (" + Ident(Rel.Col1) + ", " + Ident(Rel.Col2) +
+				          ") SELECT $1::bigint, unnest($2::bigint[]) ON CONFLICT DO NOTHING",
+				      Params, "adding links");
+			}
+
+			void RelRemove(const FRelSpec& Rel, const std::vector<st_id>& Ids1, const std::vector<st_id>* Ids2) override
+			{
+				if (Ids1.empty() || (Ids2 && Ids2->empty()))
+				{
+					return;
+				}
+				FParams Params;
+				Params.AddIds(Ids1);
+				std::string Sql = "DELETE FROM " + Ident(Rel.Table) + " WHERE " + Ident(Rel.Col1) + " = ANY($1::bigint[])";
+				if (Ids2)
+				{
+					Params.AddIds(*Ids2);
+					Sql += " AND " + Ident(Rel.Col2) + " = ANY($2::bigint[])";
+				}
+				Query(Sql, Params, "removing links");
+			}
+
+			FIdPairs Children(const std::string& Table, const std::string& Column, const std::vector<st_id>& Parents) override
+			{
+				if (Parents.empty())
+				{
+					return {};
+				}
+				const std::string Col = Ident(Column);
+				FParams Params;
+				Params.AddIds(Parents);
+				return Pairs(Query("SELECT " + Col + ", id FROM " + Ident(Table) + " WHERE " + Col + " = ANY($1::bigint[]) ORDER BY 1, 2", Params,
+				                   "listing related records"));
+			}
+
+			std::vector<std::string> LoadApps() override
+			{
+				FRes Result = Query("SELECT name FROM strata_app ORDER BY name", FParams{}, "reading the installed apps");
+				std::vector<std::string> Out;
+				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+				{
+					Out.emplace_back(PQgetvalue(Result.get(), Row, 0));
+				}
+				return Out;
+			}
+
+			void SaveApps(const std::set<std::string>& Apps) override
+			{
+				InTransaction([&]
+				{
+					Run("DELETE FROM strata_app", "recording the installed apps");
+					for (const std::string& AppName : Apps)
+					{
+						FParams Params;
+						Params.Add(FVal::OfStr(AppName));
+						Query("INSERT INTO strata_app (name) VALUES ($1)", Params, "recording the installed apps");
+					}
+				});
+			}
+		};
+
+	} // namespace
+
+	std::unique_ptr<IStore> MakePostgresStore(const std::string& Conninfo, const std::string& Schema)
+	{
+		return std::make_unique<FPgStore>(Conninfo, Schema, true);
+	}
+
+} // namespace Strata::Core
+
+#endif

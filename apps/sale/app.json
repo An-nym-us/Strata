@@ -1,0 +1,6 @@
+{
+  "name": "sale",
+  "version": "1.0",
+  "summary": "Sales orders and customer credit",
+  "depends": ["contacts"]
+}

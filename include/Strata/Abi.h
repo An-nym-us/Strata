@@ -1,0 +1,410 @@
+/* Strata/Abi.h
+ *
+ * The complete binary contract between the Strata host and an app library.
+ * Plain C only: fixed-size integers, doubles, pointers, fixed-layout structs
+ * and function pointers. Nothing from the C++ standard library, no exceptions
+ * and no memory ownership ever crosses this boundary, so an app can be built
+ * with a different compiler (or compiler version, or build mode) than the host.
+ */
+#ifndef STRATA_ABI_H
+#define STRATA_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+#define STRATA_ABI_VERSION 5u
+
+#if defined(_WIN32)
+#	define STRATA_EXPORT __declspec(dllexport)
+#	define STRATA_CALL __cdecl
+#else
+#	define STRATA_EXPORT __attribute__((visibility("default")))
+#	define STRATA_CALL
+#endif
+
+	typedef uint32_t st_name; /* interned name: equal ids <=> equal strings */
+	typedef int64_t st_id;    /* database record id */
+
+	typedef struct st_vals st_vals;         /* opaque: field -> value map */
+	typedef struct st_appdef st_appdef;     /* opaque: an app being defined */
+	typedef struct st_modeldef st_modeldef; /* opaque: a model definition */
+
+	typedef struct st_str
+	{
+		const char* ptr;
+		uint64_t len;
+	} st_str;
+
+	/* ---- dynamic values (used at the edges: vals, domains, name-based calls) ---- */
+
+	enum st_type
+	{
+		ST_NULL = 0,
+		ST_BOOL = 1,
+		ST_INT = 2,
+		ST_FLOAT = 3,
+		ST_STR = 4,
+		ST_REF = 5,
+		ST_IDS = 6, /* a list of record ids; written to a to-many field it replaces the links */
+		ST_PTR = 7,
+		ST_IDS_ADD = 8,   /* written to a to-many field: add these links */
+		ST_IDS_REMOVE = 9 /* written to a to-many field: remove these links */
+	};
+
+	typedef struct st_value
+	{
+		uint32_t type;
+		uint32_t len; /* bytes for ST_STR, count for ST_IDS */
+		union
+		{
+			int64_t i;
+			double f;
+			const char* s;
+			const st_id* ids;
+			const void* p;
+		} u;
+	} st_value;
+
+	/* A method's signature, as given to method_id: 4 bits per type, the return type
+ * in the lowest bits, then each argument in order (at most 15 arguments). The
+ * host reads it to check and convert the arguments of a remote call. */
+	enum st_sig
+	{
+		ST_SIG_NOTHING = 1,
+		ST_SIG_BOOL = 2,
+		ST_SIG_INT = 3,
+		ST_SIG_FLOAT = 4,
+		ST_SIG_TEXT = 5,
+		ST_SIG_VALUE = 6, /* any st_value */
+		ST_SIG_VALS = 7,  /* field values, as for create and write */
+		ST_SIG_RECORDS = 8,
+		ST_SIG_DOMAIN = 9 /* search conditions */
+	};
+
+	/* ---- fields and column storage ---- */
+
+	enum st_ftype
+	{
+		ST_F_KEEP = 0, /* an override that keeps the existing type */
+		ST_F_BOOL = 1,
+		ST_F_INT = 2,
+		ST_F_FLOAT = 3,
+		ST_F_CHAR = 4,
+		ST_F_TEXT = 5,
+		ST_F_SELECTION = 6,
+		ST_F_MANY2ONE = 7,
+		ST_F_ONE2MANY = 8,  /* the records of another model whose link field points here */
+		ST_F_MANY2MANY = 9, /* links kept in a relation table */
+		ST_F_RELATED = 10   /* in a definition only: the field takes the type of the field its path ends at */
+	};
+
+	enum st_fflags
+	{
+		ST_FF_INDIRECT = 1,
+		ST_FF_REQUIRED = 2,
+		ST_FF_READONLY = 4,
+		ST_FF_STORED = 8,
+		ST_FF_COMPUTED = 16
+	};
+
+	/* What happens to records whose many2one points at a record being deleted. */
+	enum st_ondelete
+	{
+		ST_OD_SET_NULL = 1, /* their link is cleared */
+		ST_OD_RESTRICT = 2, /* the delete is refused */
+		ST_OD_CASCADE = 3   /* they are deleted too, through their own unlink */
+	};
+
+	typedef struct st_blob
+	{
+		uint32_t len;
+		char data[1];
+	} st_blob;
+
+	typedef union st_cell
+	{
+		int64_t i;
+		double f;
+		const st_blob* p;
+	} st_cell;
+
+	/* state: 0 = not loaded, 1 = has a value, 2 = null.
+ * Cells of to-many fields belong to the host: read them with cell_get or rel_get. */
+	typedef struct st_column
+	{
+		st_cell* cells;
+		uint8_t* state;
+	} st_column;
+
+	typedef struct st_field_slot
+	{
+		st_name name; /* 0 = empty hash slot */
+		uint32_t slot;
+		uint32_t type;
+		uint32_t flags;
+	} st_field_slot;
+
+	/* ---- model classes (one per model, rebuilt when the installed apps change) ---- */
+
+	typedef struct st_chain
+	{
+		void* const* fns; /* implementations, newest override first */
+		uint32_t len;
+		uint32_t reserved;
+	} st_chain;
+
+	enum st_mflags
+	{
+		ST_MF_ABSTRACT = 1
+	};
+
+	typedef struct st_model
+	{
+		st_name name;
+		uint32_t index;         /* dense index within its registry */
+		const st_chain* chains; /* indexed by method id */
+		uint32_t nchains;
+		uint32_t fmask; /* field hash table size - 1 */
+		const st_field_slot* ftab;
+		uint32_t nfields;
+		uint32_t flags;
+	} st_model;
+
+	static inline uint32_t st_slot_hash(st_name n)
+	{
+		uint32_t h = n * 2654435761u;
+		return h ^ (h >> 15);
+	}
+
+	static inline const st_field_slot* st_find_slot(const st_model* m, st_name name)
+	{
+		uint32_t i;
+		if (!name)
+		{
+			return 0;
+		}
+		i = st_slot_hash(name) & m->fmask;
+		for (;;)
+		{
+			const st_field_slot* s = &m->ftab[i];
+			if (s->name == name)
+			{
+				return s;
+			}
+			if (s->name == 0)
+			{
+				return 0;
+			}
+			i = (i + 1) & m->fmask;
+		}
+	}
+
+	/* ---- per-request state ---- */
+
+	typedef struct st_cache
+	{ /* the records of one model held by one environment */
+		const st_model* model;
+		st_column* cols; /* by field slot */
+		st_id* ids;      /* by row */
+		uint32_t nrows;
+		uint32_t reserved;
+	} st_cache;
+
+	typedef struct st_env
+	{
+		uint32_t error; /* non-zero while an error is pending */
+		uint32_t uid;
+		st_cache* const* caches; /* by model index, null until first used */
+		uint32_t ncaches;
+		uint32_t reserved;
+	} st_env;
+
+	typedef struct st_rs
+	{ /* a recordset: rows of one model's cache */
+		st_cache* cache;
+		const uint32_t* rows;
+		uint32_t n;
+		uint32_t reserved;
+	} st_rs;
+
+	typedef struct st_call
+	{ /* the frame every method implementation receives */
+		st_env* env;
+		st_rs self;
+		const st_chain* chain;
+		uint32_t pos; /* position of the running implementation in the chain; an
+                     implementation advances it while it calls the next one
+                     and restores it afterwards */
+		uint32_t method;
+	} st_call;
+
+	/* ---- search domains ---- */
+
+	enum st_op
+	{
+		ST_EQ = 1,
+		ST_NE,
+		ST_LT,
+		ST_LE,
+		ST_GT,
+		ST_GE,
+		ST_LIKE,
+		ST_ILIKE,
+		ST_IN, /* the value is an ST_IDS list */
+		ST_NOT_IN,
+		/* Terms that combine other conditions instead of comparing a field. They
+       come before what they apply to, as Odoo writes domains. */
+		ST_AND = 100, /* the next two conditions must both hold */
+		ST_OR,        /* one of the next two conditions must hold */
+		ST_NOT,       /* the next condition must not hold */
+		ST_TRUE       /* a condition every record meets */
+	};
+
+	typedef struct st_term
+	{
+		st_name field; /* a field name, "id", or a path through relational fields: "line_ids.price" */
+		uint32_t op;
+		st_value value;
+	} st_term;
+
+	typedef struct st_order
+	{
+		st_name field; /* a stored field of the model, or "id" */
+		uint32_t desc; /* 0: smallest first; 1: largest first */
+	} st_order;
+
+	typedef struct st_domain
+	{
+		const st_term* terms; /* conditions left side by side must all hold */
+		uint32_t n;
+		uint32_t limit;  /* 0 = no limit */
+		uint32_t offset; /* how many records to skip from the start of the result */
+		uint32_t norder;
+		const st_order* order; /* none: the model's own order, which is "id" unless it says otherwise */
+	} st_domain;
+
+	/* ---- callbacks an app can register ---- */
+
+	/* Calls a typed implementation with dynamically typed arguments. */
+	typedef int(STRATA_CALL* st_thunk)(void* fn, st_call* call, const st_value* args, uint32_t nargs, st_value* ret);
+
+	enum st_scope
+	{
+		ST_SCOPE_PROCESS = 0,
+		ST_SCOPE_DATABASE = 1,
+		ST_SCOPE_REQUEST = 2
+	};
+	typedef void*(STRATA_CALL* st_service_new)(void);
+	typedef void(STRATA_CALL* st_service_free)(void*);
+
+	enum st_hook
+	{
+		ST_HOOK_INSTALL = 1,
+		ST_HOOK_UNINSTALL = 2,
+		ST_HOOK_READY = 3
+	};
+	typedef void(STRATA_CALL* st_hook_fn)(st_env*);
+
+	typedef void(STRATA_CALL* st_event_fn)(st_env*, void* user, const st_value* args, uint32_t nargs);
+
+	/* ---- the host's function table, handed to every app ---- */
+
+	typedef struct st_host_api
+	{
+		uint32_t abi_version;
+		uint32_t struct_size;
+
+		/* names and methods */
+		st_name(STRATA_CALL* intern)(const char* s, uint64_t len);
+		st_str(STRATA_CALL* name_str)(st_name n);
+		uint32_t(STRATA_CALL* method_id)(st_name name, uint64_t signature); /* signature: see st_sig; 0 = signature conflict */
+
+		/* definitions */
+		st_modeldef*(STRATA_CALL* def_model)(st_appdef* app, st_name name, int extends);
+		void(STRATA_CALL* def_inherit)(st_modeldef* m, st_name parent);
+		void(STRATA_CALL* def_delegate)(st_modeldef* m, st_name parent, st_name link_field);
+		void(STRATA_CALL* def_attr)(st_modeldef* m, st_name key, st_value v);
+		void(STRATA_CALL* def_field)(st_modeldef* m, st_name field, uint32_t type);
+		void(STRATA_CALL* def_field_attr)(st_modeldef* m, st_name field, st_name key, st_value v);
+		void(STRATA_CALL* def_method)(st_modeldef* m, uint32_t method, void* fn, st_thunk thunk);
+		void(STRATA_CALL* def_service)(st_appdef* app, st_name name, uint32_t scope, st_service_new make, st_service_free free_);
+		void(STRATA_CALL* def_hook)(st_appdef* app, uint32_t kind, st_hook_fn fn);
+		void(STRATA_CALL* def_subscribe)(st_appdef* app, st_name event, st_event_fn fn, void* user);
+		void(STRATA_CALL* def_setting)(st_appdef* app, st_name key, st_value default_value);
+		void(STRATA_CALL* def_fail)(st_appdef* app, const char* msg, uint64_t len);
+
+		/* records */
+		st_cache*(STRATA_CALL* env_cache)(st_env* env, st_name model);
+		st_rs(STRATA_CALL* browse)(st_env* env, st_cache* cache, const st_id* ids, uint32_t n);
+		int(STRATA_CALL* cell_get)(st_env* env, st_cache* cache, uint32_t row, uint32_t slot, st_value* out);
+		int(STRATA_CALL* ensure_loaded)(st_env* env, st_cache* cache, uint32_t slot);
+		void*(STRATA_CALL* alloc)(st_env* env, uint64_t bytes); /* freed with the environment */
+
+		/* vals */
+		st_vals*(STRATA_CALL* vals_new)(st_env* env);
+		void(STRATA_CALL* vals_set)(st_vals* v, st_name field, st_value value);
+		int(STRATA_CALL* vals_get)(const st_vals* v, st_name field, st_value* out);
+		uint32_t(STRATA_CALL* vals_count)(const st_vals* v);
+		void(STRATA_CALL* vals_at)(const st_vals* v, uint32_t i, st_name* field, st_value* value);
+
+		/* errors */
+		void(STRATA_CALL* set_error)(st_env* env, const char* msg, uint64_t len);
+		st_str(STRATA_CALL* get_error)(st_env* env);
+		void(STRATA_CALL* clear_error)(st_env* env);
+
+		/* name-based call, services, events, settings, logging */
+		int(STRATA_CALL* call_dynamic)(st_env* env, st_rs self, st_name method, const st_value* args, uint32_t nargs, st_value* ret);
+		void*(STRATA_CALL* service)(st_env* env, st_name name);
+		void(STRATA_CALL* emit)(st_env* env, st_name event, const st_value* args, uint32_t nargs);
+		int(STRATA_CALL* setting_get)(st_env* env, st_name key, st_value* out);
+		void(STRATA_CALL* setting_set)(st_env* env, st_name key, st_value value);
+		void(STRATA_CALL* log)(int level, const char* msg, uint64_t len);
+
+		/* the records a many2one, one2many or many2many field of one record refers to */
+		st_rs(STRATA_CALL* rel_get)(st_env* env, st_cache* cache, uint32_t row, uint32_t slot);
+
+		/* Sets one field of one record. Inside the field's compute method this
+     * assigns the computed value; anywhere else it is a write of that field. */
+		int(STRATA_CALL* cell_set)(st_env* env, st_cache* cache, uint32_t row, uint32_t slot, st_value value);
+
+		/* The environment's transaction. Changes are kept only once commit succeeds. */
+		int(STRATA_CALL* commit)(st_env* env);
+		int(STRATA_CALL* rollback)(st_env* env);
+		uint32_t(STRATA_CALL* savepoint)(st_env* env);                              /* 0 = failed */
+		int(STRATA_CALL* savepoint_end)(st_env* env, uint32_t savepoint, int keep); /* keep = 0 undoes everything since */
+		int(STRATA_CALL* flush)(st_env* env);                                       /* brings stored computed fields up to date */
+	} st_host_api;
+
+	/* ---- what an app library exposes ---- */
+
+	typedef struct st_app_info
+	{
+		uint32_t abi_version;
+		uint32_t struct_size;
+		uint64_t layout_hash;
+		const char* name;
+		const char* version;
+		const char* depends; /* comma separated app names */
+		const char* summary;
+		int(STRATA_CALL* define)(const st_host_api* api, st_appdef* app); /* 1 = ok */
+	} st_app_info;
+
+/* Fingerprint of the struct layouts above, compared during the handshake. */
+#define STRATA_LAYOUT_HASH                                                                                     \
+	((uint64_t)sizeof(st_value) | ((uint64_t)sizeof(st_call) << 8) | ((uint64_t)sizeof(st_model) << 16) |      \
+	 ((uint64_t)sizeof(st_rs) << 24) | ((uint64_t)sizeof(st_cache) << 32) | ((uint64_t)sizeof(st_env) << 40) | \
+	 ((uint64_t)sizeof(st_host_api) << 48))
+
+/* The one symbol the host looks for in a mounted library. */
+#define STRATA_ENTRY_SYMBOL "strata_app_entry"
+	typedef const st_app_info*(STRATA_CALL* st_entry_fn)(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

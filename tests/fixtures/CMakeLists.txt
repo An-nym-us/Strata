@@ -1,0 +1,14 @@
+# Libraries the loader must refuse.
+set(out "${CMAKE_BINARY_DIR}/fixtures")
+function(strata_fixture name source)
+  add_library(fx_${name} SHARED ${source})
+  target_include_directories(fx_${name} PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/apps")
+  set_target_properties(fx_${name} PROPERTIES OUTPUT_NAME "${name}" PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY "${out}" LIBRARY_OUTPUT_DIRECTORY "${out}")
+  set_property(GLOBAL APPEND PROPERTY STRATA_FIXTURE_TARGETS fx_${name})
+endfunction()
+strata_fixture(notanapp NotAnApp.cpp)
+strata_fixture(badabi BadAbi.cpp)
+strata_fixture(badsig BadSig.cpp)
+target_compile_definitions(fx_badsig PRIVATE STRATA_APP_NAME="badsig" STRATA_APP_VERSION="1.0"
+  STRATA_APP_DEPENDS="contacts" STRATA_APP_SUMMARY="")

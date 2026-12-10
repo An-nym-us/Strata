@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.20)
+project(strata CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(MSVC)
+  add_compile_options(/W3 /utf-8 /permissive-)
+else()
+  add_compile_options(-Wall -Wextra)
+endif()
+
+# Where built app libraries land. The host mounts every library in a folder.
+set(STRATA_APPS_OUT "${CMAKE_BINARY_DIR}/apps" CACHE PATH "Output folder for app libraries")
+include(cmake/StrataApp.cmake)
+
+add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp)
+
+# PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake
+# at an installation with -DPostgreSQL_ROOT=<folder> if it is not found.
+find_package(PostgreSQL QUIET)
+if(PostgreSQL_FOUND)
+  target_link_libraries(strata_core PUBLIC PostgreSQL::PostgreSQL)
+  target_compile_definitions(strata_core PUBLIC STRATA_HAVE_POSTGRES)
+  message(STATUS "Strata: PostgreSQL storage through libpq ${PostgreSQL_VERSION_STRING}")
+else()
+  message(STATUS "Strata: libpq not found, building with in-memory storage only")
+endif()
+target_include_directories(strata_core PUBLIC include)
+if(UNIX)
+  target_link_libraries(strata_core PUBLIC ${CMAKE_DL_LIBS})
+endif()
+
+# The remote interface (JSON over HTTP). It uses two header-only libraries kept
+# in third_party/: cpp-httplib and nlohmann/json.
+find_package(Threads REQUIRED)
+add_library(strata_server STATIC src/Server.cpp)
+target_include_directories(strata_server PRIVATE third_party/httplib third_party/nlohmann)
+target_link_libraries(strata_server PUBLIC strata_core Threads::Threads)
+if(WIN32)
+  target_link_libraries(strata_server PUBLIC ws2_32)
+endif()
+if(MSVC)
+  target_compile_options(strata_server PRIVATE /bigobj)
+endif()
+
+add_executable(strata src/Cli.cpp)
+target_link_libraries(strata PRIVATE strata_server)
+if(MSVC)
+  target_compile_definitions(strata PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Every folder under apps/ with a CMakeLists.txt is an app.
+file(GLOB app_dirs LIST_DIRECTORIES true "${CMAKE_SOURCE_DIR}/apps/*")
+foreach(dir ${app_dirs})
+  if(EXISTS "${dir}/CMakeLists.txt")
+    get_filename_component(app_name "${dir}" NAME)
+    add_subdirectory("${dir}" "apps_build/${app_name}")
+  endif()
+endforeach()
+add_subdirectory(tests/fixtures)
+get_property(app_targets GLOBAL PROPERTY STRATA_APP_TARGETS)
+get_property(fixture_targets GLOBAL PROPERTY STRATA_FIXTURE_TARGETS)
+
+enable_testing()
+add_executable(strata_tests tests/Tests.cpp)
+target_link_libraries(strata_tests PRIVATE strata_server Threads::Threads)
+target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" third_party/nlohmann)
+if(MSVC)
+  target_compile_options(strata_tests PRIVATE /bigobj)
+endif()
+target_compile_definitions(strata_tests PRIVATE STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}")
+add_dependencies(strata_tests ${fixture_targets})
+if(app_targets)
+  add_dependencies(strata_tests ${app_targets})
+endif()
+if(MSVC)
+  target_compile_definitions(strata_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME strata_tests COMMAND strata_tests)
+
+add_executable(strata_bench bench/Bench.cpp)
+target_link_libraries(strata_bench PRIVATE strata_core)

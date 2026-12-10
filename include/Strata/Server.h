@@ -1,0 +1,80 @@
+// Strata/Server.h
+//
+// The remote interface: other programs (a browser, a script) use the models
+// through JSON over HTTP. Every request runs in its own environment and its
+// own transaction, which is committed if the request succeeds and thrown away
+// if it fails.
+//
+//   GET  /api                               the server and its installed apps
+//   GET  /api/apps                          every mounted app
+//   GET  /api/models                        the models
+//   GET  /api/models/<model>                one model: its fields and methods
+//   POST /api/models/<model>/search         {"domain": [[field, op, value], ...], "limit": 100, "fields": [...]}
+//   POST /api/models/<model>/read           {"ids": [...], "fields": [...]}
+//   POST /api/models/<model>/create         {"values": {...}}
+//   POST /api/models/<model>/write          {"ids": [...], "values": {...}}
+//   POST /api/models/<model>/unlink         {"ids": [...]}
+//   POST /api/models/<model>/call/<method>  {"ids": [...], "args": [...]}
+//
+// A failed request answers {"error": {"message": "..."}} with a 4xx or 5xx status.
+//
+// The same actions are available as JSON-RPC 2.0, one call or a batch per request:
+//   POST /api/rpc          each call is its own transaction
+//   POST /api/rpc/atomic   the whole batch is one transaction: all of it is kept, or none
+//   {"jsonrpc": "2.0", "id": 1, "method": "res.partner.create", "params": {"values": {...}}}
+// "method" is "<model>.<action>" and "params" is the body the plain route takes.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace Strata::Server
+{
+
+	using FHeaders = std::vector<std::pair<std::string, std::string>>;
+
+	struct FReply
+	{
+		int Status = 200; // 0 from Request(): the server could not be reached, and `Body` says why
+		std::string Body; // JSON
+		FHeaders Headers; // filled in by Request() only
+		std::string Header(const std::string& Name) const;
+	};
+
+	// Answers one request without any network involved. This is what the HTTP
+	// server calls for each request it accepts.
+	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body);
+
+	// Searches return at most this many records unless the request sets "limit".
+	inline constexpr unsigned DefaultLimit = 100;
+
+	class FServer
+	{
+	public:
+		FServer();
+		~FServer(); // stops it
+		FServer(const FServer&) = delete;
+		FServer& operator=(const FServer&) = delete;
+
+		// Starts answering requests on background threads. Strata has no logins yet,
+		// so only addresses of this computer are accepted ("127.0.0.1", "localhost",
+		// "::1"), and requests that a web page on another site makes are refused.
+		// `Port` 0 picks a free one.
+		bool Start(const std::string& Address, int Port, std::string& Err);
+		int Port() const;
+		void Wait();        // returns once the server has stopped
+		void Stop();        // stops it and waits until it has
+		void RequestStop(); // only asks it to stop: for a signal handler, while another thread is in Wait()
+
+	private:
+		struct FImpl;
+		std::unique_ptr<FImpl> Impl;
+	};
+
+	// A plain HTTP request to a server, for tests and small tools.
+	FReply Request(const std::string& Address, int Port, const std::string& Method, const std::string& Path, const std::string& Body = "",
+	               const FHeaders& Headers = {}, const std::string& ContentType = "application/json");
+
+} // namespace Strata::Server

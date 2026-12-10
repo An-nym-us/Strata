@@ -1,0 +1,7 @@
+build/
+build-*/
+out/
+node_modules/
+dist/
+*.user
+.vs/

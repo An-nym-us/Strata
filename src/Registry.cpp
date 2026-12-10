@@ -1,0 +1,1152 @@
+// Builds the model classes of one database from the definitions of its
+// installed apps: base lists, resolution order, method chains and fields.
+#include "Core.h"
+
+#include <algorithm>
+#include <functional>
+
+namespace Strata::Core
+{
+
+	namespace
+	{
+
+		struct FKeys
+		{
+			st_name Base = Intern("base"), Description = Intern("description"), Table = Intern("table"),
+					RecName = Intern("rec_name"), Abstract = Intern("abstract"), Required = Intern("required"),
+					Readonly = Intern("readonly"), Label = Intern("label"), Def = Intern("default"),
+					Comodel = Intern("comodel"), Selection = Intern("selection"), SelectionAdd = Intern("selection_add"),
+					Help = Intern("help"), Store = Intern("store"), Name = Intern("name"), Inverse = Intern("inverse"),
+					Relation = Intern("relation"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
+					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order");
+		};
+		const FKeys& K()
+		{
+			static FKeys Keys;
+			return Keys;
+		}
+
+		bool Truthy(const FVal& Value)
+		{
+			return Value.Type == ST_FLOAT ? Value.FloatValue != 0 : (Value.Type != ST_NULL && Value.Type != ST_STR && Value.IntValue != 0);
+		}
+
+		std::vector<std::pair<std::string, std::string>> DecodeSelection(const std::string& Text)
+		{
+			std::vector<std::pair<std::string, std::string>> Out;
+			size_t Pos = 0;
+			while (Pos <= Text.size())
+			{
+				size_t Nl = Text.find('\n', Pos);
+				std::string Line = Text.substr(Pos, Nl == std::string::npos ? std::string::npos : Nl - Pos);
+				size_t Eq = Line.find('=');
+				if (!Line.empty())
+				{
+					Out.emplace_back(Line.substr(0, Eq), Eq == std::string::npos ? Line : Line.substr(Eq + 1));
+				}
+				if (Nl == std::string::npos)
+				{
+					break;
+				}
+				Pos = Nl + 1;
+			}
+			return Out;
+		}
+
+		std::string Title(std::string Text)
+		{
+			if (Text.size() > 3 && Text.compare(Text.size() - 3, 3, "_id") == 0)
+			{
+				Text.resize(Text.size() - 3);
+			}
+			bool bUp = true;
+			for (char& Ch : Text)
+			{
+				if (Ch == '_')
+				{
+					Ch = ' ';
+					bUp = true;
+				}
+				else if (bUp)
+				{
+					Ch = static_cast<char>(std::toupper(static_cast<unsigned char>(Ch)));
+					bUp = false;
+				}
+			}
+			return Text;
+		}
+
+		std::vector<std::string> Split(const std::string& Text, char Sep)
+		{
+			std::vector<std::string> Out;
+			std::string Cur;
+			for (char Ch : Text)
+			{
+				if (Ch == Sep)
+				{
+					if (!Cur.empty())
+					{
+						Out.push_back(Cur);
+					}
+					Cur.clear();
+				}
+				else if (Ch != ' ')
+				{
+					Cur += Ch;
+				}
+			}
+			if (!Cur.empty())
+			{
+				Out.push_back(Cur);
+			}
+			return Out;
+		}
+
+		// "add" of an ordered set that moves an existing element to the end.
+		void AddLast(std::vector<FNode>& Other, const FNode& Node)
+		{
+			Other.erase(std::remove(Other.begin(), Other.end(), Node), Other.end());
+			Other.push_back(Node);
+		}
+
+	} // namespace
+
+	const FVal* FModelDef::Attr(st_name Key) const
+	{
+		for (auto It = Attrs.rbegin(); It != Attrs.rend(); ++It)
+		{
+			if (It->first == Key)
+			{
+				return &It->second;
+			}
+		}
+		return nullptr;
+	}
+
+	FFieldDef& FModelDef::Field(st_name Name)
+	{
+		for (FFieldDef& FieldDef : Fields)
+		{
+			if (FieldDef.Name == Name)
+			{
+				return FieldDef;
+			}
+		}
+		Fields.emplace_back();
+		Fields.back().Name = Name;
+		return Fields.back();
+	}
+
+	bool FModelClass::IsA(const FModelClass* Other) const
+	{
+		return Other == this || std::binary_search(Ancestors.begin(), Ancestors.end(), const_cast<FModelClass*>(Other));
+	}
+
+	void FRegistry::Add(const FModelDef& Def)
+	{
+		const st_name Name = Def.Name;
+		const std::string NameS = NameOf(Name);
+		const std::string App = Def.App ? Def.App->Name : "?";
+
+		// Parents: mixins first, then the model itself when extending, then 'base'.
+		std::vector<st_name> Parents = Def.Inherit;
+		if (Def.bExtends)
+		{
+			Parents.push_back(Name);
+		}
+		if (Name != K().Base)
+		{
+			Parents.push_back(K().Base);
+		}
+
+		FModelClass* Cls = Get(Name);
+		if (Def.bExtends)
+		{
+			if (!Cls)
+			{
+				throw FError("app '" + App + "' extends model '" + NameS +
+				             "', which no installed app defines (add the defining app to this app's depends)");
+			}
+			if (Def.Attr(K().Table))
+			{
+				throw FError("app '" + App + "' cannot change the table of model '" + NameS + "' while extending it");
+			}
+		}
+		else
+		{
+			if (Cls)
+			{
+				throw FError("model '" + NameS + "' is defined by both '" + Cls->OriginApp + "' and '" + App +
+				             "' (use extend() to add to an existing model)");
+			}
+			auto Owned = std::make_unique<FModelClass>();
+			Cls = Owned.get();
+			Cls->Reg = this;
+			Cls->Name = Name;
+			Cls->NameS = NameS;
+			Cls->OriginApp = App;
+			Cls->Abi.index = static_cast<uint32_t>(Models.size());
+			const FVal* Abs = Def.Attr(K().Abstract);
+			Cls->bAbstract = Abs && Truthy(*Abs);
+			Models.push_back(std::move(Owned));
+			ByName[Name] = Cls;
+		}
+
+		// The new definition goes first; existing bases keep their order after it.
+		std::vector<FNode> Bases{FNode{nullptr, &Def}};
+		for (st_name Parent : Parents)
+		{
+			FModelClass* Pc = Get(Parent);
+			if (!Pc)
+			{
+				throw FError("model '" + NameS + "' (app '" + App + "') inherits from unknown model '" + NameOf(Parent) + "'");
+			}
+			if (Parent == Name)
+			{
+				for (const FNode& Other : Cls->Bases)
+				{
+					AddLast(Bases, Other);
+				}
+			}
+			else
+			{
+				if (Cls->bAbstract && !Pc->bAbstract)
+				{
+					throw FError("abstract model '" + NameS + "' cannot inherit from non-abstract model '" + Pc->NameS + "'");
+				}
+				AddLast(Bases, FNode{Pc, nullptr});
+			}
+		}
+		Cls->Bases = std::move(Bases);
+	}
+
+	// C3 linearisation over definitions and model classes (the order Python would
+	// give a class with these bases).
+	const std::vector<FNode>& FRegistry::Linearize(FModelClass* Model)
+	{
+		auto It = Memo.find(Model);
+		if (It != Memo.end())
+		{
+			return It->second;
+		}
+		if (!Busy.insert(Model).second)
+		{
+			throw FError("model '" + Model->NameS + "' inherits from itself");
+		}
+
+		std::vector<std::vector<FNode>> Seqs;
+		for (const FNode& Other : Model->Bases)
+		{
+			if (Other.Def)
+			{
+				Seqs.push_back({Other});
+			}
+			else
+			{
+				Seqs.push_back(Linearize(Other.Cls));
+			}
+		}
+		Seqs.push_back(Model->Bases);
+
+		std::vector<FNode> Out{FNode{Model, nullptr}};
+		for (;;)
+		{
+			bool bAny = false, bFound = false;
+			for (const auto& Seq : Seqs)
+			{
+				bAny = bAny || !Seq.empty();
+			}
+			if (!bAny)
+			{
+				break;
+			}
+			for (const auto& Seq : Seqs)
+			{
+				if (Seq.empty())
+				{
+					continue;
+				}
+				const FNode Cand = Seq.front();
+				bool bInTail = false;
+				for (const auto& Other : Seqs)
+				{
+					for (size_t Index = 1; Index < Other.size() && !bInTail; ++Index)
+					{
+						bInTail = (Other[Index] == Cand);
+					}
+				}
+				if (bInTail)
+				{
+					continue;
+				}
+				Out.push_back(Cand);
+				for (auto& Seq : Seqs)
+				{
+					if (!Seq.empty() && Seq.front() == Cand)
+					{
+						Seq.erase(Seq.begin());
+					}
+				}
+				bFound = true;
+				break;
+			}
+			if (!bFound)
+			{
+				throw FError("model '" + Model->NameS + "' has an inconsistent inheritance order");
+			}
+		}
+		Busy.erase(Model);
+		return Memo[Model] = std::move(Out);
+	}
+
+	void FRegistry::Setup()
+	{
+		Memo.clear();
+		Busy.clear();
+		const uint32_t Nmethods = MethodCount() + 1;
+
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			Model->Mro = Linearize(Model);
+			Model->Defs.clear();
+			Model->Ancestors.clear();
+			for (const FNode& Node : Model->Mro)
+			{
+				if (Node.Def)
+				{
+					Model->Defs.push_back(Node.Def);
+				}
+				else if (Node.Cls != Model)
+				{
+					Model->Ancestors.push_back(Node.Cls);
+				}
+			}
+			std::sort(Model->Ancestors.begin(), Model->Ancestors.end());
+
+			// Attributes come from the model's own definitions, oldest first.
+			Model->Description = Model->NameS;
+			Model->Table = Model->NameS;
+			std::replace(Model->Table.begin(), Model->Table.end(), '.', '_');
+			Model->RecName = 0;
+			Model->OrderSpec.clear();
+			Model->Delegates.clear();
+			for (auto It = Model->Defs.rbegin(); It != Model->Defs.rend(); ++It)
+			{
+				const FModelDef* ModelDef = *It;
+				if (ModelDef->Name == Model->Name)
+				{
+					if (const FVal* Value = ModelDef->Attr(K().Description))
+					{
+						Model->Description = Value->StringValue;
+					}
+					if (const FVal* Value = ModelDef->Attr(K().Table))
+					{
+						Model->Table = Value->StringValue;
+					}
+					if (const FVal* Value = ModelDef->Attr(K().RecName))
+					{
+						Model->RecName = Intern(Value->StringValue);
+					}
+					if (const FVal* Value = ModelDef->Attr(K().Order))
+					{
+						Model->OrderSpec = Value->StringValue;
+					}
+				}
+				for (const auto& Dl : ModelDef->Delegates)
+				{
+					auto Found = std::find_if(Model->Delegates.begin(), Model->Delegates.end(), [&](const auto& Delegate)
+					{ return Delegate.first == Dl.first; });
+					if (Found == Model->Delegates.end())
+					{
+						Model->Delegates.push_back(Dl);
+					}
+					else
+					{
+						Found->second = Dl.second;
+					}
+				}
+			}
+
+			// Method chains: walking the resolution order once yields every chain
+			// already sorted newest override first.
+			Model->ChainFns.assign(Nmethods, {});
+			Model->ChainThunks.assign(Nmethods, {});
+			Model->ChainOwner.assign(Nmethods, {});
+			for (const FModelDef* ModelDef : Model->Defs)
+			{
+				for (const FMethodImpl& Impl : ModelDef->Methods)
+				{
+					if (Impl.Method >= Nmethods)
+					{
+						continue;
+					}
+					Model->ChainFns[Impl.Method].push_back(Impl.Fn);
+					Model->ChainThunks[Impl.Method].push_back(Impl.Thunk);
+					Model->ChainOwner[Impl.Method].push_back(ModelDef->App ? ModelDef->App->Name : "?");
+				}
+			}
+			Model->Chains.assign(Nmethods, st_chain{});
+			for (uint32_t Index = 0; Index < Nmethods; ++Index)
+			{
+				Model->Chains[Index] = st_chain{Model->ChainFns[Index].data(), static_cast<uint32_t>(Model->ChainFns[Index].size()), 0};
+			}
+			Model->bFieldsDone = Model->bFieldsBusy = false;
+		}
+
+		for (auto& Up : Models)
+		{
+			SetupFields(Up.get());
+		}
+		ResolveRelated();
+		for (auto& Up : Models)
+		{
+			FinishFields(Up.get());
+		}
+		SetupRelations();
+		SetupComputed();
+
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			Model->Abi.name = Model->Name;
+			Model->Abi.chains = Model->Chains.data();
+			Model->Abi.nchains = Nmethods;
+			Model->Abi.ftab = Model->Ftab.data();
+			Model->Abi.fmask = static_cast<uint32_t>(Model->Ftab.size() - 1);
+			Model->Abi.nfields = static_cast<uint32_t>(Model->Fields.size());
+			Model->Abi.flags = Model->bAbstract ? ST_MF_ABSTRACT : 0;
+		}
+	}
+
+	// Ties relational fields to the models they refer to. Runs after every model
+	// has its fields, because each end of a relation needs to see the other.
+	void FRegistry::SetupRelations()
+	{
+		std::map<std::string, FField::FTargets> ByTable;
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			Model->RelCleanup.clear();
+			Model->RelDependents.clear();
+			Model->Referrers.clear();
+		}
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			if (Model->bAbstract)
+			{
+				continue;
+			}
+			for (FField& Field : Model->Fields)
+			{
+				if (Field.bInherited)
+				{
+					continue; // lives on the delegated parent, which is handled as itself
+				}
+				if (Field.Type == ST_F_MANY2ONE)
+				{
+					Field.Co = Get(Field.Comodel);
+					// A record that cannot exist without its link goes with it (a delegated
+					// parent) or blocks the delete (any other required link).
+					bool bDelegated = false;
+					for (const auto& Delegate : Model->Delegates)
+					{
+						bDelegated = bDelegated || Delegate.second == Field.Name;
+					}
+					if (!Field.Ondelete)
+					{
+						Field.Ondelete = bDelegated ? ST_OD_CASCADE : (Field.Required() ? ST_OD_RESTRICT : ST_OD_SET_NULL);
+					}
+					if (Field.Ondelete == ST_OD_SET_NULL && Field.Required())
+					{
+						throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) +
+						             "' is required, so it cannot be cleared when the record it points at is deleted; use Restrict or Cascade");
+					}
+					if (Field.Co && !Field.Co->bAbstract && Field.Stored())
+					{
+						Field.Co->Referrers.emplace_back(Model, Field.Slot);
+					}
+				}
+				if (!IsMany(Field.Type))
+				{
+					continue;
+				}
+				const std::string Where = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+				Field.Co = Get(Field.Comodel);
+				if (!Field.Co)
+				{
+					throw FError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which no installed app defines");
+				}
+				if (Field.Co->bAbstract)
+				{
+					throw FError(Where + " refers to '" + Field.Co->NameS + "', which is abstract and holds no records");
+				}
+				if (Field.Type == ST_F_ONE2MANY)
+				{
+					int Inv = Field.Inverse ? Field.Co->Find(Field.Inverse) : -1;
+					if (Inv < 0)
+					{
+						throw FError(Where + " finds its records through '" + Field.Co->NameS + "." + NameOf(Field.Inverse) + "', but there is no such field");
+					}
+					FField& Link = Field.Co->Fields[Inv];
+					if (Link.Type != ST_F_MANY2ONE || Link.bInherited || !Link.Stored())
+					{
+						throw FError(Where + " finds its records through '" + Field.Co->NameS + "." + NameOf(Field.Inverse) + "', which is not a stored many2one field");
+					}
+					Link.Watchers.emplace_back(Model, Field.Slot);
+				}
+				else
+				{
+					const std::string &Mine = Model->Table, &Theirs = Field.Co->Table;
+					if (Field.RelTable.empty())
+					{
+						Field.RelTable = (Mine < Theirs ? Mine + "_" + Theirs : Theirs + "_" + Mine) + "_rel";
+					}
+					Field.RelCol1 = Mine + "_id";
+					Field.RelCol2 = Mine == Theirs ? Theirs + "_rel_id" : Theirs + "_id";
+					ByTable[Field.RelTable].emplace_back(Model, Field.Slot);
+				}
+			}
+		}
+		auto Cleanup = [](FModelClass* Model, FRelSpec Spec)
+		{
+			for (const FRelSpec& Relation : Model->RelCleanup)
+			{
+				if (Relation.Table == Spec.Table && Relation.Col1 == Spec.Col1)
+				{
+					return;
+				}
+			}
+			Model->RelCleanup.push_back(std::move(Spec));
+		};
+		for (auto& [Table, Users] : ByTable)
+		{
+			for (auto& [UserModel, Slot] : Users)
+			{
+				FField& Field = UserModel->Fields[Slot];
+				for (auto& [OtherModel, OtherSlot] : Users)
+				{
+					if (OtherModel == UserModel && OtherSlot == Slot)
+					{
+						continue;
+					}
+					const FField& Other = OtherModel->Fields[OtherSlot];
+					if (Other.RelCol1 == Field.RelCol1 && Other.RelCol2 == Field.RelCol2)
+					{
+						throw FError("fields '" + UserModel->NameS + "." + NameOf(Field.Name) + "' and '" + OtherModel->NameS + "." + NameOf(Other.Name) +
+						             "' would share the relation table '" + Table + "'; give one of them its own with relation()");
+					}
+					Field.Mirrors.emplace_back(OtherModel, OtherSlot);
+				}
+				Cleanup(UserModel, FRelSpec{Table, Field.RelCol1, Field.RelCol2});
+				Cleanup(Field.Co, FRelSpec{Table, Field.RelCol2, Field.RelCol1});
+				UserModel->RelDependents.emplace_back(UserModel, Slot);
+				if (Field.Co != UserModel)
+				{
+					Field.Co->RelDependents.emplace_back(UserModel, Slot);
+				}
+			}
+		}
+	}
+
+	void FRegistry::SetupFields(FModelClass* Model)
+	{
+		if (Model->bFieldsDone)
+		{
+			return;
+		}
+		if (Model->bFieldsBusy)
+		{
+			throw FError("model '" + Model->NameS + "' delegates to itself");
+		}
+		Model->bFieldsBusy = true;
+		Model->Fields.clear();
+		Model->FieldIndex.clear();
+
+		// Every definition of each field name, oldest first.
+		struct FPiece
+		{
+			const FModelDef* Def;
+			const FFieldDef* Fd;
+		};
+		std::vector<st_name> Order;
+		std::unordered_map<st_name, std::vector<FPiece>> Pieces;
+		for (auto It = Model->Defs.rbegin(); It != Model->Defs.rend(); ++It)
+		{
+			for (const FFieldDef& Fd : (*It)->Fields)
+			{
+				auto& Piece = Pieces[Fd.Name];
+				if (Piece.empty())
+				{
+					Order.push_back(Fd.Name);
+				}
+				Piece.push_back(FPiece{*It, &Fd});
+			}
+		}
+
+		for (st_name Fname : Order)
+		{
+			FField Field;
+			Field.Name = Fname;
+			uint32_t Type = ST_F_KEEP;
+			std::map<st_name, FVal> Attrs;
+			std::string LastApp;
+			for (const FPiece& Piece : Pieces[Fname])
+			{
+				if (Piece.Fd->Type != ST_F_KEEP)
+				{
+					if (Type != ST_F_KEEP && Type != Piece.Fd->Type)
+					{ // incompatible redefinition: start over
+						Attrs.clear();
+						Field.Selection.clear();
+					}
+					Type = Piece.Fd->Type;
+				}
+				for (const auto& [Key, Value] : Piece.Fd->Attrs)
+				{
+					if (Key == K().Selection)
+					{
+						Field.Selection = DecodeSelection(Value.StringValue);
+					}
+					else if (Key == K().SelectionAdd)
+					{
+						for (auto& Kv : DecodeSelection(Value.StringValue))
+						{
+							auto Hit = std::find_if(Field.Selection.begin(), Field.Selection.end(), [&](const auto& Choice)
+							{ return Choice.first == Kv.first; });
+							if (Hit != Field.Selection.end())
+							{
+								Hit->second = Kv.second;
+							}
+							else
+							{
+								Field.Selection.push_back(Kv);
+							}
+						}
+					}
+					else
+					{
+						Attrs[Key] = Value;
+					}
+				}
+				LastApp = Piece.Def->App ? Piece.Def->App->Name : "?";
+				if (std::find(Field.Apps.begin(), Field.Apps.end(), LastApp) == Field.Apps.end())
+				{
+					Field.Apps.push_back(LastApp);
+				}
+			}
+			const std::string FnameS = NameOf(Fname);
+			if (Type == ST_F_KEEP)
+			{
+				throw FError("app '" + LastApp + "' overrides field '" + Model->NameS + "." + FnameS + "', but no installed app defines it");
+			}
+
+			Field.Type = Type;
+			Field.Column = FnameS;
+			Field.Flags = ST_FF_STORED;
+			auto Has = [&](st_name Key)
+			{ return Attrs.find(Key) != Attrs.end(); };
+			if (Has(K().Store) && !Truthy(Attrs[K().Store]))
+			{
+				Field.Flags &= ~static_cast<uint32_t>(ST_FF_STORED);
+			}
+			if (Has(K().Required) && Truthy(Attrs[K().Required]))
+			{
+				Field.Flags |= ST_FF_REQUIRED;
+			}
+			if (Has(K().Readonly) && Truthy(Attrs[K().Readonly]))
+			{
+				Field.Flags |= ST_FF_READONLY;
+			}
+			Field.Label = Has(K().Label) ? Attrs[K().Label].StringValue : Title(FnameS);
+			if (Has(K().Help))
+			{
+				Field.Help = Attrs[K().Help].StringValue;
+			}
+			if (Has(K().Comodel))
+			{
+				Field.Comodel = Intern(Attrs[K().Comodel].StringValue);
+			}
+			if (Has(K().Inverse))
+			{
+				Field.Inverse = Intern(Attrs[K().Inverse].StringValue);
+			}
+			if (Has(K().Relation))
+			{
+				Field.RelTable = Attrs[K().Relation].StringValue;
+			}
+			if (Has(K().Ondelete))
+			{
+				Field.Ondelete = static_cast<uint32_t>(Attrs[K().Ondelete].IntValue);
+				if (Type != ST_F_MANY2ONE || Field.Ondelete < ST_OD_SET_NULL || Field.Ondelete > ST_OD_CASCADE)
+				{
+					throw FError("field '" + Model->NameS + "." + FnameS + "': on_delete takes SetNull, Restrict or Cascade, on a many2one field");
+				}
+			}
+			const std::string Where = "field '" + Model->NameS + "." + FnameS + "'";
+			if (Has(K().Related))
+			{
+				for (const std::string& Step : Split(Attrs[K().Related].StringValue, '.'))
+				{
+					Field.Related.push_back(Intern(Step));
+				}
+				Field.Depends = {Attrs[K().Related].StringValue};
+			}
+			if ((Type == ST_F_RELATED) != !Field.Related.empty())
+			{
+				throw FError(Where + ": a related field is declared with Related(\"link.field\")");
+			}
+			if (Has(K().Compute))
+			{
+				Field.ComputeName = Attrs[K().Compute].StringValue;
+			}
+			if (Has(K().Depends) && Field.Related.empty())
+			{
+				Field.Depends = Split(Attrs[K().Depends].StringValue, ',');
+			}
+			if (!Field.ComputeName.empty() && !Field.Related.empty())
+			{
+				throw FError(Where + " is a related field; it cannot have a compute method as well");
+			}
+			if (!Field.ComputeName.empty() || !Field.Related.empty())
+			{
+				if (IsMany(Type))
+				{
+					throw FError(Where + ": a computed field cannot be a list of records");
+				}
+				if (Field.Flags & ST_FF_REQUIRED)
+				{
+					throw FError(Where + " is computed, so it cannot be required");
+				}
+				if (Has(K().Def))
+				{
+					throw FError(Where + " is computed, so it cannot have a default");
+				}
+				Field.Flags |= ST_FF_COMPUTED | ST_FF_READONLY;
+				if (!(Has(K().Store) && Truthy(Attrs[K().Store])))
+				{
+					Field.Flags &= ~static_cast<uint32_t>(ST_FF_STORED); // kept only when asked
+				}
+			}
+			else if (!Field.Depends.empty())
+			{
+				throw FError(Where + " has depends() but no compute method");
+			}
+			if (IsMany(Type))
+			{
+				Field.Flags = 0; // no column of its own, and an empty list is always allowed
+			}
+			if (Has(K().Def))
+			{
+				std::string Err;
+				if (!Coerce(Field, Attrs[K().Def], Field.Def, Err))
+				{
+					throw FError("default of field '" + Model->NameS + "." + FnameS + "': " + Err);
+				}
+				Field.bHasDefault = true;
+			}
+			Field.Slot = static_cast<uint32_t>(Model->Fields.size());
+			Model->FieldIndex[Fname] = Field.Slot;
+			Model->Fields.push_back(std::move(Field));
+		}
+
+		// Delegation: expose the parent's fields, stored on the linked parent record.
+		if (!Model->bAbstract)
+		{
+			for (const auto& [Parent, Link] : Model->Delegates)
+			{
+				int Li = Model->Find(Link);
+				if (Li < 0 || Model->Fields[Li].Type != ST_F_MANY2ONE)
+				{
+					throw FError("model '" + Model->NameS + "' delegates to '" + NameOf(Parent) + "' through '" + NameOf(Link) +
+					             "', but has no many2one field with that name");
+				}
+				Model->Fields[Li].Flags |= ST_FF_REQUIRED;
+				FModelClass* Pc = Get(Parent);
+				if (!Pc)
+				{
+					throw FError("model '" + Model->NameS + "' delegates to unknown model '" + NameOf(Parent) + "'");
+				}
+				SetupFields(Pc);
+				for (const FField& Pf : Pc->Fields)
+				{
+					if (Model->Find(Pf.Name) >= 0)
+					{
+						continue; // redefined locally
+					}
+					FField Field = Pf;
+					Field.Slot = static_cast<uint32_t>(Model->Fields.size());
+					Field.Flags = ST_FF_INDIRECT | (Pf.Flags & ST_FF_READONLY);
+					Field.Watchers.clear();
+					Field.Mirrors.clear();
+					Field.bInherited = true;
+					Field.ViaLink = Link;
+					Field.ParentModel = Parent;
+					Field.bHasDefault = false;
+					Model->FieldIndex[Field.Name] = Field.Slot;
+					Model->Fields.push_back(std::move(Field));
+				}
+			}
+		}
+
+		Model->Defaults.assign(Model->Fields.size(), FVal{});
+		for (const FField& Field : Model->Fields)
+		{
+			if (Field.bHasDefault)
+			{
+				Model->Defaults[Field.Slot] = Field.Def;
+			}
+		}
+
+		if (Model->RecName && Model->Find(Model->RecName) < 0)
+		{
+			throw FError("model '" + Model->NameS + "' names '" + NameOf(Model->RecName) + "' as its record name, but has no such field");
+		}
+		if (!Model->RecName && Model->Find(K().Name) >= 0)
+		{
+			Model->RecName = K().Name;
+		}
+		Model->Order = ParseOrder(Model, Model->OrderSpec);
+
+		Model->bFieldsBusy = false;
+		Model->bFieldsDone = true;
+	}
+
+	// A related field takes the type of the field its path ends at. That field may
+	// be on any model, and may itself be related, so this runs once every model has
+	// its fields, and goes round until nothing is left to settle.
+	void FRegistry::ResolveRelated()
+	{
+		for (;;)
+		{
+			bool bProgress = false;
+			std::string Waiting;
+			for (auto& Up : Models)
+			{
+				FModelClass* Model = Up.get();
+				for (FField& Field : Model->Fields)
+				{
+					if (Field.Type != ST_F_RELATED)
+					{
+						continue;
+					}
+					const std::string Where = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+					const FField* End = nullptr;
+					if (Field.bInherited)
+					{ // a copy of a delegated parent's field
+						FModelClass* Pm = Get(Field.ParentModel);
+						End = &Pm->Fields[Pm->Find(Field.Name)];
+					}
+					else
+					{
+						FModelClass* Cur = Model;
+						for (size_t Index = 0; Index < Field.Related.size(); ++Index)
+						{
+							const int Fi = Cur->Find(Field.Related[Index]);
+							if (Fi < 0)
+							{
+								throw FError(Where + " reads '" + NameOf(Field.Related[Index]) + "', but model '" + Cur->NameS + "' has no such field");
+							}
+							const FField& Other = Cur->Fields[Fi];
+							End = &Other;
+							if (Other.Type == ST_F_RELATED || Index + 1 == Field.Related.size())
+							{
+								break;
+							}
+							if (Other.Type != ST_F_MANY2ONE)
+							{
+								throw FError(Where + " goes through '" + Cur->NameS + "." + NameOf(Other.Name) + "', which is not a many2one link");
+							}
+							Cur = Get(Other.Comodel);
+							if (!Cur)
+							{
+								throw FError(Where + " goes through model '" + NameOf(Other.Comodel) + "', which no installed app defines");
+							}
+						}
+					}
+					if (!End || End->Type == ST_F_RELATED)
+					{
+						Waiting = Where;
+						continue;
+					}
+					if (IsMany(End->Type))
+					{
+						throw FError(Where + " ends at a list of records, which a related field cannot hold");
+					}
+					Field.Type = End->Type;
+					Field.Comodel = End->Comodel;
+					Field.Selection = End->Selection;
+					bProgress = true;
+				}
+			}
+			if (Waiting.empty())
+			{
+				return;
+			}
+			if (!bProgress)
+			{
+				throw FError(Waiting + " is a related field that, through other related fields, reads itself");
+			}
+		}
+	}
+
+	void FRegistry::FinishFields(FModelClass* Model)
+	{
+		// Hash table apps use to turn a field name id into a slot.
+		size_t Cap = 8;
+		while (Cap < Model->Fields.size() * 2)
+		{
+			Cap *= 2;
+		}
+		Model->Ftab.assign(Cap, st_field_slot{});
+		for (const FField& Field : Model->Fields)
+		{
+			uint32_t Index = st_slot_hash(Field.Name) & static_cast<uint32_t>(Cap - 1);
+			while (Model->Ftab[Index].name)
+			{
+				Index = (Index + 1) & static_cast<uint32_t>(Cap - 1);
+			}
+			Model->Ftab[Index] = st_field_slot{Field.Name, Field.Slot, Field.Type, Field.Flags};
+		}
+	}
+
+	// Works out, for every computed field, which changes anywhere mean it has to be
+	// computed again, and leaves a note (a trigger) on each field it depends on.
+	void FRegistry::SetupComputed()
+	{
+		using FKey = std::pair<FModelClass*, uint32_t>;
+		std::map<FKey, std::vector<FKey>> Uses; // a computed field -> the computed fields it reads
+		const uint64_t ReturnsNothing = Detail::Signature<void>();
+		auto Note = [](std::vector<FField::FTrigger>& List, FField::FTrigger Trigger)
+		{
+			for (FField::FTrigger& Existing : List)
+			{
+				if (Existing.Target == Trigger.Target && Existing.Slot == Trigger.Slot && Existing.Path == Trigger.Path)
+				{
+					Existing.bBoth = Existing.bBoth || Trigger.bBoth;
+					return;
+				}
+			}
+			List.push_back(std::move(Trigger));
+		};
+		for (auto& Up : Models)
+		{
+			Up->GoneTriggers.clear();
+			Up->ComputedSlots.clear();
+		}
+
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			if (Model->bAbstract)
+			{
+				continue;
+			}
+			for (uint32_t Slot = 0; Slot < Model->Fields.size(); ++Slot)
+			{
+				FField& Field = Model->Fields[Slot];
+				if (!Field.Computed() || Field.bInherited)
+				{
+					continue;
+				}
+				const std::string Where = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+				Model->ComputedSlots.push_back(Slot);
+				if (Field.Related.empty())
+				{
+					Field.Compute = MethodFind(Intern(Field.ComputeName));
+					if (!Field.Compute || Field.Compute >= Model->Chains.size() || Model->Chains[Field.Compute].len == 0)
+					{
+						throw FError(Where + " is computed by method '" + Field.ComputeName + "', which model '" + Model->NameS + "' does not have");
+					}
+					if (MethodSig(Field.Compute) != ReturnsNothing)
+					{
+						throw FError(Where + " is computed by method '" + Field.ComputeName + "', which has to be declared as TMethod<void()>");
+					}
+				}
+				for (const std::string& Path : Field.Depends)
+				{
+					// The fields the path goes through. One that is kept on a delegated
+					// parent is reached through the link to that parent first.
+					struct FStep
+					{
+						FModelClass* On;
+						uint32_t Slot;
+					};
+					std::vector<FStep> Steps;
+					const std::vector<std::string> Names = Split(Path, '.');
+					FModelClass* Cur = Model;
+					for (size_t Index = 0; Index < Names.size(); ++Index)
+					{
+						const st_name Name = Intern(Names[Index]);
+						int Fi = Cur->Find(Name);
+						if (Fi < 0)
+						{
+							throw FError(Where + " depends on '" + Path + "', but model '" + Cur->NameS + "' has no field '" + Names[Index] + "'");
+						}
+						while (Cur->Fields[Fi].bInherited)
+						{
+							const FField& Other = Cur->Fields[Fi];
+							Steps.push_back({Cur, static_cast<uint32_t>(Cur->Find(Other.ViaLink))});
+							Cur = Get(Other.ParentModel);
+							Fi = Cur->Find(Name);
+						}
+						const FField& Other = Cur->Fields[Fi];
+						Steps.push_back({Cur, Other.Slot});
+						if (Index + 1 == Names.size())
+						{
+							break;
+						}
+						const std::string Link = "'" + Cur->NameS + "." + Names[Index] + "'";
+						if (Other.Type != ST_F_MANY2ONE && !IsMany(Other.Type))
+						{
+							throw FError(Where + " depends on '" + Path + "', but " + Link + " does not refer to other records");
+						}
+						if (Other.Type == ST_F_MANY2ONE && !Other.Stored())
+						{
+							throw FError(Where + " depends on '" + Path + "', which goes through " + Link +
+							             "; that link is not stored, so changes behind it cannot be followed");
+						}
+						Cur = Get(Other.Comodel);
+						if (!Cur)
+						{
+							throw FError(Where + " depends on '" + Path + "', but " + Link + " refers to a model that no installed app defines");
+						}
+					}
+					std::string Before; // the path up to, not including, the step in hand
+					for (const FStep& Step : Steps)
+					{
+						FField& OtherField = Step.On->Fields[Step.Slot];
+						const std::string Through = Before.empty() ? NameOf(OtherField.Name) : Before + "." + NameOf(OtherField.Name);
+						if (OtherField.Computed())
+						{
+							Uses[{Model, Slot}].push_back({Step.On, Step.Slot});
+						}
+						if (OtherField.Type == ST_F_ONE2MANY)
+						{
+							// The list changes when a record on the other side is pointed here or away.
+							Note(OtherField.Co->Fields[OtherField.Co->Find(OtherField.Inverse)].Triggers, {Model, Slot, Through, true});
+						}
+						else
+						{
+							Note(OtherField.Triggers, {Model, Slot, Before, false});
+							if (OtherField.Type == ST_F_MANY2MANY)
+							{ // the same links can be changed from the other side, or go with a deleted record
+								for (const auto& [Other, OtherSlot] : OtherField.Mirrors)
+								{
+									Note(Other->Fields[OtherSlot].Triggers, {Model, Slot, Through, true});
+								}
+								Note(OtherField.Co->GoneTriggers, {Model, Slot, Through, true});
+							}
+						}
+						Before = Through;
+					}
+				}
+			}
+		}
+
+		std::map<FKey, int> Seen; // 1 = being looked at, 2 = fine
+		std::function<void(const FKey&)> Visit = [&](const FKey& Key)
+		{
+			if (Seen[Key] == 2)
+			{
+				return;
+			}
+			if (Seen[Key] == 1)
+			{
+				throw FError("computed field '" + Key.first->NameS + "." + NameOf(Key.first->Fields[Key.second].Name) +
+				             "' depends on itself, directly or through other computed fields");
+			}
+			Seen[Key] = 1;
+			const std::vector<FKey> Reads = Uses[Key];
+			for (const FKey& Read : Reads)
+			{
+				Visit(Read);
+			}
+			Seen[Key] = 2;
+		};
+		for (auto& Up : Models)
+		{
+			for (uint32_t Slot : Up->ComputedSlots)
+			{
+				Visit({Up.get(), Slot});
+			}
+		}
+
+		for (auto& Up : Models)
+		{
+			Up->bReacts = !Up->GoneTriggers.empty();
+			for (const FField& Field : Up->Fields)
+			{
+				Up->bReacts = Up->bReacts || !Field.Triggers.empty();
+			}
+		}
+	}
+
+	std::string OrderColumn(const FModelClass* Model, st_name Field)
+	{
+		const std::string Name = NameOf(Field);
+		if (Name == "id")
+		{
+			return Name;
+		}
+		const int Index = Model->Find(Field);
+		if (Index < 0)
+		{
+			throw FError("model '" + Model->NameS + "' has no field '" + Name + "' to order by");
+		}
+		const FField& Found = Model->Fields[Index];
+		const std::string Where = "'" + Model->NameS + "." + Name + "'";
+		if (IsMany(Found.Type))
+		{
+			throw FError("records cannot be ordered by " + Where + ": it lists records");
+		}
+		if (Found.Type == ST_F_MANY2ONE)
+		{
+			throw FError("ordering by " + Where + " is not supported yet: it is a link to another record");
+		}
+		if (Found.bInherited || !Found.Stored())
+		{
+			throw FError("records cannot be ordered by " + Where + ": it is not stored with the record");
+		}
+		return Found.Column;
+	}
+
+	std::vector<FStoreOrder> ParseOrder(const FModelClass* Model, std::string_view Spec)
+	{
+		std::vector<FStoreOrder> Order;
+		while (!Spec.empty())
+		{
+			const size_t Comma = Spec.find(',');
+			std::string Part(Spec.substr(0, Comma));
+			Spec = Comma == std::string_view::npos ? std::string_view() : Spec.substr(Comma + 1);
+			std::vector<std::string> Words;
+			std::string Word;
+			for (char Ch : Part + " ")
+			{
+				if (Ch != ' ')
+				{
+					Word += Ch;
+				}
+				else if (!Word.empty())
+				{
+					Words.push_back(std::move(Word));
+					Word.clear();
+				}
+			}
+			std::string Direction = Words.size() == 2 ? Words[1] : "";
+			for (char& Ch : Direction)
+			{
+				Ch = static_cast<char>(std::tolower(static_cast<unsigned char>(Ch)));
+			}
+			if (Words.empty() || Words.size() > 2 || (Words.size() == 2 && Direction != "asc" && Direction != "desc"))
+			{
+				throw FError("the order of model '" + Model->NameS + "' is written like \"name desc, id\"; '" + Part + "' is not understood");
+			}
+			Order.push_back({OrderColumn(Model, Intern(Words[0])), Direction == "desc"});
+		}
+		return Order;
+	}
+
+} // namespace Strata::Core

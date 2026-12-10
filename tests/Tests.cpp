@@ -1,0 +1,1994 @@
+// Tests for the Strata runtime. Part one uses apps compiled into this
+// executable; part two mounts the sample app libraries from disk.
+#include <contacts/Contacts.h>
+#include <sale/Sale.h>
+#include <Strata/Base.h>
+#include <Strata/Model.h>
+#include <Strata/Host.h>
+#include <Strata/Sdk.h>
+#include <Strata/Server.h>
+
+#include <json.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace Strata;
+
+// ---- a very small test harness -------------------------------------------------
+
+static int GChecks = 0, GFailed = 0;
+static std::string GTest;
+
+static void Fail(const char* File, int Line, const std::string& What)
+{
+	++GFailed;
+	std::cout << "  FAIL " << GTest << " (" << File << ":" << Line << "): " << What << "\n";
+}
+template <class T>
+static std::string Show(const T& Value)
+{
+	std::ostringstream Out;
+	Out << Value;
+	return Out.str();
+}
+static std::string Show(const std::vector<st_id>& Ids)
+{
+	std::string Text = "[";
+	for (st_id Id : Ids)
+	{
+		Text += (Text.size() > 1 ? ", " : "") + std::to_string(Id);
+	}
+	return Text + "]";
+}
+static std::string Show(const std::vector<std::string>& List)
+{
+	std::string Text = "[";
+	for (const auto& Item : List)
+	{
+		Text += (Text.size() > 1 ? ", " : "") + Item;
+	}
+	return Text + "]";
+}
+#define CHECK(Condition)                          \
+	do                                            \
+	{                                             \
+		++GChecks;                                \
+		if (!(Condition))                         \
+			Fail(__FILE__, __LINE__, #Condition); \
+	} while (0)
+#define CHECK_EQ(Actual, Expected)                                                                                             \
+	do                                                                                                                         \
+	{                                                                                                                          \
+		++GChecks;                                                                                                             \
+		auto ActualValue = (Actual);                                                                                           \
+		decltype(ActualValue) ExpectedValue = (Expected);                                                                      \
+		if (!(ActualValue == ExpectedValue))                                                                                   \
+			Fail(__FILE__, __LINE__, std::string(#Actual) + " is " + Show(ActualValue) + ", expected " + Show(ExpectedValue)); \
+	} while (0)
+// The call must fail with an error whose message contains `Part`.
+#define CHECK_ERROR(Part, ...)                                                                    \
+	do                                                                                            \
+	{                                                                                             \
+		++GChecks;                                                                                \
+		try                                                                                       \
+		{                                                                                         \
+			__VA_ARGS__;                                                                          \
+			Fail(__FILE__, __LINE__, "expected an error containing '" + std::string(Part) + "'"); \
+		}                                                                                         \
+		catch (const FError& Caught)                                                              \
+		{                                                                                         \
+			if (std::string(Caught.what()).find(Part) == std::string::npos)                       \
+				Fail(__FILE__, __LINE__, std::string("wrong error: ") + Caught.what());           \
+		}                                                                                         \
+	} while (0)
+
+static void Run(const char* Name, const std::function<void()>& Body)
+{
+	GTest = Name;
+	int Before = GFailed;
+	try
+	{
+		Body();
+	}
+	catch (const std::exception& Exception)
+	{
+		Fail(__FILE__, 0, std::string("unexpected error: ") + Exception.what());
+	}
+	std::cout << (GFailed == Before ? "  ok   " : "  FAIL ") << Name << "\n";
+}
+
+using FStrings = std::vector<std::string>;
+static bool Install(const FStrings& Apps, std::string* Why = nullptr)
+{
+	std::string Err;
+	bool bOk = Host::Install(Apps, Err);
+	if (Why)
+	{
+		*Why = Err;
+	}
+	else if (!bOk)
+	{
+		std::cout << "    install: " << Err << "\n";
+	}
+	return bOk;
+}
+// Starts the database over on the given storage, with nothing installed.
+static bool Start(const std::string& Storage)
+{
+	std::string Err;
+	Host::Close(Err); // it may not be open yet
+	Err.clear();
+	if (!Host::Open(Storage, Err))
+	{
+		std::cout << "    open: " << Err << "\n";
+		return false;
+	}
+	return true;
+}
+// An empty in-memory database with just these apps.
+static bool Fresh(const FStrings& Apps, std::string* Why = nullptr)
+{
+	return Start("memory") && Install(Apps, Why);
+}
+
+// ---- apps compiled into the test executable -------------------------------------
+
+namespace TestKeys
+{
+	inline TMethod<std::string_view()> Who{"t_who"};
+	inline TMethod<int64_t(int64_t)> Add{"t_add"};
+	inline TField<std::string_view> Name{"name"};
+} // namespace TestKeys
+
+STRATA_STATIC_APP(AppTa1, "ta1", "1.0", "")
+{
+	App.Model("t.a")
+		.Field("name", Char())
+		.Field("ref", Char().Label("Reference").Help("kept").Default("R1"))
+		.Field("size", Selection({{"s", "Small"}, {"l", "Large"}}).Default("s"))
+		.Method(TestKeys::Who, [](TCall<std::string_view()>&)
+	{ return std::string_view("A1"); })
+		.Method(TestKeys::Add, [](TCall<int64_t(int64_t)>&, int64_t Value)
+	{ return Value + 1; });
+}
+STRATA_STATIC_APP(AppTa2, "ta2", "1.0", "ta1")
+{
+	App.Extend("t.a")
+		.Field("ref", Override().Required())
+		.Field("size", Override().SelectionAdd({{"xl", "Extra large"}}))
+		.Method(TestKeys::Who, [](TCall<std::string_view()>& Self)
+	{ return Self.Env().Hold("A2>" + std::string(Self.Super())); })
+		.Method(TestKeys::Add, [](TCall<int64_t(int64_t)>& Self, int64_t Value)
+	{ return Self.Super(Value) * 10; });
+}
+STRATA_STATIC_APP(AppTa3, "ta3", "1.0", "ta2")
+{
+	App.Extend("t.a").Field("ref", Integer()); // a different type: earlier attributes no longer apply
+}
+STRATA_STATIC_APP(AppTb1, "tb1", "1.0", "")
+{
+	App.Model("t.b").Field("name", Char()).Field("b_only", Integer().Default(7));
+}
+STRATA_STATIC_APP(AppTb2, "tb2", "1.0", "ta1,tb1")
+{
+	App.Extend("t.b").Inherit("t.a").Method(TestKeys::Who, [](TCall<std::string_view()>& Self)
+	{
+		return Self.Env().Hold("B2>" + std::string(Self.Super()));
+	});
+}
+STRATA_STATIC_APP(AppTbad, "tbad", "1.0", "")
+{
+	App.Extend("t.nowhere").Field("x", Char());
+}
+STRATA_STATIC_APP(AppTdup, "tdup", "1.0", "ta1")
+{
+	App.Model("t.a").Field("x", Char());
+}
+STRATA_STATIC_APP(AppTkeep, "tkeep", "1.0", "ta1")
+{
+	App.Extend("t.a").Field("ghost", Override().Required());
+}
+STRATA_STATIC_APP(AppTmany1, "tmany1", "1.0", "ta1")
+{
+	App.Extend("t.a").Field("child_ids", One2many("t.missing", "a_id"));
+}
+STRATA_STATIC_APP(AppTmany2, "tmany2", "1.0", "ta1,tb1")
+{
+	App.Extend("t.a").Field("child_ids", One2many("t.b", "name"));
+}
+STRATA_STATIC_APP(AppTmany3, "tmany3", "1.0", "ta1,tb1")
+{
+	App.Extend("t.a").Field("left_ids", Many2many("t.b")).Field("right_ids", Many2many("t.b"));
+}
+// A tree: each node lists its children, and two many2many fields to the same model get a table each.
+// Computed fields. tcomp2 adds them to a model that already has records; tcomp3 changes how one is worked out.
+namespace ComputeKeys
+{
+	inline TField<int64_t> Qty{"qty"};
+	inline TField<double> Price{"price"};
+	inline TField<double> Amount{"amount"};
+	inline TMethod<void()> AmountM{"t_compute_amount"}, SummaryM{"t_compute_summary"}, BothM{"t_compute_both"}, ForgetM{"t_compute_forget"},
+		NeverM{"t_compute_never"}, NothingM{"t_compute_nothing"};
+} // namespace ComputeKeys
+STRATA_STATIC_APP(AppTcomp1, "tcomp1", "1.0", "")
+{
+	App.Model("t.item").Field("name", Char()).Field("qty", Integer().Default(1)).Field("price", Float());
+}
+STRATA_STATIC_APP(AppTcomp2, "tcomp2", "1.0", "tcomp1")
+{
+	App.Extend("t.item")
+		.Field("amount", Float().Compute(ComputeKeys::AmountM).Depends({"qty", "price"}).Stored())
+		.Field("summary", Char().Compute(ComputeKeys::SummaryM).Depends({"name", "amount"})) // from a computed field; not stored
+		.Field("twice", Integer().Compute(ComputeKeys::BothM).Depends({"qty"}))              // one method works out two fields
+		.Field("thrice", Integer().Compute(ComputeKeys::BothM).Depends({"qty"}))
+		.Field("broken", Float().Compute(ComputeKeys::ForgetM).Depends({"qty"}))
+		.Method(ComputeKeys::AmountM, [](TCall<void()>& Self)
+	{
+		for (FRecordset Record : Self)
+		{
+			Record.Set(ComputeKeys::Amount, static_cast<double>(Record.Get(ComputeKeys::Qty)) * Record.Get(ComputeKeys::Price));
+		}
+	}).Method(ComputeKeys::SummaryM, [](TCall<void()>& Self)
+	{
+		for (FRecordset Record : Self)
+		{
+			Record.Set("summary", std::string(Record.Get(TestKeys::Name)) + ": " + std::to_string(static_cast<int>(Record.Get(ComputeKeys::Amount))));
+		}
+	}).Method(ComputeKeys::BothM, [](TCall<void()>& Self)
+	{
+		for (FRecordset Record : Self)
+		{
+			Record.Set("twice", Record.Get(ComputeKeys::Qty) * 2);
+			Record.Set("thrice", Record.Get(ComputeKeys::Qty) * 3);
+		}
+	}).Method(ComputeKeys::ForgetM, [](TCall<void()>&) {});
+}
+STRATA_STATIC_APP(AppTcomp3, "tcomp3", "1.0", "tcomp2")
+{
+	App.Extend("t.item").Method(ComputeKeys::AmountM, [](TCall<void()>& Self)
+	{
+		Self.Super();
+		for (FRecordset Record : Self)
+		{
+			Record.Set(ComputeKeys::Amount, Record.Get(ComputeKeys::Amount) + 1.0); // a handling charge on top
+		}
+	});
+}
+STRATA_STATIC_APP(AppTcyc, "tcyc", "1.0", "")
+{
+	App.Model("t.cyc")
+		.Field("a", Float().Compute(ComputeKeys::NothingM).Depends({"b"}))
+		.Field("b", Float().Compute(ComputeKeys::NothingM).Depends({"a"}))
+		.Method(ComputeKeys::NothingM, [](TCall<void()>&) {});
+}
+STRATA_STATIC_APP(AppTnometh, "tnometh", "1.0", "")
+{
+	App.Model("t.nm").Field("x", Float().Compute(ComputeKeys::NeverM));
+}
+STRATA_STATIC_APP(AppTbaddep, "tbaddep", "1.0", "")
+{
+	App.Model("t.bd").Field("x", Float().Compute(ComputeKeys::NothingM).Depends({"ghost"})).Method(ComputeKeys::NothingM, [](TCall<void()>&) {});
+}
+STRATA_STATIC_APP(AppTbadrel, "tbadrel", "1.0", "")
+{
+	App.Model("t.br").Field("name", Char()).Field("x", Related("name.length"));
+}
+// Folders form a tree that is deleted as a whole; a file must have a folder and may have an owner.
+STRATA_STATIC_APP(AppTdel, "tdel", "1.0", "")
+{
+	App.Model("t.file") // declared first, so deleting a folder clears a file's owner before it walks down the tree
+		.Field("name", Char())
+		.Field("folder_id", Many2one("t.folder").Required())
+		.Field("owner_id", Many2one("t.folder"));
+	App.Model("t.folder")
+		.Field("name", Char())
+		.Field("parent_id", Many2one("t.folder").OnDelete(Cascade))
+		.Field("child_ids", One2many("t.folder", "parent_id"));
+}
+STRATA_STATIC_APP(AppTdelbad, "tdelbad", "1.0", "")
+{
+	App.Model("t.x").Field("x_id", Many2one("t.x").Required().OnDelete(SetNull));
+}
+STRATA_STATIC_APP(AppTtree, "ttree", "1.0", "")
+{
+	App.Model("t.node")
+		.Field("name", Char())
+		.Field("parent_id", Many2one("t.node"))
+		.Field("child_ids", One2many("t.node", "parent_id"))
+		.Field("friend_ids", Many2many("t.node"))
+		.Field("rival_ids", Many2many("t.node").Relation("t_node_rival_rel"));
+}
+
+// A model for the remote-interface tests: one method for each kind of argument.
+namespace RemoteKeys
+{
+	inline TField<int64_t> Points{"points"};
+	inline TMethod<int64_t(int64_t)> Add{"t_add"};
+	inline TMethod<bool(std::string_view)> Rename{"t_rename"};
+	inline TMethod<double(double)> Scale{"t_scale"};
+	inline TMethod<FValue(FValue)> Echo{"t_echo"};
+	inline TMethod<FRecordset(FDomain)> Find{"t_find"};
+	inline TMethod<FRecordset(FVals)> Make{"t_make"};
+	inline TMethod<bool(FRecordset)> Merge{"t_merge"};
+	inline TMethod<bool()> Secret{"_t_secret"};
+	inline TMethod<bool()> Spoil{"t_spoil"};
+} // namespace RemoteKeys
+STRATA_STATIC_APP(AppTorder, "torder", "1.0", "")
+{
+	// Best score first; equal scores by name.
+	App.Model("t.rank").Order("score desc, name").Field("name", Char().Required()).Field("score", Integer());
+}
+STRATA_STATIC_APP(AppTbadorder, "tbadorder", "1.0", "")
+{
+	App.Model("t.unordered").Order("height").Field("name", Char());
+}
+// Models declared as classes, the way Odoo declares them.
+struct FTPet : TModel<FTPet>
+{
+	static constexpr auto _name = "t.pet";
+	static constexpr auto _description = "Pet";
+	static constexpr auto _order = "name";
+
+	FChar Name = Char("name").Required();
+	FInteger Age = Integer("age").Default(1);
+	FBoolean Tame = Boolean("tame");
+	FFloat Weight = Float("weight");
+	FSelection Mood = Selection("mood", {{"calm", "Calm"}, {"wild", "Wild"}}).Default("calm");
+	TMany2one<FTPet> OwnerId = Many2one("owner_id", "t.pet");
+	TOne2many<FTPet> PetIds = One2many("pet_ids", "t.pet", "owner_id");
+
+	STRATA_METHOD("describe", Describe)
+	std::string Describe_Implementation()
+	{
+		return Name + " is " + std::to_string(Age);
+	}
+
+	STRATA_METHOD("grow", Grow)
+	int64_t Grow_Implementation(int64_t Years)
+	{
+		int64_t Total = 0;
+		for (FTPet& Pet : *this)
+		{
+			Pet.Age = Pet.Age + Years;
+			Total += Pet.Age;
+		}
+		return Total;
+	}
+};
+// A second app adds to the same model: _inherit without _name.
+struct FTPetLoud : TModel<FTPetLoud>
+{
+	static constexpr auto _inherit = "t.pet";
+
+	FBoolean Loud = Boolean("loud");
+
+	STRATA_METHOD("describe", Describe)
+	std::string Describe_Implementation(FSuper Super)
+	{
+		return Super() + (Loud ? "!" : ".");
+	}
+
+	STRATA_METHOD("grow", Grow)
+	int64_t Grow_Implementation(FSuper Super, int64_t Years)
+	{
+		return Super(Years * 2);
+	}
+
+	// Takes text and gives text: plain std::string on both sides.
+	STRATA_METHOD("t_pet_rename", Rename)
+	std::string Rename_Implementation(FSuper Super, std::string NewName)
+	{
+		const std::string Old(Get("name").AsStr()); // a field the other class declares
+		Set("name", FValue(std::string_view(NewName)));
+		Super(NewName); // nothing to run before this one; the result is not used
+		return Old;
+	}
+
+	STRATA_METHOD("t_bad_super", BadSuper)
+	bool BadSuper_Implementation(FSuper Super)
+	{
+		const double Wrong = Super(); // the method gives a yes or no, not a number
+		return Wrong != 0;
+	}
+};
+STRATA_STATIC_APP(AppTclass1, "tclass1", "1.0", "")
+{
+	App.Register<FTPet>();
+}
+STRATA_STATIC_APP(AppTclass2, "tclass2", "1.0", "tclass1")
+{
+	App.Register<FTPetLoud>();
+}
+
+STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
+{
+	App.Model("t.note")
+		.Description("Note")
+		.Field("name", Char().Required())
+		.Field("points", Integer().Default(0))
+		.Field("ratio", Float())
+		.Field("done", Boolean())
+		.Field("parent_id", Many2one("t.note"))
+		.Field("child_ids", One2many("t.note", "parent_id"))
+		.Method(RemoteKeys::Add, [](TCall<int64_t(int64_t)>& Self, int64_t Count)
+	{
+		int64_t Total = 0;
+		for (FRecordset Record : Self)
+		{
+			Base::Write(Record, Self.Env().Vals({{"points", Record.Get(RemoteKeys::Points) + Count}}));
+			Total += Record.Get(RemoteKeys::Points);
+		}
+		return Total;
+	}).Method(RemoteKeys::Rename, [](TCall<bool(std::string_view)>& Self, std::string_view Name)
+	{ return Base::Write(Self, Self.Env().Vals({{"name", Name}})); })
+		.Method(RemoteKeys::Scale, [](TCall<double(double)>&, double Value)
+	{ return Value * 2; })
+		.Method(RemoteKeys::Echo, [](TCall<FValue(FValue)>&, FValue Value)
+	{ return Value; })
+		.Method(RemoteKeys::Find, [](TCall<FRecordset(FDomain)>& Self, FDomain Domain)
+	{ return Base::Search(Self, Domain); })
+		.Method(RemoteKeys::Make, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+	{ return Base::Create(Self, Vals); })
+		.Method(RemoteKeys::Merge, [](TCall<bool(FRecordset)>&, FRecordset)
+	{ return true; })
+		.Method(RemoteKeys::Secret, [](TCall<bool()>&)
+	{ return true; })
+		.Method(RemoteKeys::Spoil, [](TCall<bool()>& Self) -> bool
+	{
+		Base::Write(Self, Self.Env().Vals({{"name", "spoiled"}}));
+		throw FError("spoiled on purpose");
+	});
+}
+
+static void StaticTests()
+{
+	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
+	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2})
+	{
+		std::string Err;
+		if (!Host::RegisterStatic(Entry, Err))
+		{
+			std::cout << "  register: " << Err << "\n";
+		}
+	}
+
+	Run("resolution order of an extended model is [model, newest, oldest]", []
+	{
+		CHECK(Fresh({"ta2"}));
+		CHECK_EQ(Host::Mro("t.a"), (FStrings{"t.a", "ta2:t.a", "ta1:t.a", "base", "base:base"}));
+		CHECK_EQ(Host::Chain("t.a", "t_who"), (FStrings{"ta2", "ta1"}));
+	});
+
+	Run("super walks the chain newest first", []
+	{
+		auto Env = Host::NewEnv();
+		FRecordset First = Base::Create(FEnv(Env.get())["t.a"], FEnv(Env.get()).Vals({{"name", "x"}}));
+		CHECK_EQ(std::string(TestKeys::Who(First)), std::string("A2>A1"));
+		CHECK_EQ(TestKeys::Add(First, 4), int64_t(50)); // (4 + 1) * 10
+	});
+
+	Run("a field override changes only the attributes it names", []
+	{
+		Host::FFieldInfo Info = Host::Field("t.a", "ref");
+		CHECK(Info.bRequired);
+		CHECK_EQ(Info.Label, std::string("Reference"));
+		CHECK_EQ(Info.DefaultValue, std::string("R1"));
+		CHECK_EQ(Info.Type, std::string("char"));
+		CHECK_EQ(Info.Apps, std::string("ta1,ta2"));
+	});
+
+	Run("selection_add extends the choices", []
+	{
+		CHECK_EQ(Host::Field("t.a", "size").Selection, std::string("s,l,xl"));
+		auto Handle = Host::NewEnv();
+		FRecordset First = Base::Create(FEnv(Handle.get())["t.a"], FEnv(Handle.get()).Vals({{"size", "xl"}}));
+		CHECK_EQ(First.Get("size").AsStr(), std::string_view("xl"));
+	});
+
+	Run("resolution order through another model matches Odoo's documented example", []
+	{
+		CHECK(Fresh({"ta2", "tb2"}));
+		CHECK_EQ(Host::Mro("t.b"), (FStrings{"t.b", "tb2:t.b", "t.a", "ta2:t.a", "ta1:t.a", "tb1:t.b", "base", "base:base"}));
+	});
+
+	Run("the classes are built from the apps that are installed, not from all that are mounted", []
+	{
+		CHECK(Fresh({"ta1"})); // ta2 is mounted too, but not installed
+		auto Env = Host::NewEnv();
+		FRecordset First = Base::Create(FEnv(Env.get())["t.a"], FEnv(Env.get()).Vals({{"name", "x"}}));
+		CHECK_EQ(std::string(TestKeys::Who(First)), std::string("A1"));
+		CHECK_EQ(TestKeys::Add(First, 4), int64_t(5));
+		CHECK_EQ(Host::Chain("t.a", "t_who"), (FStrings{"ta1"}));
+		CHECK(!Host::Field("t.a", "ref").bRequired);
+		CHECK_EQ(Host::Field("t.a", "size").Selection, std::string("s,l"));
+		CHECK_ERROR("does not have the choice 'xl'", Base::Create(FEnv(Env.get())["t.a"], FEnv(Env.get()).Vals({{"size", "xl"}})));
+	});
+
+	Run("mistakes in an app are refused with a clear message and change nothing", []
+	{
+		std::string Why;
+		CHECK(!Install({"tbad"}, &Why));
+		CHECK(Why.find("extends model 't.nowhere', which no installed app defines") != std::string::npos);
+		CHECK(!Install({"tdup"}, &Why));
+		CHECK(Why.find("is defined by both 'ta1' and 'tdup'") != std::string::npos);
+		CHECK(!Install({"tkeep"}, &Why));
+		CHECK(Why.find("overrides field 't.a.ghost', but no installed app defines it") != std::string::npos);
+		CHECK(!Install({"tmany1"}, &Why));
+		CHECK(Why.find("refers to model 't.missing', which no installed app defines") != std::string::npos);
+		CHECK(!Install({"tmany2"}, &Why));
+		CHECK(Why.find("'t.b.name', which is not a stored many2one field") != std::string::npos);
+		CHECK(!Install({"tmany3"}, &Why));
+		CHECK(Why.find("would share the relation table 't_a_t_b_rel'") != std::string::npos);
+		CHECK(!Install({"tdelbad"}, &Why));
+		CHECK(Why.find("cannot be cleared when the record it points at is deleted") != std::string::npos);
+		CHECK(!Install({"missing_app"}, &Why));
+		CHECK(Why.find("is not mounted") != std::string::npos);
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "ta1"}));
+		auto Env = Host::NewEnv();
+		CHECK_ERROR("no model 't.b'", FEnv(Env.get())["t.b"]);
+		CHECK_ERROR("has no field 'nope'", Base::Create(FEnv(Env.get())["t.a"], FEnv(Env.get()).Vals({{"nope", 1}})));
+	});
+
+	Run("a model that inherits another sees extensions added to it later", []
+	{
+		CHECK(Fresh({"tb2"})); // t.b inherits t.a; ta2 is not installed yet
+		CHECK_EQ(Host::Chain("t.b", "t_who"), (FStrings{"tb2", "ta1"}));
+		auto Before = Host::NewEnv();
+		FRecordset OldB = Base::Create(FEnv(Before.get())["t.b"], FEnv(Before.get()).Vals({{"name", "x"}}));
+		CHECK(Install({"ta2"})); // extend the parent afterwards
+		CHECK_EQ(Host::Chain("t.b", "t_who"), (FStrings{"tb2", "ta2", "ta1"}));
+		auto Env = Host::NewEnv();
+		FRecordset Second = FEnv(Env.get())["t.b"].Browse({OldB.Id()});
+		CHECK_EQ(std::string(TestKeys::Who(Second)), std::string("B2>A2>A1"));
+		// An environment opened before the install keeps the classes it started with.
+		CHECK_EQ(std::string(TestKeys::Who(OldB)), std::string("B2>A1"));
+		// Fields come along with the inherited model.
+		CHECK(Host::Field("t.b", "ref").bFound);
+		CHECK(Host::Field("t.b", "b_only").bFound);
+	});
+
+	Run("redefining a field with another type starts it afresh", []
+	{
+		CHECK(Fresh({"ta3"}));
+		Host::FFieldInfo Info = Host::Field("t.a", "ref");
+		CHECK_EQ(Info.Type, std::string("integer"));
+		CHECK_EQ(Info.Label, std::string("Ref"));
+		CHECK(!Info.bRequired);
+	});
+}
+
+static FStrings NamesOf(FRecordset Records)
+{
+	FStrings Out;
+	for (FRecordset Record : Records)
+	{
+		Out.emplace_back(Record.Get(TestKeys::Name));
+	}
+	return Out;
+}
+
+static void RelationTests()
+{
+	Run("a model can relate to itself: a tree, and two separate many-to-many tables", []
+	{
+		CHECK(Fresh({"ttree"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FRecordset Nodes = Env["t.node"];
+		FRecordset Root = Base::Create(Nodes, Env.Vals({{"name", "root"}}));
+		FRecordset First = Base::Create(Nodes, Env.Vals({{"name", "a"}, {"parent_id", FValue::Ref(Root.Id())}}));
+		FRecordset Second = Base::Create(Nodes, Env.Vals({{"name", "b"}, {"parent_id", FValue::Ref(Root.Id())}}));
+		FRecordset Leaf = Base::Create(Nodes, Env.Vals({{"name", "leaf"}, {"parent_id", FValue::Ref(First.Id())}}));
+		CHECK_EQ(NamesOf(Root.Related("child_ids")), (FStrings{"a", "b"}));
+		CHECK_EQ(NamesOf(First.Related("child_ids")), (FStrings{"leaf"}));
+		CHECK_EQ(Leaf.Related("child_ids").Num(), 0u);
+		CHECK_EQ(NamesOf(Leaf.Related("parent_id")), (FStrings{"a"})); // a many2one read as a record
+		CHECK_EQ(Root.Related("parent_id").Num(), 0u);
+
+		Base::Write(Leaf, Env.Vals({{"parent_id", FValue::Ref(Second.Id())}})); // moving a child updates both lists
+		CHECK_EQ(First.Related("child_ids").Num(), 0u);
+		CHECK_EQ(NamesOf(Second.Related("child_ids")), (FStrings{"leaf"}));
+		Base::Write(Root, Env.Vals({{"child_ids", FValue::Unlink(First)}})); // the link is optional here, so it is cleared
+		CHECK_EQ(NamesOf(Root.Related("child_ids")), (FStrings{"b"}));
+		CHECK_EQ(First.Related("parent_id").Num(), 0u);
+		Base::Write(Root, Env.Vals({{"child_ids", FValue::Ids({First.Id(), Leaf.Id()})}})); // replace the whole list
+		CHECK_EQ(NamesOf(Root.Related("child_ids")), (FStrings{"a", "leaf"}));
+		CHECK_EQ(Second.Related("child_ids").Num(), 0u);
+		CHECK_EQ(Second.Related("parent_id").Num(), 0u);
+
+		Base::Write(First, Env.Vals({{"friend_ids", FValue::Ids({Second.Id(), Leaf.Id()})}, {"rival_ids", FValue::Ids({Root.Id()})}}));
+		CHECK_EQ(NamesOf(First.Related("friend_ids")), (FStrings{"b", "leaf"}));
+		CHECK_EQ(NamesOf(First.Related("rival_ids")), (FStrings{"root"}));
+		CHECK_EQ(Host::Field("t.node", "friend_ids").Relation, std::string("t_node_t_node_rel"));
+		CHECK_EQ(Host::Field("t.node", "rival_ids").Relation, std::string("t_node_rival_rel"));
+		CHECK_ERROR("does not refer to other records", First.Related("name"));
+
+		// Searching through the same links.
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"parent_id.name", ST_EQ, "root"}})), (FStrings{"a", "leaf"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"child_ids.name", ST_EQ, "leaf"}})), (FStrings{"root"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"child_ids", ST_NE, FValue()}})), (FStrings{"root"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"child_ids", ST_EQ, FValue()}})), (FStrings{"a", "b", "leaf"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"friend_ids", ST_IN, FValue::Ids({Second.Id()})}})), (FStrings{"a"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"rival_ids.name", ST_EQ, "root"}})), (FStrings{"a"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"id", ST_IN, FValue::Ids({Second.Id(), Leaf.Id()})}})), (FStrings{"b", "leaf"}));
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"id", ST_NOT_IN, FValue::Ids({Second.Id(), Leaf.Id()})}})), (FStrings{"root", "a"}));
+
+		// Deleting a record clears the optional links that pointed at it.
+		CHECK(Base::Unlink(Root));
+		CHECK_EQ(First.Related("parent_id").Num(), 0u);
+		CHECK_EQ(First.Related("rival_ids").Num(), 0u);
+		CHECK_EQ(NamesOf(Base::Search(Nodes, FDomain{{"parent_id", ST_EQ, FValue()}})), (FStrings{"a", "b", "leaf"}));
+	});
+}
+
+static void DeleteTests()
+{
+	Run("delete rules: a cascade walks down a tree, a required link blocks, an optional link is cleared", []
+	{
+		CHECK(Fresh({"tdel"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FRecordset Folders = Env["t.folder"], Files = Env["t.file"];
+		FRecordset Root = Base::Create(Folders, Env.Vals({{"name", "root"}}));
+		FRecordset Sub = Base::Create(Folders, Env.Vals({{"name", "sub"}, {"parent_id", FValue::Ref(Root.Id())}}));
+		FRecordset Deep = Base::Create(Folders, Env.Vals({{"name", "deep"}, {"parent_id", FValue::Ref(Sub.Id())}}));
+		FRecordset Other = Base::Create(Folders, Env.Vals({{"name", "other"}}));
+		FRecordset File = Base::Create(Files, Env.Vals({{"name", "f"}, {"folder_id", FValue::Ref(Deep.Id())}, {"owner_id", FValue::Ref(Sub.Id())}}));
+
+		// The file sits two levels down and must have a folder, so nothing may go.
+		CHECK_ERROR("1 t.file record still refers to it through 'Folder'", Base::Unlink(Root));
+		CHECK_EQ(Base::Search(Folders, FDomain{}).Num(), 4u);
+		// By then the file's owner had already been cleared; a refused delete puts that back.
+		CHECK_EQ(NamesOf(File.Related("owner_id")), (FStrings{"sub"}));
+		CHECK_EQ(Base::Search(Files, FDomain{{"owner_id", ST_EQ, FValue()}}).Num(), 0u);
+
+		Base::Write(File, Env.Vals({{"folder_id", FValue::Ref(Other.Id())}}));
+		CHECK(Base::Unlink(Root)); // root, sub and deep
+		CHECK_EQ(NamesOf(Base::Search(Folders, FDomain{})), (FStrings{"other"}));
+		CHECK_EQ(File.Related("owner_id").Num(), 0u); // its optional link to 'sub' was cleared
+		CHECK_EQ(NamesOf(File.Related("folder_id")), (FStrings{"other"}));
+		CHECK_EQ(Base::Search(Files, FDomain{{"owner_id", ST_EQ, FValue()}}).Num(), 1u);
+
+		// Two folders that are each other's parent: the cascade ends instead of looping.
+		FRecordset FolderX = Base::Create(Folders, Env.Vals({{"name", "x"}}));
+		FRecordset FolderY = Base::Create(Folders, Env.Vals({{"name", "y"}, {"parent_id", FValue::Ref(FolderX.Id())}}));
+		Base::Write(FolderX, Env.Vals({{"parent_id", FValue::Ref(FolderY.Id())}}));
+		CHECK(Base::Unlink(FolderX));
+		CHECK_EQ(NamesOf(Base::Search(Folders, FDomain{})), (FStrings{"other"}));
+	});
+}
+
+static void ComputedTests()
+{
+	Run("a model can say in which order its records are found", []
+	{
+		CHECK(Fresh({"torder"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FRecordset Ranks = Env["t.rank"];
+		for (const auto& [Name, Score] : std::vector<std::pair<const char*, int>>{{"mid", 5}, {"zed", 9}, {"abe", 9}, {"low", 1}})
+		{
+			Base::Create(Ranks, Env.Vals({{"name", Name}, {"score", Score}}));
+		}
+		Base::Create(Ranks, Env.Vals({{"name", "none"}})); // no score: after every record that has one
+		CHECK_EQ(NamesOf(Base::Search(Ranks, FDomain{})), (FStrings{"none", "abe", "zed", "mid", "low"}));
+		CHECK_EQ(NamesOf(Base::Search(Ranks, FDomain().Limit(2).Offset(1))), (FStrings{"abe", "zed"}));
+		// A search that names an order gets that one instead.
+		CHECK_EQ(NamesOf(Base::Search(Ranks, FDomain().OrderBy("score, name"))), (FStrings{"low", "mid", "abe", "zed", "none"}));
+		CHECK_EQ(NamesOf(Base::Search(Ranks, FDomain().OrderBy("id"))), (FStrings{"mid", "zed", "abe", "low", "none"}));
+
+		std::string Why;
+		CHECK(!Install({"tbadorder"}, &Why));
+		CHECK(Why.find("has no field 'height' to order by") != std::string::npos);
+	});
+
+	Run("models declared as classes: fields are members, methods are member functions", []
+	{
+		CHECK(Fresh({"tclass1"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTPet Pets = Cast<FTPet>(Env["t.pet"]);
+		FTPet Rex = Pets.Create({{"name", "Rex"}, {"age", 3}});
+		FTPet Tom = Pets.Create({{"name", "Tom"}, {"owner_id", FValue::Ref(Rex.Id())}, {"weight", 2.5}});
+
+		// Fields read and assign like plain values.
+		CHECK_EQ(std::string(Rex.Name), std::string("Rex"));
+		CHECK_EQ(int64_t(Rex.Age), 3);
+		CHECK_EQ(int64_t(Tom.Age), 1); // the default
+		CHECK(Rex.Mood == "calm" && !Rex.Tame);
+		Rex.Mood = "wild";
+		Rex.Weight = 7.25;
+		Rex.Tame = true;
+		CHECK(Rex.Mood == "wild" && Rex.Weight == 7.25 && Rex.Tame);
+		CHECK_ERROR("mood", Rex.Mood = "sleepy"); // not one of the choices
+
+		// Links read as records.
+		CHECK_EQ(Tom.OwnerId.Id(), Rex.Id());
+		CHECK_EQ(std::string(Tom.OwnerId->Name), std::string("Rex"));            // the arrow gives the linked record's fields
+		CHECK_EQ(std::string(Tom.OwnerId->Describe()), std::string("Rex is 3")); // and its methods
+		{
+			FStrings Owned;
+			for (FTPet& Pet : Rex.PetIds)
+			{
+				Owned.push_back(Pet.Name);
+			}
+			CHECK_EQ(Owned, (FStrings{"Tom"}));
+		}
+		CHECK(!Rex.OwnerId);
+		CHECK_EQ(Rex.PetIds.Num(), 1u);
+		CHECK_EQ(Rex.PetIds.Sum(&FTPet::Weight), 2.5);
+		CHECK_EQ(Rex.PetIds.Sum("weight"), 2.5);
+		Tom.OwnerId = FRecordset();
+		CHECK(!Tom.OwnerId && Rex.PetIds.IsEmpty());
+		Tom.OwnerId = Rex;
+		CHECK_EQ(Tom.OwnerId.Id(), Rex.Id());
+
+		// Searching gives objects of the class, in the order the class names.
+		FStrings Names;
+		for (FTPet& Pet : Pets.Search(FDomain{}))
+		{
+			Names.push_back(std::string(Pet.Name));
+		}
+		CHECK_EQ(Names, (FStrings{"Rex", "Tom"}));
+		CHECK_EQ(Pets.SearchCount(FDomain{{"age", ST_GT, 2}}), 1);
+
+		// Methods are called like member functions, and are the same methods everyone else calls by name.
+		CHECK_EQ(Rex.Describe(), std::string("Rex is 3"));
+		CHECK_EQ(Pets.Search(FDomain{}).Grow(1), 6); // Rex 4, Tom 2
+		CHECK_EQ(std::string(Rex.CallDynamic("describe").AsStr()), std::string("Rex is 4"));
+		Env.Commit();
+
+		// A class with _inherit adds a field and overrides both methods; Super() runs what it replaced.
+		CHECK(Install({"tclass2"}));
+		auto Later = Host::NewEnv();
+		FEnv After(Later.get());
+		FTPetLoud Loud = Cast<FTPetLoud>(Base::Search(After["t.pet"], FDomain{{"name", ST_EQ, "Rex"}}));
+		CHECK_EQ(Cast<FTPet>(Loud).Describe(), std::string("Rex is 4."));
+		Loud.Loud = true;
+		CHECK_EQ(Loud.Describe(), std::string("Rex is 4!"));
+		CHECK_EQ(Loud.Rename("Max"), std::string("Rex"));
+		CHECK_EQ(Loud.Describe(), std::string("Max is 4!"));
+		CHECK_EQ(std::string(Loud.CallDynamic("t_pet_rename", {FValue("Rex")}).AsStr()), std::string("Max")); // by name, as a remote caller would
+		CHECK_EQ(Cast<FTPet>(Loud).Grow(1), 6);                                                               // the override doubles the years: 4 + 2
+		CHECK_ERROR("Super() is used as another type", Loud.BadSuper());
+	});
+
+	Run("computed fields: mistakes are refused when the app is installed", []
+	{
+		CHECK(Fresh({"tcomp1"}));
+		std::string Why;
+		CHECK(!Install({"tcyc"}, &Why));
+		CHECK(Why.find("depends on itself, directly or through other computed fields") != std::string::npos);
+		CHECK(!Install({"tnometh"}, &Why));
+		CHECK(Why.find("is computed by method 't_compute_never', which model 't.nm' does not have") != std::string::npos);
+		CHECK(!Install({"tbaddep"}, &Why));
+		CHECK(Why.find("depends on 'ghost', but model 't.bd' has no field 'ghost'") != std::string::npos);
+		CHECK(!Install({"tbadrel"}, &Why));
+		CHECK(Why.find("goes through 't.br.name', which is not a many2one link") != std::string::npos);
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "tcomp1"}));
+	});
+
+	Run("computed fields: added to records that exist, shared methods, values built on values, overrides", []
+	{
+		CHECK(Fresh({"tcomp1"}));
+		st_id NutId = 0, BoltId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			NutId = Base::Create(Env["t.item"], Env.Vals({{"name", "nut"}, {"qty", 3}, {"price", 2.5}})).Id();
+			Env.Commit();
+		}
+		CHECK(Install({"tcomp2"})); // the record that is already there gets its values now
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			FRecordset Items = Env["t.item"];
+			CHECK_EQ(Items.Browse({NutId}).Get(ComputeKeys::Amount), 7.5);
+			CHECK_EQ(Base::Search(Items, FDomain{{"amount", ST_GT, 7.0}}).Num(), 1u);
+
+			FRecordset Bolt = Base::Create(Items, Env.Vals({{"name", "bolt"}, {"qty", 2}, {"price", 10.0}}));
+			BoltId = Bolt.Id();
+			CHECK_EQ(Bolt.Get(ComputeKeys::Amount), 20.0);
+			CHECK_EQ(Bolt.Get("summary").AsStr(), std::string_view("bolt: 20"));
+			Base::Write(Bolt, Env.Vals({{"qty", 5}}));
+			CHECK_EQ(Bolt.Get("summary").AsStr(), std::string_view("bolt: 50")); // through the amount, which changed first
+			CHECK_EQ(Bolt.Get("twice").AsInt(), int64_t(10));
+			CHECK_EQ(Bolt.Get("thrice").AsInt(), int64_t(15));
+			Base::Write(Bolt, Env.Vals({{"name", "big bolt"}}));
+			CHECK_EQ(Bolt.Get("summary").AsStr(), std::string_view("big bolt: 50"));
+			CHECK_EQ(Base::Search(Items, FDomain{{"amount", ST_EQ, 50.0}}).Ids(), (std::vector<st_id>{BoltId}));
+			CHECK_EQ(Items.Browse({NutId, BoltId}).Sum(ComputeKeys::Amount), 57.5);
+			CHECK_ERROR("method 't_compute_forget' did not set 'broken'", Bolt.Get("broken"));
+			CHECK(Host::Field("t.item", "summary").bComputed && !Host::Field("t.item", "summary").bStored);
+			Env.Commit();
+		}
+		CHECK(Install({"tcomp3"})); // another app changes how the amount is worked out
+		CHECK_EQ(Host::Chain("t.item", "t_compute_amount"), (FStrings{"tcomp3", "tcomp2"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FRecordset Bolt = Env["t.item"].Browse({BoltId});
+		CHECK_EQ(Bolt.Get(ComputeKeys::Amount), 50.0); // stored values stay until something they depend on changes
+		Base::Write(Bolt, Env.Vals({{"price", 20.0}}));
+		CHECK_EQ(Bolt.Get(ComputeKeys::Amount), 101.0);
+		CHECK_EQ(Bolt.Get("summary").AsStr(), std::string_view("big bolt: 101"));
+	});
+}
+
+// ---- the sample app libraries, mounted from disk ---------------------------------
+
+// Storage in a schema no earlier run has used, so every run starts empty.
+static std::string FreshSchema(const std::string& Conninfo, const char* Name)
+{
+	static const long long Stamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	return "postgres[strata_test_" + std::to_string(Stamp) + "_" + Name + "]:" + Conninfo;
+}
+
+static void LibraryTests(const std::string& AppsDir, const std::string& Postgres)
+{
+	FStrings Errors;
+	FStrings Mounted = Host::MountDir(AppsDir, Errors);
+	for (const auto& Problem : Errors)
+	{
+		std::cout << "  mount: " << Problem << "\n";
+	}
+	// The same tests run with the records in memory or in PostgreSQL.
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+
+	Run("libraries that are not valid apps are refused", [&]
+	{
+		CHECK_EQ(Mounted, (FStrings{"contacts", "loyalty", "sale"}));
+		std::string Err;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, Err));
+		CHECK(Err.find("not a Strata app") != std::string::npos);
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badabi" STRATA_LIB_EXT, Err));
+		CHECK(Err.find("built for Strata interface v99") != std::string::npos);
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
+		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
+		CHECK_EQ(Host::Apps().size(), size_t(30)); // base + 26 built in + 3 mounted
+	});
+
+	Run("with only the contacts app installed, the libraries give the plain contact", [&]
+	{
+		CHECK(Start(Storage("lite")));
+		CHECK(Install({"contacts"}));
+		auto Handle = Host::NewEnv();
+		FEnv Lite(Handle.get());
+		FRecordset Ada = Base::Create(Lite["res.partner"], Lite.Vals({{"name", "Ada"}})); // email is optional here
+		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada"));
+		CHECK(!Host::Field("res.partner", "credit_limit").bFound);
+		CHECK_EQ(Host::Field("res.partner", "kind").Selection, std::string("person,company"));
+		CHECK_ERROR("has no field 'credit_limit'", Ada.Get(Sale::CreditLimit));
+		CHECK_ERROR("no model 'sale.order'", Lite["sale.order"]);
+		CHECK_ERROR("provides the service 'sale.counter'", Lite.Service<Sale::FCounter>("sale.counter"));
+	});
+
+	Run("installing more apps changes the same classes", [&]
+	{
+		CHECK(Start(Storage("main")));
+		CHECK(Install({"sale", "loyalty"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty", "sale"}));
+		CHECK_EQ(Host::Chain("res.partner", "greeting"), (FStrings{"sale", "loyalty", "contacts"}));
+		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "base"}));
+		CHECK_EQ(Host::Field("res.partner", "kind").Selection, std::string("person,company,reseller"));
+	});
+
+	auto EnvMain = Host::NewEnv();
+	FEnv Env(EnvMain.get());
+	st_id AdaId = 0;
+
+	Run("create, read, write and search across app boundaries", [&]
+	{
+		CHECK_ERROR("'Email' is required on Contact", Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})));
+		FRecordset Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"email", "ada@example.com"}}));
+		AdaId = Ada.Id();
+		CHECK_EQ(Ada.Get(Contacts::Name), std::string_view("Ada"));
+		CHECK_EQ(Ada.Get(Contacts::Kind), std::string_view("person")); // default from contacts
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 100.0);                   // default from sale
+		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada *member* [credit 100]"));
+		CHECK_EQ(std::string(Base::DisplayName(Ada)), std::string("Ada"));
+
+		Base::Create(Env["res.partner"], Env.Vals({{"name", "Bob"}, {"email", "bob@example.com"}, {"kind", "reseller"}}));
+		CHECK(Base::Write(Ada, Env.Vals({{"credit_limit", 200.0}})));
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 200.0);
+		Ada.Set(Sale::CreditLimit, 250.0); // one field of one record, through the same write chain
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 250.0);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"name", ST_ILIKE, "b"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"kind", ST_EQ, "reseller"}}).Get(Contacts::Name), std::string_view("Bob"));
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{}).Sum(Sale::CreditLimit), 350.0);
+		CHECK_ERROR("expects a number", Base::Write(Ada, Env.Vals({{"credit_limit", "lots"}})));
+
+		// A second environment reads what the first one stored, once it is committed.
+		Env.Commit();
+		auto Other = Host::NewEnv();
+		FRecordset Again = FEnv(Other.get())["res.partner"].Browse({AdaId});
+		CHECK_EQ(Again.Get(Sale::CreditLimit), 250.0);
+		CHECK_EQ(Again.Get(Contacts::Email), std::string_view("ada@example.com"));
+	});
+
+	Run("overriding write in one app affects every caller; events reach services", [&]
+	{
+		auto& Counter = Env.Service<Sale::FCounter>("sale.counter");
+		int64_t Before = Counter.Changes;
+		FRecordset Ada = Env["res.partner"].Browse({AdaId});
+		Base::Write(Ada, Env.Vals({{"email", "ada@lovelace.org"}}));
+		CHECK_EQ(Counter.Changes.load(), Before + 1);
+		CHECK_EQ(Env.Setting("sale.default_credit").AsFloat(), 100.0);
+	});
+
+	Run("methods defined by one app use fields added by another", [&]
+	{
+		FRecordset Order = Base::Create(Env["sale.order"], Env.Vals({{"name", "S001"}, {"partner_id", FValue::Ref(AdaId)}, {"amount", 900.0}}));
+		CHECK_EQ(Order.Get(Sale::State), std::string_view("draft"));
+		CHECK_ERROR("over the customer's credit limit", Sale::Confirm(Order));
+		Base::Write(Order, Env.Vals({{"amount", 200.0}}));
+		CHECK(Sale::Confirm(Order));
+		CHECK_EQ(Order.Get(Sale::State), std::string_view("sale"));
+	});
+
+	Run("a delegating model stores part of each record on its parent", [&]
+	{
+		Host::FFieldInfo Info = Host::Field("loyalty.card", "email");
+		CHECK(Info.bFound && Info.bInherited);
+		FRecordset Card = Base::Create(Env["loyalty.card"], Env.Vals({{"name", "Cy"}, {"email", "cy@example.com"}, {"points", 5}}));
+		CHECK_EQ(Card.Get("points").AsInt(), int64_t(5));
+		CHECK_EQ(Card.Get(Contacts::Name), std::string_view("Cy")); // read through the link
+		st_id PartnerId = Card.Get("partner_id").AsInt();
+		CHECK(PartnerId > 0);
+		FRecordset Partner = Env["res.partner"].Browse({PartnerId});
+		CHECK_EQ(Partner.Get(Contacts::Email), std::string_view("cy@example.com"));
+		CHECK_EQ(Partner.Get(Sale::CreditLimit), 100.0); // the parent was created through its own chain
+
+		Base::Write(Card, Env.Vals({{"name", "Cyrus"}, {"points", 9}})); // split between the two records
+		CHECK_EQ(Partner.Get(Contacts::Name), std::string_view("Cyrus"));
+		CHECK_EQ(Card.Get("points").AsInt(), int64_t(9));
+
+		// Linking a card to an existing contact creates no new contact.
+		uint32_t ContactsBefore = Base::Search(Env["res.partner"], FDomain{}).Num();
+		FRecordset Card2 = Base::Create(Env["loyalty.card"], Env.Vals({{"partner_id", FValue::Ref(AdaId)}}));
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{}).Num(), ContactsBefore);
+		CHECK_EQ(Card2.Get(Contacts::Name), std::string_view("Ada"));
+		// The card is a different model: it does not take the contact's methods.
+		CHECK_ERROR("has no method 'greeting'", Contacts::Greeting(Card2));
+	});
+
+	Run("methods can be called by name with untyped arguments", [&]
+	{
+		FRecordset Ada = Env["res.partner"].Browse({AdaId});
+		CHECK_EQ(std::string(Ada.CallDynamic("greeting").AsStr()), std::string("Hello Ada *member* [credit 250]"));
+		CHECK_ERROR("has no method 'no_such_method'", Ada.CallDynamic("no_such_method"));
+		CHECK_ERROR("wrong number of arguments", Ada.CallDynamic("greeting", {FValue(1)}));
+	});
+
+	Run("one-to-many: an order lists its lines, found through the lines' link", [&]
+	{
+		FRecordset Lines = Env["sale.order.line"];
+		FRecordset Order = Base::Create(Env["sale.order"], Env.Vals({{"name", "S100"}, {"partner_id", FValue::Ref(AdaId)}}));
+		FRecordset Other = Base::Create(Env["sale.order"], Env.Vals({{"name", "S101"}, {"partner_id", FValue::Ref(AdaId)}}));
+		CHECK_EQ(Order.Get(Sale::LineIds).Num(), 0u);
+		CHECK_EQ(Sale::Total(Order), 0.0);
+
+		FRecordset Pen = Base::Create(Lines, Env.Vals({{"name", "Pen"}, {"order_id", FValue::Ref(Order.Id())}, {"price", 2.5}}));
+		FRecordset Ink = Base::Create(Lines, Env.Vals({{"name", "Ink"}, {"order_id", FValue::Ref(Order.Id())}, {"price", 10.0}}));
+		FRecordset Pad = Base::Create(Lines, Env.Vals({{"name", "Pad"}, {"order_id", FValue::Ref(Other.Id())}, {"price", 4.0}}));
+		CHECK_EQ(Order.Get(Sale::LineIds).Ids(), (std::vector<st_id>{Pen.Id(), Ink.Id()}));
+		CHECK_EQ(Sale::Total(Order), 12.5); // a method in the app, summing a column of the related records
+		CHECK_EQ(Order.Get("line_ids").Count(), 2u);
+		CHECK_EQ(Ink.Related("order_id").Get(Contacts::Name), std::string_view("S100"));
+
+		Base::Write(Order, Env.Vals({{"line_ids", FValue::Link(Pad)}})); // take a line from the other order
+		CHECK_EQ(Sale::Total(Order), 16.5);
+		CHECK_EQ(Other.Get(Sale::LineIds).Num(), 0u);
+		CHECK_EQ(Pad.Get(Sale::OrderId), Order.Id());
+		CHECK_ERROR("'Order' is required on Sales order line", Base::Write(Order, Env.Vals({{"line_ids", FValue::Unlink(Pad)}})));
+		CHECK(Base::Unlink(Pen));
+		CHECK_EQ(Order.Get(Sale::LineIds).Ids(), (std::vector<st_id>{Ink.Id(), Pad.Id()}));
+
+		Env.Commit();
+		auto Again = Host::NewEnv(); // another environment reads the same from storage
+		FRecordset Stored = FEnv(Again.get())["sale.order"].Browse({Order.Id(), Other.Id()});
+		CHECK_EQ(Stored[0].Get(Sale::LineIds).Num(), 2u);
+		CHECK_EQ(Stored[1].Get(Sale::LineIds).Num(), 0u);
+		CHECK_EQ(Sale::Total(Stored[0]), 14.0);
+		CHECK_ERROR("expects a list of record ids", Base::Write(Order, Env.Vals({{"line_ids", 5}})));
+	});
+
+	Run("many-to-many: links live in a relation table and show from both sides", [&]
+	{
+		FRecordset Tags = Env["res.partner.tag"];
+		FRecordset Vip = Base::Create(Tags, Env.Vals({{"name", "VIP"}}));
+		FRecordset Late = Base::Create(Tags, Env.Vals({{"name", "Pays late"}}));
+		FRecordset FreshTag = Base::Create(Tags, Env.Vals({{"name", "New"}}));
+		FRecordset Ada = Env["res.partner"].Browse({AdaId});
+		FRecordset Dee = Base::Create(Env["res.partner"], Env.Vals({{"name", "Dee"}, {"email", "dee@example.com"}, {"tag_ids", FValue::Ids({Vip.Id(), FreshTag.Id()})}}));
+		CHECK_EQ(Dee.Get(Contacts::TagIds).Ids(), (std::vector<st_id>{Vip.Id(), FreshTag.Id()}));
+		CHECK_EQ(Ada.Get(Contacts::TagIds).Num(), 0u);
+
+		Base::Write(Ada, Env.Vals({{"tag_ids", FValue::Link(Vip)}}));
+		Base::Write(Ada, Env.Vals({{"tag_ids", FValue::Link(Vip)}}));                         // linking twice changes nothing
+		CHECK_EQ(Vip.Get(Contacts::PartnerIds).Ids(), (std::vector<st_id>{AdaId, Dee.Id()})); // seen from the tag
+		CHECK_EQ(Late.Get(Contacts::PartnerIds).Num(), 0u);
+
+		Base::Write(Late, Env.Vals({{"partner_ids", FValue::Ids({Dee.Id()})}})); // written from the other side
+		CHECK_EQ(Dee.Get(Contacts::TagIds).Num(), 3u);
+		Base::Write(Dee, Env.Vals({{"tag_ids", FValue::Unlink(FreshTag)}}));
+		CHECK_EQ(Dee.Get(Contacts::TagIds).Ids(), (std::vector<st_id>{Vip.Id(), Late.Id()}));
+		CHECK_EQ(FreshTag.Get(Contacts::PartnerIds).Num(), 0u);
+
+		CHECK(Base::Unlink(Late)); // deleting a record removes its links
+		CHECK_EQ(Dee.Get(Contacts::TagIds).Ids(), (std::vector<st_id>{Vip.Id()}));
+		Base::Write(Dee, Env.Vals({{"tag_ids", FValue()}})); // null clears the list
+		CHECK_EQ(Dee.Get(Contacts::TagIds).Num(), 0u);
+		CHECK_EQ(Vip.Get(Contacts::PartnerIds).Ids(), (std::vector<st_id>{AdaId}));
+
+		// A loyalty card stores its contact details on a contact, tags included.
+		FRecordset Card = Base::Create(Env["loyalty.card"], Env.Vals({{"name", "Eve"}, {"email", "eve@example.com"}, {"tag_ids", FValue::Ids({FreshTag.Id()})}}));
+		CHECK_EQ(Card.Get(Contacts::TagIds).Ids(), (std::vector<st_id>{FreshTag.Id()}));
+		Base::Write(Card, Env.Vals({{"tag_ids", FValue::Link(Vip)}}));
+		CHECK_EQ(Card.Related("partner_id").Get(Contacts::TagIds).Num(), 2u);
+		CHECK_EQ(Vip.Get(Contacts::PartnerIds).Num(), 2u);
+
+		Env.Commit();
+		auto Again = Host::NewEnv();
+		CHECK_EQ(FEnv(Again.get())["res.partner.tag"].Browse({Vip.Id()}).Get(Contacts::PartnerIds).Num(), 2u);
+		Host::FFieldInfo Info = Host::Field("res.partner", "tag_ids");
+		CHECK_EQ(Info.Type, std::string("many2many"));
+		CHECK_EQ(Info.Comodel, std::string("res.partner.tag"));
+		CHECK_EQ(Info.Relation, std::string("res_partner_res_partner_tag_rel"));
+	});
+
+	Run("search follows links: many2one, one-to-many, many-to-many and delegated fields", [&]
+	{
+		FRecordset Partners = Env["res.partner"], Orders = Env["sale.order"], Lines = Env["sale.order.line"], Cards = Env["loyalty.card"];
+		FRecordset Gold = Base::Create(Env["res.partner.tag"], Env.Vals({{"name", "Gold"}}));
+		FRecordset Fay = Base::Create(Partners, Env.Vals({{"name", "Fay"}, {"email", "fay@example.com"}, {"tag_ids", FValue::Ids({Gold.Id()})}}));
+		FRecordset Gus = Base::Create(Partners, Env.Vals({{"name", "Gus"}, {"email", "gus@example.com"}}));
+		FRecordset Big = Base::Create(Orders, Env.Vals({{"name", "Q-big"}, {"partner_id", FValue::Ref(Fay.Id())}}));
+		FRecordset Small = Base::Create(Orders, Env.Vals({{"name", "Q-small"}, {"partner_id", FValue::Ref(Gus.Id())}}));
+		Base::Create(Orders, Env.Vals({{"name", "Q-empty"}, {"partner_id", FValue::Ref(Gus.Id())}}));
+		Base::Create(Lines, Env.Vals({{"name", "Desk"}, {"order_id", FValue::Ref(Big.Id())}, {"price", 400.0}}));
+		Base::Create(Lines, Env.Vals({{"name", "Lamp"}, {"order_id", FValue::Ref(Big.Id())}, {"price", 30.0}}));
+		Base::Create(Lines, Env.Vals({{"name", "Clip"}, {"order_id", FValue::Ref(Small.Id())}, {"price", 2.0}}));
+
+		// Through a one-to-many: "has a line that...".
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"name", ST_LIKE, "Q-"}, {"line_ids.price", ST_GT, 100.0}})), (FStrings{"Q-big"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"name", ST_LIKE, "Q-"}, {"line_ids.price", ST_LT, 50.0}})), (FStrings{"Q-big", "Q-small"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"name", ST_LIKE, "Q-"}, {"line_ids", ST_EQ, FValue()}})), (FStrings{"Q-empty"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"name", ST_LIKE, "Q-"}, {"line_ids", ST_NE, FValue()}})), (FStrings{"Q-big", "Q-small"}));
+		// Through a many2one, and further.
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"partner_id.name", ST_EQ, "Gus"}})), (FStrings{"Q-small", "Q-empty"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"partner_id.tag_ids.name", ST_EQ, "Gold"}})), (FStrings{"Q-big"}));
+		CHECK_EQ(NamesOf(Base::Search(Lines, FDomain{{"order_id.partner_id.name", ST_EQ, "Fay"}})), (FStrings{"Desk", "Lamp"}));
+		// Through a many-to-many.
+		const std::vector<st_id> Both{Fay.Id(), Gus.Id()};
+		const FValue Pair = FValue::Ids(Both); // a Value only points at its ids, so the list must outlive it
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"tag_ids.name", ST_ILIKE, "gol"}})), (FStrings{"Fay"}));
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"tag_ids", ST_IN, FValue::Ids({Gold.Id()})}})), (FStrings{"Fay"}));
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"id", ST_IN, Pair}, {"tag_ids", ST_NOT_IN, FValue::Ids({Gold.Id()})}})), (FStrings{"Gus"}));
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"id", ST_IN, Pair}, {"tag_ids", ST_EQ, FValue()}})), (FStrings{"Gus"}));
+		// A card's name and email are kept on its contact; searching the card finds them there.
+		FRecordset Card = Base::Create(Cards, Env.Vals({{"name", "Hal"}, {"email", "hal@example.com"}, {"points", 3}}));
+		CHECK_EQ(Base::Search(Cards, FDomain{{"name", ST_EQ, "Hal"}}).Ids(), (std::vector<st_id>{Card.Id()}));
+		CHECK_EQ(Base::Search(Cards, FDomain{{"email", ST_ILIKE, "HAL@"}, {"points", ST_EQ, 3}}).Ids(), (std::vector<st_id>{Card.Id()}));
+		CHECK_EQ(Base::Search(Cards, FDomain{{"name", ST_EQ, "Nobody"}}).Num(), 0u);
+
+		CHECK_ERROR("does not refer to other records", Base::Search(Orders, FDomain{{"name.first", ST_EQ, "x"}}));
+		CHECK_ERROR("search it with =, !=, in or not in", Base::Search(Orders, FDomain{{"line_ids", ST_GT, 1}}));
+		CHECK_ERROR("has no field 'nope'", Base::Search(Orders, FDomain{{"partner_id.nope", ST_EQ, 1}}));
+	});
+
+	Run("search: either-or and not, a chosen order, pages and counts", [&]
+	{
+		FRecordset Partners = Env["res.partner"], Orders = Env["sale.order"];
+		FRecordset Ida = Base::Create(Partners, Env.Vals({{"name", "Ida"}, {"email", "ida@example.com"}}));
+		FRecordset Jon = Base::Create(Partners, Env.Vals({{"name", "Jon"}, {"email", "jon@example.com"}}));
+		const auto Order = [&](const char* Name, double Amount, const FRecordset& Customer)
+		{
+			Base::Create(Orders, Env.Vals({{"name", Name}, {"partner_id", FValue::Ref(Customer.Id())}, {"amount", Amount}}));
+		};
+		Order("S-c", 30.0, Ida);
+		Order("S-a", 10.0, Jon);
+		Order("S-d", 30.0, Ida);
+		Order("S-b", 20.0, Jon);
+		const FDomain Mine{{"name", ST_LIKE, "S-"}};
+		const FDomain Cheap{{"amount", ST_LT, 15.0}}, Dear{{"amount", ST_GT, 25.0}};
+
+		// Either-or, not, and the two mixed; without an order, records come by id.
+		CHECK_EQ(NamesOf(Base::Search(Orders, Mine && (Cheap || Dear))), (FStrings{"S-c", "S-a", "S-d"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, Mine && !Dear)), (FStrings{"S-a", "S-b"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, Mine && !(Cheap || Dear))), (FStrings{"S-b"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain::All({Mine, FDomain::Any({Cheap, Dear, FDomain{{"amount", ST_EQ, 20.0}}})}))), (FStrings{"S-c", "S-a", "S-d", "S-b"}));
+		// Conditions on linked records combine the same way.
+		CHECK_EQ(NamesOf(Base::Search(Orders, Mine && (FDomain{{"partner_id.name", ST_EQ, "Jon"}} || Dear))), (FStrings{"S-c", "S-a", "S-d", "S-b"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, Mine && !FDomain{{"partner_id.name", ST_EQ, "Jon"}})), (FStrings{"S-c", "S-d"}));
+		// The same, written as Odoo writes it: "or" stands before the two conditions it joins.
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain().Where("name", ST_LIKE, "S-").Operator(ST_OR).Where("amount", ST_LT, 15.0).Where("amount", ST_GT, 25.0))),
+		         (FStrings{"S-c", "S-a", "S-d"}));
+		CHECK_EQ(Base::Search(Orders, FDomain::Any({})).Num(), 0u);         // one of nothing: no record
+		CHECK_EQ(Base::Search(Orders, Mine && FDomain::All({})).Num(), 4u); // all of nothing: every record
+		CHECK_ERROR("incomplete", Base::Search(Orders, FDomain().Operator(ST_OR).Where("amount", ST_LT, 15.0)));
+		{ // a long list of alternatives is fine however it is nested
+			FDomain Many{{"amount", ST_EQ, -1.0}};
+			for (int Index = 0; Index < 500; ++Index)
+			{
+				Many = Many || FDomain{{"amount", ST_EQ, Index % 2 ? 10.0 : -2.0}};
+			}
+			CHECK_EQ(NamesOf(Base::Search(Orders, Mine && Many)), (FStrings{"S-a"}));
+		}
+
+		// A chosen order; records that tie come by id.
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name"))), (FStrings{"S-a", "S-b", "S-c", "S-d"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name", true))), (FStrings{"S-d", "S-c", "S-b", "S-a"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("amount desc"))), (FStrings{"S-c", "S-d", "S-b", "S-a"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("amount DESC, name desc"))), (FStrings{"S-d", "S-c", "S-b", "S-a"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("id desc"))), (FStrings{"S-b", "S-d", "S-a", "S-c"}));
+		// Pages.
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name").Offset(1).Limit(2))), (FStrings{"S-b", "S-c"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name").Offset(3).Limit(2))), (FStrings{"S-d"}));
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).Offset(3))), (FStrings{"S-b"}));
+		CHECK_EQ(Base::Search(Orders, FDomain(Mine).Offset(9)).Num(), 0u);
+		// Counting does not fetch, and ignores the page asked for.
+		CHECK_EQ(Base::SearchCount(Orders, Mine), 4);
+		CHECK_EQ(Base::SearchCount(Orders, FDomain(Mine && Dear).Limit(1).Offset(1)), 2);
+		CHECK_EQ(Base::SearchCount(Orders, Mine && FDomain{{"partner_id.name", ST_EQ, "Jon"}}), 2);
+
+		CHECK_ERROR("has no field 'nope' to order by", Base::Search(Orders, FDomain(Mine).OrderBy("nope")));
+		CHECK_ERROR("it lists records", Base::Search(Orders, FDomain(Mine).OrderBy("line_ids")));
+		CHECK_ERROR("not supported yet", Base::Search(Orders, FDomain(Mine).OrderBy("partner_id")));
+		CHECK_ERROR("not stored with the record", Base::Search(Orders, FDomain(Mine).OrderBy("partner_email")));
+		CHECK_ERROR("is not understood", Base::Search(Orders, FDomain(Mine).OrderBy("name sideways")));
+	});
+
+	Run("delete rules: a customer with orders stays, lines go with their order, a card goes with its contact", [&]
+	{
+		FRecordset Partners = Env["res.partner"], Lines = Env["sale.order.line"];
+		FRecordset Ivy = Base::Create(Partners, Env.Vals({{"name", "Ivy"}, {"email", "ivy@example.com"}}));
+		FRecordset Order = Base::Create(Env["sale.order"], Env.Vals({{"name", "D-1"}, {"partner_id", FValue::Ref(Ivy.Id())}}));
+		Base::Create(Lines, Env.Vals({{"name", "D-line 1"}, {"order_id", FValue::Ref(Order.Id())}}));
+		Base::Create(Lines, Env.Vals({{"name", "D-line 2"}, {"order_id", FValue::Ref(Order.Id())}}));
+		FRecordset Card = Base::Create(Env["loyalty.card"], Env.Vals({{"partner_id", FValue::Ref(Ivy.Id())}}));
+
+		CHECK_ERROR("1 Sales order record still refers to it through 'Partner'", Base::Unlink(Ivy));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, "Ivy"}}).Num(), 1u);
+		CHECK(Base::Unlink(Order));
+		CHECK_EQ(Base::Search(Lines, FDomain{{"name", ST_LIKE, "D-line"}}).Num(), 0u);
+		CHECK(Base::Unlink(Ivy));
+		CHECK_EQ(Base::Search(Env["loyalty.card"], FDomain{{"id", ST_EQ, Card.Id()}}).Num(), 0u);
+		CHECK_ERROR("does not exist", Card.Get("points"));
+	});
+
+	Run("computed fields: worked out from other records, kept up to date, searchable when stored", [&]
+	{
+		FRecordset Partners = Env["res.partner"], Orders = Env["sale.order"], Lines = Env["sale.order.line"];
+		FRecordset Lia = Base::Create(Partners, Env.Vals({{"name", "Lia"}, {"email", "lia@example.com"}}));
+		FRecordset First = Base::Create(Orders, Env.Vals({{"name", "C-1"}, {"partner_id", FValue::Ref(Lia.Id())}}));
+		FRecordset Second = Base::Create(Orders, Env.Vals({{"name", "C-2"}, {"partner_id", FValue::Ref(Lia.Id())}}));
+		CHECK_EQ(First.Get(Sale::TotalAmount), 0.0);
+		FRecordset Desk = Base::Create(Lines, Env.Vals({{"name", "Desk"}, {"order_id", FValue::Ref(First.Id())}, {"price", 300.0}}));
+		FRecordset Lamp = Base::Create(Lines, Env.Vals({{"name", "Lamp"}, {"order_id", FValue::Ref(First.Id())}, {"price", 40.0}}));
+		FRecordset Pen = Base::Create(Lines, Env.Vals({{"name", "Pen"}, {"order_id", FValue::Ref(Second.Id())}, {"price", 2.0}}));
+		CHECK_EQ(First.Get(Sale::TotalAmount), 340.0);
+		CHECK_EQ(Second.Get(Sale::TotalAmount), 2.0);
+		Base::Write(Lamp, Env.Vals({{"price", 60.0}})); // a price changes
+		CHECK_EQ(First.Get(Sale::TotalAmount), 360.0);
+		Base::Write(Lamp, Env.Vals({{"order_id", FValue::Ref(Second.Id())}})); // a line moves: both orders change
+		CHECK_EQ(First.Get(Sale::TotalAmount), 300.0);
+		CHECK_EQ(Second.Get(Sale::TotalAmount), 62.0);
+		CHECK(Base::Unlink(Pen)); // a line is deleted
+		CHECK_EQ(Second.Get(Sale::TotalAmount), 60.0);
+		Base::Write(First, Env.Vals({{"line_ids", FValue::Link(Lamp)}})); // the list is changed from the order's side
+		CHECK_EQ(First.Get(Sale::TotalAmount), 360.0);
+		CHECK_EQ(Second.Get(Sale::TotalAmount), 0.0);
+
+		// A stored computed field is a column like any other: it can be searched.
+		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain{{"name", ST_LIKE, "C-"}, {"total_amount", ST_GT, 100.0}})), (FStrings{"C-1"}));
+		CHECK(Host::Field("sale.order", "total_amount").bComputed && Host::Field("sale.order", "total_amount").bStored);
+		CHECK_EQ(Host::Field("sale.order", "total_amount").Depends, std::string("line_ids.price"));
+
+		// A customer's revenue: computed from a computed field, through a list.
+		CHECK_EQ(Lia.Get(Sale::Revenue), 360.0);
+		Base::Write(Desk, Env.Vals({{"price", 500.0}}));
+		CHECK_EQ(Lia.Get(Sale::Revenue), 560.0);
+		FRecordset Mo = Base::Create(Partners, Env.Vals({{"name", "Mo"}, {"email", "mo@example.com"}}));
+		Base::Write(Second, Env.Vals({{"partner_id", FValue::Ref(Mo.Id())}, {"line_ids", FValue::Link(Lamp)}})); // an order, and a line with it, go to Mo
+		CHECK_EQ(Lia.Get(Sale::Revenue), 500.0);
+		CHECK_EQ(Mo.Get(Sale::Revenue), 60.0);
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"revenue", ST_GE, 500.0}})), (FStrings{"Lia"}));
+
+		// A related field reads through a link, and follows both the link and the value behind it.
+		CHECK_EQ(First.Get(Sale::PartnerEmail), std::string_view("lia@example.com"));
+		Base::Write(Lia, Env.Vals({{"email", "lia@new.example.com"}}));
+		CHECK_EQ(First.Get(Sale::PartnerEmail), std::string_view("lia@new.example.com"));
+		Base::Write(First, Env.Vals({{"partner_id", FValue::Ref(Mo.Id())}}));
+		CHECK_EQ(First.Get(Sale::PartnerEmail), std::string_view("mo@example.com"));
+		CHECK_EQ(Host::Field("sale.order", "partner_email").Type, std::string("char"));
+		CHECK_ERROR("it is not stored (declare it with .stored() to search on it)", Base::Search(Orders, FDomain{{"partner_email", ST_EQ, "x"}}));
+		CHECK_EQ(Lia.Get(Sale::Revenue), 0.0);
+		CHECK_EQ(Mo.Get(Sale::Revenue), 560.0);
+
+		// Nobody sets a computed value by hand.
+		CHECK_ERROR("'Total Amount' on Sales order is worked out from other fields and cannot be set directly",
+		            Base::Write(First, Env.Vals({{"total_amount", 1.0}})));
+		CHECK_ERROR("cannot be set directly", First.Set(Sale::TotalAmount, 1.0));
+		CHECK_ERROR("cannot be set directly",
+		            Base::Create(Orders, Env.Vals({{"name", "C-3"}, {"partner_id", FValue::Ref(Mo.Id())}, {"total_amount", 5.0}})));
+
+		// A card's label uses a field kept on its contact; it follows changes made on either record.
+		FRecordset Card = Base::Create(Env["loyalty.card"], Env.Vals({{"name", "Nia"}, {"email", "nia@example.com"}, {"points", 7}}));
+		CHECK_EQ(Card.Get("label").AsStr(), std::string_view("Nia (7)"));
+		Base::Write(Card, Env.Vals({{"points", 8}}));
+		CHECK_EQ(Card.Get("label").AsStr(), std::string_view("Nia (8)"));
+		Base::Write(Card.Related("partner_id"), Env.Vals({{"name", "Nina"}}));
+		CHECK_EQ(Card.Get("label").AsStr(), std::string_view("Nina (8)"));
+
+		// What was stored is what another environment reads, with nothing left to work out.
+		Env.Commit();
+		auto OtherHandle = Host::NewEnv();
+		FEnv Other(OtherHandle.get());
+		CHECK_EQ(Other["sale.order"].Browse({Second.Id()}).Get(Sale::TotalAmount), 60.0);
+		CHECK_EQ(Other["res.partner"].Browse({Mo.Id()}).Get(Sale::Revenue), 560.0);
+		CHECK_EQ(Other["loyalty.card"].Browse({Card.Id()}).Get("label").AsStr(), std::string_view("Nina (8)"));
+		CHECK_EQ(Base::Search(Other["loyalty.card"], FDomain{{"label", ST_EQ, "Nina (8)"}}).Ids(), (std::vector<st_id>{Card.Id()}));
+	});
+
+	Run("transactions: changes are private until commit, and can be undone", [&]
+	{
+		Env.Commit();
+		FRecordset Partners = Env["res.partner"];
+		FRecordset Ada = Partners.Browse({AdaId});
+		const uint32_t Before = Base::Search(Partners, FDomain{}).Num();
+		FRecordset Jo = Base::Create(Partners, Env.Vals({{"name", "Jo"}, {"email", "jo@example.com"}}));
+		Base::Write(Ada, Env.Vals({{"credit_limit", 999.0}}));
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 999.0);
+		if (!Postgres.empty())
+		{ // the in-memory storage can undo, but does not hide unfinished work from others
+			auto OtherHandle = Host::NewEnv();
+			FEnv Other(OtherHandle.get());
+			CHECK_EQ(Base::Search(Other["res.partner"], FDomain{{"name", ST_EQ, "Jo"}}).Num(), 0u);
+			CHECK_EQ(Other["res.partner"].Browse({AdaId}).Get(Sale::CreditLimit), 250.0);
+		}
+		Env.Rollback();
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), Before);
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 250.0); // what the environment remembered was undone too
+		CHECK_ERROR("does not exist", Jo.Get(Contacts::Name));
+
+		// One step of a transaction can be all-or-nothing on its own.
+		FRecordset Kit = Base::Create(Partners, Env.Vals({{"name", "Kit"}, {"email", "kit@example.com"}}));
+		CHECK_ERROR("boom", Env.Atomic([&]
+		{
+			Base::Write(Kit, Env.Vals({{"name", "Kitty"}}));
+			Base::Create(Partners, Env.Vals({{"name", "Lost"}, {"email", "lost@example.com"}}));
+			throw FError("boom");
+		}));
+		CHECK_EQ(Kit.Get(Contacts::Name), std::string_view("Kit"));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, "Lost"}}).Num(), 0u);
+		Env.Atomic([&]
+		{ Base::Write(Kit, Env.Vals({{"name", "Kim"}})); });
+		CHECK_EQ(Kit.Get(Contacts::Name), std::string_view("Kim"));
+
+		{ // an environment that closes without committing leaves nothing behind
+			auto ThirdHandle = Host::NewEnv();
+			FEnv Tmp(ThirdHandle.get());
+			Base::Create(Tmp["res.partner"], Tmp.Vals({{"name", "Ghost"}, {"email", "ghost@example.com"}}));
+		}
+		Env.Commit();
+		auto OtherHandle = Host::NewEnv();
+		FRecordset Seen = FEnv(OtherHandle.get())["res.partner"];
+		CHECK_EQ(Base::Search(Seen, FDomain{{"name", ST_EQ, "Kim"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Seen, FDomain{{"name", ST_EQ, "Ghost"}}).Num(), 0u);
+		CHECK_EQ(Base::Search(Seen, FDomain{}).Num(), Before + 1);
+	});
+
+	Run("threads: each works in its own environment, on its own connection", [&]
+	{
+		Env.Commit();
+		const int Threads = 8, Each = 25;
+		std::atomic<int> Failures{0};
+		std::mutex Mu;
+		std::string FirstError;
+		std::vector<std::thread> Workers;
+		for (int ThreadIndex = 0; ThreadIndex < Threads; ++ThreadIndex)
+		{
+			Workers.emplace_back([&, ThreadIndex]
+			{
+				try
+				{
+					auto Handle = Host::NewEnv();
+					FEnv Mine(Handle.get());
+					const std::string TagName = "Team " + std::to_string(ThreadIndex), Name = "Worker-" + std::to_string(ThreadIndex);
+					FRecordset Tag = Base::Create(Mine["res.partner.tag"], Mine.Vals({{"name", TagName}}));
+					for (int Index = 0; Index < Each; ++Index)
+					{
+						FRecordset Record = Base::Create(Mine["res.partner"], Mine.Vals({{"name", Name}, {"email", "w@example.com"}, {"tag_ids", FValue::Link(Tag)}}));
+						if (Record.Get(Sale::CreditLimit) != 100.0)
+						{
+							++Failures;
+						}
+						if (Index % 5 == 4)
+						{
+							Mine.Commit(); // several transactions per thread
+						}
+					}
+					if (Base::Search(Mine["res.partner"], FDomain{{"tag_ids.name", ST_EQ, TagName}}).Num() != uint32_t(Each))
+					{
+						++Failures;
+					}
+					if (Tag.Get(Contacts::PartnerIds).Num() != uint32_t(Each))
+					{
+						++Failures;
+					}
+					// Work that is rolled back in one thread does not disturb the others.
+					Base::Create(Mine["res.partner"], Mine.Vals({{"name", "Worker-undone"}, {"email", "w@example.com"}}));
+					Mine.Rollback();
+				}
+				catch (const std::exception& Ex)
+				{
+					++Failures;
+					std::lock_guard<std::mutex> Lock(Mu);
+					if (FirstError.empty())
+					{
+						FirstError = Ex.what();
+					}
+				}
+			});
+		}
+		for (std::thread& Worker : Workers)
+		{
+			Worker.join();
+		}
+		if (!FirstError.empty())
+		{
+			std::cout << "    thread: " << FirstError << "\n";
+		}
+		CHECK_EQ(Failures.load(), 0);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"name", ST_LIKE, "Worker-"}}).Num(), uint32_t(Threads * Each));
+		CHECK_EQ(Base::Search(Env["res.partner.tag"], FDomain{{"name", ST_LIKE, "Team "}}).Num(), uint32_t(Threads));
+	});
+
+	Run("removing an app removes its behaviour and keeps the data", [&]
+	{
+		Env.Commit();
+		std::string Err;
+		CHECK(!Host::Uninstall("contacts", Err));
+		CHECK(Err.find("still needed by") != std::string::npos);
+		Err.clear();
+		CHECK(Host::Uninstall("sale", Err));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty"}));
+		auto Handle = Host::NewEnv();
+		FRecordset Partners = FEnv(Handle.get())["res.partner"];
+		CHECK_EQ(std::string(Contacts::Greeting(Partners.Browse({AdaId}))), std::string("Hello Ada *member*"));
+		CHECK_ERROR("no model 'sale.order'", FEnv(Handle.get())["sale.order"]);
+		FRecordset Bob = Base::Search(Partners, FDomain{{"name", ST_EQ, "Bob"}});
+		CHECK(Base::Unlink(Bob));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, "Bob"}}).Num(), 0u);
+		if (!Postgres.empty())
+		{
+			// Ada's orders are still stored, though no installed app knows them. The database
+			// itself still guards them, and the refused delete takes her loyalty card with it nowhere.
+			FRecordset Cards = FEnv(Handle.get())["loyalty.card"];
+			const uint32_t CardsBefore = Base::Search(Cards, FDomain{}).Num();
+			CHECK_ERROR("database error while deleting records", Base::Unlink(Partners.Browse({AdaId})));
+			CHECK_EQ(Base::Search(Cards, FDomain{}).Num(), CardsBefore);
+			CHECK_EQ(Partners.Browse({AdaId}).Get(Contacts::Name), std::string_view("Ada"));
+		}
+		FEnv(Handle.get()).Commit();
+		auto Again = Host::NewEnv();
+		CHECK_EQ(Base::Search(FEnv(Again.get())["res.partner"], FDomain{{"name", ST_EQ, "Bob"}}).Num(), 0u);
+	});
+}
+
+// ---- the remote interface (JSON over HTTP) ------------------------------------------
+
+using FJson = nlohmann::json;
+
+struct FRemote
+{
+	int Status;
+	FJson Body;
+	std::string Error() const
+	{
+		return Body.is_object() && Body.contains("error") ? Body["error"].value("message", std::string()) : std::string();
+	}
+};
+static FJson J(const char* Text)
+{
+	return FJson::parse(Text);
+}
+static FJson IdList(std::initializer_list<st_id> Ids)
+{
+	FJson Out = FJson::array();
+	for (st_id Id : Ids)
+	{
+		Out.push_back(Id);
+	}
+	return Out;
+}
+// A request answered in this process, without the network.
+static FRemote Remote(const char* Method, const std::string& Path, const FJson& Body = nullptr)
+{
+	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump());
+	return FRemote{Reply.Status, Reply.Body.empty() ? FJson() : FJson::parse(Reply.Body)};
+}
+static FRemote Post(const std::string& Path, const FJson& Body = FJson::object())
+{
+	return Remote("POST", Path, Body);
+}
+static FRemote Get(const std::string& Path)
+{
+	return Remote("GET", Path);
+}
+static bool Has(const std::string& Text, const char* Part)
+{
+	return Text.find(Part) != std::string::npos;
+}
+
+// The request must be refused with this status and a message containing `Part`.
+#define REFUSED(Path, Body, Code, Part) Refused(__LINE__, Path, Body, Code, Part)
+static void Refused(int Line, const std::string& Path, const char* Body, int Code, const char* Part)
+{
+	const Server::FReply Reply = Server::Handle("POST", Path, Body);
+	const FRemote Remote{Reply.Status, FJson::parse(Reply.Body)};
+	++GChecks;
+	if (Remote.Status != Code || !Has(Remote.Error(), Part))
+	{
+		Fail(__FILE__, Line, std::string(Body) + " answered " + std::to_string(Remote.Status) + ": " + Remote.Error());
+	}
+}
+
+static void RemoteTests(const std::string& Postgres)
+{
+	const std::string Notes = "/api/models/t.note";
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+	auto Note = [&](const FJson& Values)
+	{ return Post(Notes + "/create", FJson{{"values", Values}}).Body["id"].get<st_id>(); };
+	auto AllIds = [&]
+	{ return Post(Notes + "/search", J(R"({"limit": 0})")).Body["ids"]; };
+
+	Run("remote: the server describes its apps, models, fields and methods", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		FRemote Info = Get("/api");
+		CHECK_EQ(Info.Status, 200);
+		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
+		CHECK_EQ(Info.Body["interface"].get<int>(), 5);
+		bool bInstalled = false;
+		const FRemote Apps = Get("/api/apps");
+		for (const FJson& Item : Apps.Body)
+		{
+			if (Item["name"] == "tremote")
+			{
+				bInstalled = Item["installed"].get<bool>();
+			}
+		}
+		CHECK(bInstalled);
+		FRemote Models = Get("/api/models");
+		CHECK(std::find(Models.Body.begin(), Models.Body.end(), J(R"({"model": "t.note", "description": "Note", "order": "id", "abstract": false})")) != Models.Body.end());
+
+		FRemote Described = Get(Notes);
+		CHECK_EQ(Described.Status, 200);
+		FStrings Names;
+		FJson ByName = FJson::object();
+		for (const FJson& Item : Described.Body["fields"])
+		{
+			Names.push_back(Item["name"]);
+			ByName[Names.back()] = Item;
+		}
+		CHECK_EQ(Names, (FStrings{"name", "points", "ratio", "done", "parent_id", "child_ids"})); // in the order they were declared
+		CHECK(ByName["name"]["type"] == "char" && ByName["name"]["required"] == true);
+		CHECK(ByName["points"]["type"] == "integer" && ByName["points"]["default"] == 0);
+		CHECK(ByName["parent_id"]["model"] == "t.note" && ByName["parent_id"]["on_delete"] == "set null");
+		CHECK(ByName["child_ids"]["type"] == "one2many" && ByName["child_ids"]["inverse"] == "parent_id");
+		FJson Methods = FJson::object();
+		for (const FJson& Item : Described.Body["methods"])
+		{
+			Methods[Item["name"].get<std::string>()] = Item;
+		}
+		CHECK(Methods["t_add"]["args"] == J(R"(["integer"])") && Methods["t_add"]["returns"] == "integer" && Methods["t_add"]["remote"] == true);
+		CHECK(Methods["create"]["args"] == J(R"(["values"])") && Methods["create"]["returns"] == "records" && Methods["create"]["apps"] == J(R"(["base"])"));
+		CHECK(Methods["search"]["args"] == J(R"(["conditions"])"));
+		CHECK(Methods["_t_secret"]["remote"] == false); // an app's own helper
+		CHECK(Methods["t_merge"]["remote"] == false);   // takes records, which cannot come from outside
+
+		FRemote Missing = Get("/api/models/t.nothing");
+		CHECK_EQ(Missing.Status, 404);
+		CHECK(Has(Missing.Error(), "there is no model 't.nothing'"));
+		CHECK_EQ(Get("/elsewhere").Status, 404);
+		CHECK_EQ(Post("/api/models").Status, 405);
+		CHECK_EQ(Get(Notes + "/search").Status, 405);
+		CHECK_EQ(Post(Notes + "/explode").Status, 404);
+	});
+
+	Run("remote: create, read, search, write and unlink, each request its own transaction", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		FRemote Made = Post(Notes + "/create", J(R"({"values": {"name": "first", "points": 3, "ratio": 0.5, "done": true}})"));
+		CHECK_EQ(Made.Status, 200);
+		const st_id First = Made.Body["id"].get<st_id>();
+		CHECK(First > 0);
+		{ // it was committed: another environment finds it
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::Search(Env["t.note"], FDomain{{"name", ST_EQ, "first"}}).Ids(), (std::vector<st_id>{First}));
+		}
+		const st_id Second = Note({{"name", "second"}, {"parent_id", First}});
+
+		FRemote Read = Post(Notes + "/read", FJson{{"ids", IdList({First, Second})}});
+		CHECK_EQ(Read.Status, 200);
+		FJson Item = Read.Body["records"][0], Entry = Read.Body["records"][1];
+		CHECK(Item["id"] == First && Item["name"] == "first" && Item["points"] == 3 && Item["ratio"] == 0.5 && Item["done"] == true);
+		CHECK(Item["parent_id"].is_null());
+		CHECK(Item["child_ids"] == IdList({Second}));
+		CHECK(Entry["parent_id"] == (FJson{{"id", First}, {"name", "first"}})); // a link comes with the name to show
+		CHECK(Entry["points"] == 0);                                            // the default
+		CHECK(Entry["ratio"].is_null() && Entry["child_ids"] == FJson::array());
+
+		FRemote Found = Post(Notes + "/search", J(R"({"domain": [["points", ">", 2]], "fields": ["name"]})"));
+		CHECK(Found.Body["ids"] == IdList({First}) && Found.Body["more"] == false);
+		CHECK(Found.Body["records"] == FJson::array({FJson{{"id", First}, {"name", "first"}}}));
+		CHECK(Post(Notes + "/search", J(R"({"domain": [["parent_id.name", "=", "first"]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", J(R"({"domain": [["child_ids", "=", null]]})")).Body["ids"] == IdList({Second}));
+
+		// Pages: results come in id order, and "more" says whether to ask again.
+		FRemote Page = Post(Notes + "/search", FJson{{"domain", FJson::array({FJson::array({"id", "in", IdList({First, Second})})})}, {"limit", 1}});
+		CHECK(Page.Body["ids"] == IdList({First}) && Page.Body["more"] == true);
+		Page = Post(Notes + "/search", FJson{{"domain", FJson::array({FJson::array({"id", ">", First})})}, {"limit", 1}});
+		CHECK(Page.Body["ids"] == IdList({Second}) && Page.Body["more"] == false);
+		// "|", "&" and "!" stand before what they apply to; "order" and "offset" choose the page; count only counts.
+		const st_id Third = Note({{"name", "third"}, {"points", 7}});
+		CHECK(Post(Notes + "/search", J(R"({"domain": ["|", ["points", ">", 5], ["name", "=", "second"]]})")).Body["ids"] == IdList({Second, Third}));
+		CHECK(Post(Notes + "/search", J(R"({"domain": ["!", ["points", ">", 2]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", J(R"({"domain": ["&", "!", ["name", "=", "first"], "|", ["points", "=", 3], ["points", "=", 0]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", J(R"({"order": "points desc, name"})")).Body["ids"] == IdList({Third, First, Second}));
+		Page = Post(Notes + "/search", J(R"({"order": "name", "offset": 1, "limit": 1})"));
+		CHECK(Page.Body["ids"] == IdList({Second}) && Page.Body["more"] == true);
+		Page = Post(Notes + "/search", J(R"({"order": "name", "offset": 2, "limit": 1})"));
+		CHECK(Page.Body["ids"] == IdList({Third}) && Page.Body["more"] == false);
+		CHECK(Post(Notes + "/count", J(R"({"domain": [["points", ">", 2]]})")).Body["count"] == 2);
+		CHECK(Post(Notes + "/count", J("{}")).Body["count"] == 3);
+		Refused(__LINE__, Notes + "/search", R"({"domain": ["|", ["points", ">", 5]]})", 400, "incomplete");
+		Refused(__LINE__, Notes + "/search", R"({"domain": ["or", ["points", ">", 5], ["points", "<", 1]]})", 400, "only \"|\" (or)");
+		Refused(__LINE__, Notes + "/search", R"({"order": "name sideways"})", 400, "is not understood");
+		Refused(__LINE__, Notes + "/search", R"({"offset": -1})", 400, "\"offset\" is a whole number");
+		CHECK(Post(Notes + "/unlink", FJson{{"ids", IdList({Third})}}).Body["ok"] == true);
+
+		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"points", 10}, {"name", "renamed"}}}}).Body["ok"] == true);
+		Read = Post(Notes + "/read", FJson{{"ids", IdList({First})}, {"fields", {"name", "points"}}});
+		CHECK(Read.Body["records"] == FJson::array({FJson{{"id", First}, {"name", "renamed"}, {"points", 10}}}));
+
+		// Lists of records: remove some, add some, or replace the list.
+		auto ParentOfSecond = [&]
+		{ return Post(Notes + "/read", FJson{{"ids", IdList({Second})}, {"fields", {"parent_id"}}}).Body["records"][0]["parent_id"]; };
+		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", {{"remove", IdList({Second})}}}}}}).Status == 200);
+		CHECK(ParentOfSecond().is_null());
+		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", {{"add", IdList({Second})}}}}}}).Status == 200);
+		CHECK(ParentOfSecond()["id"] == First);
+		CHECK(Post(Notes + "/write", FJson{{"ids", IdList({First})}, {"values", {{"child_ids", FJson::array()}}}}).Status == 200);
+		CHECK(ParentOfSecond().is_null());
+
+		CHECK(Post(Notes + "/unlink", FJson{{"ids", IdList({Second})}}).Body["ok"] == true);
+		FRemote Gone = Post(Notes + "/read", FJson{{"ids", IdList({Second})}});
+		CHECK_EQ(Gone.Status, 422);
+		CHECK(Has(Gone.Error(), "does not exist"));
+		CHECK(AllIds() == IdList({First}));
+	});
+
+	Run("remote: a request that fails leaves nothing behind", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		const st_id Keep = Note({{"name", "keep"}});
+		FRemote Spoiled = Post(Notes + "/call/t_spoil", FJson{{"ids", IdList({Keep})}}); // changes the name, then fails
+		CHECK_EQ(Spoiled.Status, 422);
+		CHECK(Has(Spoiled.Error(), "spoiled on purpose"));
+		CHECK(Post(Notes + "/read", FJson{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
+		CHECK_EQ(Post(Notes + "/create", J(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
+		CHECK(AllIds() == IdList({Keep}));
+	});
+
+	Run("remote: what a client sends is checked before it reaches a model", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		const std::string Create = Notes + "/create", Search = Notes + "/search", Call = Notes + "/call/";
+		REFUSED(Create, R"({"values": {"name": 5}})", 400, "field 't.note.name' expects text");
+		REFUSED(Create, R"({"values": {"name": "n", "points": "many"}})", 400, "field 't.note.points' expects a whole number");
+		REFUSED(Create, R"({"values": {"name": "n", "points": 1.5}})", 400, "expects a whole number");
+		REFUSED(Create, R"({"values": {"name": "n", "ratio": "x"}})", 400, "expects a number");
+		REFUSED(Create, R"({"values": {"name": "n", "done": 1}})", 400, "expects true or false");
+		REFUSED(Create, R"({"values": {"name": "n", "parent_id": "x"}})", 400, "expects a record id");
+		REFUSED(Create, R"({"values": {"name": "n", "child_ids": 5}})", 400, "expects a list of record ids");
+		REFUSED(Create, R"({"values": {"name": "n", "nope": 1}})", 400, "model 't.note' has no field 'nope'");
+		REFUSED(Create, R"({"vals": {"name": "n"}})", 400, "'vals' is not understood by create");
+		REFUSED(Create, R"({})", 400, "\"values\" is missing");
+		REFUSED(Create, R"([1])", 400, "must be a JSON object");
+		REFUSED(Create, R"({"values": )", 400, "not valid JSON");
+		REFUSED(Search, R"({"domain": [["points", "~", 1]]})", 400, "is not a search operator");
+		REFUSED(Search, R"({"domain": [["nope", "=", 1]]})", 400, "has no field 'nope'");
+		REFUSED(Search, R"({"domain": [["name.length", "=", 1]]})", 400, "does not lead to other records");
+		REFUSED(Search, R"({"domain": [["points", "=", "x"]]})", 422, "expects a whole number");
+		REFUSED(Search, R"({"domain": "all"})", 400, "search conditions are a list");
+		REFUSED(Search, R"({"domain": [["points", ">"]]})", 400, "a search condition is [field, operator, value]");
+		REFUSED(Search, R"({"limit": -1})", 400, "\"limit\" is a whole number");
+		REFUSED(Search, R"({"fields": ["nope"]})", 400, "has no field 'nope'");
+		REFUSED(Notes + "/read", R"({})", 400, "\"ids\" is missing");
+		REFUSED(Notes + "/read", R"({"ids": [0]})", 400, "\"ids\" is a list of record ids");
+		REFUSED(Call + "t_add", R"({"ids": [1]})", 400, "method 't_add' takes 1 argument");
+		REFUSED(Call + "t_add", R"({"ids": [1], "args": ["x"]})", 400, "argument 1 of 't_add' expects a whole number");
+		REFUSED(Call + "t_rename", R"({"ids": [1], "args": [7]})", 400, "expects text");
+		REFUSED(Call + "_t_secret", R"({})", 403, "internal to its app");
+		REFUSED(Call + "t_merge", R"({"args": [[1]]})", 400, "takes records as an argument");
+		REFUSED(Call + "nothing", R"({})", 404, "model 't.note' has no method 'nothing'");
+		CHECK(AllIds() == FJson::array());
+	});
+
+	Run("remote: methods are called by name, with arguments of the right type", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		const st_id NoteA = Note({{"name", "a"}, {"points", 1}}), NoteB = Note({{"name", "b"}, {"points", 2}});
+		auto Call = [&](const char* Method, const FJson& Args, const FJson& Ids = FJson::array())
+		{
+			return Post(Notes + "/call/" + Method, FJson{{"ids", Ids}, {"args", Args}});
+		};
+		CHECK(Call("t_add", J("[5]"), IdList({NoteA, NoteB})).Body["result"] == 13); // 6 + 7
+		CHECK(Post(Notes + "/read", FJson{{"ids", IdList({NoteA, NoteB})}, {"fields", {"points"}}}).Body["records"] ==
+		      FJson::array({FJson{{"id", NoteA}, {"points", 6}}, FJson{{"id", NoteB}, {"points", 7}}}));
+		CHECK(Call("t_rename", J(R"(["new"])"), IdList({NoteA})).Body["result"] == true);
+		CHECK(Call("display_name", J("[]"), IdList({NoteA})).Body["result"] == "new");
+		CHECK(Call("t_scale", J("[2.5]")).Body["result"] == 5.0);
+		CHECK(Call("t_scale", J("[2]")).Body["result"] == 4.0); // a whole number is a number
+		CHECK(Call("t_echo", J(R"(["hi"])")).Body["result"] == "hi");
+		CHECK(Call("t_echo", J("[7]")).Body["result"] == 7);
+		CHECK(Call("t_echo", J("[1.5]")).Body["result"] == 1.5);
+		CHECK(Call("t_echo", J("[true]")).Body["result"] == true);
+		CHECK(Call("t_echo", J("[null]")).Body["result"].is_null());
+		CHECK(Call("t_echo", J("[[1, 2]]")).Body["result"] == J("[1, 2]"));
+		CHECK(Call("t_find", J(R"([[["points", ">", 6]]])")).Body["result"] == IdList({NoteB}));
+		CHECK(Call("search", J("[[]]")).Body["result"] == IdList({NoteA, NoteB}));
+		const FJson Made = Call("t_make", J(R"([{"name": "made", "parent_id": 1}])")).Body["result"];
+		CHECK(Made.is_array() && Made.size() == 1);
+		CHECK(AllIds().size() == 3);
+	});
+
+	Run("remote: the sample apps work the same from outside", [&]
+	{
+		CHECK(Start(Storage("remote")));
+		CHECK(Install({"sale", "loyalty"}));
+		const std::string Partners = "/api/models/res.partner", Orders = "/api/models/sale.order", Lines = "/api/models/sale.order.line";
+		auto Make = [&](const std::string& Model, const FJson& Values)
+		{ return Post(Model + "/create", FJson{{"values", Values}}).Body["id"].get<st_id>(); };
+		const st_id Ada = Make(Partners, {{"name", "Ada"}, {"email", "ada@example.com"}});
+		const st_id Order = Make(Orders, {{"name", "R-1"}, {"partner_id", Ada}, {"amount", 50}});
+		const st_id Desk = Make(Lines, {{"name", "Desk"}, {"order_id", Order}, {"price", 300.0}});
+		const st_id Lamp = Make(Lines, {{"name", "Lamp"}, {"order_id", Order}, {"price", 40}});
+
+		FJson Got = Post(Orders + "/read", FJson{{"ids", IdList({Order})}}).Body["records"][0];
+		CHECK(Got["partner_id"] == (FJson{{"id", Ada}, {"name", "Ada"}}));
+		CHECK(Got["line_ids"] == IdList({Desk, Lamp}));
+		CHECK(Got["total_amount"] == 340.0);              // worked out from the lines
+		CHECK(Got["partner_email"] == "ada@example.com"); // read through the link
+		CHECK(Got["state"] == "draft");
+
+		CHECK(Post(Orders + "/call/confirm", FJson{{"ids", IdList({Order})}}).Body["result"] == true);
+		CHECK(Post(Orders + "/call/total", FJson{{"ids", IdList({Order})}}).Body["result"] == 340.0);
+		const st_id Big = Make(Orders, {{"name", "R-2"}, {"partner_id", Ada}, {"amount", 500}});
+		FRemote Over = Post(Orders + "/call/confirm", FJson{{"ids", IdList({Big})}});
+		CHECK_EQ(Over.Status, 422);
+		CHECK(Has(Over.Error(), "over the customer's credit limit"));
+		Got = Post(Orders + "/search", FJson{{"domain", FJson::array({FJson::array({"partner_id", "=", Ada})})}, {"fields", {"state"}}}).Body["records"];
+		CHECK(Got == FJson::array({FJson{{"id", Order}, {"state", "sale"}}, FJson{{"id", Big}, {"state", "draft"}}}));
+		CHECK(Post(Partners + "/call/greeting", FJson{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 100]"); // three apps, one method
+
+		CHECK(Post(Orders + "/search", J(R"({"domain": [["line_ids.price", ">", 100]]})")).Body["ids"] == IdList({Order}));
+		CHECK(Post(Partners + "/search", J(R"({"domain": [["revenue", ">=", 340]]})")).Body["ids"] == IdList({Ada}));
+		FRemote Set = Post(Orders + "/write", FJson{{"ids", IdList({Order})}, {"values", {{"total_amount", 1}}}});
+		CHECK_EQ(Set.Status, 422);
+		CHECK(Has(Set.Error(), "cannot be set directly"));
+		FRemote Choice = Post(Orders + "/write", FJson{{"ids", IdList({Order})}, {"values", {{"state", "nope"}}}});
+		CHECK_EQ(Choice.Status, 422);
+		CHECK(Has(Choice.Error(), "does not have the choice 'nope'"));
+		CHECK_EQ(Post(Partners + "/unlink", FJson{{"ids", IdList({Ada})}}).Status, 422); // she has orders
+		CHECK(Post(Partners + "/search", J(R"({"domain": [["name", "=", "Ada"]]})")).Body["ids"] == IdList({Ada}));
+
+		const FRemote Described = Get(Orders);
+		FJson Fields = FJson::object();
+		for (const FJson& Item : Described.Body["fields"])
+		{
+			Fields[Item["name"].get<std::string>()] = Item;
+		}
+		CHECK(Fields["total_amount"]["computed"] == true && Fields["total_amount"]["stored"] == true && Fields["total_amount"]["readonly"] == true);
+		CHECK(Fields["total_amount"]["depends"] == J(R"(["line_ids.price"])"));
+		CHECK(Fields["partner_email"]["related"] == "partner_id.email" && Fields["partner_email"]["searchable"] == false);
+		CHECK(Fields["state"]["selection"] == J(R"([{"value": "draft", "label": "Draft"}, {"value": "sale", "label": "Confirmed"}])"));
+		CHECK(Fields["partner_id"]["on_delete"] == "restrict" && Fields["partner_id"]["model"] == "res.partner");
+
+		const st_id Card = Make("/api/models/loyalty.card", {{"name", "Nia"}, {"points", 7}, {"email", "nia@example.com"}});
+		Got = Post("/api/models/loyalty.card/read", FJson{{"ids", IdList({Card})}, {"fields", {"label", "name", "partner_id"}}}).Body["records"][0];
+		CHECK(Got["label"] == "Nia (7)" && Got["name"] == "Nia" && Got["partner_id"]["name"] == "Nia");
+	});
+
+	Run("remote: JSON-RPC 2.0, one call or a batch in one request", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		auto Rpc = [&](const FJson& Body)
+		{ return Remote("POST", "/api/rpc", Body); };
+		FRemote One = Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}})"));
+		CHECK_EQ(One.Status, 200);
+		CHECK(One.Body["jsonrpc"] == "2.0" && One.Body["id"] == 1 && !One.Body.contains("error"));
+		const st_id Created = One.Body["result"]["id"].get<st_id>();
+
+		FJson Calls = J(R"([
+            {"jsonrpc": "2.0", "id": "x", "method": "t.note.create", "params": {"values": {"name": "b"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"points": 5}}},
+            {"jsonrpc": "2.0", "method": "t.note.create", "params": {"values": {"name": "quiet"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "t.note.search", "params": {"fields": ["name"]}},
+            {"jsonrpc": "2.0", "id": 4, "method": "t.nothing.read", "params": {"ids": [1]}},
+            {"jsonrpc": "2.0", "id": 5, "method": "t.note.t_add", "params": {"ids": [1], "args": ["x"]}},
+            {"id": 6, "method": "t.note.search"},
+            7,
+            {"jsonrpc": "2.0", "id": 8, "method": "t.note.t_add", "params": {"ids": [1], "args": [4]}},
+            {"jsonrpc": "2.0", "id": 9, "method": "models"},
+            {"jsonrpc": "2.0", "id": 10, "method": "t.note.search", "params": [1]}
+        ])");
+		Calls[5]["params"]["ids"] = IdList({Created});
+		Calls[8]["params"]["ids"] = IdList({Created});
+		FRemote Batch = Rpc(Calls);
+		CHECK_EQ(Batch.Status, 200);
+		CHECK(Batch.Body.is_array() && Batch.Body.size() == 10); // the call without an id gets no answer
+		const FJson& Item = Batch.Body;
+		CHECK(Item[0]["id"] == "x" && Item[0]["result"]["id"].is_number());
+		CHECK(Item[1]["id"] == 2 && Item[1]["error"]["code"] == -32000 && !Item[1].contains("result")); // refused by the model; the rest goes on
+		FStrings Names;
+		for (const FJson& Rec : Item[2]["result"]["records"])
+		{
+			Names.push_back(Rec["name"]);
+		}
+		CHECK_EQ(Names, (FStrings{"a", "b", "quiet"})); // calls run in the order given, each kept as it finishes
+		CHECK(Item[3]["id"] == 4 && Item[3]["error"]["code"] == -32601);
+		CHECK(Item[4]["id"] == 5 && Item[4]["error"]["code"] == -32602);
+		CHECK(Item[5]["id"] == 6 && Item[5]["error"]["code"] == -32600);
+		CHECK(Item[6]["id"].is_null() && Item[6]["error"]["code"] == -32600);
+		CHECK(Item[7]["id"] == 8 && Item[7]["result"]["result"] == 5);
+		CHECK(Item[8]["result"].is_array());
+		CHECK(Item[9]["error"]["code"] == -32602);
+
+		const Server::FReply Quiet = Server::Handle("POST", "/api/rpc", R"({"jsonrpc": "2.0", "method": "t.note.search"})");
+		CHECK_EQ(Quiet.Status, 204);
+		CHECK(Quiet.Body.empty());
+		CHECK(FJson::parse(Server::Handle("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
+		CHECK(Rpc(J("[]")).Body["error"]["code"] == -32600);
+		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "model", "params": {"model": "t.note"}})")).Body["result"]["model"] == "t.note");
+		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "nothing"})")).Body["error"]["code"] == -32601);
+	});
+
+	Run("remote: an all-or-nothing batch is one transaction", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		auto Atomic = [&](const FJson& Body)
+		{ return Remote("POST", "/api/rpc/atomic", Body); };
+		FRemote Bad = Atomic(J(R"([
+            {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"points": 5}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "t.note.create", "params": {"values": {"name": "c"}}}
+        ])"));
+		CHECK(Bad.Body[0]["error"]["code"] == -32002 && Has(Bad.Body[0]["error"]["message"], "not kept: call 2"));
+		CHECK(Bad.Body[1]["error"]["code"] == -32000);
+		CHECK(Bad.Body[2]["error"]["code"] == -32002 && Has(Bad.Body[2]["error"]["message"], "not run: call 2"));
+		CHECK(AllIds() == FJson::array());
+
+		FRemote Good = Atomic(J(R"([
+            {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"name": "b", "points": 2}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "t.note.search", "params": {"domain": [["points", ">", 0]], "fields": ["name"]}}
+        ])"));
+		CHECK(Good.Body[0]["result"]["id"].is_number() && Good.Body[1]["result"]["id"].is_number());
+		CHECK(Good.Body[2]["result"]["ids"].size() == 2); // a later call sees what the earlier ones did
+		CHECK(AllIds().size() == 2);
+	});
+
+	Run("remote: over HTTP, only this computer and its own pages may ask", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		std::string Err;
+		{
+			Server::FServer Elsewhere;
+			CHECK(!Elsewhere.Start("0.0.0.0", 0, Err)); // anyone on the network could reach it
+			CHECK(Has(Err, "no logins yet"));
+		}
+		Server::FServer Server;
+		CHECK(Server.Start("127.0.0.1", 0, Err));
+		const int Port = Server.Port();
+		CHECK(Port > 0);
+		auto Ask = [&](const char* Method, const std::string& Path, const std::string& Body = "", const Server::FHeaders& Headers = {},
+		               const std::string& Type = "application/json")
+		{
+			return Server::Request("127.0.0.1", Port, Method, Path, Body, Headers, Type);
+		};
+		const std::string Create = Notes + "/create", One = R"({"values": {"name": "over the wire"}})";
+
+		Server::FReply Info = Ask("GET", "/api");
+		CHECK_EQ(Info.Status, 200);
+		CHECK(FJson::parse(Info.Body)["name"] == "strata");
+		CHECK_EQ(Ask("POST", Create, One).Status, 200);
+		CHECK_EQ(Ask("GET", "/favicon.ico").Status, 404);
+		CHECK(FJson::parse(Ask("GET", "/favicon.ico").Body)["error"]["message"].is_string());
+
+		// What a page of another website can make a browser send is refused.
+		CHECK_EQ(Ask("POST", Create, One, {}, "text/plain").Status, 415);
+		CHECK_EQ(Ask("POST", Create, One, {{"Origin", "http://evil.example"}}).Status, 403);
+		CHECK_EQ(Ask("POST", Create, One, {{"Origin", "http://localhost.evil.example"}}).Status, 403);
+		CHECK_EQ(Ask("GET", "/api", "", {{"Host", "evil.example"}}).Status, 403);
+		// A page served from this computer (the web client while it is being developed) may ask.
+		Server::FReply Local = Ask("GET", "/api", "", {{"Origin", "http://localhost:5173"}});
+		CHECK_EQ(Local.Status, 200);
+		CHECK_EQ(Local.Header("Access-Control-Allow-Origin"), std::string("http://localhost:5173"));
+		Server::FReply Pre = Ask("OPTIONS", Create, "", {{"Origin", "http://localhost:5173"}, {"Access-Control-Request-Method", "POST"}});
+		CHECK_EQ(Pre.Status, 204);
+		CHECK(Has(Pre.Header("Access-Control-Allow-Methods"), "POST"));
+		CHECK(AllIds().size() == 1);
+
+		// A batch is one request on the wire.
+		Server::FReply Batch = Ask("POST", "/api/rpc", R"([{"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "x"}}},
+                                                         {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"name": "y"}}}])");
+		CHECK_EQ(Batch.Status, 200);
+		CHECK(FJson::parse(Batch.Body).size() == 2);
+
+		// Many requests at once: each has its own environment, connection and transaction.
+		std::atomic<int> Ok{0};
+		std::vector<std::thread> Threads;
+		for (int ThreadIndex = 0; ThreadIndex < 8; ++ThreadIndex)
+		{
+			Threads.emplace_back([&]
+			{
+				for (int Index = 0; Index < 20; ++Index)
+				{
+					if (Server::Request("127.0.0.1", Port, "POST", Create, One).Status == 200)
+					{
+						++Ok;
+					}
+				}
+			});
+		}
+		for (auto& Worker : Threads)
+		{
+			Worker.join();
+		}
+		CHECK_EQ(Ok.load(), 160);
+		CHECK(AllIds().size() == 163);
+
+		Server.Stop();
+		CHECK_EQ(Ask("GET", "/api").Status, 0); // nobody is listening any more
+	});
+}
+
+// Records and the list of installed apps survive closing and reopening a database.
+static void PostgresTests(const std::string& Conninfo)
+{
+	Run("a PostgreSQL database keeps its records and its installed apps", [&]
+	{
+		const std::string Storage = FreshSchema(Conninfo, "disk");
+		std::string Err;
+		CHECK(Start(Storage));
+		CHECK(Install({"sale", "loyalty"}));
+		st_id AdaId = 0, CardId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			FRecordset Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"email", "ada@example.com"}, {"kind", "reseller"}}));
+			Base::Create(Env["res.partner"], Env.Vals({{"name", "Bob"}, {"email", "bob@example.com"}, {"credit_limit", 20.5}}));
+			FRecordset Card = Base::Create(Env["loyalty.card"], Env.Vals({{"name", "Cy"}, {"email", "cy@example.com"}, {"points", 5}}));
+			Base::Write(Ada, Env.Vals({{"credit_limit", 250.0}}));
+			FRecordset Vip = Base::Create(Env["res.partner.tag"], Env.Vals({{"name", "VIP"}}));
+			Base::Write(Ada, Env.Vals({{"tag_ids", FValue::Link(Vip)}}));
+			FRecordset Order = Base::Create(Env["sale.order"], Env.Vals({{"name", "S1"}, {"partner_id", FValue::Ref(Ada.Id())}}));
+			Base::Create(Env["sale.order.line"], Env.Vals({{"name", "Pen"}, {"order_id", FValue::Ref(Order.Id())}, {"price", 2.5}}));
+			Base::Create(Env["sale.order.line"], Env.Vals({{"name", "Ink"}, {"order_id", FValue::Ref(Order.Id())}, {"price", 10.0}}));
+			AdaId = Ada.Id();
+			CardId = Card.Id();
+			Env.Commit();
+			CHECK(!Host::Close(Err)); // refused while an environment is open
+		}
+		Err.clear();
+		CHECK(Host::Close(Err));
+		CHECK(Host::Open(Storage, Err));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty", "sale"}));
+
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FRecordset Partners = Env["res.partner"];
+		FRecordset Ada = Partners.Browse({AdaId});
+		CHECK_EQ(Ada.Get(Contacts::Name), std::string_view("Ada"));
+		CHECK_EQ(Ada.Get(Contacts::Kind), std::string_view("reseller"));
+		CHECK_EQ(Ada.Get(Sale::CreditLimit), 250.0);
+		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada *member* [credit 250]"));
+		CHECK_EQ(Ada.Get(Contacts::TagIds).Get(Contacts::Name), std::string_view("VIP")); // links survived the restart
+		CHECK_EQ(Ada.Get(Contacts::TagIds).Get(Contacts::PartnerIds).Ids(), (std::vector<st_id>{AdaId}));
+		FRecordset Order = Base::Search(Env["sale.order"], FDomain{{"name", ST_EQ, "S1"}});
+		CHECK_EQ(Order.Get(Sale::LineIds).Num(), 2u);
+		CHECK_EQ(Sale::Total(Order), 12.5);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 3u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_ILIKE, "AD"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "AD"}}).Num(), 0u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_LT, 100.0}}).Get(Contacts::Name), std::string_view("Bob"));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_EQ, "reseller"}, {"name", ST_EQ, "Ada"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Partners, FDomain{}.Limit(2)).Num(), 2u);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Sum(Sale::CreditLimit), 370.5);
+
+		FRecordset Card = Env["loyalty.card"].Browse({CardId});
+		CHECK_EQ(Card.Get(Contacts::Name), std::string_view("Cy")); // stored on the linked contact
+		CHECK_EQ(Card.Get("points").AsInt(), int64_t(5));
+		// Searches that follow links run as one statement in the database.
+		CHECK_EQ(Base::Search(Env["sale.order"], FDomain{{"line_ids.price", ST_GT, 5.0}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Env["sale.order"], FDomain{{"line_ids.price", ST_GT, 50.0}}).Num(), 0u);
+		CHECK_EQ(Base::Search(Env["sale.order.line"], FDomain{{"order_id.partner_id.tag_ids.name", ST_EQ, "VIP"}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Env["loyalty.card"], FDomain{{"name", ST_EQ, "Cy"}}).Id(), CardId); // a field kept on the linked contact
+
+		// Ada still has an order, and an order must have a customer.
+		CHECK_ERROR("1 Sales order record still refers to it through 'Partner'", Base::Unlink(Ada));
+		CHECK(Base::Unlink(Order)); // its lines go with it
+		CHECK_EQ(Base::Search(Env["sale.order.line"], FDomain{}).Num(), 0u);
+		CHECK(Base::Unlink(Ada));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, "Ada"}}).Num(), 0u);
+		CHECK_ERROR("does not exist", Partners.Browse({9999}).Get(Contacts::Name));
+
+		// Text is data, never SQL: quotes, semicolons and wildcards are stored and matched literally.
+		const char* Odd = "O'Brien\"; DROP TABLE res_partner; -- 100%_";
+		FRecordset Tricky = Base::Create(Partners, Env.Vals({{"name", Odd}, {"email", "o@example.com"}}));
+		Env.Commit();
+		auto Other = Host::NewEnv();
+		CHECK_EQ(FEnv(Other.get())["res.partner"].Browse({Tricky.Id()}).Get(Contacts::Name), std::string_view(Odd));
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, Odd}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "100%_"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "%"}}).Num(), 1u); // a literal percent sign, not "anything"
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 3u);                       // the table is still there
+	});
+}
+
+int main(int argc, char** argv)
+{
+	std::string AppsDir = STRATA_APPS_DIR, Postgres;
+	if (const char* FromEnv = std::getenv("STRATA_TEST_POSTGRES"))
+	{
+		Postgres = FromEnv; // libpq connection settings
+	}
+	for (int Index = 1; Index < argc; ++Index)
+	{
+		std::string Arg = argv[Index];
+		if (Arg == "--apps" && Index + 1 < argc)
+		{
+			AppsDir = argv[++Index];
+		}
+	}
+	std::cout << "apps compiled into the host\n";
+	StaticTests();
+	RelationTests();
+	DeleteTests();
+	ComputedTests();
+	std::cout << "apps mounted from " << AppsDir << (Postgres.empty() ? " (records in memory)" : " (records in PostgreSQL)") << "\n";
+	LibraryTests(AppsDir, Postgres);
+	RemoteTests(Postgres);
+	if (!Postgres.empty())
+	{
+		PostgresTests(Postgres);
+	}
+	else
+	{
+		std::cout << "  skip PostgreSQL tests (set STRATA_TEST_POSTGRES to libpq connection settings to run them)\n";
+	}
+	std::cout << "\n"
+			  << GChecks << " checks, " << GFailed << " failed\n";
+	return GFailed ? 1 : 0;
+}

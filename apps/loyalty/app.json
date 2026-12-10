@@ -1,0 +1,6 @@
+{
+  "name": "loyalty",
+  "version": "1.0",
+  "summary": "Loyalty cards",
+  "depends": ["contacts"]
+}

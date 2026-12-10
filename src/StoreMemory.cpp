@@ -1,0 +1,573 @@
+// An in-memory implementation of the storage interface, for tests and
+// experiments. Every connection shares one set of tables. A transaction here
+// can be rolled back, but it is not isolated: other connections see changes
+// before they are committed.
+#include "Core.h"
+
+#include <algorithm>
+#include <cctype>
+#include <functional>
+#include <mutex>
+
+namespace Strata::Core
+{
+
+	namespace
+	{
+
+		std::string Lower(std::string Text)
+		{
+			for (char& Ch : Text)
+			{
+				Ch = static_cast<char>(std::tolower(static_cast<unsigned char>(Ch)));
+			}
+			return Text;
+		}
+
+		bool Matches(const FVal& Have, uint32_t Op, const FVal& Want)
+		{
+			switch (Op)
+			{
+				case ST_EQ:
+					return Compare(Have, Want) == 0;
+				case ST_NE:
+					return Compare(Have, Want) != 0;
+				case ST_LT:
+					return !Have.IsNull() && Compare(Have, Want) < 0;
+				case ST_LE:
+					return !Have.IsNull() && Compare(Have, Want) <= 0;
+				case ST_GT:
+					return !Have.IsNull() && Compare(Have, Want) > 0;
+				case ST_GE:
+					return !Have.IsNull() && Compare(Have, Want) >= 0;
+				case ST_LIKE:
+					return Have.Type == ST_STR && Have.StringValue.find(Want.StringValue) != std::string::npos;
+				case ST_ILIKE:
+					return Have.Type == ST_STR && Lower(Have.StringValue).find(Lower(Want.StringValue)) != std::string::npos;
+				default:
+					return false;
+			}
+		}
+
+		using FFields = std::unordered_map<std::string, FVal>;
+
+		struct FTable
+		{
+			st_id Next = 1;
+			std::map<st_id, FFields> Rows;
+		};
+		// A relation table keeps its pairs in the column order it was first created with.
+		struct FRelation
+		{
+			std::string Col1;
+			std::set<std::pair<st_id, st_id>> Pairs;
+		};
+
+		// What every connection shares.
+		struct FData
+		{
+			std::mutex Mu;
+			std::unordered_map<std::string, FTable> Tables;
+			std::unordered_map<std::string, FRelation> Relations;
+
+			FRelation& Relation(const FRelSpec& Rel, bool& bSwapped)
+			{
+				auto It = Relations.find(Rel.Table);
+				if (It == Relations.end())
+				{
+					It = Relations.emplace(Rel.Table, FRelation{Rel.Col1, {}}).first;
+				}
+				bSwapped = It->second.Col1 != Rel.Col1;
+				return It->second;
+			}
+
+			// Does a record linked to this one, in the way `Link` describes, meet l.terms?
+			bool Linked(st_id Id, const FFields& Row, const FStoreLink& Link)
+			{
+				FTable& Other = Tables[Link.Table];
+				if (Link.Kind == FStoreLink::Parent)
+				{
+					auto Found = Row.find(Link.Column);
+					if (Found == Row.end() || Found->second.IsNull())
+					{
+						return false;
+					}
+					auto It = Other.Rows.find(Found->second.IntValue);
+					return It != Other.Rows.end() && Meets(It->first, It->second, Link.Terms);
+				}
+				if (Link.Kind == FStoreLink::Children)
+				{
+					for (const auto& [Cid, Crow] : Other.Rows)
+					{
+						auto Found = Crow.find(Link.Column);
+						if (Found != Crow.end() && !Found->second.IsNull() && Found->second.IntValue == Id && Meets(Cid, Crow, Link.Terms))
+						{
+							return true;
+						}
+					}
+					return false;
+				}
+				auto Rit = Relations.find(Link.Rel);
+				if (Rit == Relations.end())
+				{
+					return false;
+				}
+				const bool bSwapped = Rit->second.Col1 != Link.RelMine;
+				for (const auto& [First, Second] : Rit->second.Pairs)
+				{
+					if ((bSwapped ? Second : First) != Id)
+					{
+						continue;
+					}
+					auto It = Other.Rows.find(bSwapped ? First : Second);
+					if (It != Other.Rows.end() && Meets(It->first, It->second, Link.Terms))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+
+			bool Meets(st_id Id, const FFields& Row, const std::vector<FStoreTerm>& Terms)
+			{
+				for (const FStoreTerm& Term : Terms)
+				{
+					if (!MeetsOne(Id, Row, Term))
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+
+			bool MeetsOne(st_id Id, const FFields& Row, const FStoreTerm& Term)
+			{
+				if (Term.Group == FStoreTerm::All)
+				{
+					return Meets(Id, Row, Term.Parts);
+				}
+				if (Term.Group == FStoreTerm::Not)
+				{
+					return !Meets(Id, Row, Term.Parts);
+				}
+				if (Term.Group == FStoreTerm::Any)
+				{
+					for (const FStoreTerm& Part : Term.Parts)
+					{
+						if (MeetsOne(Id, Row, Part))
+						{
+							return true;
+						}
+					}
+					return false;
+				}
+				if (Term.Link)
+				{
+					return Linked(Id, Row, *Term.Link) != Term.Link->bNegate;
+				}
+				FVal Have;
+				if (Term.Column == "id")
+				{
+					Have = FVal::OfInt(Id);
+				}
+				else
+				{
+					auto Found = Row.find(Term.Column);
+					if (Found != Row.end())
+					{
+						Have = Found->second;
+					}
+				}
+				if (Term.Op == ST_IN || Term.Op == ST_NOT_IN)
+				{
+					const bool bIn = !Have.IsNull() && std::find(Term.Ids.begin(), Term.Ids.end(), Have.IntValue) != Term.Ids.end();
+					return bIn == (Term.Op == ST_IN);
+				}
+				return Matches(Have, Term.Op, Term.Value);
+			}
+		};
+
+		struct FMemoryStore final : IStore
+		{
+			std::shared_ptr<FData> Shared;
+			// While a transaction is open, how to take back each change, oldest first.
+			bool bInTx = false;
+			std::vector<std::function<void(FData&)>> Undo;
+			std::vector<std::pair<std::string, size_t>> Marks; // savepoint name -> length of `Undo` when it was set
+
+			explicit FMemoryStore(std::shared_ptr<FData> Data) : Shared(std::move(Data))
+			{
+			}
+			~FMemoryStore() override
+			{
+				Rollback();
+			}
+
+			using FLock = std::lock_guard<std::mutex>;
+			template <class F>
+			void Remember(F&& Body)
+			{
+				if (bInTx)
+				{
+					Undo.emplace_back(std::forward<F>(Body));
+				}
+			}
+			void Unwind(size_t To)
+			{
+				while (Undo.size() > To)
+				{
+					Undo.back()(*Shared);
+					Undo.pop_back();
+				}
+			}
+
+			std::unique_ptr<IStore> Connect() override
+			{
+				return std::make_unique<FMemoryStore>(Shared);
+			}
+
+			void Begin() override
+			{
+				bInTx = true;
+			}
+			void Commit() override
+			{
+				Undo.clear();
+				Marks.clear();
+				bInTx = false;
+			}
+			void Rollback() override
+			{
+				FLock Lock(Shared->Mu);
+				Unwind(0);
+				Marks.clear();
+				bInTx = false;
+			}
+			void Savepoint(const std::string& Name) override
+			{
+				Marks.emplace_back(Name, Undo.size());
+			}
+			void RollbackTo(const std::string& Name) override
+			{
+				FLock Lock(Shared->Mu);
+				for (size_t Index = Marks.size(); Index-- > 0;)
+				{
+					if (Marks[Index].first != Name)
+					{
+						continue;
+					}
+					Unwind(Marks[Index].second);
+					Marks.resize(Index + 1); // the savepoint itself stays, like in SQL
+					return;
+				}
+			}
+			void Release(const std::string& Name) override
+			{
+				for (size_t Index = Marks.size(); Index-- > 0;)
+				{
+					if (Marks[Index].first != Name)
+					{
+						continue;
+					}
+					Marks.resize(Index);
+					return;
+				}
+			}
+
+			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>&) override
+			{
+				FLock Lock(Shared->Mu);
+				Shared->Tables[Table];
+			}
+
+			void EnsureRelation(const FRelSpec& Rel) override
+			{
+				FLock Lock(Shared->Mu);
+				bool bSwapped;
+				Shared->Relation(Rel, bSwapped);
+			}
+
+			FIdPairs RelRead(const FRelSpec& Rel, const std::vector<st_id>& Ids1) override
+			{
+				FLock Lock(Shared->Mu);
+				bool bSwapped;
+				FRelation& Relation = Shared->Relation(Rel, bSwapped);
+				FIdPairs Out;
+				for (const auto& [First, Second] : Relation.Pairs)
+				{
+					st_id Mine = bSwapped ? Second : First, Other = bSwapped ? First : Second;
+					if (std::find(Ids1.begin(), Ids1.end(), Mine) != Ids1.end())
+					{
+						Out.emplace_back(Mine, Other);
+					}
+				}
+				std::sort(Out.begin(), Out.end());
+				return Out;
+			}
+
+			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) override
+			{
+				FLock Lock(Shared->Mu);
+				bool bSwapped;
+				FRelation& Relation = Shared->Relation(Rel, bSwapped);
+				std::vector<std::pair<st_id, st_id>> Added;
+				for (st_id Id2 : Ids2)
+				{
+					auto Pair = bSwapped ? std::make_pair(Id2, Id1) : std::make_pair(Id1, Id2);
+					if (Relation.Pairs.insert(Pair).second)
+					{
+						Added.push_back(Pair);
+					}
+				}
+				if (!Added.empty())
+				{
+					Remember([Table = Rel.Table, Added](FData& Data)
+					{
+						for (const auto& Pair : Added)
+						{
+							Data.Relations[Table].Pairs.erase(Pair);
+						}
+					});
+				}
+			}
+
+			void RelRemove(const FRelSpec& Rel, const std::vector<st_id>& Ids1, const std::vector<st_id>* Ids2) override
+			{
+				FLock Lock(Shared->Mu);
+				bool bSwapped;
+				FRelation& Relation = Shared->Relation(Rel, bSwapped);
+				std::vector<std::pair<st_id, st_id>> Removed;
+				for (auto It = Relation.Pairs.begin(); It != Relation.Pairs.end();)
+				{
+					st_id Mine = bSwapped ? It->second : It->first, Other = bSwapped ? It->first : It->second;
+					bool bHit = std::find(Ids1.begin(), Ids1.end(), Mine) != Ids1.end() &&
+					            (!Ids2 || std::find(Ids2->begin(), Ids2->end(), Other) != Ids2->end());
+					if (bHit)
+					{
+						Removed.push_back(*It);
+					}
+					It = bHit ? Relation.Pairs.erase(It) : std::next(It);
+				}
+				if (!Removed.empty())
+				{
+					Remember([Table = Rel.Table, Removed](FData& Data)
+					{
+						for (const auto& Pair : Removed)
+						{
+							Data.Relations[Table].Pairs.insert(Pair);
+						}
+					});
+				}
+			}
+
+			FIdPairs Children(const std::string& Table, const std::string& Column, const std::vector<st_id>& Parents) override
+			{
+				FLock Lock(Shared->Mu);
+				FIdPairs Out;
+				for (const auto& [Id, Row] : Shared->Tables[Table].Rows)
+				{
+					auto Found = Row.find(Column);
+					if (Found == Row.end() || Found->second.IsNull())
+					{
+						continue;
+					}
+					if (std::find(Parents.begin(), Parents.end(), Found->second.IntValue) != Parents.end())
+					{
+						Out.emplace_back(Found->second.IntValue, Id);
+					}
+				}
+				std::sort(Out.begin(), Out.end());
+				return Out;
+			}
+
+			st_id Insert(const std::string& Table, const FRow& Row) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				st_id Id = TableData.Next++; // like a database sequence, a number is not reused after a rollback
+				auto& Stored = TableData.Rows[Id];
+				for (const auto& [Key, Value] : Row)
+				{
+					Stored[Key] = Value;
+				}
+				Remember([Table, Id](FData& Data)
+				{ Data.Tables[Table].Rows.erase(Id); });
+				return Id;
+			}
+
+			void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				std::vector<std::pair<st_id, FFields>> Before;
+				for (st_id Id : Ids)
+				{
+					auto It = TableData.Rows.find(Id);
+					if (It == TableData.Rows.end())
+					{
+						continue;
+					}
+					if (bInTx)
+					{
+						Before.emplace_back(Id, It->second);
+					}
+					for (const auto& [Key, Value] : Vals)
+					{
+						It->second[Key] = Value;
+					}
+				}
+				if (!Before.empty())
+				{
+					Remember([Table, Before](FData& Data)
+					{
+						for (const auto& [Id, Fields] : Before)
+						{
+							Data.Tables[Table].Rows[Id] = Fields;
+						}
+					});
+				}
+			}
+
+			void Remove(const std::string& Table, const std::vector<st_id>& Ids) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				std::vector<std::pair<st_id, FFields>> Before;
+				for (st_id Id : Ids)
+				{
+					auto It = TableData.Rows.find(Id);
+					if (It == TableData.Rows.end())
+					{
+						continue;
+					}
+					if (bInTx)
+					{
+						Before.emplace_back(Id, std::move(It->second));
+					}
+					TableData.Rows.erase(It);
+				}
+				if (!Before.empty())
+				{
+					Remember([Table, Before](FData& Data)
+					{
+						for (const auto& [Id, Fields] : Before)
+						{
+							Data.Tables[Table].Rows[Id] = Fields;
+						}
+					});
+				}
+			}
+
+			std::vector<std::vector<FVal>> Read(const std::string& Table, const std::vector<st_id>& Ids,
+			                                    const std::vector<std::string>& Cols) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				std::vector<std::vector<FVal>> Out(Ids.size());
+				for (size_t Index = 0; Index < Ids.size(); ++Index)
+				{
+					auto It = TableData.Rows.find(Ids[Index]);
+					if (It == TableData.Rows.end())
+					{
+						continue;
+					}
+					for (const std::string& Column : Cols)
+					{
+						auto Found = It->second.find(Column);
+						Out[Index].push_back(Found == It->second.end() ? FVal{} : Found->second);
+					}
+					if (Cols.empty())
+					{
+						Out[Index].push_back(FVal{});
+					}
+				}
+				return Out;
+			}
+
+			std::vector<st_id> Search(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				std::vector<st_id> Out;
+				if (Page.Order.empty() || (Page.Order[0].Column == "id" && !Page.Order[0].bDescending))
+				{ // rows are kept in id order: stop as soon as the page is full
+					uint32_t Skipped = 0;
+					for (const auto& [Id, Row] : TableData.Rows)
+					{
+						if (!Shared->Meets(Id, Row, Terms))
+						{
+							continue;
+						}
+						if (Skipped < Page.Offset)
+						{
+							++Skipped;
+							continue;
+						}
+						Out.push_back(Id);
+						if (Page.Limit && Out.size() >= Page.Limit)
+						{
+							break;
+						}
+					}
+					return Out;
+				}
+				std::vector<std::pair<st_id, const FFields*>> Found;
+				for (const auto& [Id, Row] : TableData.Rows)
+				{
+					if (Shared->Meets(Id, Row, Terms))
+					{
+						Found.emplace_back(Id, &Row);
+					}
+				}
+				const auto KeyOf = [](const std::pair<st_id, const FFields*>& Record, const std::string& Column)
+				{
+					if (Column == "id")
+					{
+						return FVal::OfInt(Record.first);
+					}
+					auto It = Record.second->find(Column);
+					return It == Record.second->end() ? FVal() : It->second;
+				};
+				std::sort(Found.begin(), Found.end(), [&](const auto& Left, const auto& Right)
+				{
+					for (const FStoreOrder& Key : Page.Order)
+					{
+						const FVal LeftValue = KeyOf(Left, Key.Column), RightValue = KeyOf(Right, Key.Column);
+						// A record without a value counts as larger than any value.
+						const int Order = LeftValue.IsNull() || RightValue.IsNull()
+						                      ? static_cast<int>(LeftValue.IsNull()) - static_cast<int>(RightValue.IsNull())
+						                      : Compare(LeftValue, RightValue);
+						if (Order != 0)
+						{
+							return Key.bDescending ? Order > 0 : Order < 0;
+						}
+					}
+					return Left.first < Right.first;
+				});
+				for (size_t Index = Page.Offset; Index < Found.size() && (!Page.Limit || Out.size() < Page.Limit); ++Index)
+				{
+					Out.push_back(Found[Index].first);
+				}
+				return Out;
+			}
+
+			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) override
+			{
+				FLock Lock(Shared->Mu);
+				int64_t Total = 0;
+				for (const auto& [Id, Row] : Shared->Tables[Table].Rows)
+				{
+					Total += Shared->Meets(Id, Row, Terms) ? 1 : 0;
+				}
+				return Total;
+			}
+		};
+
+	} // namespace
+
+	std::unique_ptr<IStore> MakeMemoryStore()
+	{
+		return std::make_unique<FMemoryStore>(std::make_shared<FData>());
+	}
+
+} // namespace Strata::Core

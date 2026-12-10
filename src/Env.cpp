@@ -1,0 +1,2244 @@
+// Environments, column caches, and the base model's create/write/unlink/search.
+#include "Core.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace Strata::Core
+{
+
+	// ---- Val ----------------------------------------------------------------------
+
+	FVal FVal::From(const st_value& Value)
+	{
+		FVal Result;
+		Result.Type = Value.type;
+		switch (Value.type)
+		{
+			case ST_BOOL:
+			case ST_INT:
+			case ST_REF:
+				Result.IntValue = Value.u.i;
+				break;
+			case ST_FLOAT:
+				Result.FloatValue = Value.u.f;
+				break;
+			case ST_STR:
+				Result.StringValue.assign(Value.u.s, Value.len);
+				break;
+			default:
+				Result.Type = ST_NULL;
+				break;
+		}
+		return Result;
+	}
+
+	st_value FVal::View() const
+	{
+		st_value Value{};
+		Value.type = Type;
+		switch (Type)
+		{
+			case ST_BOOL:
+			case ST_INT:
+			case ST_REF:
+				Value.u.i = IntValue;
+				break;
+			case ST_FLOAT:
+				Value.u.f = FloatValue;
+				break;
+			case ST_STR:
+				Value.len = static_cast<uint32_t>(StringValue.size());
+				Value.u.s = StringValue.data();
+				break;
+			default:
+				break;
+		}
+		return Value;
+	}
+
+	std::string FVal::Text() const
+	{
+		switch (Type)
+		{
+			case ST_BOOL:
+				return IntValue ? "true" : "false";
+			case ST_INT:
+			case ST_REF:
+				return std::to_string(IntValue);
+			case ST_FLOAT:
+			{
+				std::string Text = std::to_string(FloatValue);
+				while (Text.size() > 1 && Text.back() == '0')
+				{
+					Text.pop_back();
+				}
+				if (!Text.empty() && Text.back() == '.')
+				{
+					Text.pop_back();
+				}
+				return Text;
+			}
+			case ST_STR:
+				return StringValue;
+			default:
+				return "";
+		}
+	}
+
+	int Compare(const FVal& Left, const FVal& Right)
+	{
+		if (Left.IsNull() || Right.IsNull())
+		{
+			return static_cast<int>(!Left.IsNull()) - static_cast<int>(!Right.IsNull());
+		}
+		if (Left.Type == ST_STR && Right.Type == ST_STR)
+		{
+			return Left.StringValue.compare(Right.StringValue) < 0 ? -1 : (Left.StringValue == Right.StringValue ? 0 : 1);
+		}
+		if (Left.Type == ST_STR || Right.Type == ST_STR)
+		{
+			return Left.Type == ST_STR ? 1 : -1;
+		}
+		double LeftNumber = Left.Num(), RightNumber = Right.Num();
+		return LeftNumber < RightNumber ? -1 : (LeftNumber > RightNumber ? 1 : 0);
+	}
+
+	const char* TypeName(uint32_t Type)
+	{
+		switch (Type)
+		{
+			case ST_F_BOOL:
+				return "boolean";
+			case ST_F_INT:
+				return "integer";
+			case ST_F_FLOAT:
+				return "float";
+			case ST_F_CHAR:
+				return "char";
+			case ST_F_TEXT:
+				return "text";
+			case ST_F_SELECTION:
+				return "selection";
+			case ST_F_MANY2ONE:
+				return "many2one";
+			case ST_F_ONE2MANY:
+				return "one2many";
+			case ST_F_MANY2MANY:
+				return "many2many";
+			default:
+				return "?";
+		}
+	}
+
+	static char Kind(uint32_t Type)
+	{
+		switch (Type)
+		{
+			case ST_F_FLOAT:
+				return 'f';
+			case ST_F_CHAR:
+			case ST_F_TEXT:
+			case ST_F_SELECTION:
+				return 's';
+			default:
+				return 'i';
+		}
+	}
+
+	bool Coerce(const FField& Field, const FVal& In, FVal& Out, std::string& Err)
+	{
+		Out = FVal{};
+		if (IsMany(Field.Type))
+		{
+			Err = "expects a list of record ids";
+			return false;
+		}
+		if (In.IsNull())
+		{
+			return true;
+		}
+		switch (Field.Type)
+		{
+			case ST_F_BOOL:
+				if (In.Type == ST_STR)
+				{
+					Err = "expects true or false";
+					return false;
+				}
+				Out.Type = ST_BOOL;
+				Out.IntValue = In.Type == ST_FLOAT ? In.FloatValue != 0 : In.IntValue != 0;
+				return true;
+			case ST_F_INT:
+				if (In.Type == ST_STR)
+				{
+					Err = "expects a whole number";
+					return false;
+				}
+				Out.Type = ST_INT;
+				Out.IntValue = In.Type == ST_FLOAT ? static_cast<int64_t>(In.FloatValue) : In.IntValue;
+				return true;
+			case ST_F_MANY2ONE:
+				if (In.Type == ST_STR || In.Type == ST_FLOAT)
+				{
+					Err = "expects a record id";
+					return false;
+				}
+				if (In.IntValue > 0)
+				{
+					Out.Type = ST_REF;
+					Out.IntValue = In.IntValue;
+				}
+				return true;
+			case ST_F_FLOAT:
+				if (In.Type == ST_STR)
+				{
+					Err = "expects a number";
+					return false;
+				}
+				Out.Type = ST_FLOAT;
+				Out.FloatValue = In.Num();
+				return true;
+			case ST_F_SELECTION:
+				if (In.Type != ST_STR)
+				{
+					Err = "expects one of its choices";
+					return false;
+				}
+				if (std::none_of(Field.Selection.begin(), Field.Selection.end(), [&](const auto& Kv)
+				{ return Kv.first == In.StringValue; }))
+				{
+					Err = "does not have the choice '" + In.StringValue + "'";
+					return false;
+				}
+				Out = In;
+				return true;
+			default:
+				if (In.Type != ST_STR)
+				{
+					Err = "expects text";
+					return false;
+				}
+				Out = In;
+				return true;
+		}
+	}
+
+	// ---- arena, cache, environment ------------------------------------------------
+
+	void* FArena::Alloc(size_t Count)
+	{
+		Count = (Count + 7) & ~static_cast<size_t>(7);
+		if (Count > Left)
+		{
+			size_t Sz = std::max<size_t>(Count, 64 * 1024);
+			Blocks.emplace_back(new char[Sz]);
+			Cur = Blocks.back().get();
+			Left = Sz;
+		}
+		void* Ptr = Cur;
+		Cur += Count;
+		Left -= Count;
+		return Ptr;
+	}
+
+	FCache::FCache(FEnv* RawEnv, FModelClass* Other) : Env(RawEnv), Cls(Other)
+	{
+		Abi.model = &Other->Abi;
+		Cells.resize(Other->Fields.size());
+		States.resize(Other->Fields.size());
+		Cols.resize(Other->Fields.size());
+		Sync();
+	}
+
+	void FCache::Sync()
+	{
+		for (size_t Index = 0; Index < Cols.size(); ++Index)
+		{
+			Cols[Index] = st_column{Cells[Index].data(), States[Index].data()};
+		}
+		Abi.cols = Cols.data();
+		Abi.ids = Ids.data();
+		Abi.nrows = static_cast<uint32_t>(Ids.size());
+	}
+
+	uint32_t FCache::AddRow(st_id Id)
+	{
+		uint32_t Row = static_cast<uint32_t>(Ids.size());
+		Ids.push_back(Id);
+		Gone.push_back(0);
+		for (size_t Index = 0; Index < Cells.size(); ++Index)
+		{
+			Cells[Index].push_back(st_cell{});
+			States[Index].push_back(0);
+		}
+		RowOf[Id] = Row;
+		Sync();
+		return Row;
+	}
+
+	uint32_t FCache::Row(st_id Id)
+	{
+		auto It = RowOf.find(Id);
+		return It == RowOf.end() ? AddRow(Id) : It->second;
+	}
+
+	void FCache::Set(uint32_t Row, uint32_t Slot, const FVal& Value)
+	{
+		st_cell Cell{};
+		uint8_t State = 1;
+		if (Value.IsNull())
+		{
+			State = 2;
+		}
+		else
+		{
+			switch (Kind(Cls->Fields[Slot].Type))
+			{
+				case 'f':
+					Cell.f = Value.Num();
+					break;
+				case 's':
+					Cell.p = Env->Blob(Value.StringValue);
+					break;
+				default:
+					Cell.i = Value.IntValue;
+					break;
+			}
+		}
+		Cells[Slot][Row] = Cell;
+		States[Slot][Row] = State;
+	}
+
+	// What a loaded to-many cell points at (host-private, kept in the environment's arena).
+	struct FIdList
+	{
+		uint64_t Count;
+		st_id Ids[1];
+	};
+
+	static void SetList(FCache* Cache, uint32_t Row, uint32_t Slot, const std::vector<st_id>& Ids)
+	{
+		auto* Ptr = static_cast<FIdList*>(Cache->Env->Arena.Alloc(sizeof(uint64_t) + sizeof(st_id) * (Ids.empty() ? 1 : Ids.size())));
+		Ptr->Count = Ids.size();
+		std::copy(Ids.begin(), Ids.end(), Ptr->Ids);
+		Cache->Cells[Slot][Row].p = reinterpret_cast<const st_blob*>(Ptr);
+		Cache->States[Slot][Row] = 1;
+	}
+
+	// Marks cached to-many values as not loaded, so the next read asks the store again.
+	static void Invalidate(FEnv* Env, const FField::FTargets& Targets)
+	{
+		for (const auto& [Cls, Slot] : Targets)
+		{
+			FCache* Cache = Env->Caches[Cls->Abi.index].get();
+			if (Cache)
+			{
+				std::fill(Cache->States[Slot].begin(), Cache->States[Slot].end(), uint8_t(0));
+			}
+		}
+	}
+
+	static st_value CellValue(const FField& Field, st_cell Cell, uint8_t State)
+	{
+		st_value Value{};
+		if (State != 1)
+		{
+			return Value;
+		}
+		if (IsMany(Field.Type))
+		{
+			const auto* List = reinterpret_cast<const FIdList*>(Cell.p);
+			Value.type = ST_IDS;
+			Value.len = static_cast<uint32_t>(List->Count);
+			Value.u.ids = List->Ids;
+			return Value;
+		}
+		switch (Field.Type)
+		{
+			case ST_F_BOOL:
+				Value.type = ST_BOOL;
+				Value.u.i = Cell.i;
+				break;
+			case ST_F_INT:
+				Value.type = ST_INT;
+				Value.u.i = Cell.i;
+				break;
+			case ST_F_MANY2ONE:
+				Value.type = ST_REF;
+				Value.u.i = Cell.i;
+				break;
+			case ST_F_FLOAT:
+				Value.type = ST_FLOAT;
+				Value.u.f = Cell.f;
+				break;
+			default:
+				Value.type = ST_STR;
+				Value.len = Cell.p ? Cell.p->len : 0;
+				Value.u.s = Cell.p ? Cell.p->data : "";
+				break;
+		}
+		return Value;
+	}
+
+	FVal FCache::Get(uint32_t Row, uint32_t Slot) const
+	{
+		return FVal::From(CellValue(Cls->Fields[Slot], Cells[Slot][Row], States[Slot][Row]));
+	}
+
+	FEnv::FEnv(FDatabase* Database) : Db(Database), Reg(Database->Reg)
+	{
+		++Db->OpenEnvs;
+		Abi.uid = 1;
+		Caches.resize(Reg->Models.size());
+		CachePtrs.assign(Reg->Models.size(), nullptr);
+		Abi.caches = CachePtrs.data();
+		Abi.ncaches = static_cast<uint32_t>(CachePtrs.size());
+	}
+
+	FEnv::~FEnv()
+	{
+		Rollback();
+		for (auto& [Name, Service] : Services)
+		{
+			if (Service.second && Service.first)
+			{
+				Service.second(Service.first);
+			}
+		}
+		--Db->OpenEnvs;
+	}
+
+	IStore& FEnv::Store()
+	{
+		if (!Conn)
+		{
+			Conn = Db->Lease();
+		}
+		if (!bInTx)
+		{
+			Conn->Begin();
+			bInTx = true;
+		}
+		return *Conn;
+	}
+
+	// Ends the transaction and hands the connection back for other environments to use.
+	static void Finish(FEnv* Env, bool bKeep)
+	{
+		std::unique_ptr<IStore> Connection = std::move(Env->Conn);
+		const bool bOpen = Env->bInTx;
+		Env->bInTx = false;
+		Env->Savepoints.clear();
+		if (!Connection)
+		{
+			return;
+		}
+		if (bOpen)
+		{
+			if (bKeep)
+			{
+				Connection->Commit(); // if this throws, the connection is dropped
+			}
+			else
+			{
+				Connection->Rollback();
+			}
+		}
+		Env->Db->GiveBack(std::move(Connection));
+	}
+
+	void FEnv::Commit()
+	{
+		Flush(this); // if a value cannot be worked out, nothing is committed and the transaction stays open
+		try
+		{
+			Finish(this, true);
+		}
+		catch (...)
+		{
+			Forget();
+			throw;
+		}
+	}
+
+	void FEnv::Rollback()
+	{
+		Todo.clear();
+		Computed.clear();
+		const bool bChanged = bInTx;
+		Finish(this, false);
+		if (bChanged)
+		{
+			Forget();
+		}
+	}
+
+	uint32_t FEnv::Savepoint()
+	{
+		Flush(this); // so that going back to the savepoint leaves nothing half worked out
+		IStore& Connection = Store();
+		const uint32_t Count = ++NextSavepoint;
+		Connection.Savepoint("sp" + std::to_string(Count));
+		Savepoints.push_back(Count);
+		return Count;
+	}
+
+	void FEnv::SavepointEnd(uint32_t Count, bool bKeep)
+	{
+		auto It = std::find(Savepoints.begin(), Savepoints.end(), Count);
+		if (!bInTx || It == Savepoints.end())
+		{
+			throw FError("that savepoint is not open any more");
+		}
+		const std::string Name = "sp" + std::to_string(Count);
+		Savepoints.erase(It, Savepoints.end()); // savepoints set after it end with it
+		if (!bKeep)
+		{
+			Conn->RollbackTo(Name);
+			Todo.clear();
+			Computed.clear();
+			Forget();
+		}
+		Conn->Release(Name);
+	}
+
+	// Record sets handed out earlier stay usable: rows keep their place, only their values go.
+	void FEnv::Forget()
+	{
+		for (auto& Cache : Caches)
+		{
+			if (!Cache)
+			{
+				continue;
+			}
+			for (auto& Column : Cache->States)
+			{
+				std::fill(Column.begin(), Column.end(), uint8_t(0));
+			}
+			std::fill(Cache->Gone.begin(), Cache->Gone.end(), uint8_t(0));
+			Cache->RowOf.clear();
+			for (uint32_t Row = 0; Row < Cache->Ids.size(); ++Row)
+			{
+				Cache->RowOf.emplace(Cache->Ids[Row], Row);
+			}
+		}
+	}
+
+	FCache* FEnv::Cache(FModelClass* Cls)
+	{
+		auto& Slot = Caches[Cls->Abi.index];
+		if (!Slot)
+		{
+			Slot = std::make_unique<FCache>(this, Cls);
+			CachePtrs[Cls->Abi.index] = &Slot->Abi;
+		}
+		return Slot.get();
+	}
+
+	const st_blob* FEnv::Blob(std::string_view Text)
+	{
+		auto* Ptr = static_cast<st_blob*>(Arena.Alloc(offsetof(st_blob, data) + Text.size() + 1));
+		Ptr->len = static_cast<uint32_t>(Text.size());
+		std::memcpy(Ptr->data, Text.data(), Text.size());
+		Ptr->data[Text.size()] = 0;
+		return Ptr;
+	}
+
+	void FEnv::SetError(std::string_view Msg)
+	{
+		Error.assign(Msg);
+		Abi.error = 1;
+	}
+
+	st_rs FEnv::Rows(FCache* Cache, const std::vector<uint32_t>& Rows)
+	{
+		auto* Ptr = static_cast<uint32_t*>(Arena.Alloc(sizeof(uint32_t) * (Rows.size() ? Rows.size() : 1)));
+		std::copy(Rows.begin(), Rows.end(), Ptr);
+		return st_rs{&Cache->Abi, Ptr, static_cast<uint32_t>(Rows.size()), 0};
+	}
+
+	// ---- reading -------------------------------------------------------------------
+
+	// Computed fields: works out one value, or the whole column. False with the environment's error set.
+	static bool ComputeCell(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot);
+	static bool ComputeColumn(FEnv* Env, FCache* Cache, uint32_t Slot);
+
+	// Loads one field for every record of the cache that does not have it yet.
+	static bool Prefetch(FEnv* Env, FCache* Cache, uint32_t Slot)
+	{
+		const FField& Field = Cache->Cls->Fields[Slot];
+		std::vector<st_id> Ids;
+		std::vector<uint32_t> Rows;
+		// A stored computed value that is out of date is not worth reading back.
+		const std::set<st_id>* StaleIds = nullptr;
+		if (Field.Computed())
+		{
+			auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
+			if (It != Env->Todo.end() && !It->second.empty())
+			{
+				StaleIds = &It->second;
+			}
+		}
+		for (uint32_t Row = 0; Row < Cache->Ids.size(); ++Row)
+		{
+			if (Cache->States[Slot][Row] == 0 && !Cache->Gone[Row] && !(StaleIds && StaleIds->count(Cache->Ids[Row])))
+			{
+				Ids.push_back(Cache->Ids[Row]);
+				Rows.push_back(Row);
+			}
+		}
+		if (Ids.empty())
+		{
+			return true;
+		}
+		if (IsMany(Field.Type))
+		{ // one store call lists the related records of every waiting row
+			try
+			{
+				FIdPairs Pairs = Field.Type == ST_F_ONE2MANY
+				                     ? Env->Store().Children(Field.Co->Table, Field.Co->Fields[Field.Co->Find(Field.Inverse)].Column, Ids)
+				                     : Env->Store().RelRead(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids);
+				std::unordered_map<st_id, std::vector<st_id>> Found;
+				for (const auto& [Mine, Other] : Pairs)
+				{
+					Found[Mine].push_back(Other);
+				}
+				for (size_t Index = 0; Index < Rows.size(); ++Index)
+				{
+					SetList(Cache, Rows[Index], Slot, Found[Ids[Index]]);
+				}
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+				return false;
+			}
+			return true;
+		}
+		if (!Field.Stored())
+		{
+			for (uint32_t Row : Rows)
+			{
+				Cache->States[Slot][Row] = 2;
+			}
+			return true;
+		}
+		try
+		{
+			auto Data = Env->Store().Read(Cache->Cls->Table, Ids, {Field.Column});
+			for (size_t Index = 0; Index < Rows.size(); ++Index)
+			{
+				if (Data[Index].empty())
+				{
+					Cache->Gone[Rows[Index]] = 1;
+					Cache->States[Slot][Rows[Index]] = 2;
+				}
+				else
+				{
+					FVal Value;
+					std::string Err;
+					if (!Coerce(Field, Data[Index][0], Value, Err))
+					{
+						Value = FVal{};
+					}
+					Cache->Set(Rows[Index], Slot, Value);
+				}
+			}
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->SetError(Exception.what());
+			return false;
+		}
+		return true;
+	}
+
+	bool EnsureLoaded(FEnv* Env, FCache* Cache, uint32_t Slot)
+	{
+		return Cache->Cls->Fields[Slot].Computed() ? ComputeColumn(Env, Cache, Slot) : Prefetch(Env, Cache, Slot);
+	}
+
+	bool CellGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot, st_value* Out)
+	{
+		const FField& Field = Cache->Cls->Fields[Slot];
+		if (Field.bInherited)
+		{ // follow the link to the parent record
+			st_value Link{};
+			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->Cls->Find(Field.ViaLink)), &Link))
+			{
+				return false;
+			}
+			if (Link.type == ST_NULL)
+			{
+				*Out = st_value{};
+				return true;
+			}
+			FModelClass* Pm = Env->Reg->Get(Field.ParentModel);
+			FCache* Pc = Env->Cache(Pm);
+			return CellGet(Env, Pc, Pc->Row(Link.u.i), static_cast<uint32_t>(Pm->Find(Field.Name)), Out);
+		}
+		if (Cache->States[Slot][Row] == 0 && !(Field.Computed() ? ComputeCell(Env, Cache, Row, Slot) : Prefetch(Env, Cache, Slot)))
+		{
+			return false;
+		}
+		if (Cache->Gone[Row])
+		{
+			Env->SetError("record " + Cache->Cls->NameS + "(" + std::to_string(Cache->Ids[Row]) + ") does not exist");
+			return false;
+		}
+		*Out = CellValue(Field, Cache->Cells[Slot][Row], Cache->States[Slot][Row]);
+		return true;
+	}
+
+	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
+	{
+		const FField& Field = Cache->Cls->Fields[Slot];
+		if (Field.bInherited)
+		{ // the field lives on the delegated parent record
+			FModelClass* Pm = Env->Reg->Get(Field.ParentModel);
+			FCache* Pc = Env->Cache(Pm);
+			st_value Link{};
+			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->Cls->Find(Field.ViaLink)), &Link))
+			{
+				return st_rs{};
+			}
+			uint32_t Pslot = static_cast<uint32_t>(Pm->Find(Field.Name));
+			if (Link.type != ST_NULL)
+			{
+				return RelGet(Env, Pc, Pc->Row(Link.u.i), Pslot);
+			}
+			const FField& Pf = Pm->Fields[Pslot];
+			return Pf.Co ? st_rs{&Env->Cache(Pf.Co)->Abi, nullptr, 0, 0} : st_rs{};
+		}
+		const std::string Where = "field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "'";
+		if (Field.Type != ST_F_MANY2ONE && !IsMany(Field.Type))
+		{
+			Env->SetError(Where + " does not refer to other records");
+			return st_rs{};
+		}
+		if (!Field.Co)
+		{
+			Env->SetError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which no installed app defines");
+			return st_rs{};
+		}
+		st_value Value{};
+		if (!CellGet(Env, Cache, Row, Slot, &Value))
+		{
+			return st_rs{};
+		}
+		FCache* Cc = Env->Cache(Field.Co);
+		if (Value.type == ST_REF)
+		{
+			return Browse(Env, Cc, &Value.u.i, 1);
+		}
+		if (Value.type == ST_IDS)
+		{
+			return Browse(Env, Cc, Value.u.ids, Value.len);
+		}
+		return st_rs{&Cc->Abi, nullptr, 0, 0};
+	}
+
+	st_rs Browse(FEnv* Env, FCache* Cache, const st_id* Ids, uint32_t Count)
+	{
+		std::vector<uint32_t> Rows;
+		Rows.reserve(Count);
+		for (uint32_t Index = 0; Index < Count; ++Index)
+		{
+			if (Ids[Index] > 0)
+			{
+				Rows.push_back(Cache->Row(Ids[Index]));
+			}
+		}
+		return Env->Rows(Cache, Rows);
+	}
+
+	// ---- the base model ------------------------------------------------------------
+
+	namespace
+	{
+
+		using FPassed = std::map<st_name, std::vector<std::pair<st_name, st_value>>>;
+
+		FRecordset ModelOf(FEnv* Env, st_name Name)
+		{
+			FCache* Pc = Env->Cache(Env->Reg->Get(Name));
+			return FRecordset(&Env->Abi, st_rs{&Pc->Abi, nullptr, 0, 0});
+		}
+
+		FVals MakeVals(FEnv* Env, const std::vector<std::pair<st_name, st_value>>& Items)
+		{
+			FVals Vals(GApi->vals_new(&Env->Abi));
+			for (const auto& Kv : Items)
+			{
+				GApi->vals_set(Vals.Raw(), Kv.first, Kv.second);
+			}
+			return Vals;
+		}
+
+		FVal Checked(const FModelClass* Model, const FField& Field, const st_value& Raw)
+		{
+			FVal Value;
+			std::string Err;
+			if (!Coerce(Field, FVal::From(Raw), Value, Err))
+			{
+				throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' " + Err);
+			}
+			return Value;
+		}
+
+		// ---- computed fields ----------------------------------------------------------------
+		//
+		// A computed field is worked out by a method of its model. When a field it
+		// depends on changes, the records affected are found by following the path
+		// backwards, and their value is marked out of date. A value that is not stored
+		// is then worked out when it is next read; a stored one at the latest before a
+		// search or a commit, a whole batch of records at a time.
+
+		FStoreTerm SearchTerm(FModelClass* Model, std::string_view Path, uint32_t Op, const st_value& Value);
+		void Stale(FEnv* Env, FModelClass* Cls, uint32_t Slot, const std::vector<st_id>& Ids);
+
+		std::string NotSettable(const FModelClass* Model, const FField& Field)
+		{
+			return "'" + Field.Label + "' on " + Model->Description + " is worked out from other fields and cannot be set directly";
+		}
+
+		// Computed values wait here on their way to storage, so a batch goes out as one statement.
+		void WriteComputed(FEnv* Env)
+		{
+			if (Env->Computed.empty())
+			{
+				return;
+			}
+			std::map<std::pair<uint32_t, uint32_t>, std::map<st_id, FVal>> Groups; // the last value set for a record wins
+			for (FEnv::FComputed& Entry : Env->Computed)
+			{
+				Groups[{Entry.Model, Entry.Slot}][Entry.Id] = std::move(Entry.Value);
+			}
+			Env->Computed.clear();
+			for (auto& [Key, Values] : Groups)
+			{
+				FModelClass* Model = Env->Reg->Models[Key.first].get();
+				const FField& Field = Model->Fields[Key.second];
+				Env->Store().UpdateEach(Model->Table, Field.Column, Field.Type, std::vector<std::pair<st_id, FVal>>(Values.begin(), Values.end()));
+			}
+		}
+
+		enum class EWhen
+		{
+			Before, // the links of these records are about to change: only what depends on where they point now
+			After,  // these fields have changed
+			Gone    // these records are about to be deleted
+		};
+
+		// Fields of some records of `Model` change: marks every computed value that depends on them as out of date.
+		void Touched(FEnv* Env, FModelClass* Model, const std::vector<uint32_t>& Slots, const std::vector<st_id>& Ids, EWhen When)
+		{
+			if (!Model->bReacts || Ids.empty())
+			{
+				return;
+			}
+			std::vector<const FField::FTrigger*> List;
+			auto Add = [&](const FField::FTrigger& Trigger)
+			{
+				if (When == EWhen::Before && !Trigger.bBoth)
+				{
+					return;
+				}
+				for (const FField::FTrigger* Candidate : List)
+				{
+					if (Candidate->Target == Trigger.Target && Candidate->Slot == Trigger.Slot && Candidate->Path == Trigger.Path)
+					{
+						return;
+					}
+				}
+				List.push_back(&Trigger);
+			};
+			for (uint32_t Slot : Slots)
+			{
+				for (const FField::FTrigger& Trigger : Model->Fields[Slot].Triggers)
+				{
+					Add(Trigger);
+				}
+			}
+			if (When == EWhen::Gone)
+			{
+				for (const FField::FTrigger& Trigger : Model->GoneTriggers)
+				{
+					Add(Trigger);
+				}
+			}
+			for (const FField::FTrigger* Trigger : List)
+			{
+				if (Trigger->Path.empty())
+				{
+					Stale(Env, Trigger->Target, Trigger->Slot, Ids);
+					continue;
+				}
+				WriteComputed(Env); // the search below must see what was worked out so far
+				st_value Value{};
+				Value.type = ST_IDS;
+				Value.len = static_cast<uint32_t>(Ids.size());
+				Value.u.ids = Ids.data();
+				Stale(Env, Trigger->Target, Trigger->Slot, Env->Store().Search(Trigger->Target->Table, {SearchTerm(Trigger->Target, Trigger->Path, ST_IN, Value)}, {}));
+			}
+		}
+
+		void Stale(FEnv* Env, FModelClass* Cls, uint32_t Slot, const std::vector<st_id>& Ids)
+		{
+			if (Ids.empty())
+			{
+				return;
+			}
+			const FField& Field = Cls->Fields[Slot];
+			FCache* Cache = Env->Caches[Cls->Abi.index].get();
+			std::set<st_id>* Waiting = Field.Stored() ? &Env->Todo[{Cls->Abi.index, Slot}] : nullptr;
+			std::vector<st_id> News;
+			for (st_id Id : Ids)
+			{
+				if (Cache)
+				{
+					auto It = Cache->RowOf.find(Id);
+					if (It != Cache->RowOf.end())
+					{
+						uint8_t& State = Cache->States[Slot][It->second];
+						if (State == 3)
+						{
+							continue; // it is being worked out right now
+						}
+						State = 0;
+					}
+				}
+				if (!Waiting || Waiting->insert(Id).second)
+				{
+					News.push_back(Id);
+				}
+			}
+			Touched(Env, Cls, {Slot}, News, EWhen::After); // and so is whatever is computed from this field
+		}
+
+		// A compute method sets a value.
+		void Assign(FEnv* Env, FEnv::FComputing& Frame, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Raw)
+		{
+			FModelClass* Model = Cache->Cls;
+			FVal Value = Checked(Model, Field, Raw);
+			Cache->Set(Row, Field.Slot, Value);
+			const st_id Id = Cache->Ids[Row];
+			if (Field.Stored())
+			{
+				Env->Computed.push_back(FEnv::FComputed{Model->Abi.index, Field.Slot, Id, std::move(Value)});
+				auto It = Env->Todo.find({Model->Abi.index, Field.Slot});
+				if (It != Env->Todo.end())
+				{
+					It->second.erase(Id);
+				}
+			}
+			Frame.Assigned[Field.Slot].push_back(Id);
+		}
+
+		// Works one computed field out for these records, by calling its method once for all of them.
+		void Recompute(FEnv* Env, FModelClass* Cls, uint32_t Slot, const std::vector<st_id>& Ids)
+		{
+			const FField& Field = Cls->Fields[Slot];
+			FCache* Cache = Env->Cache(Cls);
+			std::vector<uint32_t> Rows;
+			for (st_id Id : Ids)
+			{
+				const uint32_t Row = Cache->Row(Id);
+				if (Cache->Gone[Row] || Cache->States[Slot][Row] == 3)
+				{
+					continue;
+				}
+				Cache->States[Slot][Row] = 3; // reads as empty until the method sets it
+				Rows.push_back(Row);
+			}
+			if (Rows.empty())
+			{
+				return;
+			}
+
+			Env->Computing.push_back(FEnv::FComputing{Cls, Field.Compute, Slot, {}});
+			std::string Failed;
+			try
+			{
+				if (!Field.Related.empty())
+				{ // a related field: read the value at the end of the path
+					for (uint32_t Row : Rows)
+					{
+						FCache* At = Cache;
+						uint32_t AtRow = Row;
+						st_value Value{};
+						for (size_t Index = 0; Index < Field.Related.size(); ++Index)
+						{
+							const FField& Other = At->Cls->Fields[At->Cls->Find(Field.Related[Index])];
+							if (!CellGet(Env, At, AtRow, Other.Slot, &Value))
+							{
+								Env->Abi.error = 0;
+								throw FError(Env->Error);
+							}
+							if (Index + 1 == Field.Related.size() || Value.type == ST_NULL)
+							{
+								break;
+							}
+							At = Env->Cache(Env->Reg->Get(Other.Comodel));
+							AtRow = At->Row(Value.u.i);
+						}
+						Assign(Env, Env->Computing.back(), Cache, Row, Field, Value);
+					}
+				}
+				else
+				{
+					st_call Call{&Env->Abi, Env->Rows(Cache, Rows), &Cls->Chains[Field.Compute], 0, Field.Compute};
+					reinterpret_cast<Detail::TRawFn<void>>(Cls->ChainFns[Field.Compute][0])(&Call);
+					if (Env->Abi.error)
+					{
+						Env->Abi.error = 0;
+						throw FError(Env->Error);
+					}
+				}
+				for (uint32_t Row : Rows)
+				{
+					if (Cache->States[Slot][Row] == 3)
+					{
+						throw FError("method '" + Field.ComputeName + "' did not set '" + NameOf(Field.Name) + "' on " + Cls->NameS + "(" +
+						             std::to_string(Cache->Ids[Row]) + ")");
+					}
+				}
+			}
+			catch (const std::exception& Exception)
+			{
+				Failed = Exception.what();
+				if (Failed.empty())
+				{
+					Failed = "a compute method failed";
+				}
+			}
+			const std::map<uint32_t, std::vector<st_id>> Assigned = std::move(Env->Computing.back().Assigned);
+			Env->Computing.pop_back();
+			if (!Failed.empty())
+			{ // what was not set is still out of date
+				for (uint32_t Row : Rows)
+				{
+					if (Cache->States[Slot][Row] != 3)
+					{
+						continue;
+					}
+					Cache->States[Slot][Row] = 0;
+					if (Field.Stored())
+					{
+						Env->Todo[{Cls->Abi.index, Slot}].insert(Cache->Ids[Row]);
+					}
+				}
+				throw FError(Failed);
+			}
+			WriteComputed(Env);
+			for (const auto& [Slot, Changed] : Assigned)
+			{
+				if (!Cls->Fields[Slot].Watchers.empty())
+				{
+					Invalidate(Env, Cls->Fields[Slot].Watchers);
+				}
+				Touched(Env, Cls, {Slot}, Changed, EWhen::After);
+			}
+		}
+
+		// Applies a value written to a to-many field of one record: replace, add or remove links.
+		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
+		{
+			std::vector<st_id> Ids;
+			if (Value.type == ST_IDS || Value.type == ST_IDS_ADD || Value.type == ST_IDS_REMOVE)
+			{
+				for (uint32_t Index = 0; Index < Value.len; ++Index)
+				{
+					if (Value.u.ids[Index] > 0 && std::find(Ids.begin(), Ids.end(), Value.u.ids[Index]) == Ids.end())
+					{
+						Ids.push_back(Value.u.ids[Index]);
+					}
+				}
+			}
+			else if (Value.type != ST_NULL)
+			{
+				throw FError("field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "' expects a list of record ids");
+			}
+			const uint32_t Op = Value.type == ST_NULL ? uint32_t(ST_IDS) : Value.type; // null clears the list
+			const st_id Id = Cache->Ids[Row];
+
+			if (Field.Type == ST_F_MANY2MANY)
+			{
+				const FRelSpec Rel{Field.RelTable, Field.RelCol1, Field.RelCol2};
+				IStore& Store = Env->Store();
+				Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::Before);
+				if (Op == ST_IDS)
+				{
+					Store.RelRemove(Rel, {Id}, nullptr);
+					Store.RelAdd(Rel, Id, Ids);
+				}
+				else if (Op == ST_IDS_ADD)
+				{
+					Store.RelAdd(Rel, Id, Ids);
+				}
+				else
+				{
+					Store.RelRemove(Rel, {Id}, &Ids);
+				}
+				Cache->States[Field.Slot][Row] = 0;
+				Invalidate(Env, Field.Mirrors);
+				Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::After);
+				return;
+			}
+
+			// One2many: the links are the children's many2one, so they are changed by
+			// writing that field, through the children's own write chain.
+			std::vector<st_id> Add, Drop;
+			if (Op == ST_IDS_ADD)
+			{
+				Add = Ids;
+			}
+			else if (Op == ST_IDS_REMOVE)
+			{
+				Drop = Ids;
+			}
+			else
+			{
+				st_value Now{};
+				if (!CellGet(Env, Cache, Row, Field.Slot, &Now))
+				{
+					throw FError(Env->Error);
+				}
+				std::vector<st_id> Current(Now.u.ids, Now.u.ids + (Now.type == ST_IDS ? Now.len : 0));
+				for (st_id Id : Current)
+				{
+					if (std::find(Ids.begin(), Ids.end(), Id) == Ids.end())
+					{
+						Drop.push_back(Id);
+					}
+				}
+				for (st_id Id : Ids)
+				{
+					if (std::find(Current.begin(), Current.end(), Id) == Current.end())
+					{
+						Add.push_back(Id);
+					}
+				}
+			}
+			FRecordset Children = ModelOf(Env, Field.Co->Name);
+			if (!Drop.empty())
+			{
+				Base::Write(Children.Browse(Drop.data(), static_cast<uint32_t>(Drop.size())), MakeVals(Env, {{Field.Inverse, st_value{}}}));
+			}
+			if (!Add.empty())
+			{
+				Base::Write(Children.Browse(Add.data(), static_cast<uint32_t>(Add.size())), MakeVals(Env, {{Field.Inverse, FValue::Ref(Id).Raw}}));
+			}
+		}
+
+		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				FCache* Cache = C(Call->self.cache);
+				FModelClass* Model = Cache->Cls;
+				if (Model->bAbstract)
+				{
+					throw FError("model '" + Model->NameS + "' is abstract and cannot hold records");
+				}
+				if (!Rv)
+				{
+					throw FError("create needs a set of values");
+				}
+				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
+
+				std::vector<const st_value*> Own(Model->Fields.size(), nullptr);
+				FPassed Passed; // values that belong to a parent model
+				for (const auto& Kv : Vals->Items)
+				{
+					int Fi = Model->Find(Kv.first);
+					if (Fi < 0)
+					{
+						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
+					}
+					const FField& Field = Model->Fields[Fi];
+					if (Field.bInherited)
+					{
+						Passed[Field.ParentModel].push_back(Kv);
+					}
+					else if (Field.Computed())
+					{
+						throw FError(NotSettable(Model, Field));
+					}
+					else
+					{
+						Own[Fi] = &Kv.second;
+					}
+				}
+
+				std::vector<FVal> Row(Model->Fields.size());
+				std::vector<uint8_t> FromParent(Model->Fields.size(), 0);
+				for (const auto& [Parent, Link] : Model->Delegates)
+				{
+					const int Li = Model->Find(Link);
+					if (!Own[Li] || Own[Li]->type == ST_NULL)
+					{
+						FromParent[Li] = 1; // filled in below, with a new parent record
+					}
+				}
+				// This record's own values are checked first, so a mistake in them stops the create before anything is stored.
+				for (const FField& Field : Model->Fields)
+				{
+					if (Field.bInherited || IsMany(Field.Type) || FromParent[Field.Slot] || Field.Computed())
+					{
+						continue;
+					}
+					FVal Value = Own[Field.Slot] ? Checked(Model, Field, *Own[Field.Slot]) : Model->Defaults[Field.Slot];
+					if (Field.Required() && Value.IsNull())
+					{
+						throw FError("'" + Field.Label + "' is required on " + Model->Description);
+					}
+					Row[Field.Slot] = std::move(Value);
+				}
+				for (const auto& [Parent, Link] : Model->Delegates)
+				{
+					int Li = Model->Find(Link);
+					FRecordset Pmodel = ModelOf(Env, Parent);
+					const bool bGiven = !FromParent[Li];
+					if (!bGiven)
+					{ // create the parent record through its own chain
+						FRecordset Created = Base::Create(Pmodel, MakeVals(Env, Passed[Parent]));
+						Row[Li].Type = ST_REF;
+						Row[Li].IntValue = Created.Id();
+					}
+					else if (!Passed[Parent].empty())
+					{
+						Base::Write(Pmodel.Browse({Own[Li]->u.i}), MakeVals(Env, Passed[Parent]));
+					}
+				}
+
+				FRow Stored;
+				for (const FField& Field : Model->Fields)
+				{
+					if (!Field.bInherited && !IsMany(Field.Type) && Field.Stored())
+					{
+						Stored.emplace_back(Field.Column, Row[Field.Slot]);
+					}
+				}
+
+				st_id Id = Env->Store().Insert(Model->Table, Stored);
+				uint32_t RowIndex = Cache->AddRow(Id);
+				std::vector<uint32_t> Given; // the fields that now have a value
+				for (const FField& Field : Model->Fields)
+				{
+					if (Field.bInherited)
+					{
+						continue;
+					}
+					if (Field.Computed())
+					{ // worked out when it is first needed
+						if (Field.Stored())
+						{
+							Env->Todo[{Model->Abi.index, Field.Slot}].insert(Id);
+						}
+						continue;
+					}
+					Given.push_back(Field.Slot);
+					if (IsMany(Field.Type))
+					{
+						SetList(Cache, RowIndex, Field.Slot, {}); // a new record has no links yet
+					}
+					else
+					{
+						Cache->Set(RowIndex, Field.Slot, Row[Field.Slot]);
+					}
+					if (!Field.Watchers.empty())
+					{
+						Invalidate(Env, Field.Watchers); // it may now belong to a parent's list
+					}
+				}
+				for (const FField& Field : Model->Fields)
+				{
+					if (!Field.bInherited && IsMany(Field.Type) && Own[Field.Slot] && Own[Field.Slot]->type != ST_NULL)
+					{
+						WriteMany(Env, Cache, RowIndex, Field, *Own[Field.Slot]);
+					}
+				}
+				Touched(Env, Model, Given, {Id}, EWhen::After);
+				return Env->Rows(Cache, {RowIndex});
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return st_rs{};
+		}
+
+		uint8_t STRATA_CALL BaseWrite(st_call* Call, st_vals* Rv) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				FCache* Cache = C(Call->self.cache);
+				FModelClass* Model = Cache->Cls;
+				if (!Rv)
+				{
+					throw FError("write needs a set of values");
+				}
+				if (Call->self.n == 0)
+				{
+					return 1;
+				}
+				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
+
+				FRow Stored;
+				std::vector<std::pair<uint32_t, FVal>> Own;
+				std::vector<std::pair<uint32_t, st_value>> Many;
+				FPassed Passed;
+				for (const auto& Kv : Vals->Items)
+				{
+					int Fi = Model->Find(Kv.first);
+					if (Fi < 0)
+					{
+						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
+					}
+					const FField& Field = Model->Fields[Fi];
+					if (Field.bInherited)
+					{
+						Passed[Field.ParentModel].push_back(Kv);
+						continue;
+					}
+					if (Field.Computed())
+					{
+						throw FError(NotSettable(Model, Field));
+					}
+					if (IsMany(Field.Type))
+					{
+						Many.emplace_back(Field.Slot, Kv.second);
+						continue;
+					}
+					FVal Value = Checked(Model, Field, Kv.second);
+					if (Field.Required() && Value.IsNull())
+					{
+						throw FError("'" + Field.Label + "' is required on " + Model->Description);
+					}
+					if (Field.Stored())
+					{
+						Stored.emplace_back(Field.Column, Value);
+					}
+					Own.emplace_back(Field.Slot, std::move(Value));
+				}
+
+				for (const auto& [Parent, Items] : Passed)
+				{ // forward to the linked parent records
+					st_name Link = 0;
+					for (const auto& Delegate : Model->Delegates)
+					{
+						if (Delegate.first == Parent)
+						{
+							Link = Delegate.second;
+						}
+					}
+					std::vector<st_id> Pids;
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						st_value Fk{};
+						if (!CellGet(Env, Cache, Call->self.rows[Index], static_cast<uint32_t>(Model->Find(Link)), &Fk))
+						{
+							return 0;
+						}
+						if (Fk.type != ST_NULL && std::find(Pids.begin(), Pids.end(), Fk.u.i) == Pids.end())
+						{
+							Pids.push_back(Fk.u.i);
+						}
+					}
+					FRecordset Precs = ModelOf(Env, Parent).Browse(Pids.data(), static_cast<uint32_t>(Pids.size()));
+					Base::Write(Precs, MakeVals(Env, Items));
+				}
+
+				if (!Own.empty())
+				{
+					std::vector<st_id> Ids;
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						Ids.push_back(Cache->Ids[Call->self.rows[Index]]);
+					}
+					std::vector<uint32_t> Slots;
+					if (Model->bReacts)
+					{
+						for (const auto& [Slot, Value] : Own)
+						{
+							Slots.push_back(Slot);
+						}
+					}
+					Touched(Env, Model, Slots, Ids, EWhen::Before);
+					if (!Stored.empty())
+					{
+						Env->Store().Update(Model->Table, Ids, Stored);
+					}
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						for (const auto& [Slot, Value] : Own)
+						{
+							Cache->Set(Call->self.rows[Index], Slot, Value);
+						}
+					}
+					for (const auto& [Slot, Value] : Own)
+					{
+						Invalidate(Env, Model->Fields[Slot].Watchers); // parents' lists may have changed
+					}
+					Touched(Env, Model, Slots, Ids, EWhen::After);
+				}
+				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+				{
+					for (const auto& [Slot, Value] : Many)
+					{
+						WriteMany(Env, Cache, Call->self.rows[Index], Model->Fields[Slot], Value);
+					}
+				}
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return 0;
+		}
+
+		uint8_t STRATA_CALL BaseUnlink(st_call* Call) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			FCache* Cache = C(Call->self.cache);
+			FModelClass* Model = Cache->Cls;
+			const uint32_t Mi = Model->Abi.index;
+			const bool bOutermost = Env->Deleting.empty();
+			uint32_t Guard = 0;
+			// Records already being deleted further up (a cascade that loops back) are left to that call.
+			std::vector<st_id> Ids;
+			std::vector<uint32_t> Rows;
+			for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+			{
+				const uint32_t Row = Call->self.rows[Index];
+				if (!Cache->Gone[Row] && Env->Deleting.insert({Mi, Cache->Ids[Row]}).second)
+				{
+					Ids.push_back(Cache->Ids[Row]);
+					Rows.push_back(Row);
+				}
+			}
+			uint8_t Ok = 1;
+			try
+			{
+				if (!Ids.empty())
+				{
+					IStore& Store = Env->Store();
+					// Records elsewhere that point at these: refuse, delete them too, or clear their link.
+					struct FHit
+					{
+						FModelClass* Owner;
+						const FField* Field;
+						std::vector<st_id> Ids;
+					};
+					std::vector<FHit> Hits;
+					for (const auto& [Owner, Slot] : Model->Referrers)
+					{
+						FHit Hit{Owner, &Owner->Fields[Slot], {}};
+						for (const auto& [Target, Pointing] : Store.Children(Owner->Table, Hit.Field->Column, Ids))
+						{
+							if (!Env->Deleting.count({Owner->Abi.index, Pointing}))
+							{
+								Hit.Ids.push_back(Pointing);
+							}
+						}
+						if (Hit.Ids.empty())
+						{
+							continue;
+						}
+						if (Hit.Field->Ondelete == ST_OD_RESTRICT)
+						{
+							throw FError("cannot delete this " + Model->Description + ": " + std::to_string(Hit.Ids.size()) + " " + Owner->Description +
+							             (Hit.Ids.size() == 1 ? " record still refers" : " records still refer") + " to it through '" + Hit.Field->Label + "'");
+						}
+						Hits.push_back(std::move(Hit));
+					}
+					// A delete that reaches other records is all or nothing: if it is refused
+					// further down, what was already cleared or deleted comes back.
+					if (bOutermost && !Hits.empty())
+					{
+						Guard = Env->Savepoint();
+					}
+					for (const FHit& Hit : Hits)
+					{
+						if (Hit.Field->Ondelete == ST_OD_CASCADE)
+						{ // through their own unlink, so overrides and their own rules apply
+							Base::Unlink(ModelOf(Env, Hit.Owner->Name).Browse(Hit.Ids.data(), static_cast<uint32_t>(Hit.Ids.size())));
+							continue;
+						}
+						Touched(Env, Hit.Owner, {Hit.Field->Slot}, Hit.Ids, EWhen::After); // while the links are still there to follow
+						Store.Update(Hit.Owner->Table, Hit.Ids, FRow{{Hit.Field->Column, FVal{}}});
+						if (FCache* Oc = Env->Caches[Hit.Owner->Abi.index].get())
+						{
+							for (st_id Id : Hit.Ids)
+							{
+								auto It = Oc->RowOf.find(Id);
+								if (It != Oc->RowOf.end())
+								{
+									Oc->Set(It->second, Hit.Field->Slot, FVal{});
+								}
+							}
+						}
+						Invalidate(Env, Hit.Field->Watchers);
+					}
+
+					if (Model->bReacts)
+					{
+						std::vector<uint32_t> Slots;
+						for (const FField& Field : Model->Fields)
+						{
+							if (!Field.bInherited)
+							{
+								Slots.push_back(Field.Slot);
+							}
+						}
+						Touched(Env, Model, Slots, Ids, EWhen::Gone);
+					}
+					Store.Remove(Model->Table, Ids);
+					for (uint32_t Slot : Model->ComputedSlots)
+					{ // nothing is left to work out for them
+						auto It = Env->Todo.find({Mi, Slot});
+						if (It != Env->Todo.end())
+						{
+							for (st_id Id : Ids)
+							{
+								It->second.erase(Id);
+							}
+						}
+					}
+					for (const FRelSpec& Rel : Model->RelCleanup)
+					{
+						Store.RelRemove(Rel, Ids, nullptr);
+					}
+					Invalidate(Env, Model->RelDependents);
+					for (const FField& Field : Model->Fields)
+					{
+						Invalidate(Env, Field.Watchers);
+					}
+					for (uint32_t Row : Rows)
+					{
+						Cache->Gone[Row] = 1;
+						Cache->RowOf.erase(Cache->Ids[Row]);
+					}
+				}
+				if (Guard)
+				{
+					const uint32_t Other = Guard;
+					Guard = 0;
+					Env->SavepointEnd(Other, true);
+				}
+			}
+			catch (const std::exception& Exception)
+			{
+				const std::string Why = Exception.what();
+				if (Guard)
+				{
+					try
+					{
+						Env->SavepointEnd(Guard, false);
+					}
+					catch (const std::exception&)
+					{ // the transaction itself is lost; the caller learns the first reason
+					}
+				}
+				Env->SetError(Why);
+				Ok = 0;
+			}
+			for (st_id Id : Ids)
+			{
+				Env->Deleting.erase({Mi, Id});
+			}
+			return Ok;
+		}
+
+		std::vector<st_id> IdList(const std::string& Where, const st_value& Value)
+		{
+			std::vector<st_id> Ids;
+			if (Value.type == ST_IDS)
+			{
+				Ids.assign(Value.u.ids, Value.u.ids + Value.len);
+			}
+			else if (Value.type == ST_INT || Value.type == ST_REF)
+			{
+				Ids.push_back(Value.u.i);
+			}
+			else if (Value.type != ST_NULL)
+			{
+				throw FError("searching on " + Where + " takes a record id or a list of them");
+			}
+			return Ids;
+		}
+
+		// Turns one search condition on `Model` into what the store understands. `Path` is a
+		// field name, "id", or a walk through relational fields ("line_ids.price").
+		FStoreTerm SearchTerm(FModelClass* Model, std::string_view Path, uint32_t Op, const st_value& Value)
+		{
+			const size_t Dot = Path.find('.');
+			const std::string Head(Path.substr(0, Dot));
+			const std::string_view Rest = Dot == std::string_view::npos ? std::string_view() : Path.substr(Dot + 1);
+			const std::string Where = "'" + Model->NameS + "." + Head + "'";
+			const bool bLists = Op == ST_IN || Op == ST_NOT_IN;
+			FStoreTerm Term;
+			Term.Op = Op;
+
+			if (Head == "id")
+			{
+				if (!Rest.empty())
+				{
+					throw FError("'id' is a record's own number, not a link to other records");
+				}
+				Term.Column = "id";
+				if (bLists)
+				{
+					Term.Ids = IdList(Where, Value);
+				}
+				else
+				{
+					if (Value.type != ST_INT && Value.type != ST_REF && Value.type != ST_NULL)
+					{
+						throw FError("searching on 'id' takes a record id");
+					}
+					Term.Value = FVal::From(Value);
+					if (Term.Value.Type == ST_REF)
+					{
+						Term.Value.Type = ST_INT;
+					}
+				}
+				return Term;
+			}
+			const int Fi = Model->Find(Intern(Head));
+			if (Fi < 0)
+			{
+				throw FError("model '" + Model->NameS + "' has no field '" + Head + "'");
+			}
+			const FField& Field = Model->Fields[Fi];
+
+			if (Field.bInherited)
+			{ // kept on the delegated parent record: the condition applies there
+				FModelClass* Pm = Model->Reg->Get(Field.ParentModel);
+				Term.Link = std::make_shared<FStoreLink>();
+				Term.Link->Kind = FStoreLink::Parent;
+				Term.Link->Table = Pm->Table;
+				Term.Link->Column = Model->Fields[Model->Find(Field.ViaLink)].Column;
+				Term.Link->Terms.push_back(SearchTerm(Pm, Path, Op, Value));
+				return Term;
+			}
+
+			const bool bRelational = Field.Type == ST_F_MANY2ONE || IsMany(Field.Type);
+			if (!Rest.empty() && !bRelational)
+			{
+				throw FError(Where + " does not refer to other records, so '" + std::string(Path) + "' cannot be searched");
+			}
+			if (bRelational && (!Rest.empty() || IsMany(Field.Type)))
+			{
+				if (!Field.Co)
+				{
+					throw FError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which is not installed");
+				}
+				auto Link = std::make_shared<FStoreLink>();
+				Link->Table = Field.Co->Table;
+				if (Field.Type == ST_F_MANY2ONE)
+				{
+					Link->Kind = FStoreLink::Parent;
+					Link->Column = Field.Column;
+				}
+				else if (Field.Type == ST_F_ONE2MANY)
+				{
+					Link->Kind = FStoreLink::Children;
+					Link->Column = Field.Co->Fields[Field.Co->Find(Field.Inverse)].Column;
+				}
+				else
+				{
+					Link->Kind = FStoreLink::Related;
+					Link->Rel = Field.RelTable;
+					Link->RelMine = Field.RelCol1;
+					Link->RelOther = Field.RelCol2;
+				}
+				if (!Rest.empty())
+				{ // "some linked record meets the rest of the path"
+					Link->Terms.push_back(SearchTerm(Field.Co, Rest, Op, Value));
+				}
+				else
+				{ // the list itself: compared with record ids, or with null for "has none"
+					if (Op != ST_EQ && Op != ST_NE && !bLists)
+					{
+						throw FError(Where + " lists records; search it with =, !=, in or not in");
+					}
+					const bool bNegative = Op == ST_NE || Op == ST_NOT_IN;
+					if (!bLists && Value.type == ST_NULL)
+					{
+						Link->bNegate = !bNegative;
+					}
+					else
+					{
+						Link->bNegate = bNegative;
+						FStoreTerm In;
+						In.Column = "id";
+						In.Op = ST_IN;
+						In.Ids = IdList(Where, Value);
+						Link->Terms.push_back(std::move(In));
+					}
+				}
+				Term.Link = std::move(Link);
+				return Term;
+			}
+
+			if (!Field.Stored())
+			{
+				throw FError("searching on " + Where + " is not supported: it is not stored" +
+				             (Field.Computed() ? " (declare it with .stored() to search on it)" : ""));
+			}
+			Term.Column = Field.Column;
+			if (bLists)
+			{
+				if (Field.Type != ST_F_INT && Field.Type != ST_F_MANY2ONE)
+				{
+					throw FError("'in' on " + Where + " is not supported: it works on whole numbers and links");
+				}
+				Term.Ids = IdList(Where, Value);
+			}
+			else
+			{
+				Term.Value = Checked(Model, Field, Value);
+			}
+			return Term;
+		}
+
+		// The conditions of a search, as the store understands them: all must hold.
+		// An "and", "or" or "not" stands before the conditions it applies to, so the
+		// list is read from its end: what each one applies to is then already known.
+		std::vector<FStoreTerm> SearchTerms(FModelClass* Model, const st_domain& Domain)
+		{
+			if (Model->bAbstract)
+			{
+				throw FError("model '" + Model->NameS + "' is abstract and cannot be searched");
+			}
+			struct FEntry
+			{
+				FStoreTerm Term;
+				int Depth = 1;
+			};
+			std::vector<FEntry> Stack;
+			const auto Pop = [&Stack]()
+			{
+				if (Stack.empty())
+				{
+					throw FError("the search conditions are incomplete: an \"and\", \"or\" or \"not\" has nothing after it to apply to");
+				}
+				FEntry Top = std::move(Stack.back());
+				Stack.pop_back();
+				return Top;
+			};
+			for (uint32_t Index = Domain.n; Index-- > 0;)
+			{
+				const st_term& Term = Domain.terms[Index];
+				FEntry Entry;
+				if (Term.op == ST_AND || Term.op == ST_OR)
+				{
+					const FStoreTerm::EGroup Group = Term.op == ST_AND ? FStoreTerm::All : FStoreTerm::Any;
+					FEntry First = Pop(), Second = Pop();
+					// "a or (b or c)" is one list of three: long lists stay flat however they were written.
+					if (Second.Term.Group == Group && (First.Term.Group != Group || Second.Term.Parts.size() > First.Term.Parts.size()))
+					{
+						std::swap(First, Second);
+					}
+					if (First.Term.Group == Group)
+					{
+						Entry = std::move(First);
+					}
+					else
+					{
+						Entry.Term.Group = Group;
+						Entry.Depth = First.Depth + 1;
+						Entry.Term.Parts.push_back(std::move(First.Term));
+					}
+					if (Second.Term.Group == Group)
+					{
+						Entry.Depth = std::max(Entry.Depth, Second.Depth);
+						for (FStoreTerm& Part : Second.Term.Parts)
+						{
+							Entry.Term.Parts.push_back(std::move(Part));
+						}
+					}
+					else
+					{
+						Entry.Depth = std::max(Entry.Depth, Second.Depth + 1);
+						Entry.Term.Parts.push_back(std::move(Second.Term));
+					}
+				}
+				else if (Term.op == ST_NOT)
+				{
+					FEntry Part = Pop();
+					Entry.Term.Group = FStoreTerm::Not;
+					Entry.Depth = Part.Depth + 1;
+					Entry.Term.Parts.push_back(std::move(Part.Term));
+				}
+				else if (Term.op == ST_TRUE)
+				{
+					Entry.Term.Group = FStoreTerm::All; // every one of no conditions holds
+				}
+				else
+				{
+					Entry.Term = SearchTerm(Model, NameOf(Term.field), Term.op, Term.value);
+				}
+				if (Entry.Depth > 64)
+				{
+					throw FError("the search conditions are nested too deeply");
+				}
+				Stack.push_back(std::move(Entry));
+			}
+			std::vector<FStoreTerm> Terms;
+			for (auto It = Stack.rbegin(); It != Stack.rend(); ++It)
+			{
+				Terms.push_back(std::move(It->Term));
+			}
+			return Terms;
+		}
+
+		// The order and slice a search asks for. Without an order the model's own
+		// applies; records that tie always come in id order, so pages never overlap.
+		FStorePage SearchPage(FModelClass* Model, const st_domain& Domain)
+		{
+			FStorePage Page;
+			Page.Limit = Domain.limit;
+			Page.Offset = Domain.offset;
+			if (Domain.norder)
+			{
+				for (uint32_t Index = 0; Index < Domain.norder; ++Index)
+				{
+					Page.Order.push_back({OrderColumn(Model, Domain.order[Index].field), Domain.order[Index].desc != 0});
+				}
+			}
+			else
+			{
+				Page.Order = Model->Order;
+			}
+			for (const FStoreOrder& Key : Page.Order)
+			{
+				if (Key.Column == "id")
+				{
+					return Page;
+				}
+			}
+			Page.Order.push_back({"id", false});
+			return Page;
+		}
+
+		st_rs STRATA_CALL BaseSearch(st_call* Call, st_domain Domain) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				FCache* Cache = C(Call->self.cache);
+				FModelClass* Model = Cache->Cls;
+				const std::vector<FStoreTerm> Terms = SearchTerms(Model, Domain);
+				const FStorePage Page = SearchPage(Model, Domain);
+				Flush(Env); // stored computed values that are out of date are settled first
+				std::vector<st_id> Ids = Env->Store().Search(Model->Table, Terms, Page);
+				return Browse(Env, Cache, Ids.data(), static_cast<uint32_t>(Ids.size()));
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return st_rs{};
+		}
+
+		int64_t STRATA_CALL BaseSearchCount(st_call* Call, st_domain Domain) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				FModelClass* Model = C(Call->self.cache)->Cls;
+				const std::vector<FStoreTerm> Terms = SearchTerms(Model, Domain);
+				Flush(Env);
+				return Env->Store().Count(Model->Table, Terms);
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return 0;
+		}
+
+		st_str STRATA_CALL BaseDisplayName(st_call* Call) noexcept
+		{
+			FEnv* Env = E(Call->env);
+			try
+			{
+				if (Call->self.n == 0)
+				{
+					return st_str{"", 0};
+				}
+				FCache* Cache = C(Call->self.cache);
+				FModelClass* Model = Cache->Cls;
+				if (Model->RecName)
+				{
+					st_value Value{};
+					if (!CellGet(Env, Cache, Call->self.rows[0], static_cast<uint32_t>(Model->Find(Model->RecName)), &Value))
+					{
+						return st_str{"", 0};
+					}
+					if (Value.type == ST_STR)
+					{
+						return st_str{Value.u.s, Value.len};
+					}
+				}
+				const st_blob* Blob = Env->Blob(Model->NameS + "," + std::to_string(Cache->Ids[Call->self.rows[0]]));
+				return st_str{Blob->data, Blob->len};
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return st_str{"", 0};
+		}
+
+		// ---- host functions that work on an environment ---------------------------------
+
+		st_cache* STRATA_CALL ApiEnvCache(st_env* RawEnv, st_name Model)
+		{
+			FEnv* Env = E(RawEnv);
+			FModelClass* Cls = Env->Reg->Get(Model);
+			if (!Cls)
+			{
+				Env->SetError("there is no model '" + NameOf(Model) + "' (is the app that defines it installed?)");
+				return nullptr;
+			}
+			return &Env->Cache(Cls)->Abi;
+		}
+		st_rs STRATA_CALL ApiBrowse(st_env* Env, st_cache* Cache, const st_id* Ids, uint32_t Count)
+		{
+			return Browse(E(Env), C(Cache), Ids, Count);
+		}
+		int STRATA_CALL ApiCellGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot, st_value* Out)
+		{
+			return CellGet(E(Env), C(Cache), Row, Slot, Out) ? 1 : 0;
+		}
+		int STRATA_CALL ApiEnsureLoaded(st_env* Env, st_cache* Cache, uint32_t Slot)
+		{
+			return EnsureLoaded(E(Env), C(Cache), Slot) ? 1 : 0;
+		}
+		st_rs STRATA_CALL ApiRelGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot)
+		{
+			return RelGet(E(Env), C(Cache), Row, Slot);
+		}
+		void* STRATA_CALL ApiAlloc(st_env* Env, uint64_t Bytes)
+		{
+			return E(Env)->Arena.Alloc(static_cast<size_t>(Bytes));
+		}
+
+		int STRATA_CALL ApiCellSet(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value Value)
+		{
+			FEnv* Env = E(RawEnv);
+			FCache* Cache = C(RawCache);
+			try
+			{
+				if (Row >= Cache->Ids.size() || Slot >= Cache->Cls->Fields.size())
+				{
+					throw FError("set: no such record or field");
+				}
+				const FField& Field = Cache->Cls->Fields[Slot];
+				if (Field.Computed())
+				{ // inside its compute method this is how the value is given
+					for (auto It = Env->Computing.rbegin(); It != Env->Computing.rend(); ++It)
+					{
+						if (It->Cls == Cache->Cls && (It->Slot == Slot || (It->Method && It->Method == Field.Compute)))
+						{
+							Assign(Env, *It, Cache, Row, Field, Value);
+							return 1;
+						}
+					}
+				}
+				Base::Write(FRecordset(RawEnv, Env->Rows(Cache, {Row})), MakeVals(Env, {{Cache->Cls->Fields[Slot].Name, Value}}));
+				return 1;
+			}
+			catch (const std::exception& Ex)
+			{
+				Env->SetError(Ex.what());
+			}
+			return 0;
+		}
+
+		int STRATA_CALL ApiFlush(st_env* Env)
+		{
+			try
+			{
+				Flush(E(Env));
+				return 1;
+			}
+			catch (const std::exception& Ex)
+			{
+				E(Env)->SetError(Ex.what());
+			}
+			return 0;
+		}
+		int STRATA_CALL ApiCommit(st_env* Env)
+		{
+			try
+			{
+				E(Env)->Commit();
+				return 1;
+			}
+			catch (const std::exception& Ex)
+			{
+				E(Env)->SetError(Ex.what());
+			}
+			return 0;
+		}
+		int STRATA_CALL ApiRollback(st_env* Env)
+		{
+			try
+			{
+				E(Env)->Rollback();
+				return 1;
+			}
+			catch (const std::exception& Ex)
+			{
+				E(Env)->SetError(Ex.what());
+			}
+			return 0;
+		}
+		uint32_t STRATA_CALL ApiSavepoint(st_env* Env)
+		{
+			try
+			{
+				return E(Env)->Savepoint();
+			}
+			catch (const std::exception& Ex)
+			{
+				E(Env)->SetError(Ex.what());
+			}
+			return 0;
+		}
+		int STRATA_CALL ApiSavepointEnd(st_env* Env, uint32_t Savepoint, int Keep)
+		{
+			try
+			{
+				E(Env)->SavepointEnd(Savepoint, Keep != 0);
+				return 1;
+			}
+			catch (const std::exception& Ex)
+			{
+				E(Env)->SetError(Ex.what());
+			}
+			return 0;
+		}
+
+		st_vals* STRATA_CALL ApiValsNew(st_env* RawEnv)
+		{
+			FEnv* Env = E(RawEnv);
+			Env->Vals.emplace_back();
+			Env->Vals.back().Env = Env;
+			return reinterpret_cast<st_vals*>(&Env->Vals.back());
+		}
+		void STRATA_CALL ApiValsSet(st_vals* Vals, st_name Field, st_value Value)
+		{
+			auto* Ptr = reinterpret_cast<FValsObj*>(Vals);
+			if (Value.type == ST_STR)
+			{
+				Value.u.s = Ptr->Env->Blob(std::string_view(Value.u.s, Value.len))->data; // keep our own copy
+			}
+			if ((Value.type == ST_IDS || Value.type == ST_IDS_ADD || Value.type == ST_IDS_REMOVE) && Value.len)
+			{
+				auto* Copy = static_cast<st_id*>(Ptr->Env->Arena.Alloc(sizeof(st_id) * Value.len));
+				std::copy(Value.u.ids, Value.u.ids + Value.len, Copy);
+				Value.u.ids = Copy;
+			}
+			for (auto& Kv : Ptr->Items)
+			{
+				if (Kv.first == Field)
+				{
+					Kv.second = Value;
+					return;
+				}
+			}
+			Ptr->Items.emplace_back(Field, Value);
+		}
+		int STRATA_CALL ApiValsGet(const st_vals* Vals, st_name Field, st_value* Out)
+		{
+			const auto* ValsObj = reinterpret_cast<const FValsObj*>(Vals);
+			for (const auto& Kv : ValsObj->Items)
+			{
+				if (Kv.first == Field)
+				{
+					*Out = Kv.second;
+					return 1;
+				}
+			}
+			return 0;
+		}
+		uint32_t STRATA_CALL ApiValsCount(const st_vals* Vals)
+		{
+			return static_cast<uint32_t>(reinterpret_cast<const FValsObj*>(Vals)->Items.size());
+		}
+		void STRATA_CALL ApiValsAt(const st_vals* Vals, uint32_t Index, st_name* Field, st_value* Value)
+		{
+			const auto& Kv = reinterpret_cast<const FValsObj*>(Vals)->Items[Index];
+			*Field = Kv.first;
+			*Value = Kv.second;
+		}
+
+		void STRATA_CALL ApiSetError(st_env* Env, const char* Msg, uint64_t Len)
+		{
+			E(Env)->SetError(std::string_view(Msg, static_cast<size_t>(Len)));
+		}
+		st_str STRATA_CALL ApiGetError(st_env* Env)
+		{
+			return st_str{E(Env)->Error.data(), E(Env)->Error.size()};
+		}
+		void STRATA_CALL ApiClearError(st_env* Env)
+		{
+			E(Env)->Abi.error = 0;
+		}
+
+		int STRATA_CALL ApiCallDynamic(st_env* RawEnv, st_rs Self, st_name Method, const st_value* Args, uint32_t Count, st_value* Ret)
+		{
+			FEnv* Env = E(RawEnv);
+			if (!Self.cache)
+			{
+				Env->SetError("name-based call on a null recordset");
+				return 0;
+			}
+			FModelClass* Model = C(Self.cache)->Cls;
+			uint32_t Mid = MethodFind(Method);
+			if (!Mid || Mid >= Model->Chains.size() || Model->Chains[Mid].len == 0)
+			{
+				Env->SetError("model '" + Model->NameS + "' has no method '" + NameOf(Method) + "'");
+				return 0;
+			}
+			st_call Call{RawEnv, Self, &Model->Chains[Mid], 0, Mid};
+			return Model->ChainThunks[Mid][0](Model->ChainFns[Mid][0], &Call, Args, Count, Ret);
+		}
+
+	} // namespace
+
+	void Flush(FEnv* Env)
+	{
+		WriteComputed(Env);
+		while (!Env->Todo.empty())
+		{
+			auto It = Env->Todo.begin();
+			const std::pair<uint32_t, uint32_t> Key = It->first;
+			const std::vector<st_id> Ids(It->second.begin(), It->second.end());
+			Env->Todo.erase(It);
+			if (!Ids.empty())
+			{
+				Recompute(Env, Env->Reg->Models[Key.first].get(), Key.second, Ids);
+			}
+		}
+	}
+
+	static bool ComputeCell(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
+	{
+		const FField& Field = Cache->Cls->Fields[Slot];
+		try
+		{
+			if (!Field.Stored())
+			{
+				Recompute(Env, Cache->Cls, Slot, {Cache->Ids[Row]});
+				return true;
+			}
+			auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
+			if (It != Env->Todo.end() && It->second.count(Cache->Ids[Row]))
+			{ // out of date: settle every record that is waiting
+				const std::vector<st_id> Ids(It->second.begin(), It->second.end());
+				Env->Todo.erase(It);
+				Recompute(Env, Cache->Cls, Slot, Ids);
+				return true;
+			}
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->SetError(Exception.what());
+			return false;
+		}
+		return Prefetch(Env, Cache, Slot); // up to date in storage
+	}
+
+	static bool ComputeColumn(FEnv* Env, FCache* Cache, uint32_t Slot)
+	{
+		const FField& Field = Cache->Cls->Fields[Slot];
+		try
+		{
+			std::vector<st_id> Ids;
+			if (Field.Stored())
+			{
+				auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
+				if (It != Env->Todo.end())
+				{
+					Ids.assign(It->second.begin(), It->second.end());
+					Env->Todo.erase(It);
+				}
+			}
+			else
+			{
+				for (uint32_t Row = 0; Row < Cache->Ids.size(); ++Row)
+				{
+					if (Cache->States[Slot][Row] == 0 && !Cache->Gone[Row])
+					{
+						Ids.push_back(Cache->Ids[Row]);
+					}
+				}
+			}
+			Recompute(Env, Cache->Cls, Slot, Ids);
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->SetError(Exception.what());
+			return false;
+		}
+		return Field.Stored() ? Prefetch(Env, Cache, Slot) : true;
+	}
+
+	void FillEnvApi(st_host_api& Api)
+	{
+		Api.env_cache = &ApiEnvCache;
+		Api.browse = &ApiBrowse;
+		Api.cell_get = &ApiCellGet;
+		Api.ensure_loaded = &ApiEnsureLoaded;
+		Api.rel_get = &ApiRelGet;
+		Api.cell_set = &ApiCellSet;
+		Api.commit = &ApiCommit;
+		Api.rollback = &ApiRollback;
+		Api.savepoint = &ApiSavepoint;
+		Api.savepoint_end = &ApiSavepointEnd;
+		Api.flush = &ApiFlush;
+		Api.alloc = &ApiAlloc;
+		Api.vals_new = &ApiValsNew;
+		Api.vals_set = &ApiValsSet;
+		Api.vals_get = &ApiValsGet;
+		Api.vals_count = &ApiValsCount;
+		Api.vals_at = &ApiValsAt;
+		Api.set_error = &ApiSetError;
+		Api.get_error = &ApiGetError;
+		Api.clear_error = &ApiClearError;
+		Api.call_dynamic = &ApiCallDynamic;
+	}
+
+	void DefineBaseApp(FAppDef& App)
+	{
+		App.Name = "base";
+		App.Version = "1.0";
+		App.Summary = "Built-in base model";
+		App.Models.emplace_back();
+		FModelDef& ModelDef = App.Models.back();
+		ModelDef.App = &App;
+		ModelDef.Name = Intern("base");
+		FVal Yes;
+		Yes.Type = ST_BOOL;
+		Yes.IntValue = 1;
+		ModelDef.Attrs.emplace_back(Intern("abstract"), Yes);
+		ModelDef.Methods.push_back({Base::Create.Id, reinterpret_cast<void*>(&BaseCreate), &Detail::TThunk<FRecordset, FVals>::Fn});
+		ModelDef.Methods.push_back({Base::Write.Id, reinterpret_cast<void*>(&BaseWrite), &Detail::TThunk<bool, FVals>::Fn});
+		ModelDef.Methods.push_back({Base::Unlink.Id, reinterpret_cast<void*>(&BaseUnlink), &Detail::TThunk<bool>::Fn});
+		ModelDef.Methods.push_back({Base::Search.Id, reinterpret_cast<void*>(&BaseSearch), &Detail::TThunk<FRecordset, FDomain>::Fn});
+		ModelDef.Methods.push_back({Base::SearchCount.Id, reinterpret_cast<void*>(&BaseSearchCount), &Detail::TThunk<int64_t, FDomain>::Fn});
+		ModelDef.Methods.push_back({Base::DisplayName.Id, reinterpret_cast<void*>(&BaseDisplayName), &Detail::TThunk<std::string_view>::Fn});
+	}
+
+} // namespace Strata::Core

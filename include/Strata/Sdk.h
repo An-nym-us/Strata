@@ -1,0 +1,1763 @@
+// Strata/Sdk.h
+//
+// The app author's C++ layer. Header-only and compiled into each app, so none
+// of these types ever cross a binary boundary: everything is translated to the
+// plain C contract in Abi.h at the edge.
+#pragma once
+
+#include "Abi.h"
+
+#include <cstring>
+#include <deque>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace Strata
+{
+
+	inline const st_host_api* GApi = nullptr;
+
+	struct FError : std::runtime_error
+	{
+		using std::runtime_error::runtime_error;
+	};
+
+	class FRecordset;
+	class FVals;
+	class FDomain;
+	class FEnv;
+	template <class Sig>
+	struct TMethod;
+	template <class Sig>
+	struct TCall;
+
+	namespace Detail
+	{
+
+		// Every Field/Method/Name key in a binary links itself here and is bound to
+		// host ids once, when the binary's app is defined.
+		struct FKey
+		{
+			FKey* Next;
+			virtual void Bind() = 0;
+			FKey();
+
+		protected:
+			~FKey() = default;
+		};
+		inline FKey*& KeyHead()
+		{
+			static FKey* Head = nullptr;
+			return Head;
+		}
+		inline FKey::FKey() : Next(KeyHead())
+		{
+			KeyHead() = this;
+		}
+		inline void BindKeys()
+		{
+			for (FKey* Key = KeyHead(); Key; Key = Key->Next)
+			{
+				Key->Bind();
+			}
+		}
+
+		inline st_name Intern(std::string_view Text)
+		{
+			return GApi->intern(Text.data(), Text.size());
+		}
+		inline std::string NameStr(st_name Name)
+		{
+			st_str Text = GApi->name_str(Name);
+			return std::string(Text.ptr, static_cast<size_t>(Text.len));
+		}
+		inline void SetError(st_env* Env, std::string_view Message)
+		{
+			GApi->set_error(Env, Message.data(), Message.size());
+		}
+		[[noreturn]] inline void Raise(st_env* Env)
+		{
+			st_str Message = GApi->get_error(Env);
+			std::string Msg(Message.ptr, static_cast<size_t>(Message.len));
+			GApi->clear_error(Env);
+			throw FError(Msg);
+		}
+
+	} // namespace Detail
+
+	// A name bound once, for model and event names used on hot paths.
+	struct FName : Detail::FKey
+	{
+		const char* Text;
+		st_name Id = 0;
+		explicit FName(const char* Str) : Text(Str)
+		{
+		}
+		void Bind() override
+		{
+			Id = Detail::Intern(Text);
+		}
+	};
+
+	// ---- dynamic value ---------------------------------------------------------
+
+	struct FValue
+	{
+		st_value Raw{};
+		FValue() = default;
+		FValue(st_value Value) : Raw(Value)
+		{
+		}
+		FValue(bool bValue)
+		{
+			Raw.type = ST_BOOL;
+			Raw.u.i = bValue ? 1 : 0;
+		}
+		FValue(int Index)
+		{
+			Raw.type = ST_INT;
+			Raw.u.i = Index;
+		}
+		FValue(int64_t Index)
+		{
+			Raw.type = ST_INT;
+			Raw.u.i = Index;
+		}
+		FValue(double Value)
+		{
+			Raw.type = ST_FLOAT;
+			Raw.u.f = Value;
+		}
+		FValue(std::string_view Text)
+		{
+			Raw.type = ST_STR;
+			Raw.len = static_cast<uint32_t>(Text.size());
+			Raw.u.s = Text.data();
+		}
+		FValue(const char* Text) : FValue(std::string_view(Text))
+		{
+		}
+		FValue(const std::string& Text) : FValue(std::string_view(Text))
+		{
+		}
+		static FValue Ref(st_id Id)
+		{
+			FValue Result;
+			Result.Raw.type = ST_REF;
+			Result.Raw.u.i = Id;
+			return Result;
+		}
+		// Values for to-many fields. Ids() replaces the links, Link() adds, Unlink() removes.
+		// The list is not copied here: pass the value on (into vals) before the list goes away.
+		static FValue Ids(const st_id* Ids, uint32_t Count, uint32_t Type = ST_IDS)
+		{
+			FValue Result;
+			Result.Raw.type = Type;
+			Result.Raw.len = Count;
+			Result.Raw.u.ids = Ids;
+			return Result;
+		}
+		static FValue Ids(std::initializer_list<st_id> List)
+		{
+			return Ids(List.begin(), static_cast<uint32_t>(List.size()));
+		}
+		static FValue Ids(const std::vector<st_id>& List)
+		{
+			return Ids(List.data(), static_cast<uint32_t>(List.size()));
+		}
+		static FValue Ids(const FRecordset& Records);
+		static FValue Link(const FRecordset& Records);
+		static FValue Unlink(const FRecordset& Records);
+		bool IsIds() const
+		{
+			return Raw.type == ST_IDS || Raw.type == ST_IDS_ADD || Raw.type == ST_IDS_REMOVE;
+		}
+		uint32_t Count() const
+		{
+			return IsIds() ? Raw.len : 0;
+		}
+		st_id IdAt(uint32_t Index) const
+		{
+			return Raw.u.ids[Index];
+		}
+		bool IsNull() const
+		{
+			return Raw.type == ST_NULL;
+		}
+		bool AsBool() const
+		{
+			return Raw.type == ST_FLOAT ? Raw.u.f != 0 : (Raw.type != ST_NULL && Raw.type != ST_STR && Raw.u.i != 0);
+		}
+		int64_t AsInt() const
+		{
+			return Raw.type == ST_FLOAT ? static_cast<int64_t>(Raw.u.f) : (Raw.type == ST_NULL || Raw.type == ST_STR ? 0 : Raw.u.i);
+		}
+		double AsFloat() const
+		{
+			return Raw.type == ST_FLOAT ? Raw.u.f : static_cast<double>(AsInt());
+		}
+		std::string_view AsStr() const
+		{
+			return Raw.type == ST_STR ? std::string_view(Raw.u.s, Raw.len) : std::string_view();
+		}
+	};
+	static_assert(sizeof(FValue) == sizeof(st_value), "Value must be layout-compatible with st_value");
+
+	// ---- typed field handles ---------------------------------------------------
+
+	namespace Detail
+	{
+		template <class T>
+		struct TCellCodec;
+		template <>
+		struct TCellCodec<bool>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_BOOL;
+			}
+			static bool Get(st_cell Cell)
+			{
+				return Cell.i != 0;
+			}
+			static bool Val(const st_value& Value)
+			{
+				return FValue(Value).AsBool();
+			}
+		};
+		template <>
+		struct TCellCodec<int64_t>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_INT || Type == ST_F_MANY2ONE || Type == ST_F_BOOL;
+			}
+			static int64_t Get(st_cell Cell)
+			{
+				return Cell.i;
+			}
+			static int64_t Val(const st_value& Value)
+			{
+				return FValue(Value).AsInt();
+			}
+		};
+		template <>
+		struct TCellCodec<double>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_FLOAT;
+			}
+			static double Get(st_cell Cell)
+			{
+				return Cell.f;
+			}
+			static double Val(const st_value& Value)
+			{
+				return FValue(Value).AsFloat();
+			}
+		};
+		template <>
+		struct TCellCodec<std::string_view>
+		{
+			static bool Ok(uint32_t Type)
+			{
+				return Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION;
+			}
+			static std::string_view Get(st_cell Cell)
+			{
+				return Cell.p ? std::string_view(Cell.p->data, Cell.p->len) : std::string_view();
+			}
+			static std::string_view Val(const st_value& Value)
+			{
+				return FValue(Value).AsStr();
+			}
+		};
+	} // namespace Detail
+
+	// TField<double> CreditLimit{"credit_limit"};  T is bool, int64_t, double or std::string_view,
+	// or Recordset for a many2one, one2many or many2many field read as records.
+	template <class T>
+	struct TField : Detail::FKey
+	{
+		const char* Text;
+		st_name Name = 0;
+		explicit TField(const char* Str) : Text(Str)
+		{
+		}
+		void Bind() override
+		{
+			Name = Detail::Intern(Text);
+		}
+	};
+
+	// ---- recordsets ------------------------------------------------------------
+
+	class FRecordset
+	{
+		st_env* EnvPtr = nullptr;
+		st_rs Rs{};
+
+		void NeedOne() const
+		{
+			if (!Rs.cache || Rs.n == 0)
+			{
+				throw FError("expected a record, got an empty recordset");
+			}
+		}
+		const st_field_slot* Slot(st_name Name, const char* Text) const
+		{
+			const st_field_slot* Fs = st_find_slot(Rs.cache->model, Name);
+			if (!Fs)
+			{
+				throw FError("model '" + Detail::NameStr(Rs.cache->model->name) + "' has no field '" + Text + "'");
+			}
+			return Fs;
+		}
+		FRecordset Related(const st_field_slot* Fs) const
+		{
+			st_rs Result = GApi->rel_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot);
+			if (EnvPtr->error)
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return FRecordset(EnvPtr, Result);
+		}
+
+	public:
+		FRecordset() = default;
+		FRecordset(st_env* Env, st_rs Rs) : EnvPtr(Env), Rs(Rs)
+		{
+		}
+
+		uint32_t Num() const
+		{
+			return Rs.n;
+		}
+		bool IsEmpty() const
+		{
+			return Rs.n == 0;
+		}
+		st_id Id(uint32_t Index = 0) const
+		{
+			return Rs.cache->ids[Rs.rows[Index]];
+		}
+		std::vector<st_id> Ids() const
+		{
+			std::vector<st_id> Out(Rs.n);
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				Out[Index] = Id(Index);
+			}
+			return Out;
+		}
+		FRecordset operator[](uint32_t Index) const
+		{
+			return FRecordset(EnvPtr, st_rs{Rs.cache, Rs.rows + Index, 1, 0});
+		}
+		std::string Model() const
+		{
+			return Detail::NameStr(Rs.cache->model->name);
+		}
+
+		struct FIterator
+		{
+			const FRecordset* Records;
+			uint32_t Index;
+			FRecordset operator*() const
+			{
+				return (*Records)[Index];
+			}
+			FIterator& operator++()
+			{
+				++Index;
+				return *this;
+			}
+			bool operator!=(const FIterator& Other) const
+			{
+				return Index != Other.Index;
+			}
+		};
+		FIterator begin() const
+		{
+			return FIterator{this, 0};
+		}
+		FIterator end() const
+		{
+			return FIterator{this, Rs.n};
+		}
+
+		// Typed read of the first record: a direct memory read when the value is loaded.
+		template <class T>
+		T Get(const TField<T>& Field) const
+		{
+			NeedOne();
+			const st_field_slot* Fs = Slot(Field.Name, Field.Text);
+			if (!Detail::TCellCodec<T>::Ok(Fs->type))
+			{
+				throw FError(std::string("field '") + Field.Text + "' is read with the wrong type");
+			}
+			uint32_t Row = Rs.rows[0];
+			if (!(Fs->flags & ST_FF_INDIRECT))
+			{
+				const st_column& Col = Rs.cache->cols[Fs->slot];
+				uint8_t State = Col.state[Row];
+				if (State == 1)
+				{
+					return Detail::TCellCodec<T>::Get(Col.cells[Row]);
+				}
+				if (State == 2)
+				{
+					return T{};
+				}
+			}
+			st_value Value{};
+			if (!GApi->cell_get(EnvPtr, Rs.cache, Row, Fs->slot, &Value))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return Detail::TCellCodec<T>::Val(Value);
+		}
+
+		// The records a relational field of the first record refers to.
+		FRecordset Get(const TField<FRecordset>& Field) const
+		{
+			NeedOne();
+			return Related(Slot(Field.Name, Field.Text));
+		}
+		FRecordset Related(std::string_view Field) const
+		{
+			NeedOne();
+			std::string Text(Field);
+			return Related(Slot(Detail::Intern(Field), Text.c_str()));
+		}
+
+		FValue Get(std::string_view Field) const
+		{
+			NeedOne();
+			std::string Text(Field);
+			const st_field_slot* Fs = Slot(Detail::Intern(Field), Text.c_str());
+			st_value Value{};
+			if (!GApi->cell_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, &Value))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return FValue(Value);
+		}
+
+		// Sets one field of the first record. Inside the field's compute method
+		// this assigns the computed value; anywhere else it writes the field.
+		void Set(std::string_view Field, const FValue& Value) const
+		{
+			NeedOne();
+			std::string Text(Field);
+			const st_field_slot* Fs = Slot(Detail::Intern(Field), Text.c_str());
+			if (!GApi->cell_set(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, Value.Raw))
+			{
+				Detail::Raise(EnvPtr);
+			}
+		}
+		template <class T>
+		void Set(const TField<T>& Field, std::type_identity_t<T> Value) const
+		{
+			NeedOne();
+			if (!GApi->cell_set(EnvPtr, Rs.cache, Rs.rows[0], Slot(Field.Name, Field.Text)->slot, FValue(Value).Raw))
+			{
+				Detail::Raise(EnvPtr);
+			}
+		}
+
+		// Sum of a float field over every record: a tight loop over one column.
+		double Sum(const TField<double>& Field) const
+		{
+			if (!Rs.cache || Rs.n == 0)
+			{
+				return 0;
+			}
+			const st_field_slot* Fs = Slot(Field.Name, Field.Text);
+			if (Fs->flags & ST_FF_INDIRECT)
+			{
+				double Acc = 0;
+				for (FRecordset Record : *this)
+				{
+					Acc += Record.Get(Field);
+				}
+				return Acc;
+			}
+			if (!GApi->ensure_loaded(EnvPtr, Rs.cache, Fs->slot))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			const st_cell* Cells = Rs.cache->cols[Fs->slot].cells;
+			double Acc = 0;
+			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			{
+				Acc += Cells[Rs.rows[Index]].f;
+			}
+			return Acc;
+		}
+
+		FRecordset Browse(std::initializer_list<st_id> Ids) const
+		{
+			return Browse(Ids.begin(), static_cast<uint32_t>(Ids.size()));
+		}
+		FRecordset Browse(const st_id* Ids, uint32_t Count) const
+		{
+			st_rs Result = GApi->browse(EnvPtr, Rs.cache, Ids, Count);
+			if (EnvPtr->error)
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return FRecordset(EnvPtr, Result);
+		}
+
+		// Name-based call with dynamic arguments (the slow path, for RPC-style use).
+		FValue CallDynamic(std::string_view Method, std::initializer_list<FValue> Args = {}) const
+		{
+			st_value Ret{};
+			const st_value* Left = Args.size() ? &Args.begin()->Raw : nullptr;
+			if (!GApi->call_dynamic(EnvPtr, Rs, Detail::Intern(Method), Left, static_cast<uint32_t>(Args.size()), &Ret))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return FValue(Ret);
+		}
+
+		template <class R, class... A>
+		R Call(const TMethod<R(A...)>& Method, std::type_identity_t<A>... Args) const
+		{
+			return Method(*this, Args...);
+		}
+
+		FEnv Env() const;
+		st_env* RawEnv() const
+		{
+			return EnvPtr;
+		}
+		st_rs Raw() const
+		{
+			return Rs;
+		}
+	};
+
+	inline FValue FValue::Ids(const FRecordset& Records)
+	{
+		uint32_t Count = Records.RawEnv() ? Records.Num() : 0;
+		if (!Count)
+		{
+			return Ids(nullptr, 0);
+		}
+		st_id* List = static_cast<st_id*>(GApi->alloc(Records.RawEnv(), sizeof(st_id) * Count)); // lives as long as the environment
+		for (uint32_t Index = 0; Index < Count; ++Index)
+		{
+			List[Index] = Records.Id(Index);
+		}
+		return Ids(List, Count);
+	}
+	inline FValue FValue::Link(const FRecordset& Records)
+	{
+		FValue Result = Ids(Records);
+		Result.Raw.type = ST_IDS_ADD;
+		return Result;
+	}
+	inline FValue FValue::Unlink(const FRecordset& Records)
+	{
+		FValue Result = Ids(Records);
+		Result.Raw.type = ST_IDS_REMOVE;
+		return Result;
+	}
+
+	// ---- vals, domains, environment --------------------------------------------
+
+	class FVals
+	{
+		st_vals* Ptr = nullptr;
+
+	public:
+		FVals() = default;
+		explicit FVals(st_vals* Vals) : Ptr(Vals)
+		{
+		}
+		FVals& Set(std::string_view Field, const FValue& Value)
+		{
+			GApi->vals_set(Ptr, Detail::Intern(Field), Value.Raw);
+			return *this;
+		}
+		template <class T>
+		FVals& Set(const TField<T>& Field, std::type_identity_t<T> Value)
+		{
+			GApi->vals_set(Ptr, Field.Name, FValue(Value).Raw);
+			return *this;
+		}
+		bool Has(std::string_view Field) const
+		{
+			st_value Value{};
+			return GApi->vals_get(Ptr, Detail::Intern(Field), &Value) != 0;
+		}
+		FValue Get(std::string_view Field) const
+		{
+			st_value Value{};
+			GApi->vals_get(Ptr, Detail::Intern(Field), &Value);
+			return FValue(Value);
+		}
+		uint32_t Num() const
+		{
+			return GApi->vals_count(Ptr);
+		}
+		st_vals* Raw() const
+		{
+			return Ptr;
+		}
+	};
+
+	struct FTerm
+	{
+		std::string_view Field;
+		st_op Op;
+		FValue Value;
+	};
+
+	// What to search for, in what order, and which slice of the result to return.
+	//
+	//   FDomain{{"state", ST_EQ, "sale"}, {"amount", ST_GT, 100.0}}   both must hold
+	//   FDomain::Any({A, B})   or   A || B                             either holds
+	//   FDomain::Not(A)        or   !A                                 does not hold
+	//   Domain.OrderBy("name desc, id").Offset(40).Limit(20)           the third page of twenty
+	class FDomain
+	{
+		std::vector<st_term> Terms; // "and", "or" and "not" stand before what they apply to, as in Odoo
+		std::vector<st_order> Orders;
+		uint32_t MaxRows = 0;
+		uint32_t Skip = 0;
+
+		// How many complete conditions stand side by side.
+		uint32_t Roots() const
+		{
+			uint32_t Count = 0;
+			int64_t Open = 0;
+			for (const st_term& Term : Terms)
+			{
+				if (Open == 0)
+				{
+					++Count;
+					Open = 1;
+				}
+				Open += (Term.op == ST_AND || Term.op == ST_OR) ? 1 : (Term.op == ST_NOT ? 0 : -1);
+			}
+			return Count;
+		}
+		// Adds everything `Part` asks for as one condition.
+		void AppendWhole(const FDomain& Part)
+		{
+			const uint32_t Count = Part.Roots();
+			if (Count == 0)
+			{
+				Operator(ST_TRUE);
+				return;
+			}
+			for (uint32_t Index = 1; Index < Count; ++Index)
+			{
+				Operator(ST_AND);
+			}
+			Terms.insert(Terms.end(), Part.Terms.begin(), Part.Terms.end());
+		}
+		static FDomain Join(st_op Op, std::initializer_list<FDomain> Parts)
+		{
+			FDomain Joined;
+			for (size_t Index = 1; Index < Parts.size(); ++Index)
+			{
+				Joined.Operator(Op);
+			}
+			for (const FDomain& Part : Parts)
+			{
+				Joined.AppendWhole(Part);
+			}
+			return Joined;
+		}
+
+	public:
+		FDomain() = default;
+		FDomain(std::initializer_list<FTerm> Terms)
+		{
+			for (const FTerm& Term : Terms)
+			{
+				Where(Term.Field, Term.Op, Term.Value);
+			}
+		}
+		FDomain& Where(std::string_view Field, st_op Op, const FValue& Value)
+		{
+			Terms.push_back(st_term{Detail::Intern(Field), static_cast<uint32_t>(Op), Value.Raw});
+			return *this;
+		}
+		// For writing conditions the way Odoo does: ST_OR and ST_AND apply to the next
+		// two conditions, ST_NOT to the next one. Any() and Not() are easier to read.
+		FDomain& Operator(st_op Op)
+		{
+			Terms.push_back(st_term{0, static_cast<uint32_t>(Op), FValue().Raw});
+			return *this;
+		}
+		// Records that meet every one of `Parts`.
+		static FDomain All(std::initializer_list<FDomain> Parts)
+		{
+			return Join(ST_AND, Parts);
+		}
+		// Records that meet at least one of `Parts`.
+		static FDomain Any(std::initializer_list<FDomain> Parts)
+		{
+			return Parts.size() == 0 ? Not(FDomain()) : Join(ST_OR, Parts);
+		}
+		// Records that do not meet `Part`.
+		static FDomain Not(const FDomain& Part)
+		{
+			FDomain Negated;
+			Negated.Operator(ST_NOT);
+			Negated.AppendWhole(Part);
+			return Negated;
+		}
+		friend FDomain operator&&(const FDomain& Left, const FDomain& Right)
+		{
+			return All({Left, Right});
+		}
+		friend FDomain operator||(const FDomain& Left, const FDomain& Right)
+		{
+			return Any({Left, Right});
+		}
+		FDomain operator!() const
+		{
+			return Not(*this);
+		}
+
+		// The order of the result: stored fields of the model, or "id". Without one,
+		// the model's own order applies. Records that tie come in id order.
+		FDomain& OrderBy(std::string_view Field, bool bDescending)
+		{
+			Orders.push_back(st_order{Detail::Intern(Field), bDescending ? 1u : 0u});
+			return *this;
+		}
+		// The same, written as Odoo does: "name desc, id".
+		FDomain& OrderBy(std::string_view Spec)
+		{
+			while (!Spec.empty())
+			{
+				const size_t Comma = Spec.find(',');
+				std::string_view Part = Spec.substr(0, Comma);
+				Spec = Comma == std::string_view::npos ? std::string_view() : Spec.substr(Comma + 1);
+				while (!Part.empty() && Part.front() == ' ')
+				{
+					Part.remove_prefix(1);
+				}
+				while (!Part.empty() && Part.back() == ' ')
+				{
+					Part.remove_suffix(1);
+				}
+				const size_t Space = Part.find(' ');
+				std::string Direction(Space == std::string_view::npos ? std::string_view() : Part.substr(Space + 1));
+				for (char& Ch : Direction)
+				{
+					Ch = (Ch >= 'A' && Ch <= 'Z') ? static_cast<char>(Ch - 'A' + 'a') : Ch;
+				}
+				while (!Direction.empty() && Direction.front() == ' ')
+				{
+					Direction.erase(0, 1);
+				}
+				if (!Direction.empty() && Direction != "asc" && Direction != "desc")
+				{
+					throw FError("an order is written like \"name desc, id\"; '" + std::string(Part) + "' is not understood");
+				}
+				if (Part.empty())
+				{
+					throw FError("an order is written like \"name desc, id\"; a field name is missing");
+				}
+				OrderBy(Part.substr(0, Space), Direction == "desc");
+			}
+			return *this;
+		}
+		FDomain& Limit(uint32_t Count)
+		{
+			MaxRows = Count;
+			return *this;
+		}
+		// Skips this many records from the start of the result.
+		FDomain& Offset(uint32_t Count)
+		{
+			Skip = Count;
+			return *this;
+		}
+		static FDomain FromRaw(st_domain Domain)
+		{
+			FDomain Conditions;
+			Conditions.Terms.assign(Domain.terms, Domain.terms + Domain.n);
+			Conditions.Orders.assign(Domain.order, Domain.order + Domain.norder);
+			Conditions.MaxRows = Domain.limit;
+			Conditions.Skip = Domain.offset;
+			return Conditions;
+		}
+		st_domain Raw() const
+		{
+			return st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), MaxRows, Skip, static_cast<uint32_t>(Orders.size()), Orders.data()};
+		}
+	};
+
+	class FEnv
+	{
+		st_env* Ptr;
+
+	public:
+		explicit FEnv(st_env* Env) : Ptr(Env)
+		{
+		}
+
+		FRecordset operator[](std::string_view Model) const
+		{
+			return At(Detail::Intern(Model));
+		}
+		FRecordset operator[](const FName& Model) const
+		{
+			return At(Model.Id);
+		}
+		FRecordset At(st_name Model) const
+		{
+			st_cache* Cache = GApi->env_cache(Ptr, Model);
+			if (!Cache)
+			{
+				Detail::Raise(Ptr);
+			}
+			return FRecordset(Ptr, st_rs{Cache, nullptr, 0, 0});
+		}
+		FVals Vals(std::initializer_list<std::pair<std::string_view, FValue>> Items = {}) const
+		{
+			FVals Vals(GApi->vals_new(Ptr));
+			for (const auto& Kv : Items)
+			{
+				Vals.Set(Kv.first, Kv.second);
+			}
+			return Vals;
+		}
+		// Copies text into request memory, so a string_view of it can be returned from a method.
+		std::string_view Hold(std::string_view Text) const
+		{
+			char* Pointer = static_cast<char*>(GApi->alloc(Ptr, Text.size() + 1));
+			std::memcpy(Pointer, Text.data(), Text.size());
+			Pointer[Text.size()] = 0;
+			return std::string_view(Pointer, Text.size());
+		}
+		template <class S>
+		S& Service(std::string_view Name) const
+		{
+			void* Pointer = GApi->service(Ptr, Detail::Intern(Name));
+			if (!Pointer)
+			{
+				Detail::Raise(Ptr);
+			}
+			return *static_cast<S*>(Pointer);
+		}
+		void Emit(std::string_view Event, std::initializer_list<FValue> Args = {}) const
+		{
+			GApi->emit(Ptr, Detail::Intern(Event), Args.size() ? &Args.begin()->Raw : nullptr, static_cast<uint32_t>(Args.size()));
+			if (Ptr->error)
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		FValue Setting(std::string_view Key) const
+		{
+			st_value Value{};
+			GApi->setting_get(Ptr, Detail::Intern(Key), &Value);
+			return FValue(Value);
+		}
+		void SetSetting(std::string_view Key, const FValue& Value) const
+		{
+			GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw);
+		}
+
+		// Everything changed through an environment is one transaction: nobody else
+		// sees it until Commit(), and Rollback() - or closing the environment
+		// without committing - throws it away.
+		void Commit() const
+		{
+			if (!GApi->commit(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		void Rollback() const
+		{
+			if (!GApi->rollback(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		// Runs `Body` as one step: if it throws, what it changed is undone, the rest
+		// of the transaction stays, and the error goes on to the caller.
+		template <class F>
+		void Atomic(F&& Body) const
+		{
+			const uint32_t Mark = GApi->savepoint(Ptr);
+			if (!Mark)
+			{
+				Detail::Raise(Ptr);
+			}
+			try
+			{
+				Body();
+			}
+			catch (...)
+			{
+				GApi->savepoint_end(Ptr, Mark, 0);
+				GApi->clear_error(Ptr);
+				throw;
+			}
+			if (!GApi->savepoint_end(Ptr, Mark, 1))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		st_env* Raw() const
+		{
+			return Ptr;
+		}
+	};
+
+	inline FEnv FRecordset::Env() const
+	{
+		return FEnv(EnvPtr);
+	}
+
+	// ---- how each C++ type crosses the boundary --------------------------------
+	// Using a type with no TAbi<> specialisation in a method signature is a compile
+	// error, which is what keeps unsafe types (std::string, std::vector, ...) out.
+
+	template <class T>
+	struct TAbi;
+
+	template <>
+	struct TAbi<void>
+	{
+		using Raw = void;
+		static constexpr uint64_t Code = ST_SIG_NOTHING;
+	};
+	template <>
+	struct TAbi<bool>
+	{
+		using Raw = uint8_t;
+		static constexpr uint64_t Code = ST_SIG_BOOL;
+		static Raw ToRaw(const bool& bValue)
+		{
+			return bValue ? 1 : 0;
+		}
+		static bool FromRaw(st_env*, Raw RawValue)
+		{
+			return RawValue != 0;
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			return FValue(RawValue != 0).Raw;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return FValue(Value).AsBool() ? 1 : 0;
+		}
+	};
+	template <>
+	struct TAbi<int64_t>
+	{
+		using Raw = int64_t;
+		static constexpr uint64_t Code = ST_SIG_INT;
+		static Raw ToRaw(const int64_t& Value)
+		{
+			return Value;
+		}
+		static int64_t FromRaw(st_env*, Raw RawValue)
+		{
+			return RawValue;
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			return FValue(RawValue).Raw;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return FValue(Value).AsInt();
+		}
+	};
+	template <>
+	struct TAbi<double>
+	{
+		using Raw = double;
+		static constexpr uint64_t Code = ST_SIG_FLOAT;
+		static Raw ToRaw(const double& Value)
+		{
+			return Value;
+		}
+		static double FromRaw(st_env*, Raw RawValue)
+		{
+			return RawValue;
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			return FValue(RawValue).Raw;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return FValue(Value).AsFloat();
+		}
+	};
+	template <>
+	struct TAbi<std::string_view>
+	{
+		using Raw = st_str;
+		static constexpr uint64_t Code = ST_SIG_TEXT;
+		static Raw ToRaw(const std::string_view& Text)
+		{
+			return st_str{Text.data(), Text.size()};
+		}
+		static std::string_view FromRaw(st_env*, Raw RawValue)
+		{
+			return std::string_view(RawValue.ptr, static_cast<size_t>(RawValue.len));
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			return FValue(std::string_view(RawValue.ptr, static_cast<size_t>(RawValue.len))).Raw;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			std::string_view Text = FValue(Value).AsStr();
+			return st_str{Text.data(), Text.size()};
+		}
+	};
+	template <>
+	struct TAbi<FValue>
+	{
+		using Raw = st_value;
+		static constexpr uint64_t Code = ST_SIG_VALUE;
+		static Raw ToRaw(const FValue& Value)
+		{
+			return Value.Raw;
+		}
+		static FValue FromRaw(st_env*, Raw RawValue)
+		{
+			return FValue(RawValue);
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			return RawValue;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return Value;
+		}
+	};
+	template <>
+	struct TAbi<FVals>
+	{
+		using Raw = st_vals*;
+		static constexpr uint64_t Code = ST_SIG_VALS;
+		static Raw ToRaw(const FVals& Vals)
+		{
+			return Vals.Raw();
+		}
+		static FVals FromRaw(st_env*, Raw RawValue)
+		{
+			return FVals(RawValue);
+		}
+		static st_value ToValue(st_env*, Raw RawValue)
+		{
+			st_value Value{};
+			Value.type = ST_PTR;
+			Value.u.p = RawValue;
+			return Value;
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return Value.type == ST_PTR ? static_cast<st_vals*>(const_cast<void*>(Value.u.p)) : nullptr;
+		}
+	};
+	template <>
+	struct TAbi<FRecordset>
+	{
+		using Raw = st_rs;
+		static constexpr uint64_t Code = ST_SIG_RECORDS;
+		static Raw ToRaw(const FRecordset& Record)
+		{
+			return Record.Raw();
+		}
+		static FRecordset FromRaw(st_env* Env, Raw RawValue)
+		{
+			return FRecordset(Env, RawValue);
+		}
+		static st_value ToValue(st_env* Env, Raw RawValue)
+		{
+			st_id* Ids = static_cast<st_id*>(GApi->alloc(Env, sizeof(st_id) * (RawValue.n ? RawValue.n : 1)));
+			for (uint32_t Index = 0; Index < RawValue.n; ++Index)
+			{
+				Ids[Index] = RawValue.cache->ids[RawValue.rows[Index]];
+			}
+			st_value Value{};
+			Value.type = ST_IDS;
+			Value.len = RawValue.n;
+			Value.u.ids = Ids;
+			return Value;
+		}
+		static Raw FromValue(st_env* Env, const st_value&)
+		{
+			Detail::SetError(Env, "recordset arguments are not supported in name-based calls");
+			return st_rs{};
+		}
+	};
+	template <>
+	struct TAbi<FDomain>
+	{
+		using Raw = st_domain;
+		static constexpr uint64_t Code = ST_SIG_DOMAIN;
+		static Raw ToRaw(const FDomain& Domain)
+		{
+			return Domain.Raw();
+		}
+		static FDomain FromRaw(st_env*, Raw RawValue)
+		{
+			return FDomain::FromRaw(RawValue);
+		}
+		static st_value ToValue(st_env*, Raw)
+		{
+			return st_value{};
+		}
+		static Raw FromValue(st_env*, const st_value& Value)
+		{
+			return Value.type == ST_PTR && Value.u.p ? *static_cast<const st_domain*>(Value.u.p) : st_domain{};
+		}
+	};
+
+	namespace Detail
+	{
+		// The signature the host is told: 4 bits per type, the return type first (see st_sig).
+		template <class R, class... A>
+		constexpr uint64_t Signature()
+		{
+			static_assert(sizeof...(A) <= 15, "a method takes at most 15 arguments");
+			const uint64_t Codes[] = {TAbi<R>::Code, TAbi<A>::Code...};
+			uint64_t Sig = 0;
+			int Shift = 0;
+			for (uint64_t Code : Codes)
+			{
+				Sig |= Code << Shift;
+				Shift += 4;
+			}
+			return Sig;
+		}
+		template <class R, class... A>
+		using TRawFn = typename TAbi<R>::Raw(STRATA_CALL*)(st_call*, typename TAbi<A>::Raw...);
+	} // namespace Detail
+
+	// ---- typed method keys -----------------------------------------------------
+	// TMethod<bool(FVals)> Write{"write"};   then   Write(Records, Vals)
+
+	template <class R, class... A>
+	struct TMethod<R(A...)> : Detail::FKey
+	{
+		const char* Text;
+		st_name Name = 0;
+		uint32_t Id = 0;
+		explicit TMethod(const char* Str) : Text(Str)
+		{
+		}
+
+		void Bind() override
+		{
+			Name = Detail::Intern(Text);
+			Id = GApi->method_id(Name, Detail::Signature<R, A...>());
+			if (!Id)
+			{
+				throw FError(std::string("method '") + Text + "' is already declared with a different signature");
+			}
+		}
+
+		R operator()(const FRecordset& Rs, std::type_identity_t<A>... Args) const
+		{
+			st_rs Self = Rs.Raw();
+			st_env* Env = Rs.RawEnv();
+			if (!Self.cache)
+			{
+				throw FError(std::string("method '") + Text + "' called on a null recordset");
+			}
+			const st_model* Model = Self.cache->model;
+			if (Id >= Model->nchains || Model->chains[Id].len == 0)
+			{
+				throw FError("model '" + Detail::NameStr(Model->name) + "' has no method '" + Text + "'");
+			}
+			const st_chain* Ch = &Model->chains[Id];
+			st_call Call{Env, Self, Ch, 0, Id};
+			auto Fn = reinterpret_cast<Detail::TRawFn<R, A...>>(Ch->fns[0]);
+			if constexpr (std::is_void_v<R>)
+			{
+				Fn(&Call, TAbi<A>::ToRaw(Args)...);
+				if (Env->error)
+				{
+					Detail::Raise(Env);
+				}
+			}
+			else
+			{
+				auto Result = Fn(&Call, TAbi<A>::ToRaw(Args)...);
+				if (Env->error)
+				{
+					Detail::Raise(Env);
+				}
+				return TAbi<R>::FromRaw(Env, Result);
+			}
+		}
+	};
+
+	// What an implementation receives: the records it runs on, plus Super().
+	template <class R, class... A>
+	struct TCall<R(A...)> : FRecordset
+	{
+		st_call* Frame;
+		explicit TCall(st_call* Call) : FRecordset(Call->env, Call->self), Frame(Call)
+		{
+		}
+
+		// Runs the next implementation in the chain: the app installed before this one.
+		R Super(std::type_identity_t<A>... Args) const
+		{
+			if (Frame->pos + 1 >= Frame->chain->len)
+			{
+				if constexpr (std::is_void_v<R>)
+				{
+					return;
+				}
+				else
+				{
+					return R{};
+				}
+			}
+			// The frame is reused: step to the next implementation, call it, step
+			// back. Implementations never throw across the boundary, so the step
+			// back always runs.
+			auto Fn = reinterpret_cast<Detail::TRawFn<R, A...>>(Frame->chain->fns[Frame->pos + 1]);
+			if constexpr (std::is_void_v<R>)
+			{
+				Frame->pos++;
+				Fn(Frame, TAbi<A>::ToRaw(Args)...);
+				Frame->pos--;
+				if (Frame->env->error)
+				{
+					Detail::Raise(Frame->env);
+				}
+			}
+			else
+			{
+				Frame->pos++;
+				auto Result = Fn(Frame, TAbi<A>::ToRaw(Args)...);
+				Frame->pos--;
+				if (Frame->env->error)
+				{
+					Detail::Raise(Frame->env);
+				}
+				return TAbi<R>::FromRaw(Frame->env, Result);
+			}
+		}
+	};
+
+	namespace Detail
+	{
+
+		// Wraps a stateless callable as a plain C function. Exceptions stop here.
+		template <class F, class R, class... A>
+		struct TTramp
+		{
+			static typename TAbi<R>::Raw STRATA_CALL Fn(st_call* Call, typename TAbi<A>::Raw... Args) noexcept
+			{
+				try
+				{
+					TCall<R(A...)> Self(Call);
+					if constexpr (std::is_void_v<R>)
+					{
+						F{}(Self, TAbi<A>::FromRaw(Call->env, Args)...);
+						return;
+					}
+					else
+					{
+						return TAbi<R>::ToRaw(F{}(Self, TAbi<A>::FromRaw(Call->env, Args)...));
+					}
+				}
+				catch (const std::exception& Exception)
+				{
+					SetError(Call->env, Exception.what());
+				}
+				catch (...)
+				{
+					SetError(Call->env, "unknown error");
+				}
+				if constexpr (!std::is_void_v<R>)
+				{
+					return typename TAbi<R>::Raw{};
+				}
+			}
+		};
+
+		// Unpacks dynamic arguments and calls any implementation with this signature.
+		template <class R, class... A>
+		struct TThunk
+		{
+			template <size_t... I>
+			static int Run(void* Function, st_call* Call, const st_value* Args, st_value* Ret, std::index_sequence<I...>)
+			{
+				(void)Args;
+				auto Fn = reinterpret_cast<TRawFn<R, A...>>(Function);
+				if constexpr (std::is_void_v<R>)
+				{
+					Fn(Call, TAbi<A>::FromValue(Call->env, Args[I])...);
+					*Ret = st_value{};
+				}
+				else
+				{
+					auto Result = Fn(Call, TAbi<A>::FromValue(Call->env, Args[I])...);
+					*Ret = TAbi<R>::ToValue(Call->env, Result);
+				}
+				return Call->env->error ? 0 : 1;
+			}
+			static int STRATA_CALL Fn(void* Function, st_call* Call, const st_value* Args, uint32_t Count, st_value* Ret) noexcept
+			{
+				if (Count != sizeof...(A))
+				{
+					SetError(Call->env, "wrong number of arguments");
+					return 0;
+				}
+				return Run(Function, Call, Args, Ret, std::index_sequence_for<A...>{});
+			}
+		};
+
+		template <class S>
+		struct TServiceTramp
+		{
+			static void* STRATA_CALL Make() noexcept
+			{
+				try
+				{
+					return new S();
+				}
+				catch (...)
+				{
+					return nullptr;
+				}
+			}
+			static void STRATA_CALL Free(void* Ptr) noexcept
+			{
+				delete static_cast<S*>(Ptr);
+			}
+		};
+
+		template <class F>
+		struct THookTramp
+		{
+			static void STRATA_CALL Fn(st_env* Env) noexcept
+			{
+				try
+				{
+					F{}(FEnv(Env));
+				}
+				catch (const std::exception& Ex)
+				{
+					SetError(Env, Ex.what());
+				}
+				catch (...)
+				{
+					SetError(Env, "unknown error");
+				}
+			}
+		};
+
+		template <class F>
+		struct TEventTramp
+		{
+			static void STRATA_CALL Fn(st_env* Env, void*, const st_value* Args, uint32_t Count) noexcept
+			{
+				try
+				{
+					F{}(FEnv(Env), reinterpret_cast<const FValue*>(Args), Count);
+				}
+				catch (const std::exception& Ex)
+				{
+					SetError(Env, Ex.what());
+				}
+				catch (...)
+				{
+					SetError(Env, "unknown error");
+				}
+			}
+		};
+
+	} // namespace Detail
+
+	// ---- declaring fields ------------------------------------------------------
+
+	class FFieldSpec
+	{
+	public:
+		uint32_t Type;
+		std::vector<std::pair<std::string, FValue>> Attrs;
+		std::deque<std::string> Owned;
+
+		explicit FFieldSpec(uint32_t Kind) : Type(Kind)
+		{
+		}
+		FFieldSpec(FFieldSpec&&) = default;
+		FFieldSpec(const FFieldSpec&) = delete;
+
+		FFieldSpec& Attr(std::string_view Key, FValue Value)
+		{
+			if (Value.Raw.type == ST_STR)
+			{
+				Owned.emplace_back(Value.Raw.u.s, Value.Raw.len);
+				Value = FValue(std::string_view(Owned.back()));
+			}
+			Attrs.emplace_back(std::string(Key), Value);
+			return *this;
+		}
+		FFieldSpec& Required(bool bOn = true)
+		{
+			return Attr("required", FValue(bOn));
+		}
+		FFieldSpec& Readonly(bool bOn = true)
+		{
+			return Attr("readonly", FValue(bOn));
+		}
+		FFieldSpec& Label(std::string_view Text)
+		{
+			return Attr("label", FValue(Text));
+		}
+		FFieldSpec& Help(std::string_view Text)
+		{
+			return Attr("help", FValue(Text));
+		}
+		FFieldSpec& Default(FValue Value)
+		{
+			return Attr("default", Value);
+		}
+		// Many2one only: what happens to records pointing at a record that is deleted.
+		// Without it the link is cleared, or the delete is refused if the link is required.
+		FFieldSpec& OnDelete(st_ondelete What)
+		{
+			return Attr("ondelete", FValue(static_cast<int>(What)));
+		}
+		// A computed field: `Method` sets it, with Records.Set(Field, Value), for every
+		// record it is called on. It is worked out again whenever a field named in
+		// Depends() changes; a path such as "line_ids.price" follows links.
+		FFieldSpec& Compute(const TMethod<void()>& Method)
+		{
+			return Attr("compute", FValue(std::string_view(Method.Text)));
+		}
+		FFieldSpec& Depends(std::initializer_list<std::string_view> Paths)
+		{
+			std::string All;
+			for (std::string_view Path : Paths)
+			{
+				All.append(All.empty() ? "" : ",").append(Path);
+			}
+			return Attr("depends", FValue(All));
+		}
+		// Keeps a computed or related field in the database as well, so it can be
+		// searched. Without it the value is worked out when it is read.
+		FFieldSpec& Stored(bool bOn = true)
+		{
+			return Attr("store", FValue(bOn));
+		}
+		// The table holding a many2many's links, when the default name will not do.
+		FFieldSpec& Relation(std::string_view Table)
+		{
+			return Attr("relation", FValue(Table));
+		}
+		FFieldSpec& Selection(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			return Attr("selection", FValue(Encode(Items)));
+		}
+		// Adds choices to a selection defined by another app.
+		FFieldSpec& SelectionAdd(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			return Attr("selection_add", FValue(Encode(Items)));
+		}
+
+	private:
+		static std::string Encode(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			std::string Text;
+			for (const auto& Kv : Items)
+			{
+				if (!Text.empty())
+				{
+					Text += '\n';
+				}
+				Text.append(Kv.first).append("=").append(Kv.second);
+			}
+			return Text;
+		}
+	};
+
+	inline FFieldSpec Boolean()
+	{
+		return FFieldSpec(ST_F_BOOL);
+	}
+	inline FFieldSpec Integer()
+	{
+		return FFieldSpec(ST_F_INT);
+	}
+	inline FFieldSpec Float()
+	{
+		return FFieldSpec(ST_F_FLOAT);
+	}
+	inline FFieldSpec Char()
+	{
+		return FFieldSpec(ST_F_CHAR);
+	}
+	inline FFieldSpec Text()
+	{
+		return FFieldSpec(ST_F_TEXT);
+	}
+	inline FFieldSpec Many2one(std::string_view Comodel)
+	{
+		FFieldSpec Spec(ST_F_MANY2ONE);
+		Spec.Attr("comodel", FValue(Comodel));
+		return Spec;
+	}
+	inline FFieldSpec Selection(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+	{
+		FFieldSpec Spec(ST_F_SELECTION);
+		Spec.Selection(Items);
+		return Spec;
+	}
+	// The records of `Comodel` whose many2one field `Inverse` points at this record.
+	inline FFieldSpec One2many(std::string_view Comodel, std::string_view Inverse)
+	{
+		FFieldSpec Spec(ST_F_ONE2MANY);
+		Spec.Attr("comodel", FValue(Comodel));
+		Spec.Attr("inverse", FValue(Inverse));
+		return Spec;
+	}
+	// Links to any number of `Comodel` records, kept in a relation table. Declaring
+	// a Many2many back from `Comodel` gives the same links seen from the other side.
+	inline FFieldSpec Many2many(std::string_view Comodel)
+	{
+		FFieldSpec Spec(ST_F_MANY2MANY);
+		Spec.Attr("comodel", FValue(Comodel));
+		return Spec;
+	}
+	// The value of a field on a linked record: Related("partner_id.email"). Every
+	// step but the last is a many2one field.
+	inline FFieldSpec Related(std::string_view Path)
+	{
+		FFieldSpec Spec(ST_F_RELATED);
+		Spec.Attr("related", FValue(Path));
+		return Spec;
+	}
+	// Changes attributes of a field another app defined, leaving the rest alone.
+	inline FFieldSpec Override()
+	{
+		return FFieldSpec(ST_F_KEEP);
+	}
+
+	inline constexpr st_ondelete SetNull = ST_OD_SET_NULL, Restrict = ST_OD_RESTRICT, Cascade = ST_OD_CASCADE;
+
+	// ---- declaring models and apps ---------------------------------------------
+
+	class FModelBuilder
+	{
+		st_modeldef* Def;
+
+	public:
+		explicit FModelBuilder(st_modeldef* ModelDef) : Def(ModelDef)
+		{
+		}
+
+		// Take another model's fields and methods (a mixin, or a copy under a new name).
+		FModelBuilder& Inherit(std::string_view Parent)
+		{
+			GApi->def_inherit(Def, Detail::Intern(Parent));
+			return *this;
+		}
+		// Store part of each record in a parent model, reached through a link field.
+		FModelBuilder& Delegate(std::string_view Parent, std::string_view LinkField)
+		{
+			GApi->def_delegate(Def, Detail::Intern(Parent), Detail::Intern(LinkField));
+			return *this;
+		}
+		FModelBuilder& Attr(std::string_view Key, const FValue& Value)
+		{
+			GApi->def_attr(Def, Detail::Intern(Key), Value.Raw);
+			return *this;
+		}
+		FModelBuilder& Description(std::string_view Text)
+		{
+			return Attr("description", FValue(Text));
+		}
+		FModelBuilder& Table(std::string_view Text)
+		{
+			return Attr("table", FValue(Text));
+		}
+		FModelBuilder& RecName(std::string_view Text)
+		{
+			return Attr("rec_name", FValue(Text));
+		}
+		// The order searches return records in when they do not ask for one: "name, id desc".
+		FModelBuilder& Order(std::string_view Spec)
+		{
+			return Attr("order", FValue(Spec));
+		}
+		FModelBuilder& Abstract(bool bOn = true)
+		{
+			return Attr("abstract", FValue(bOn));
+		}
+
+		FModelBuilder& Field(std::string_view Name, const FFieldSpec& Spec)
+		{
+			st_name NameId = Detail::Intern(Name);
+			GApi->def_field(Def, NameId, Spec.Type);
+			for (const auto& Kv : Spec.Attrs)
+			{
+				GApi->def_field_attr(Def, NameId, Detail::Intern(Kv.first), Kv.second.Raw);
+			}
+			return *this;
+		}
+
+		// Implement or override a method. `Field` must be a stateless callable taking
+		// (TCall<R(A...)>& Self, A...); Self.Super(...) runs the next implementation.
+		template <class R, class... A, class F>
+		FModelBuilder& Method(const TMethod<R(A...)>& Key, F)
+		{
+			static_assert(std::is_default_constructible_v<F>, "method implementations must be stateless (no captures)");
+			if (!Key.Id)
+			{
+				throw FError(std::string("method key '") + Key.Text + "' is not bound");
+			}
+			GApi->def_method(Def, Key.Id, reinterpret_cast<void*>(&Detail::TTramp<F, R, A...>::Fn), &Detail::TThunk<R, A...>::Fn);
+			return *this;
+		}
+	};
+
+	class FApp
+	{
+		st_appdef* Def;
+
+	public:
+		explicit FApp(st_appdef* AppDef) : Def(AppDef)
+		{
+		}
+
+		FModelBuilder Model(std::string_view Name)
+		{
+			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 0));
+		}
+		FModelBuilder Extend(std::string_view Name)
+		{
+			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 1));
+		}
+
+		// A service object the host creates on demand, one per scope.
+		template <class S>
+		FApp& Service(std::string_view Name, st_scope Scope = ST_SCOPE_DATABASE)
+		{
+			GApi->def_service(Def, Detail::Intern(Name), Scope, &Detail::TServiceTramp<S>::Make, &Detail::TServiceTramp<S>::Free);
+			return *this;
+		}
+		template <class F>
+		FApp& OnInstall(F)
+		{
+			GApi->def_hook(Def, ST_HOOK_INSTALL, &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		template <class F>
+		FApp& OnUninstall(F)
+		{
+			GApi->def_hook(Def, ST_HOOK_UNINSTALL, &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		// Handler(FEnv Env, const FValue* Args, uint32_t ArgCount), called while this app is installed.
+		template <class F>
+		FApp& Subscribe(std::string_view Event, F)
+		{
+			GApi->def_subscribe(Def, Detail::Intern(Event), &Detail::TEventTramp<F>::Fn, nullptr);
+			return *this;
+		}
+		// Model classes (see Model.h): App.Register<FSaleOrder, FSaleOrderLine>();
+		template <class... M>
+		FApp& Register();
+		FApp& Setting(std::string_view Key, const FValue& DefaultValue)
+		{
+			GApi->def_setting(Def, Detail::Intern(Key), DefaultValue.Raw);
+			return *this;
+		}
+	};
+
+	namespace Detail
+	{
+
+		template <auto DefineFn>
+		struct TDefineTramp
+		{
+			static int STRATA_CALL Fn(const st_host_api* Api, st_appdef* AppDef) noexcept
+			{
+				GApi = Api;
+				try
+				{
+					BindKeys();
+					FApp App(AppDef);
+					DefineFn(App);
+					return 1;
+				}
+				catch (const std::exception& Exception)
+				{
+					Api->def_fail(AppDef, Exception.what(), std::strlen(Exception.what()));
+				}
+				catch (...)
+				{
+					Api->def_fail(AppDef, "unknown error", 13);
+				}
+				return 0;
+			}
+		};
+
+		inline st_app_info MakeInfo(const char* Name, const char* Version, const char* Depends, const char* Summary,
+		                            int(STRATA_CALL* Define)(const st_host_api*, st_appdef*))
+		{
+			st_app_info Info{};
+			Info.abi_version = STRATA_ABI_VERSION;
+			Info.struct_size = sizeof(st_app_info);
+			Info.layout_hash = STRATA_LAYOUT_HASH;
+			Info.name = Name;
+			Info.version = Version;
+			Info.depends = Depends;
+			Info.summary = Summary;
+			Info.define = Define;
+			return Info;
+		}
+
+	} // namespace Detail
+} // namespace Strata
+
+// An app compiled into the host executable. `Ident` becomes its entry function.
+#define STRATA_STATIC_APP(Ident, Name, Version, Depends)                                      \
+	static void Ident##Define(::Strata::FApp& App);                                           \
+	static const st_app_info* STRATA_CALL Ident()                                             \
+	{                                                                                         \
+		static const st_app_info Info = ::Strata::Detail::MakeInfo(                           \
+			Name, Version, Depends, "", &::Strata::Detail::TDefineTramp<&Ident##Define>::Fn); \
+		return &Info;                                                                         \
+	}                                                                                         \
+	static void Ident##Define([[maybe_unused]] ::Strata::FApp& App)
+
+// An app built as its own library. Name, version and dependencies come from
+// app.json through the build (see cmake/StrataApp.cmake).
+#define STRATA_APP()                                                                     \
+	static void StrataDefineApp(::Strata::FApp& App);                                    \
+	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void)       \
+	{                                                                                    \
+		static const st_app_info Info = ::Strata::Detail::MakeInfo(                      \
+			STRATA_APP_NAME, STRATA_APP_VERSION, STRATA_APP_DEPENDS, STRATA_APP_SUMMARY, \
+			&::Strata::Detail::TDefineTramp<&StrataDefineApp>::Fn);                      \
+		return &Info;                                                                    \
+	}                                                                                    \
+	static void StrataDefineApp([[maybe_unused]] ::Strata::FApp& App)
