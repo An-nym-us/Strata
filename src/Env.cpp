@@ -525,6 +525,13 @@ namespace Strata::Core
 	}
 	std::atomic<size_t> GMemoryLimit{StartingLimit()};
 
+	void IStore::SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& Cols,
+	                        std::vector<st_id>& Ids, std::vector<std::vector<FVal>>& Rows)
+	{
+		Ids = Search(Table, Terms, Page);
+		Rows = Cols.empty() ? std::vector<std::vector<FVal>>(Ids.size()) : Read(Table, Ids, Cols);
+	}
+
 	size_t FEnv::MemoryUsed() const
 	{
 		size_t Bytes = Arena.Total;
@@ -710,6 +717,11 @@ namespace Strata::Core
 	static bool ComputeColumn(FEnv* Env, FCache* Cache, uint32_t Slot);
 
 	// Loads one field for every record of the cache that does not have it yet.
+	namespace
+	{
+		void WriteComputed(FEnv* Env);
+	}
+
 	// A read of one row brings its neighbours along, but not a whole table: this many rows at most.
 	constexpr size_t PrefetchRows = 50000;
 
@@ -741,6 +753,18 @@ namespace Strata::Core
 		if (Ids.empty())
 		{
 			return true;
+		}
+		if (!Env->Computed.empty())
+		{ // values on their way to storage go first, so what is read is what was written
+			try
+			{
+				WriteComputed(Env);
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+				return false;
+			}
 		}
 		if (IsMany(Field.Type))
 		{ // one store call lists the related records of every waiting row
@@ -966,11 +990,59 @@ namespace Strata::Core
 				Groups[{Entry.Model, Entry.Slot}][Entry.Id] = std::move(Entry.Value);
 			}
 			Env->Computed.clear();
-			for (auto& [Key, Values] : Groups)
+			std::vector<bool> Sent(Groups.size(), false);
+			size_t At = 0;
+			for (auto First = Groups.begin(); First != Groups.end(); ++First, ++At)
 			{
-				FModelClass* Model = Env->Reg->Models[Key.first].get();
-				const FField& Field = Model->Fields[Key.second];
-				Env->Store().UpdateEach(Model->Table, Field.Column, Field.Type, std::vector<std::pair<st_id, FVal>>(Values.begin(), Values.end()));
+				if (Sent[At])
+				{
+					continue;
+				}
+				FModelClass* Model = Env->Reg->Models[First->first.first].get();
+				// Fields of the same model set for the same records travel together.
+				std::vector<const std::map<st_id, FVal>*> Together{&First->second};
+				std::vector<std::string> Columns{Model->Fields[First->first.second].Column};
+				size_t OtherAt = At + 1;
+				for (auto Other = std::next(First); Other != Groups.end() && Other->first.first == First->first.first; ++Other, ++OtherAt)
+				{
+					const bool bSame = !Sent[OtherAt] && Other->second.size() == First->second.size() &&
+					                   std::equal(Other->second.begin(), Other->second.end(), First->second.begin(), [](const auto& Left, const auto& Right)
+					{ return Left.first == Right.first; });
+					if (bSame)
+					{
+						Sent[OtherAt] = true;
+						Together.push_back(&Other->second);
+						Columns.push_back(Model->Fields[Other->first.second].Column);
+					}
+				}
+				if (Together.size() == 1)
+				{
+					const FField& Field = Model->Fields[First->first.second];
+					Env->Store().UpdateEach(Model->Table, Field.Column, Field.Type, std::vector<std::pair<st_id, FVal>>(First->second.begin(), First->second.end()));
+					continue;
+				}
+				std::vector<st_id> Ids;
+				std::vector<std::vector<FVal>> Rows;
+				Ids.reserve(First->second.size());
+				Rows.reserve(First->second.size());
+				std::vector<std::map<st_id, FVal>::const_iterator> Cursors;
+				for (const auto* Values : Together)
+				{
+					Cursors.push_back(Values->begin());
+				}
+				for (size_t Row = 0; Row < First->second.size(); ++Row)
+				{
+					Ids.push_back(Cursors[0]->first);
+					std::vector<FVal> Line;
+					Line.reserve(Cursors.size());
+					for (auto& Cursor : Cursors)
+					{
+						Line.push_back(Cursor->second);
+						++Cursor;
+					}
+					Rows.push_back(std::move(Line));
+				}
+				Env->Store().UpdateRows(Model->Table, Columns, Ids, Rows);
 			}
 		}
 
@@ -1384,6 +1456,7 @@ namespace Strata::Core
 			}
 			if (!Env->DefaultCompany)
 			{
+				WriteComputed(Env);
 				if (FModelClass* Companies = Env->Reg->Get(ModelName))
 				{
 					FStoreTerm Active;
@@ -1880,13 +1953,54 @@ namespace Strata::Core
 					Touched(Env, Model, Slots, Ids, EWhen::Before);
 					if (!Stored.empty())
 					{
-						try
+						// A write to one record, of plain values that no rule of the database has
+						// to see at once, waits: a loop that changes a million records one by one
+						// then sends them a batch to a statement, as computed values go.
+						std::vector<std::pair<uint32_t, const FVal*>> Later;
+						bool bLater = Ids.size() == 1 && Model->Rules.empty();
+						for (size_t Index = 0; bLater && Index < Stored.size(); ++Index)
 						{
-							Env->Store().Update(Model->Table, Ids, Stored);
+							int Slot = -1;
+							for (const auto& [OwnSlot, Value] : Own)
+							{
+								if (Model->Fields[OwnSlot].Column == Stored[Index].first)
+								{
+									Slot = static_cast<int>(OwnSlot);
+								}
+							}
+							if (Slot < 0 && Model->WriteDateSlot >= 0 && Model->Fields[Model->WriteDateSlot].Column == Stored[Index].first)
+							{
+								Slot = Model->WriteDateSlot;
+							}
+							const uint32_t Type = Slot < 0 ? 0u : Model->Fields[Slot].Type;
+							bLater = Slot >= 0 && !Model->Fields[Slot].Computed() &&
+							         (Type == ST_F_BOOL || Type == ST_F_INT || Type == ST_F_FLOAT || Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION || Type == ST_F_DATE ||
+							          Type == ST_F_DATETIME || Type == ST_F_MONETARY || Type == ST_F_HTML);
+							Later.emplace_back(static_cast<uint32_t>(Slot), &Stored[Index].second);
 						}
-						catch (const std::exception& Problem)
+						if (bLater)
 						{
-							Explain(Model, Problem);
+							Env->Store(); // the transaction is open from here
+							for (const auto& [Slot, Value] : Later)
+							{
+								Env->Computed.push_back(FEnv::FComputed{Model->Abi.index, Slot, Ids[0], *Value});
+							}
+							if (Env->Computed.size() >= 100000)
+							{
+								WriteComputed(Env);
+							}
+						}
+						else
+						{
+							try
+							{
+								WriteComputed(Env); // what waits goes first, so the order of changes holds
+								Env->Store().Update(Model->Table, Ids, Stored);
+							}
+							catch (const std::exception& Problem)
+							{
+								Explain(Model, Problem);
+							}
 						}
 					}
 					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
@@ -3065,6 +3179,7 @@ namespace Strata::Core
 				Env->Store(); // the batches are part of this environment's transaction
 				st_id Last = 0;
 				bool bMore = true;
+				std::vector<uint32_t> Warm; // fields the function read in the batches so far: they come with the search
 				while (bMore)
 				{
 					FEnv Child(Env->Db);
@@ -3103,20 +3218,49 @@ namespace Strata::Core
 					FStorePage Page;
 					Page.Order = {{"id", false}};
 					Page.Limit = Batch;
-					const std::vector<st_id> Ids = Child.Store().Search(Model->Table, Terms, Page);
+					std::vector<st_id> Ids;
+					std::vector<std::vector<FVal>> Values;
+					std::vector<std::string> Columns;
+					for (uint32_t Slot : Warm)
+					{
+						Columns.push_back(Model->Fields[Slot].Column);
+					}
+					Child.Store().SearchRead(Model->Table, Terms, Page, Columns, Ids, Values);
 					if (Ids.empty())
 					{
 						break;
 					}
 					Last = Ids.back();
 					bMore = Ids.size() == Batch;
-					const st_rs Records = Browse(&Child, Child.Cache(Model), Ids.data(), static_cast<uint32_t>(Ids.size()));
+					FCache* Batched = Child.Cache(Model);
+					const st_rs Records = Browse(&Child, Batched, Ids.data(), static_cast<uint32_t>(Ids.size()));
+					for (uint32_t Index = 0; Index < Records.n && !Warm.empty(); ++Index)
+					{
+						for (size_t Column = 0; Column < Warm.size() && Column < Values[Index].size(); ++Column)
+						{
+							FVal Value;
+							std::string Problem;
+							if (!Coerce(Model->Fields[Warm[Column]], Values[Index][Column], Value, Problem))
+							{
+								Value = FVal{};
+							}
+							Batched->Set(Records.rows[Index], Warm[Column], Value);
+						}
+					}
 					if (!Fn(&Child.Abi, Records, User))
 					{
 						Child.Abi.error = 0;
 						throw FError(Child.Error);
 					}
 					Flush(&Child);
+					for (const FField& Field : Model->Fields)
+					{ // what was read from storage this time is asked for with the search next time
+						const bool bPlain = Field.Stored() && !Field.bInherited && !IsMany(Field.Type) && Field.Type != ST_F_BINARY;
+						if (bPlain && Batched->States[Field.Slot][Records.rows[0]] != 0 && std::find(Warm.begin(), Warm.end(), Field.Slot) == Warm.end())
+						{
+							Warm.push_back(Field.Slot);
+						}
+					}
 				}
 				Env->Forget(); // what the batches changed is read again when asked for
 				return 1;

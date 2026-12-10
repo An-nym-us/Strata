@@ -82,3 +82,10 @@ add_test(NAME strata_tests COMMAND strata_tests)
 
 add_executable(strata_bench bench/Bench.cpp)
 target_link_libraries(strata_bench PRIVATE strata_core)
+
+# How long things take on a table with millions of rows, in PostgreSQL.
+add_executable(strata_bigtable bench/BigTable.cpp)
+target_link_libraries(strata_bigtable PRIVATE strata_core)
+if(WIN32)
+  target_link_libraries(strata_bigtable PRIVATE psapi)
+endif()

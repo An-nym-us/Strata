@@ -126,6 +126,36 @@ namespace Strata::Core
 					Push(AsText(Value));
 				}
 			}
+			// One column of a table of values, as a text[] literal.
+			void AddColumn(const std::vector<std::vector<FVal>>& Rows, size_t From, size_t Count, size_t Column)
+			{
+				std::string Text = "{";
+				for (size_t Index = 0; Index < Count; ++Index)
+				{
+					if (Index)
+					{
+						Text += ',';
+					}
+					const FVal& Value = Rows[From + Index][Column];
+					if (Value.IsNull())
+					{
+						Text += "NULL";
+						continue;
+					}
+					Text += '"';
+					for (char Ch : AsText(Value))
+					{
+						if (Ch == '"' || Ch == '\\')
+						{
+							Text += '\\';
+						}
+						Text += Ch;
+					}
+					Text += '"';
+				}
+				Text += "}";
+				Push(std::move(Text));
+			}
 			void AddTexts(const std::vector<std::pair<st_id, FVal>>& Values)
 			{ // the values as a text[] literal
 				std::string Text = "{";
@@ -416,6 +446,7 @@ namespace Strata::Core
 			// Only what is missing is created, so a table that is already right is not locked.
 			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) override
 			{
+				KnownTypes.erase(Table); // its columns may change here
 				FParams Params;
 				Params.Add(FVal::OfStr(Ident(Table)));
 				FRes Result = Query("SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped", Params, "checking a table");
@@ -614,6 +645,118 @@ namespace Strata::Core
 				});
 			}
 
+			// The type of each column of a table, as PostgreSQL writes it; asked once.
+			std::unordered_map<std::string, std::unordered_map<std::string, std::string>> KnownTypes;
+			const std::unordered_map<std::string, std::string>& ColumnTypes(const std::string& Table)
+			{
+				auto Found = KnownTypes.find(Table);
+				if (Found != KnownTypes.end())
+				{
+					return Found->second;
+				}
+				FParams Params;
+				Params.Add(FVal::OfStr(Ident(Table)));
+				const bool bWas = bSending;
+				bSending = true; // this question does not need the held rows sent first
+				std::unordered_map<std::string, std::string> Types;
+				try
+				{
+					FRes Result = Query("SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped", Params,
+					                    "reading the columns of a table");
+					for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
+					{
+						Types[PQgetvalue(Result.get(), Row, 0)] = PQgetvalue(Result.get(), Row, 1);
+					}
+				}
+				catch (...)
+				{
+					bSending = bWas;
+					throw;
+				}
+				bSending = bWas;
+				return KnownTypes.emplace(Table, std::move(Types)).first->second;
+			}
+			const std::string& TypeOf(const std::string& Table, const std::string& Column)
+			{
+				const auto& Types = ColumnTypes(Table);
+				auto Found = Types.find(Column);
+				if (Found == Types.end())
+				{
+					KnownTypes.erase(Table); // the table may have gained the column since
+					const auto& Again = ColumnTypes(Table);
+					Found = Again.find(Column);
+					if (Found == Again.end())
+					{
+						throw FError("table '" + Table + "' has no column '" + Column + "'");
+					}
+				}
+				return Found->second;
+			}
+
+			void UpdateRows(const std::string& Table, const std::vector<std::string>& Columns, const std::vector<st_id>& Ids, const std::vector<std::vector<FVal>>& Rows) override
+			{
+				if (Ids.empty() || Columns.empty())
+				{
+					return;
+				}
+				FParams Params;
+				Params.AddIds(Ids);
+				std::string Sets, Names = "id", Arrays = "$1::bigint[]";
+				for (size_t Column = 0; Column < Columns.size(); ++Column)
+				{
+					const std::string Alias = "c" + std::to_string(Column);
+					const std::string Type = TypeOf(Table, Columns[Column]);
+					Params.AddColumn(Rows, 0, Rows.size(), Column);
+					Sets += (Sets.empty() ? "" : ", ") + Ident(Columns[Column]) + " = v." + Alias + "::" + Type;
+					Names += ", " + Alias;
+					Arrays += ", $" + std::to_string(Column + 2) + "::text[]";
+				}
+				Query("UPDATE " + Ident(Table) + " t SET " + Sets + " FROM unnest(" + Arrays + ") AS v(" + Names + ") WHERE t.id = v.id", Params, "storing values");
+			}
+
+			void SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& Cols, std::vector<st_id>& Ids,
+			                std::vector<std::vector<FVal>>& Rows) override
+			{
+				FParams Params;
+				int Aliases = 0;
+				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
+				std::string Select = "t0.id", Order;
+				for (const std::string& Column : Cols)
+				{
+					Select += ", t0." + Ident(Column);
+				}
+				for (const FStoreOrder& Key : Page.Order)
+				{
+					Order += std::string(Order.empty() ? "" : ", ") + "t0." + Ident(Key.Column) + (Key.bDescending ? " DESC" : "");
+				}
+				std::string Sql = "SELECT " + Select + " FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where) + " ORDER BY " + (Order.empty() ? "t0.id" : Order);
+				if (Page.Limit)
+				{
+					Sql += " LIMIT " + std::to_string(Page.Limit);
+				}
+				if (Page.Offset)
+				{
+					Sql += " OFFSET " + std::to_string(Page.Offset);
+				}
+				FRes Result = Query(Sql, Params, "searching");
+				const int RowCount = PQntuples(Result.get());
+				Ids.clear();
+				Rows.clear();
+				Ids.reserve(static_cast<size_t>(RowCount));
+				Rows.reserve(static_cast<size_t>(RowCount));
+				for (int Row = 0; Row < RowCount; ++Row)
+				{
+					Ids.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+					std::vector<FVal> Line;
+					Line.reserve(Cols.size());
+					for (size_t Column = 0; Column < Cols.size(); ++Column)
+					{
+						Line.push_back(Value(Result.get(), Row, static_cast<int>(Column + 1)));
+					}
+					Rows.push_back(std::move(Line));
+				}
+			}
+
 			// ---- rows held back, to go out many to a statement ----
 
 			struct FHeld
@@ -697,27 +840,25 @@ namespace Strata::Core
 						{
 							Names += "," + Ident(Column);
 						}
-						// Whole statements of the same size are prepared once: 512 rows, then halves for what is left.
-						size_t At = 0;
-						for (size_t Size = std::min<size_t>(512, 30000 / Width); Size >= 1; Size /= 2)
+						// Each column travels as one array, so the statement is the same whatever the number of rows.
+						std::string Select = "v.c0", Aliases = "c0", Arrays = "$1::text[]";
+						for (size_t Column = 1; Column < Width; ++Column)
 						{
-							while (Group.Rows.size() - At >= Size)
+							const std::string Alias = "c" + std::to_string(Column);
+							Select += ", v." + Alias + "::" + TypeOf(Group.Table, Group.Columns[Column - 1]);
+							Aliases += ", " + Alias;
+							Arrays += ", $" + std::to_string(Column + 1) + "::text[]";
+						}
+						const std::string Sql = "INSERT INTO " + Ident(Group.Table) + " (" + Names + ") SELECT " + Select.replace(0, 4, "v.c0::bigint") + " FROM unnest(" + Arrays + ") AS v(" + Aliases + ")";
+						for (size_t At = 0; At < Group.Rows.size(); At += 5000)
+						{
+							const size_t Count = std::min<size_t>(5000, Group.Rows.size() - At);
+							FParams Params;
+							for (size_t Column = 0; Column < Width; ++Column)
 							{
-								std::string Sql = "INSERT INTO " + Ident(Group.Table) + " (" + Names + ") VALUES ";
-								FParams Params;
-								for (size_t Row = 0; Row < Size; ++Row)
-								{
-									Sql += Row ? ",(" : "(";
-									for (size_t Column = 0; Column < Width; ++Column)
-									{
-										Params.Add(Group.Rows[At + Row][Column]);
-										Sql += (Column ? ",$" : "$") + std::to_string(Params.Count());
-									}
-									Sql += ")";
-								}
-								Query(Sql, Params, "inserting records");
-								At += Size;
+								Params.AddColumn(Group.Rows, At, Count, Column);
 							}
+							Query(Sql, Params, "inserting records");
 						}
 					}
 				}
@@ -759,7 +900,7 @@ namespace Strata::Core
 						Line.push_back(Value);
 					}
 					Held.back().Rows.push_back(std::move(Line));
-					if (Held.back().Rows.size() >= 4096)
+					if (Held.back().Rows.size() >= 20000)
 					{
 						SendHeld();
 					}

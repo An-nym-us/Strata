@@ -289,6 +289,22 @@ namespace Strata::Core
 				Update(Table, {Id}, FRow{{Column, Value}});
 			}
 		}
+		// Several fields of many records, each record its own values: Rows[i] goes to Ids[i], in the order of Columns.
+		virtual void UpdateRows(const std::string& Table, const std::vector<std::string>& Columns, const std::vector<st_id>& Ids, const std::vector<std::vector<FVal>>& Rows)
+		{
+			for (size_t Index = 0; Index < Ids.size(); ++Index)
+			{
+				FRow Values;
+				for (size_t Column = 0; Column < Columns.size(); ++Column)
+				{
+					Values.emplace_back(Columns[Column], Rows[Index][Column]);
+				}
+				Update(Table, {Ids[Index]}, Values);
+			}
+		}
+		// A search that brings these fields of what it finds along, in one go.
+		virtual void SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& Cols,
+		                        std::vector<st_id>& Ids, std::vector<std::vector<FVal>>& Rows);
 		virtual void Remove(const std::string& Table, const std::vector<st_id>& Ids) = 0;
 		// One entry per id, in order; an empty entry means the record does not exist.
 		virtual std::vector<std::vector<FVal>> Read(const std::string& Table, const std::vector<st_id>& Ids,

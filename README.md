@@ -282,6 +282,57 @@ record then holds comes back. Nothing is saved, required fields may still be
 empty, and computed fields (a total over the lines, say) are worked out as
 they will be on save.
 
+## Big tables
+
+Three tools keep work on millions of rows fast and its memory flat:
+
+```cpp
+// Many records in one go: the rows travel together, as arrays.
+Entries.CreateMany(Many);                                    // std::vector<FVals>
+
+// Totals worked out by PostgreSQL; nothing is loaded.
+auto PerJournal = Entries.ReadGroup(FDomain(), {"journal", "day:month"}, {"debit:sum", "__count"});
+
+// Every record a search finds, a batch at a time. Each batch is let go when
+// the function returns, and what it changes goes out a batch to a statement.
+Entries.ForEachBatch(FDomain{{"journal", ST_EQ, "CASH"}}, 20000, [](FBigEntry& Batch)
+{
+	for (FBigEntry& Entry : Batch)
+	{
+		Entry.Credit = Entry.Credit + 1.0;
+	}
+});
+```
+
+From outside: `create` takes a list in `"values"`, and `read_group` takes
+`"groupby"` and `"aggregates"`. `Host::SetMemoryLimit(Megabytes)` (or the
+environment variable `STRATA_MEMORY_MB`) stops work that would hold more than
+that in one environment, with an error that says to go a batch at a time.
+
+Measured with `strata_bigtable` on one million rows (seven fields, four
+indexes), PostgreSQL 19 with its default settings on the same desktop machine,
+Release build:
+
+| What | Time | Rows a second |
+| --- | --- | --- |
+| create, one at a time | | 9,400 |
+| create, 10,000 to a call (`CreateMany`) | | 40,000 |
+| count every row | 91 ms | |
+| count the rows of one journal since a day (indexed) | 58 ms | |
+| a page of 80 rows of one account, newest first, read | 11 ms | |
+| find one row by a field that is not indexed | 55 ms | |
+| totals per journal over every row (`ReadGroup`) | 91 ms | |
+| one journal's total per month (`ReadGroup`) | 73 ms | |
+| read two fields of every row in a loop (`ForEachBatch`) | 1.2 s | 860,000 |
+| search and set one field on an eighth of the rows | 2.3 s | 53,000 |
+| change one field row by row on an eighth of the rows | 2.2 s | 58,000 |
+| delete an eighth of the rows, 50,000 at a time | 0.5 s | 233,000 |
+
+The process held 32 MB after loading the million rows and 42 MB after reading
+every one of them. The two update lines are what PostgreSQL itself takes to
+write a new version of 125,000 rows with four indexes; changing them one by one
+in a loop costs no more than one statement for all of them.
+
 ## Use it from a host program
 
 ```cpp
@@ -537,9 +588,7 @@ both from the rule files in this folder.
 - Views (screens described by apps, which other apps can extend)
 - The web client (Vue)
 - Logins and access rules
-- For very large tables: creating many records in one statement, totals and
-  grouping done by the database, reading a large result a batch at a time, and a
-  bound on the memory one request can use
+- Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods
 - A limit on the number of pooled connections
