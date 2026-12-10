@@ -320,6 +320,9 @@ namespace Strata::Core
 		uint32_t Compute = 0;             // its method id; 0 for a related field
 		std::vector<st_name> Related;     // a related field: the path it reads
 		std::vector<std::string> Depends; // the paths the value is worked out from, as declared
+		std::string InverseName;          // the method that takes a value given for a computed field
+		uint32_t InverseId = 0;
+		bool bWriteThrough = false; // a related field that may be set: the value goes to the record it is read from
 		// "When this field changes on some records, work `Slot` of `Target` out again
 		// for the records of `Target` that reach them through `Path`" (an empty path:
 		// for those same records). `bBoth`: the change moves links, so the records

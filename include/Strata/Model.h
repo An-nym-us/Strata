@@ -347,6 +347,15 @@ namespace Strata
 				}
 				return *this;
 			}
+			// The method that carries a value given for a computed field over to what it is worked out from.
+			STRATA_INLINE TFieldDecl& Inverse(std::string_view Method)
+			{
+				if (Spec)
+				{
+					Spec->Inverse(Method);
+				}
+				return *this;
+			}
 			STRATA_INLINE TFieldDecl& Depends(std::initializer_list<std::string_view> Paths)
 			{
 				if (Spec)
@@ -1032,7 +1041,7 @@ namespace Strata
 		{
 			return Detail::TFieldDecl<FMany2one>(this, Name, Declaring ? new FFieldSpec(::Strata::Many2one(Comodel)) : nullptr);
 		}
-		STRATA_INLINE Detail::TFieldDecl<FOne2many> One2many(const char* Name, std::string_view Comodel, std::string_view Inverse)
+		STRATA_INLINE Detail::TFieldDecl<FOne2many> One2many(const char* Name, std::string_view Comodel, std::string_view Inverse = {})
 		{
 			return Detail::TFieldDecl<FOne2many>(this, Name, Declaring ? new FFieldSpec(::Strata::One2many(Comodel, Inverse)) : nullptr);
 		}

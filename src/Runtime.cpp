@@ -694,7 +694,7 @@ namespace Strata::Core
 			}
 			for (const FField& Field : Model->Fields)
 			{
-				if (!Field.bInherited && Field.Type == ST_F_MANY2MANY)
+				if (!Field.bInherited && Field.Type == ST_F_MANY2MANY && !Field.Computed())
 				{
 					Store->EnsureRelation(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2});
 				}

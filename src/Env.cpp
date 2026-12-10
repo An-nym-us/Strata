@@ -1037,9 +1037,27 @@ namespace Strata::Core
 		void Assign(FEnv* Env, FEnv::FComputing& Frame, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Raw)
 		{
 			FModelClass* Model = Cache->Cls;
+			const st_id Id = Cache->Ids[Row];
+			if (IsMany(Field.Type))
+			{ // a list of records that the method gives
+				if (Raw.type != ST_IDS && Raw.type != ST_NULL)
+				{
+					throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' expects a list of records");
+				}
+				std::vector<st_id> Ids;
+				for (uint32_t Index = 0; Raw.type == ST_IDS && Index < Raw.len; ++Index)
+				{
+					if (Raw.u.ids[Index] > 0 && std::find(Ids.begin(), Ids.end(), Raw.u.ids[Index]) == Ids.end())
+					{
+						Ids.push_back(Raw.u.ids[Index]);
+					}
+				}
+				SetList(Cache, Row, Field.Slot, Ids);
+				Frame.Assigned[Field.Slot].push_back(Id);
+				return;
+			}
 			FVal Value = Checked(Model, Field, Raw);
 			Cache->Set(Row, Field.Slot, Value);
-			const st_id Id = Cache->Ids[Row];
 			if (Field.Stored())
 			{
 				Env->Computed.push_back(FEnv::FComputed{Model->Abi.index, Field.Slot, Id, std::move(Value)});
@@ -1266,6 +1284,7 @@ namespace Strata::Core
 				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
 
 				std::vector<const st_value*> Own(Model->Fields.size(), nullptr);
+				std::vector<std::pair<st_name, st_value>> Afterwards;
 				FPassed Passed; // values that belong to a parent model
 				for (const auto& Kv : Vals->Items)
 				{
@@ -1285,7 +1304,11 @@ namespace Strata::Core
 					}
 					else if (Field.Computed())
 					{
-						throw FError(NotSettable(Model, Field));
+						if (!Field.bWriteThrough && !Field.InverseId)
+						{
+							throw FError(NotSettable(Model, Field));
+						}
+						Afterwards.push_back(Kv); // set once the record exists
 					}
 					else
 					{
@@ -1410,6 +1433,10 @@ namespace Strata::Core
 					}
 				}
 				Touched(Env, Model, Given, {Id}, EWhen::After);
+				if (!Afterwards.empty())
+				{
+					Base::Write(FRecordset(&Env->Abi, Env->Rows(Cache, {RowIndex})), MakeVals(Env, Afterwards));
+				}
 				return Env->Rows(Cache, {RowIndex});
 			}
 			catch (const std::exception& Exception)
@@ -1439,6 +1466,8 @@ namespace Strata::Core
 				FRow Stored;
 				std::vector<std::pair<uint32_t, FVal>> Own;
 				std::vector<std::pair<uint32_t, st_value>> Many;
+				std::vector<std::pair<uint32_t, FVal>> Inversed;    // computed fields that take a value through their inverse method
+				std::vector<std::pair<uint32_t, st_value>> Through; // related fields whose value goes to the record it is read from
 				FPassed Passed;
 				for (const auto& Kv : Vals->Items)
 				{
@@ -1459,7 +1488,19 @@ namespace Strata::Core
 					}
 					if (Field.Computed())
 					{
-						throw FError(NotSettable(Model, Field));
+						if (Field.bWriteThrough)
+						{
+							Through.emplace_back(Field.Slot, Kv.second);
+						}
+						else if (Field.InverseId)
+						{
+							Inversed.emplace_back(Field.Slot, Checked(Model, Field, Kv.second));
+						}
+						else
+						{
+							throw FError(NotSettable(Model, Field));
+						}
+						continue;
 					}
 					if (IsMany(Field.Type))
 					{
@@ -1554,6 +1595,75 @@ namespace Strata::Core
 					{
 						WriteMany(Env, Cache, Call->self.rows[Index], Model->Fields[Slot], Value);
 					}
+				}
+				for (const auto& [Slot, Raw] : Through)
+				{ // follow the path to the records the value is read from, and write it there
+					const FField& Field = Model->Fields[Slot];
+					std::vector<st_id> Targets;
+					FModelClass* TargetModel = Model;
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						FCache* At = Cache;
+						uint32_t AtRow = Call->self.rows[Index];
+						bool bReached = true;
+						for (size_t Step = 0; Step + 1 < Field.Related.size(); ++Step)
+						{
+							const FField& Link = At->Cls->Fields[At->Cls->Find(Field.Related[Step])];
+							st_value Value{};
+							if (!CellGet(Env, At, AtRow, Link.Slot, &Value))
+							{
+								return 0;
+							}
+							if (Value.type == ST_NULL)
+							{
+								bReached = false; // nothing is linked: there is nowhere to write, as in Odoo
+								break;
+							}
+							At = Env->Cache(Env->Reg->Get(Link.Comodel));
+							AtRow = At->Row(Value.u.i);
+						}
+						if (bReached)
+						{
+							TargetModel = At->Cls;
+							if (std::find(Targets.begin(), Targets.end(), At->Ids[AtRow]) == Targets.end())
+							{
+								Targets.push_back(At->Ids[AtRow]);
+							}
+						}
+					}
+					if (!Targets.empty())
+					{
+						Base::Write(ModelOf(Env, TargetModel->Name).Browse(Targets.data(), static_cast<uint32_t>(Targets.size())), MakeVals(Env, {{Field.Related.back(), Raw}}));
+					}
+				}
+				for (auto& [Slot, Value] : Inversed)
+				{ // the records take the value, then the method carries it over to what it is worked out from
+					const FField& Field = Model->Fields[Slot];
+					std::vector<st_id> Ids;
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						Cache->Set(Call->self.rows[Index], Slot, Value);
+						Ids.push_back(Cache->Ids[Call->self.rows[Index]]);
+					}
+					if (Field.Stored())
+					{
+						Env->Store().Update(Model->Table, Ids, FRow{{Field.Column, Value}});
+						auto Waiting = Env->Todo.find({Model->Abi.index, Slot});
+						if (Waiting != Env->Todo.end())
+						{
+							for (st_id Id : Ids)
+							{
+								Waiting->second.erase(Id);
+							}
+						}
+					}
+					st_call Carry{&Env->Abi, Call->self, &Model->Chains[Field.InverseId], 0, Field.InverseId};
+					reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Field.InverseId][0])(&Carry);
+					if (Env->Abi.error)
+					{
+						return 0;
+					}
+					Touched(Env, Model, {Slot}, Ids, EWhen::After);
 				}
 				return 1;
 			}
@@ -1790,6 +1900,10 @@ namespace Strata::Core
 				return Term;
 			}
 
+			if (Field.Computed() && !Field.Stored())
+			{
+				throw FError("searching on " + Where + " is not supported: it is not stored (declare it with .stored() to search on it)");
+			}
 			const bool bRelational = Field.Type == ST_F_MANY2ONE || IsMany(Field.Type);
 			if (!Rest.empty() && !bRelational)
 			{

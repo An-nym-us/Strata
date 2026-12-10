@@ -1808,6 +1808,13 @@ namespace Strata
 		{
 			return Attr("compute", FValue(std::string_view(Method.Text)));
 		}
+		// For a computed field that may also be set: the method that carries a value
+		// given for it over to the fields it is worked out from. It takes nothing
+		// and reads the new value from its records.
+		FFieldSpec& Inverse(std::string_view Method)
+		{
+			return Attr("inverse_method", FValue(Method));
+		}
 		FFieldSpec& Depends(std::initializer_list<std::string_view> Paths)
 		{
 			std::string All;
@@ -1914,11 +1921,14 @@ namespace Strata
 		return Spec;
 	}
 	// The records of `Comodel` whose many2one field `Inverse` points at this record.
-	inline FFieldSpec One2many(std::string_view Comodel, std::string_view Inverse)
+	inline FFieldSpec One2many(std::string_view Comodel, std::string_view Inverse = {})
 	{
 		FFieldSpec Spec(ST_F_ONE2MANY);
 		Spec.Attr("comodel", FValue(Comodel));
-		Spec.Attr("inverse", FValue(Inverse));
+		if (!Inverse.empty())
+		{ // without it the list is one a compute method gives
+			Spec.Attr("inverse", FValue(Inverse));
+		}
 		return Spec;
 	}
 	// Links to any number of `Comodel` records, kept in a relation table. Declaring

@@ -22,7 +22,8 @@ namespace Strata::Core
 					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order"), Digits = Intern("digits"),
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
-					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active");
+					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
+					InverseMethod = Intern("inverse_method");
 		};
 		const FKeys& K()
 		{
@@ -490,6 +491,10 @@ namespace Strata::Core
 				{
 					throw FError(Where + " refers to '" + Field.Co->NameS + "', which is abstract and holds no records");
 				}
+				if (Field.Computed())
+				{
+					continue; // its records come from a method, not from links kept in storage
+				}
 				if (Field.Type == ST_F_ONE2MANY)
 				{
 					int Inv = Field.Inverse ? Field.Co->Find(Field.Inverse) : -1;
@@ -751,12 +756,27 @@ namespace Strata::Core
 			{
 				throw FError(Where + " is a related field; it cannot have a compute method as well");
 			}
+			if (Has(K().InverseMethod))
+			{
+				Field.InverseName = Attrs[K().InverseMethod].StringValue;
+				if (Field.ComputeName.empty() || IsMany(Type))
+				{
+					throw FError(Where + ": Inverse() belongs on a computed field that holds one value");
+				}
+			}
 			if (!Field.ComputeName.empty() || !Field.Related.empty())
 			{
-				if (IsMany(Type))
+				if (IsMany(Type) && Has(K().Store) && Truthy(Attrs[K().Store]))
 				{
-					throw FError(Where + ": a computed field cannot be a list of records");
+					throw FError(Where + ": a computed list of records cannot be stored");
 				}
+				if (IsMany(Type) && !Field.Related.empty())
+				{
+					throw FError(Where + ": a related field cannot be a list of records");
+				}
+				// A related field is only read, unless it is declared with Readonly(false):
+				// then a value set on it goes to the record it comes from.
+				Field.bWriteThrough = !Field.Related.empty() && Has(K().Readonly) && !Truthy(Attrs[K().Readonly]);
 				if (Field.Flags & ST_FF_REQUIRED)
 				{
 					throw FError(Where + " is computed, so it cannot be required");
@@ -766,6 +786,10 @@ namespace Strata::Core
 					throw FError(Where + " is computed, so it cannot have a default");
 				}
 				Field.Flags |= ST_FF_COMPUTED | ST_FF_READONLY;
+				if (Field.bWriteThrough || !Field.InverseName.empty())
+				{
+					Field.Flags &= ~static_cast<uint32_t>(ST_FF_READONLY);
+				}
 				if (!(Has(K().Store) && Truthy(Attrs[K().Store])))
 				{
 					Field.Flags &= ~static_cast<uint32_t>(ST_FF_STORED); // kept only when asked
@@ -777,7 +801,7 @@ namespace Strata::Core
 			}
 			if (IsMany(Type))
 			{
-				Field.Flags = 0; // no column of its own, and an empty list is always allowed
+				Field.Flags &= ST_FF_COMPUTED | ST_FF_READONLY; // no column of its own, and an empty list is always allowed
 			}
 			if (Has(K().Def))
 			{
@@ -1056,6 +1080,18 @@ namespace Strata::Core
 					if (MethodSig(Field.Compute) != ReturnsNothing)
 					{
 						throw FError(Where + " is computed by method '" + Field.ComputeName + "', which has to be declared as TMethod<void()>");
+					}
+					if (!Field.InverseName.empty())
+					{
+						Field.InverseId = MethodFind(Intern(Field.InverseName));
+						if (!Field.InverseId || Field.InverseId >= Model->Chains.size() || Model->Chains[Field.InverseId].len == 0)
+						{
+							throw FError(Where + " is set through method '" + Field.InverseName + "', which model '" + Model->NameS + "' does not have");
+						}
+						if (MethodSig(Field.InverseId) != ReturnsNothing)
+						{
+							throw FError(Where + " is set through method '" + Field.InverseName + "', which has to take and return nothing");
+						}
 					}
 				}
 				for (const std::string& Path : Field.Depends)

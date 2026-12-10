@@ -460,9 +460,80 @@ struct FTPlain : TModel<FTPlain>
 
 	FChar Name = Char("name");
 };
+// Computed fields that list records or can be set, and a related field that can be written through.
+struct FTBox : TModel<FTBox>
+{
+	static constexpr auto _name = "t.box";
+	static constexpr auto _description = "Box";
+
+	FChar Name = Char("name").Required();
+	FFloat Width = Float("width");
+	FFloat Height = Float("height");
+	FFloat Area = Float("area").Compute("_compute_area").Inverse("_inverse_area").Depends({"width", "height"}).Store();
+	TMany2one<FTBox> ParentId = Many2one("parent_id", "t.box");
+	TOne2many<FTBox> ChildIds = One2many("child_ids", "t.box", "parent_id");
+	FChar ParentName = Char("parent_name").Related("parent_id.name").Readonly(false);
+	TMany2many<FTBox> SiblingIds = Many2many("sibling_ids", "t.box").Compute("_compute_siblings").Depends({"parent_id", "parent_id.child_ids"});
+	TOne2many<FTBox> BigChildIds = One2many("big_child_ids", "t.box").Compute("_compute_big").Depends({"child_ids.area"});
+
+	STRATA_METHOD("_compute_area", ComputeArea)
+	void ComputeArea_Implementation()
+	{
+		for (FTBox& Box : *this)
+		{
+			Box.Area = Box.Width * Box.Height;
+		}
+	}
+	// A given area keeps the width and changes the height.
+	STRATA_METHOD("_inverse_area", InverseArea)
+	void InverseArea_Implementation()
+	{
+		for (FTBox& Box : *this)
+		{
+			const double Wide = Box.Width;
+			if (Wide > 0)
+			{
+				Box.Height = Box.Area / Wide;
+			}
+		}
+	}
+	STRATA_METHOD("_compute_siblings", ComputeSiblings)
+	void ComputeSiblings_Implementation()
+	{
+		for (FTBox& Box : *this)
+		{
+			if (Box.ParentId)
+			{
+				Box.SiblingIds = Search(FDomain{{"parent_id", ST_EQ, FValue::Ref(Box.ParentId.Id())}, {"id", ST_NE, Box.Id()}});
+			}
+			else
+			{
+				Box.SiblingIds = FRecordset();
+			}
+		}
+	}
+	STRATA_METHOD("_compute_big", ComputeBig)
+	void ComputeBig_Implementation()
+	{
+		for (FTBox& Box : *this)
+		{
+			Box.BigChildIds = Search(FDomain{{"parent_id", ST_EQ, FValue::Ref(Box.Id())}, {"area", ST_GT, 10.0}});
+		}
+	}
+};
+STRATA_STATIC_APP(AppTbadinverse, "tbadinverse", "1.0", "")
+{
+	App.Model("t.badinverse").Field("name", Char().Inverse("_inverse_name"));
+}
+STRATA_STATIC_APP(AppTbadlist, "tbadlist", "1.0", "")
+{
+	TMethod<void()> Fill{"t_fill"};
+	Fill.Bind();
+	App.Model("t.badlist").Field("name", Char()).Field("other_ids", Many2many("t.badlist").Compute(Fill).Stored()).Method(Fill, [](TCall<void()>&) {});
+}
 STRATA_STATIC_APP(AppTtypes, "ttypes", "1.0", "")
 {
-	App.Register<FTEvent, FTTask, FTPlain>();
+	App.Register<FTEvent, FTTask, FTPlain, FTBox>();
 }
 STRATA_STATIC_APP(AppTbadtypes, "tbadtypes", "1.0", "")
 {
@@ -517,7 +588,7 @@ static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -929,7 +1000,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(33)); // base + 29 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(35)); // base + 31 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -2180,6 +2251,62 @@ static void FieldTests(const std::string& Postgres)
 		CHECK(Post(Path + "/count", J(R"({"domain": [["priority", "=", 9]]})")).Body["count"] == 0);
 		std::string Why;
 		CHECK(!Install({"tbaddefault"}, &Why) && Has(Why, "takes its default from method '_default_nowhere', which model 't.baddefault' does not have"));
+	});
+
+	Run("computed fields can list records and take a value back; a related field can be written through", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTBox Boxes = Cast<FTBox>(Env["t.box"]);
+		FTBox Crate = Boxes.Create({{"name", "Crate"}, {"width", 4.0}, {"height", 5.0}});
+		CHECK_EQ(static_cast<double>(Crate.Area), 20.0);
+		Crate.Area = 40.0; // its inverse method keeps the width and changes the height
+		CHECK_EQ(static_cast<double>(Crate.Height), 10.0);
+		CHECK_EQ(static_cast<double>(Crate.Area), 40.0);
+		FTBox Made = Boxes.Create({{"name", "Made"}, {"width", 2.0}, {"area", 6.0}}); // when creating, too
+		CHECK_EQ(static_cast<double>(Made.Height), 3.0);
+		CHECK_EQ(NamesOf(Boxes.Search(FDomain{{"area", ST_EQ, 40.0}})), (FStrings{"Crate"}));
+		CHECK_EQ(NamesOf(Boxes.Search(FDomain{{"area", ST_EQ, 6.0}})), (FStrings{"Made"}));
+
+		// Lists of records that a method gives.
+		FTBox Small = Boxes.Create({{"name", "Small"}, {"parent_id", FValue::Ref(Crate.Id())}, {"width", 1.0}, {"height", 1.0}});
+		CHECK_EQ(NamesOf(Small.SiblingIds), (FStrings{}));
+		FTBox Large = Boxes.Create({{"name", "Large"}, {"parent_id", FValue::Ref(Crate.Id())}, {"width", 6.0}, {"height", 2.0}});
+		CHECK_EQ(NamesOf(Small.SiblingIds), (FStrings{"Large"})); // worked out again: its parent has another child now
+		CHECK_EQ(NamesOf(Large.SiblingIds), (FStrings{"Small"}));
+		CHECK_EQ(NamesOf(Crate.SiblingIds), (FStrings{}));
+		CHECK_EQ(NamesOf(Crate.BigChildIds), (FStrings{"Large"}));
+		for (FTBox& Each : Crate.BigChildIds)
+		{
+			CHECK(Each.Name == "Large" && Each.ParentId->Name == "Crate");
+		}
+		Large.Height = 0.5;
+		CHECK_EQ(Crate.BigChildIds.Num(), 0u); // follows the children's areas
+		Large.ParentId = FRecordset();
+		CHECK_EQ(NamesOf(Small.SiblingIds), (FStrings{}));
+		Large.ParentId = Crate;
+		CHECK_EQ(NamesOf(Small.SiblingIds), (FStrings{"Large"}));
+		CHECK_ERROR("is worked out from other fields and cannot be set directly", Crate.Write({{"sibling_ids", FValue::Ids({Small.Id()})}}));
+		CHECK_ERROR("it is not stored", Boxes.Search(FDomain{{"sibling_ids", ST_EQ, FValue()}}));
+
+		// A related field declared with Readonly(false) writes to the record it reads from.
+		CHECK(Small.ParentName == "Crate");
+		Small.ParentName = "Chest";
+		CHECK(Crate.Name == "Chest" && Small.ParentName == "Chest" && Large.ParentName == "Chest");
+		Made.ParentName = "Nowhere"; // it has no parent: there is nothing to write to
+		CHECK(Made.Get("parent_name").IsNull());
+		FTBox Lid = Boxes.Create({{"name", "Lid"}, {"parent_id", FValue::Ref(Made.Id())}, {"parent_name", "Remade"}});
+		CHECK(Made.Name == "Remade" && Lid.ParentName == "Remade");
+		Env.Commit();
+		const FJsonDoc Record = Post("/api/models/t.box/read", FJsonDoc{{"ids", IdList({Small.Id()})}, {"fields", {"sibling_ids", "parent_name", "area"}}}).Body["records"][0];
+		CHECK(Record["sibling_ids"] == IdList({Large.Id()}) && Record["parent_name"] == "Chest" && Record["area"] == 1.0);
+		CHECK(Post("/api/models/t.box/write", FJsonDoc{{"ids", IdList({Small.Id()})}, {"values", {{"area", 9.0}, {"parent_name", "Trunk"}}}}).Status == 200);
+		const FJsonDoc Again = Post("/api/models/t.box/read", FJsonDoc{{"ids", IdList({Small.Id(), Crate.Id()})}, {"fields", {"height", "name"}}}).Body["records"];
+		CHECK(Again[0]["height"] == 9.0 && Again[1]["name"] == "Trunk");
+
+		std::string Why;
+		CHECK(!Install({"tbadinverse"}, &Why) && Has(Why, "Inverse() belongs on a computed field that holds one value"));
+		CHECK(!Install({"tbadlist"}, &Why) && Has(Why, "a computed list of records cannot be stored"));
 	});
 
 	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]
