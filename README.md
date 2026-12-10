@@ -240,6 +240,48 @@ FRecordset Company = Env().Company();                 // the company the work is
 Env().Context("lang");                                // null when nothing set it
 ```
 
+## Rules, copies, forms and lists
+
+| Odoo | Strata |
+| --- | --- |
+| `_sql_constraints = [('name_uniq', 'unique(name)', 'Taken')]` | `FConstraint NameUnique = Unique("name_uniq", {"name"}, "Taken");` |
+| `('qty_positive', 'CHECK(qty >= 0)', '...')` | `FConstraint QtyPositive = Check("qty_positive", FDomain{{"qty", ST_GE, 0}}, "...");` |
+| `@api.constrains('date_start', 'date_end')` | `STRATA_CONSTRAINS("_check_dates", CheckDates, "date_start", "date_end")` |
+| `@api.onchange('partner_id')` | `STRATA_ONCHANGE("_onchange_partner", OnchangePartner, "partner_id")` |
+| `order.copy({'name': 'Again'})` | `Order.Copy({{"name", "Again"}})` |
+| `Model.default_get(fields)` | `Base::DefaultGet(Orders)` |
+| `Model.name_search('acme', limit=8)` | `Partners.NameSearch("acme", FDomain(), 8)` |
+| `orders.filtered(lambda o: o.state == 'draft')` | `Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; })` |
+| `orders.sorted(key=lambda o: o.amount_total, reverse=True)` | `Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }, true)` |
+| `orders.mapped('partner_id')` | `Orders.Mapped("partner_id")` |
+| `a \| b`, `a & b`, `a - b` | `A \| B`, `A & B`, `A - B` |
+| `records.exists()`, `record.ensure_one()` | `Records.Exists()`, `Record.EnsureOne()` |
+| `Command.create({...})`, `Command.update(id, {...})`, `Command.delete(id)` | `FCommand::Create(Vals)`, `FCommand::Update(Id, Vals)`, `FCommand::Delete(Id)` |
+| `_inherit = ['mail.thread', 'portal.mixin']` | `static constexpr auto _inherit = "mail.thread, portal.mixin";` |
+| `class Wizard(models.TransientModel)` | `static constexpr bool _transient = true;` |
+
+A rule declared with `Unique` or `Check` becomes a constraint in PostgreSQL,
+so it holds whatever writes to the table; breaking it gives the rule's own
+message. A method declared with `STRATA_CONSTRAINS` runs when a record is
+created and when one of its fields is written, and throws to refuse.
+
+Lines are created, changed and deleted in the same write as their record:
+
+```cpp
+Order.Write({{"line_ids", FCommand::List({
+	FCommand::Create(Env.Vals({{"name", "Screws"}, {"qty", 10}})),
+	FCommand::Update(Line.Id(), Env.Vals({{"qty", 2}})),
+	FCommand::Delete(Old.Id())})}});
+```
+
+From outside, the same in Odoo's notation: `"line_ids": [[0, 0, {...}], [1, 7, {...}], [2, 9]]`.
+
+`onchange` is what a form calls while it is being filled in: the values are
+put on the record, the methods watching the changed field run, and what the
+record then holds comes back. Nothing is saved, required fields may still be
+empty, and computed fields (a total over the lines, say) are worked out as
+they will be on save.
+
 ## Use it from a host program
 
 ```cpp
@@ -499,5 +541,6 @@ both from the rule files in this folder.
   grouping done by the database, reading a large result a batch at a time, and a
   bound on the memory one request can use
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
+- `any` and `not any` with conditions of their own; warnings from onchange methods
 - A limit on the number of pooled connections
 - The Linux build (the code is written for it, but untested)

@@ -1294,6 +1294,29 @@ namespace Strata
 			Negated.AppendWhole(Part);
 			return Negated;
 		}
+		// Records whose field has one of these values: FDomain::In("state", {"draft", "sent"}).
+		// (For ids, {"partner_id", ST_IN, FValue::Ids(...)} does the same in one comparison.)
+		static FDomain In(std::string_view Field, std::initializer_list<FValue> Values)
+		{
+			if (Values.size() == 0)
+			{
+				return Not(FDomain()); // nothing is in an empty list
+			}
+			FDomain Out;
+			for (size_t Index = 1; Index < Values.size(); ++Index)
+			{
+				Out.Operator(ST_OR);
+			}
+			for (const FValue& Value : Values)
+			{
+				Out.Where(Field, ST_EQ, Value);
+			}
+			return Out;
+		}
+		static FDomain NotIn(std::string_view Field, std::initializer_list<FValue> Values)
+		{
+			return Not(In(Field, Values));
+		}
 		friend FDomain operator&&(const FDomain& Left, const FDomain& Right)
 		{
 			return All({Left, Right});
@@ -1382,6 +1405,72 @@ namespace Strata
 		st_domain Raw() const
 		{
 			return st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), MaxRows, Skip, static_cast<uint32_t>(Orders.size()), Orders.data()};
+		}
+	};
+
+	// One change to the records of a to-many field, as Odoo's Command. Written
+	// as a list, they are applied in order:
+	//
+	//   Order.Write({{"line_ids", FCommand::List({
+	//       FCommand::Create(Env.Vals({{"name", "Screws"}, {"qty", 10}})),   // a new line
+	//       FCommand::Update(Line.Id(), Env.Vals({{"qty", 2}})),              // change one
+	//       FCommand::Delete(Old.Id())})}});                                  // delete one
+	struct FCommand
+	{
+		st_command Raw{};
+
+		static FCommand Create(const FVals& Values)
+		{
+			return Make(ST_CMD_CREATE, 0, Values.Raw());
+		}
+		static FCommand Update(st_id Id, const FVals& Values)
+		{
+			return Make(ST_CMD_UPDATE, Id, Values.Raw());
+		}
+		// Deletes the record itself.
+		static FCommand Delete(st_id Id)
+		{
+			return Make(ST_CMD_DELETE, Id, nullptr);
+		}
+		// Takes the record out of the list; the record stays.
+		static FCommand Unlink(st_id Id)
+		{
+			return Make(ST_CMD_UNLINK, Id, nullptr);
+		}
+		static FCommand Link(st_id Id)
+		{
+			return Make(ST_CMD_LINK, Id, nullptr);
+		}
+		static FCommand Clear()
+		{
+			return Make(ST_CMD_CLEAR, 0, nullptr);
+		}
+		static FCommand Set(std::initializer_list<st_id> Ids)
+		{
+			FCommand Command = Make(ST_CMD_SET, 0, nullptr);
+			Command.Raw.ids = Ids.begin();
+			Command.Raw.n = static_cast<uint32_t>(Ids.size());
+			return Command;
+		}
+		// The value to write to the field. The list is not copied here: pass it on (into vals) in the same statement.
+		static FValue List(std::initializer_list<FCommand> Commands)
+		{
+			static_assert(sizeof(FCommand) == sizeof(st_command));
+			FValue Result;
+			Result.Raw.type = ST_COMMANDS;
+			Result.Raw.len = static_cast<uint32_t>(Commands.size());
+			Result.Raw.u.p = Commands.begin();
+			return Result;
+		}
+
+	private:
+		static FCommand Make(uint32_t Op, st_id Id, st_vals* Values)
+		{
+			FCommand Command;
+			Command.Raw.op = Op;
+			Command.Raw.id = Id;
+			Command.Raw.vals = Values;
+			return Command;
 		}
 	};
 
@@ -2326,6 +2415,11 @@ namespace Strata
 		FModelBuilder& Order(std::string_view Spec)
 		{
 			return Attr("order", FValue(Spec));
+		}
+		// A model for wizards: its records are thrown away some time after they are made.
+		FModelBuilder& Transient(bool bOn = true)
+		{
+			return Attr("transient", FValue(bOn));
 		}
 		FModelBuilder& Abstract(bool bOn = true)
 		{

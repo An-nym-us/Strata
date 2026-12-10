@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 9u
+#define STRATA_ABI_VERSION 10u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -56,7 +56,8 @@ extern "C"
 		ST_IDS_REMOVE = 9, /* written to a to-many field: remove these links */
 		ST_DATE = 10,      /* u.i: days since 1970-01-01 */
 		ST_DATETIME = 11,  /* u.i: microseconds since 1970-01-01 00:00:00 UTC */
-		ST_BYTES = 12      /* like ST_STR, but any bytes rather than text */
+		ST_BYTES = 12,     /* like ST_STR, but any bytes rather than text */
+		ST_COMMANDS = 13   /* written to a to-many field: a list of st_command, applied in order */
 	};
 
 	typedef struct st_value
@@ -72,6 +73,26 @@ extern "C"
 			const void* p;
 		} u;
 	} st_value;
+
+	/* One change to the records of a to-many field. The numbers are Odoo's. */
+	enum st_command_op
+	{
+		ST_CMD_CREATE = 0, /* a new record with `vals`, linked */
+		ST_CMD_UPDATE = 1, /* `vals` written to record `id` */
+		ST_CMD_DELETE = 2, /* record `id` deleted */
+		ST_CMD_UNLINK = 3, /* record `id` taken out of the list */
+		ST_CMD_LINK = 4,   /* record `id` put in the list */
+		ST_CMD_CLEAR = 5,  /* the list emptied */
+		ST_CMD_SET = 6     /* the list becomes `ids` */
+	};
+	typedef struct st_command
+	{
+		uint32_t op;
+		uint32_t n; /* how many `ids` */
+		st_id id;
+		st_vals* vals;
+		const st_id* ids;
+	} st_command;
 
 	/* A method's signature, as given to method_id: 4 bits per type, the return type
  * in the lowest bits, then each argument in order (at most 15 arguments). The
@@ -266,6 +287,12 @@ extern "C"
 		ST_ILIKE,
 		ST_IN, /* the value is an ST_IDS list */
 		ST_NOT_IN,
+		ST_NOT_LIKE,  /* the text is not in the value; a record without a value passes */
+		ST_NOT_ILIKE, /* the same, whatever the case of the letters */
+		ST_EQ_LIKE,   /* "=like": the value matches a pattern, where % is any text and _ any one character */
+		ST_EQ_ILIKE,  /* the same, whatever the case of the letters */
+		ST_CHILD_OF,  /* the record (for "id") or the one a link leads to is one of these, or below one through "parent_id" */
+		ST_PARENT_OF, /* ... or above one */
 		/* Terms that combine other conditions instead of comparing a field. They
        come before what they apply to, as Odoo writes domains. */
 		ST_AND = 100,    /* the next two conditions must both hold */

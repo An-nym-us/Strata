@@ -14,7 +14,7 @@ namespace Strata::Core
 		struct FKeys
 		{
 			st_name Base = Intern("base"), Description = Intern("description"), Table = Intern("table"),
-					RecName = Intern("rec_name"), Abstract = Intern("abstract"), Required = Intern("required"),
+					RecName = Intern("rec_name"), Abstract = Intern("abstract"), Transient = Intern("transient"), Required = Intern("required"),
 					Readonly = Intern("readonly"), Label = Intern("label"), Def = Intern("default"),
 					Comodel = Intern("comodel"), Selection = Intern("selection"), SelectionAdd = Intern("selection_add"),
 					Help = Intern("help"), Store = Intern("store"), Name = Intern("name"), Inverse = Intern("inverse"),
@@ -193,6 +193,8 @@ namespace Strata::Core
 			Cls->Abi.index = static_cast<uint32_t>(Models.size());
 			const FVal* Abs = Def.Attr(K().Abstract);
 			Cls->bAbstract = Abs && Truthy(*Abs);
+			const FVal* Passing = Def.Attr(K().Transient);
+			Cls->bTransient = Passing && Truthy(*Passing);
 			Models.push_back(std::move(Owned));
 			ByName[Name] = Cls;
 		}

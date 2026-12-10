@@ -579,6 +579,21 @@ struct FTDoc : TModel<FTDoc>
 	TMany2one<FTDoc> ParentId = Many2one("parent_id", "t.doc");
 	TOne2many<FTLine> LineIds = One2many("line_ids", "t.line", "doc_id").Copy(true);
 	FMany2many FriendIds = Many2many("friend_ids", "t.doc").Relation("t_doc_friend_rel");
+	FFloat LineTotal = Float("line_total").Compute("_compute_line_total").Depends({"line_ids.amount"}).Store();
+
+	STRATA_METHOD("_compute_line_total", ComputeLineTotal)
+	void ComputeLineTotal_Implementation()
+	{
+		for (FTDoc& Doc : *this)
+		{
+			double Sum = 0;
+			for (FRecordset Line : FRecordset(Doc.LineIds))
+			{
+				Sum += Line.Get("amount").AsFloat();
+			}
+			Doc.LineTotal = Sum;
+		}
+	}
 
 	STRATA_METHOD("_compute_total", ComputeTotal)
 	void ComputeTotal_Implementation()
@@ -637,9 +652,44 @@ struct FTLine : TModel<FTLine>
 	TMany2one<FTDoc> DocId = Many2one("doc_id", "t.doc").Required().OnDelete(Cascade);
 	FFloat Amount = Float("amount");
 };
+// Two mixins and a model that takes both, and a wizard.
+struct FTStamped : TModel<FTStamped>
+{
+	static constexpr auto _name = "t.stamped";
+	static constexpr bool _abstract = true;
+
+	FChar Stamp = Char("stamp").Default("fresh");
+
+	STRATA_METHOD("t_stamp_text", StampText)
+	std::string StampText_Implementation()
+	{
+		return "stamp: " + Stamp;
+	}
+};
+struct FTTagged : TModel<FTTagged>
+{
+	static constexpr auto _name = "t.tagged";
+	static constexpr bool _abstract = true;
+
+	FChar Tag = Char("tag");
+};
+struct FTMixed : TModel<FTMixed>
+{
+	static constexpr auto _name = "t.mixed";
+	static constexpr auto _inherit = "t.stamped, t.tagged";
+
+	FChar Name = Char("name");
+};
+struct FTWizard : TModel<FTWizard>
+{
+	static constexpr auto _name = "t.wizard";
+	static constexpr bool _transient = true;
+
+	FChar Name = Char("name");
+};
 STRATA_STATIC_APP(AppTdoc, "tdoc", "1.0", "")
 {
-	App.Register<FTDoc, FTLine>();
+	App.Register<FTDoc, FTLine, FTStamped, FTTagged, FTMixed, FTWizard>();
 }
 STRATA_STATIC_APP(AppTbadrule, "tbadrule", "1.0", "")
 {
@@ -1713,7 +1763,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 9);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 10);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -1725,7 +1775,7 @@ static void RemoteTests(const std::string& Postgres)
 		}
 		CHECK(bInstalled);
 		FRemote Models = Get("/api/models");
-		CHECK(std::find(Models.Body.begin(), Models.Body.end(), J(R"({"model": "t.note", "description": "Note", "order": "id", "abstract": false})")) != Models.Body.end());
+		CHECK(std::find(Models.Body.begin(), Models.Body.end(), J(R"({"model": "t.note", "description": "Note", "order": "id", "abstract": false, "transient": false})")) != Models.Body.end());
 
 		FRemote Described = Get(Notes);
 		CHECK_EQ(Described.Status, 200);
@@ -2353,12 +2403,144 @@ static void ModelTests(const std::string& Postgres)
 		Env.Rollback();
 	});
 
+	Run("commands change the records of a list in one write, as Odoo's do", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FTLine Lines = Cast<FTLine>(Env["t.line"]);
+		FTDoc Doc = Docs.Create({{"name", "With lines"},
+		                         {"line_ids", FCommand::List({FCommand::Create(Env.Vals({{"name", "a"}, {"amount", 2.0}})), FCommand::Create(Env.Vals({{"name", "b"}, {"amount", 3.0}}))})}});
+		CHECK_EQ(Doc.LineIds.Num(), uint32_t(2));
+		CHECK_EQ(static_cast<double>(Doc.LineTotal), 5.0);
+		const st_id First = FRecordset(Doc.LineIds).Sorted("name").Id(0), Second = FRecordset(Doc.LineIds).Sorted("name").Id(1);
+		Doc.Write({{"line_ids", FCommand::List({FCommand::Update(First, Env.Vals({{"amount", 10.0}})), FCommand::Delete(Second), FCommand::Create(Env.Vals({{"name", "c"}, {"amount", 1.0}}))})}});
+		CHECK_EQ(NamesOf(FRecordset(Doc.LineIds).Sorted("name")), (FStrings{"a", "c"}));
+		CHECK_EQ(static_cast<double>(Doc.LineTotal), 11.0);
+		CHECK(Lines.Browse({Second}).Exists().IsEmpty());
+		// Records that are already there are put in, taken out, or the list is replaced.
+		FTDoc One = Docs.Create({{"name", "One"}}), Two = Docs.Create({{"name", "Two"}});
+		Doc.Write({{"friend_ids", FCommand::List({FCommand::Link(One.Id()), FCommand::Create(Env.Vals({{"name", "Made"}}))})}});
+		CHECK_EQ(NamesOf(FRecordset(Doc.FriendIds).Sorted("name")), (FStrings{"Made", "One"}));
+		Doc.Write({{"friend_ids", FCommand::List({FCommand::Unlink(One.Id()), FCommand::Link(Two.Id())})}});
+		CHECK_EQ(NamesOf(FRecordset(Doc.FriendIds).Sorted("name")), (FStrings{"Made", "Two"}));
+		CHECK(!One.Exists().IsEmpty()); // taken out of the list, not deleted
+		Doc.Write({{"friend_ids", FCommand::List({FCommand::Set({One.Id(), Two.Id()})})}});
+		CHECK_EQ(NamesOf(FRecordset(Doc.FriendIds).Sorted("name")), (FStrings{"One", "Two"}));
+		Doc.Write({{"friend_ids", FCommand::List({FCommand::Clear()})}});
+		CHECK(FRecordset(Doc.FriendIds).IsEmpty());
+		CHECK_ERROR("there is no command 9", Doc.Write({{"friend_ids", FCommand::List({FCommand{st_command{9, 0, 0, nullptr, nullptr}}})}}));
+		// A form with lines: the total comes back, nothing is saved.
+		const int64_t Before = Lines.SearchCount(FDomain());
+		FVals Shown = Base::Onchange(Docs, Env.Vals({{"name", "Draft"}, {"line_ids", FCommand::List({FCommand::Create(Env.Vals({{"amount", 4.0}})), FCommand::Create(Env.Vals({{"amount", 6.0}}))})}}), "line_ids");
+		CHECK_EQ(Shown.Get("line_total").AsFloat(), 10.0);
+		CHECK_EQ(Lines.SearchCount(FDomain()), Before);
+		Env.Commit();
+
+		// From outside, in Odoo's own notation.
+		const int64_t Id = Doc.Id();
+		const FRemote Wrote = Post("/api/models/t.doc/write", {{"ids", {Id}}, {"values", {{"line_ids", J((R"([[0, 0, {"name": "d", "amount": 100}], [1, )" + std::to_string(First) + R"(, {"amount": 20}]])").c_str())}}}});
+		CHECK_EQ(Wrote.Status, 200);
+		const FRemote Read = Post("/api/models/t.doc/read", {{"ids", {Id}}, {"fields", {"line_total", "line_ids"}}});
+		CHECK(Read.Status == 200 && Read.Body["records"][0]["line_total"] == 121.0 && Read.Body["records"][0]["line_ids"].size() == 3);
+		const FRemote Made = Post("/api/models/t.doc/create", {{"values", {{"name", "Remote"}, {"line_ids", J(R"([[0, 0, {"amount": 7}]])")}, {"friend_ids", J(("[[6, 0, [" + std::to_string(Id) + "]]]").c_str())}}}});
+		CHECK_EQ(Made.Status, 200);
+		const FRemote Back = Post("/api/models/t.doc/read", {{"ids", {Made.Body["id"]}}, {"fields", {"line_total", "friend_ids"}}});
+		CHECK(Back.Status == 200 && Back.Body["records"][0]["line_total"] == 7.0 && Back.Body["records"][0]["friend_ids"] == FJsonDoc::array({Id}));
+		REFUSED("/api/models/t.doc/write", ("{\"ids\": [" + std::to_string(Id) + "], \"values\": {\"line_ids\": [[7, 1]]}}").c_str(), 400, "[5] empties");
+		const FRemote Form = Post("/api/models/t.doc/onchange", {{"values", {{"line_ids", J(R"([[0, 0, {"amount": 1.5}], [0, 0, {"amount": 2.5}]])")}}}});
+		CHECK(Form.Status == 200 && Form.Body["value"]["line_total"] == 4.0);
+		CHECK(Post("/api/models/t.doc/unlink", {{"ids", {Id, Made.Body["id"]}}}).Status == 200);
+	});
+
+	Run("searching: trees with child_of and parent_of, patterns, lists of values", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTDoc Docs = Cast<FTDoc>(Env["t.doc"]);
+		FTLine Lines = Cast<FTLine>(Env["t.line"]);
+		Base::Unlink(Docs.Search(FDomain()));
+		FTDoc Apple = Docs.Create({{"name", "Apple"}, {"note", "green"}});
+		FTDoc Banana = Docs.Create({{"name", "Banana"}, {"parent_id", FValue::Ref(Apple.Id())}, {"note", "Yellow"}});
+		FTDoc Cherry = Docs.Create({{"name", "Cherry"}, {"parent_id", FValue::Ref(Banana.Id())}, {"note", FValue()}});
+		FTDoc Date = Docs.Create({{"name", "Date"}, {"note", "brown"}});
+		Lines.Create({{"name", "on cherry"}, {"doc_id", FValue::Ref(Cherry.Id())}});
+		Lines.Create({{"name", "on date"}, {"doc_id", FValue::Ref(Date.Id())}});
+		const auto Named = [&](const FDomain& Conditions)
+		{ return NamesOf(Docs.Search(FDomain(Conditions).OrderBy("name"))); };
+		CHECK_EQ(Named(FDomain{{"id", ST_CHILD_OF, FValue::Ref(Apple.Id())}}), (FStrings{"Apple", "Banana", "Cherry"}));
+		CHECK_EQ(Named(FDomain{{"id", ST_CHILD_OF, FValue::Ref(Banana.Id())}}), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(Named(FDomain{{"id", ST_PARENT_OF, FValue::Ref(Cherry.Id())}}), (FStrings{"Apple", "Banana", "Cherry"}));
+		CHECK_EQ(Named(FDomain{{"id", ST_CHILD_OF, FValue::Ids({Banana.Id(), Date.Id()})}}), (FStrings{"Banana", "Cherry", "Date"}));
+		CHECK_EQ(Named(FDomain{{"parent_id", ST_CHILD_OF, FValue::Ref(Apple.Id())}}), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(NamesOf(Lines.Search(FDomain{{"doc_id", ST_CHILD_OF, FValue::Ref(Apple.Id())}})), (FStrings{"on cherry"}));
+		CHECK_EQ(NamesOf(Lines.Search(FDomain{{"doc_id.parent_id", ST_CHILD_OF, FValue::Ref(Apple.Id())}})), (FStrings{"on cherry"}));
+		CHECK_ERROR("has no 'parent_id' that makes a tree", Lines.Search(FDomain{{"id", ST_CHILD_OF, FValue::Ref(1)}}));
+
+		CHECK_EQ(Named(FDomain{{"note", ST_NOT_LIKE, "e"}}), (FStrings{"Cherry", "Date"})); // a record without a note passes
+		CHECK_EQ(Named(FDomain{{"note", ST_NOT_ILIKE, "YELL"}}), (FStrings{"Apple", "Cherry", "Date"}));
+		CHECK_EQ(Named(FDomain{{"name", ST_EQ_LIKE, "%an%"}}), (FStrings{"Banana"}));
+		CHECK_EQ(Named(FDomain{{"name", ST_EQ_LIKE, "_a%"}}), (FStrings{"Banana", "Date"}));
+		CHECK_EQ(Named(FDomain{{"name", ST_EQ_LIKE, "apple"}}), FStrings{});
+		CHECK_EQ(Named(FDomain{{"name", ST_EQ_ILIKE, "apple"}}), (FStrings{"Apple"}));
+		CHECK_EQ(Named(FDomain{{"name", ST_EQ_ILIKE, "%RR_"}}), (FStrings{"Cherry"}));
+		CHECK_EQ(Named(FDomain::In("name", {"Apple", "Date", "Elder"})), (FStrings{"Apple", "Date"}));
+		CHECK_EQ(Named(FDomain::NotIn("name", {"Apple", "Date"})), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(Named(FDomain::In("name", {})), FStrings{});
+		CHECK_EQ(Named(FDomain::In("name", {"Apple", "Banana"}) && FDomain{{"note", ST_LIKE, "ell"}}), (FStrings{"Banana"}));
+		Env.Commit();
+
+		const auto Remote = [&](const char* Conditions)
+		{
+			const FRemote Found = Post("/api/models/t.doc/search", {{"domain", J(Conditions)}, {"fields", {"name"}}, {"order", "name"}});
+			FStrings Names;
+			for (const FJsonDoc& Record : Found.Body["records"])
+			{
+				Names.push_back(Record["name"].get<std::string>());
+			}
+			return Found.Status == 200 ? Names : FStrings{Found.Error()};
+		};
+		CHECK_EQ(Remote(R"([["name", "in", ["Apple", "Date"]]])"), (FStrings{"Apple", "Date"}));
+		CHECK_EQ(Remote(R"([["name", "not in", ["Apple", "Date"]]])"), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(Remote(R"(["|", ["name", "=like", "B%"], ["note", "not ilike", "e"]])"), (FStrings{"Banana", "Cherry", "Date"}));
+		CHECK_EQ(Remote(("[[\"id\", \"child_of\", " + std::to_string(Banana.Id()) + "]]").c_str()), (FStrings{"Banana", "Cherry"}));
+		CHECK_EQ(Remote(("[[\"id\", \"parent_of\", [" + std::to_string(Banana.Id()) + "]]]").c_str()), (FStrings{"Apple", "Banana"}));
+		// What travels with a remote call.
+		const FRemote Made = Post("/api/models/t.doc/create", {{"values", {{"name", "In context"}}}, {"context", {{"default_qty", 4}, {"tz", "UTC"}}}});
+		CHECK_EQ(Made.Status, 200);
+		CHECK(Post("/api/models/t.doc/read", {{"ids", {Made.Body["id"]}}, {"fields", {"qty"}}}).Body["records"][0]["qty"] == 4);
+		REFUSED("/api/models/t.doc/search", R"({"context": 5})", 400, "\"context\" is an object");
+	});
+
+	Run("a model can take several mixins; a wizard's records are thrown away later", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(Host::Mro("t.mixed"), (FStrings{"t.mixed", "tdoc:t.mixed", "t.stamped", "tdoc:t.stamped", "t.tagged", "tdoc:t.tagged", "base", "base:base"}));
+		FTMixed Mixed = Cast<FTMixed>(Env["t.mixed"]).Create({{"name", "Both"}, {"tag", "blue"}});
+		CHECK(Mixed.Get("stamp").AsStr() == "fresh" && Mixed.Get("tag").AsStr() == "blue");
+		CHECK(Mixed.CallDynamic("t_stamp_text").AsStr() == "stamp: fresh");
+		CHECK_ERROR("is abstract", Base::Create(Env["t.stamped"], Env.Vals({{"stamp", "x"}})));
+
+		FTWizard Wizards = Cast<FTWizard>(Env["t.wizard"]);
+		Wizards.Create({{"name", "Step 1"}});
+		Wizards.Create({{"name", "Step 2"}});
+		Env.Commit();
+		CHECK(Get("/api/models/t.wizard").Body["transient"] == true && Get("/api/models/t.doc").Body["transient"] == false);
+		CHECK_EQ(Host::Vacuum(3600), int64_t(0)); // made a moment ago: they stay
+		CHECK_EQ(Wizards.SearchCount(FDomain()), int64_t(2));
+		CHECK_EQ(Host::Vacuum(-60), int64_t(2)); // everything made before a minute from now
+		Env.Rollback();
+		CHECK_EQ(Wizards.SearchCount(FDomain()), int64_t(0));
+		CHECK_EQ(Cast<FTMixed>(Env["t.mixed"]).SearchCount(FDomain()), int64_t(1)); // only wizards go
+	});
+
 	Run("remote: copy, default_get, name_search, onchange, search_read, fields_get, exists", [&]
 	{
 		const FRemote Defaults = Post("/api/models/t.doc/default_get");
 		CHECK(Defaults.Status == 200 && Defaults.Body["values"]["qty"] == 1 && Defaults.Body["values"]["note"] == "new");
 		const FRemote Found = Post("/api/models/t.doc/name_search", {{"name", "APPLE"}, {"limit", 1}});
-		CHECK(Found.Status == 200 && Found.Body["result"].size() == 1 && Found.Body["result"][0][1].get<std::string>().find("apple") != std::string::npos);
+		CHECK(Found.Status == 200 && Found.Body["result"].size() == 1 && Found.Body["result"][0][1].get<std::string>().find("pple") != std::string::npos);
 		const int64_t Id = Found.Body["result"][0][0].get<int64_t>();
 		const FRemote Copied = Post("/api/models/t.doc/copy", {{"ids", {Id}}, {"values", {{"qty", 9}}}});
 		CHECK(Copied.Status == 200 && Copied.Body["ids"].size() == 1);
@@ -2376,7 +2558,7 @@ static void ModelTests(const std::string& Postgres)
 		CHECK(Fields.Status == 200 && Fields.Body["fields"].size() >= 10);
 		const FRemote Still = Post("/api/models/t.doc/exists", {{"ids", {CopyId, 987654}}});
 		CHECK(Still.Status == 200 && Still.Body["ids"] == FJsonDoc::array({CopyId}));
-		const FRemote Rpc = Post("/api/rpc", {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "t.doc.name_search"}, {"params", {{"name", "pear"}}}});
+		const FRemote Rpc = Post("/api/rpc", {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "t.doc.name_search"}, {"params", {{"name", "cherry"}}}});
 		CHECK(Rpc.Status == 200 && Rpc.Body["result"]["result"].size() == 1);
 		REFUSED("/api/models/t.doc/default_get", R"({"fields": ["qty"]})", 400, "fields");
 		CHECK(Post("/api/models/t.doc/unlink", {{"ids", {CopyId}}}).Status == 200);

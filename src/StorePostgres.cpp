@@ -816,6 +816,18 @@ namespace Strata::Core
 						case ST_ILIKE:
 							Sql += "strpos(lower(" + Col + "), lower(" + Arg + "::text)) > 0";
 							break;
+						case ST_NOT_LIKE:
+							Sql += "(" + Col + " IS NULL OR strpos(" + Col + ", " + Arg + "::text) = 0)";
+							break;
+						case ST_NOT_ILIKE:
+							Sql += "(" + Col + " IS NULL OR strpos(lower(" + Col + "), lower(" + Arg + "::text)) = 0)";
+							break;
+						case ST_EQ_LIKE:
+							Sql += Col + " LIKE " + Arg + "::text";
+							break;
+						case ST_EQ_ILIKE:
+							Sql += Col + " ILIKE " + Arg + "::text";
+							break;
 						default:
 							throw FError("unknown search operator");
 					}

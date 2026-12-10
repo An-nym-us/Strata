@@ -1475,8 +1475,26 @@ namespace Strata
 			}
 			FModelBuilder Builder = bExtends ? App.Extend(Inherit) : App.Model(Name);
 			if (!bExtends && Inherit)
-			{
-				Builder.Inherit(Inherit);
+			{ // several parents are written in one text: _inherit = "mail.thread, portal.mixin"
+				std::string_view Rest = Inherit;
+				while (!Rest.empty())
+				{
+					const size_t Comma = Rest.find(',');
+					std::string_view One = Rest.substr(0, Comma);
+					Rest = Comma == std::string_view::npos ? std::string_view() : Rest.substr(Comma + 1);
+					while (!One.empty() && One.front() == ' ')
+					{
+						One.remove_prefix(1);
+					}
+					while (!One.empty() && One.back() == ' ')
+					{
+						One.remove_suffix(1);
+					}
+					if (!One.empty())
+					{
+						Builder.Inherit(One);
+					}
+				}
 			}
 			// A class made with TExtend sees the options of the class it extends: those are not its own.
 			if constexpr (!requires { typename M::FExtends; })
@@ -1500,6 +1518,10 @@ namespace Strata
 				if constexpr (requires { M::_abstract; })
 				{
 					Builder.Abstract(M::_abstract);
+				}
+				if constexpr (requires { M::_transient; })
+				{
+					Builder.Transient(M::_transient);
 				}
 				if constexpr (requires { M::_log_access; })
 				{

@@ -1111,6 +1111,33 @@ namespace Strata::Host
 		return Rt().Db().Reg->Get(Intern(Model));
 	}
 
+	int64_t Vacuum(int64_t OlderThanSeconds)
+	{
+		FEnvPtr Handle = NewEnv();
+		Strata::FEnv Env(Handle.get());
+		std::vector<std::string> Names;
+		for (const auto& Model : reinterpret_cast<Core::FEnv*>(Handle.get())->Reg->Models)
+		{
+			if (Model->bTransient && !Model->bAbstract && Model->CreateDateSlot >= 0)
+			{
+				Names.push_back(Model->NameS);
+			}
+		}
+		int64_t Gone = 0;
+		const FDatetimeValue Before = Now().AddSeconds(-OlderThanSeconds);
+		for (const std::string& Name : Names)
+		{
+			const FRecordset Old = Base::Search(Env[Name], FDomain{{"create_date", ST_LT, FValue(Before)}}.WithArchived());
+			if (!Old.IsEmpty())
+			{
+				Gone += Old.Num();
+				Base::Unlink(Old);
+			}
+		}
+		Env.Commit();
+		return Gone;
+	}
+
 	std::vector<std::string> Mro(const std::string& Model)
 	{
 		std::unique_lock Lock(Rt().Mu);

@@ -24,6 +24,39 @@ namespace Strata::Core
 			return Text;
 		}
 
+		// Does the text match a pattern where % is any text and _ any one character?
+		bool LikePattern(std::string_view Text, std::string_view Pattern)
+		{
+			size_t At = 0, In = 0, Star = std::string_view::npos, Mark = 0;
+			while (At < Text.size())
+			{
+				if (In < Pattern.size() && Pattern[In] == '%')
+				{
+					Star = In++;
+					Mark = At;
+				}
+				else if (In < Pattern.size() && (Pattern[In] == '_' || Pattern[In] == Text[At]))
+				{
+					++In;
+					++At;
+				}
+				else if (Star != std::string_view::npos)
+				{
+					In = Star + 1;
+					At = ++Mark;
+				}
+				else
+				{
+					return false;
+				}
+			}
+			while (In < Pattern.size() && Pattern[In] == '%')
+			{
+				++In;
+			}
+			return In == Pattern.size();
+		}
+
 		bool Matches(const FVal& Have, uint32_t Op, const FVal& Want)
 		{
 			switch (Op)
@@ -44,6 +77,14 @@ namespace Strata::Core
 					return Have.IsText() && Have.StringValue.find(Want.StringValue) != std::string::npos;
 				case ST_ILIKE:
 					return Have.IsText() && Lower(Have.StringValue).find(Lower(Want.StringValue)) != std::string::npos;
+				case ST_NOT_LIKE:
+					return !(Have.IsText() && Have.StringValue.find(Want.StringValue) != std::string::npos);
+				case ST_NOT_ILIKE:
+					return !(Have.IsText() && Lower(Have.StringValue).find(Lower(Want.StringValue)) != std::string::npos);
+				case ST_EQ_LIKE:
+					return Have.IsText() && LikePattern(Have.StringValue, Want.StringValue);
+				case ST_EQ_ILIKE:
+					return Have.IsText() && LikePattern(Lower(Have.StringValue), Lower(Want.StringValue));
 				default:
 					return false;
 			}

@@ -170,6 +170,81 @@ namespace Strata::Server
 		std::string Base64(std::string_view Bytes);
 		bool FromBase64(std::string_view Text, std::string& Out);
 
+		FVals ValsFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, const std::string& What);
+
+		// Changes to the records of a to-many field, written as Odoo writes them.
+		st_value CommandList(FRequest& Rq, const Core::FField& Field, const FJson& Json, const std::string& What)
+		{
+			if (!Field.Co)
+			{
+				Fail(400, What + " refers to a model that is not installed");
+			}
+			const std::string Shape = What + " takes a list of record ids, or commands: [0, 0, {values}] creates, [1, id, {values}] updates, [2, id] deletes, [3, id] takes out, "
+			                                 "[4, id] puts in, [5] empties, [6, 0, [ids]] replaces";
+			auto* Commands = static_cast<st_command*>(Rq.Env->Arena.Alloc(sizeof(st_command) * Json.size()));
+			uint32_t Count = 0;
+			for (const FJson& Item : Json)
+			{
+				if (!Item.is_array() || Item.empty() || !Item[0].is_number_integer())
+				{
+					Fail(400, Shape);
+				}
+				st_command Command{};
+				const int64_t Op = Item[0].get<int64_t>();
+				Command.op = static_cast<uint32_t>(Op);
+				const bool bHasId = Item.size() >= 2 && Item[1].is_number_integer() && Item[1].get<int64_t>() > 0;
+				const bool bHasValues = Item.size() == 3 && Item[2].is_object();
+				switch (Op)
+				{
+					case ST_CMD_CREATE:
+						if (!bHasValues)
+						{
+							Fail(400, Shape);
+						}
+						Command.vals = ValsFrom(Rq, Field.Co, Item[2], What).Raw();
+						break;
+					case ST_CMD_UPDATE:
+						if (!bHasId || !bHasValues)
+						{
+							Fail(400, Shape);
+						}
+						Command.id = Item[1].get<int64_t>();
+						Command.vals = ValsFrom(Rq, Field.Co, Item[2], What).Raw();
+						break;
+					case ST_CMD_DELETE:
+					case ST_CMD_UNLINK:
+					case ST_CMD_LINK:
+						if (!bHasId)
+						{
+							Fail(400, Shape);
+						}
+						Command.id = Item[1].get<int64_t>();
+						break;
+					case ST_CMD_CLEAR:
+						break;
+					case ST_CMD_SET:
+					{
+						if (Item.size() != 3)
+						{
+							Fail(400, Shape);
+						}
+						const st_value List = IdList(Rq, Item[2], What);
+						Command.ids = List.u.ids;
+						Command.n = List.len;
+						break;
+					}
+					default:
+						Fail(400, Shape);
+				}
+				Commands[Count++] = Command;
+			}
+			st_value Value{};
+			Value.type = ST_COMMANDS;
+			Value.len = Count;
+			Value.u.p = Commands;
+			return Value;
+		}
+
 		// A value for one field, as create and write take it.
 		st_value ForField(FRequest& Rq, const FModelClass* Model, const Core::FField& Field, const FJson& Json)
 		{
@@ -191,6 +266,10 @@ namespace Strata::Server
 						return IdList(Rq, Json["remove"], What, ST_IDS_REMOVE);
 					}
 					Fail(400, What + " expects a list of record ids, or {\"add\": [...]} or {\"remove\": [...]}");
+				}
+				if (Json.is_array() && !Json.empty() && Json[0].is_array())
+				{
+					return CommandList(Rq, Field, Json, What);
 				}
 				return IdList(Rq, Json, What);
 			}
@@ -313,7 +392,7 @@ namespace Strata::Server
 
 		st_op OpFrom(const FJson& Json)
 		{
-			static const std::pair<const char*, st_op> Ops[] = {{"=", ST_EQ}, {"!=", ST_NE}, {"<", ST_LT}, {"<=", ST_LE}, {">", ST_GT}, {">=", ST_GE}, {"like", ST_LIKE}, {"ilike", ST_ILIKE}, {"in", ST_IN}, {"not in", ST_NOT_IN}};
+			static const std::pair<const char*, st_op> Ops[] = {{"=", ST_EQ}, {"!=", ST_NE}, {"<", ST_LT}, {"<=", ST_LE}, {">", ST_GT}, {">=", ST_GE}, {"like", ST_LIKE}, {"ilike", ST_ILIKE}, {"in", ST_IN}, {"not in", ST_NOT_IN}, {"not like", ST_NOT_LIKE}, {"not ilike", ST_NOT_ILIKE}, {"=like", ST_EQ_LIKE}, {"=ilike", ST_EQ_ILIKE}, {"child_of", ST_CHILD_OF}, {"parent_of", ST_PARENT_OF}, {"<>", ST_NE}, {"==", ST_EQ}};
 			const std::string& Text = Json.get_ref<const std::string&>();
 			for (const auto& [Name, Op] : Ops)
 			{
@@ -322,7 +401,7 @@ namespace Strata::Server
 					return Op;
 				}
 			}
-			Fail(400, "'" + Shown(Text) + "' is not a search operator; use =, !=, <, <=, >, >=, like, ilike, in or not in");
+			Fail(400, "'" + Shown(Text) + "' is not a search operator; use =, !=, <, <=, >, >=, like, not like, ilike, not ilike, =like, =ilike, in, not in, child_of or parent_of");
 		}
 
 		FDomain& DomainFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, uint32_t Limit)
@@ -361,7 +440,30 @@ namespace Strata::Server
 					CheckPath(Rq, Model, Path);
 					const st_op Op = OpFrom(Item[1]);
 					const std::string What = "the value searched for in '" + Shown(Path) + "'";
-					Domain.Where(Path, Op, FValue((Op == ST_IN || Op == ST_NOT_IN) ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
+					const bool bLists = Op == ST_IN || Op == ST_NOT_IN;
+					bool bValues = false; // a list of texts or other values, rather than of record ids
+					for (size_t Index = 0; bLists && Item[2].is_array() && Index < Item[2].size(); ++Index)
+					{
+						bValues = bValues || !Item[2][Index].is_number_integer();
+					}
+					if (bValues)
+					{ // one of these values: the same as so many "=" joined by "|"
+						if (Op == ST_NOT_IN)
+						{
+							Domain.Operator(ST_NOT);
+						}
+						for (size_t Index = 1; Index < Item[2].size(); ++Index)
+						{
+							Domain.Operator(ST_OR);
+						}
+						for (const FJson& One : Item[2])
+						{
+							Domain.Where(Path, ST_EQ, FValue(Loose(Rq, One, What)));
+						}
+						continue;
+					}
+					const bool bTree = (Op == ST_CHILD_OF || Op == ST_PARENT_OF) && Item[2].is_array();
+					Domain.Where(Path, Op, FValue((bLists || bTree) ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
 				}
 				if (Open != 0)
 				{
@@ -801,6 +903,7 @@ namespace Strata::Server
 			Json["description"] = Model->Description;
 			Json["order"] = Model->OrderSpec.empty() ? "id" : Model->OrderSpec;
 			Json["abstract"] = Model->bAbstract;
+			Json["transient"] = Model->bTransient;
 			return Json;
 		}
 
@@ -1233,8 +1336,46 @@ namespace Strata::Server
 			return Names;
 		}
 
-		// The built-in actions come first; any other name is a method of the model.
+		FJson ActOn(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In);
+
+		// Any action may come with "context": what travels with the work, as in Odoo
+		// ({"active_test": false, "default_partner_id": 7, "date": "2026-01-31"}).
 		FJson Act(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
+		{
+			if (!In.is_object() || !In.contains("context"))
+			{
+				return ActOn(Rq, Model, Action, In);
+			}
+			const FJson& Given = In["context"];
+			if (!Given.is_object())
+			{
+				Fail(400, "\"context\" is an object, like {\"active_test\": false}");
+			}
+			FVals Values(GApi->vals_new(&Rq.Env->Abi));
+			for (auto Item = Given.begin(); Item != Given.end(); ++Item)
+			{
+				if (Item.value().is_array() || Item.value().is_object())
+				{
+					continue; // lists and objects in a context are for the client; nothing here reads them
+				}
+				Values.Set(Item.key(), FValue(Loose(Rq, Item.value(), "\"" + Item.key() + "\" in the context")));
+			}
+			struct FPushed
+			{
+				st_env* Env;
+				uint32_t Mark;
+				~FPushed()
+				{
+					GApi->context_pop(Env, Mark);
+				}
+			} Pushed{&Rq.Env->Abi, GApi->context_push(&Rq.Env->Abi, Values.Raw())};
+			FJson Rest = In;
+			Rest.erase("context");
+			return ActOn(Rq, Model, Action, Rest);
+		}
+
+		// The built-in actions come first; any other name is a method of the model.
+		FJson ActOn(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
 		{
 			if (Action == "copy")
 			{

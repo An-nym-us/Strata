@@ -410,7 +410,8 @@ namespace Strata::Core
 		st_name Name = 0;
 		std::string NameS, Table, Description, OriginApp;
 		bool bAbstract = false;
-		bool bLogAccess = true; // keeps create_date and write_date
+		bool bTransient = false; // a wizard: its records are thrown away after a while
+		bool bLogAccess = true;  // keeps create_date and write_date
 		// Fields the base model looks after itself; -1: the model has none.
 		int CreateDateSlot = -1, WriteDateSlot = -1, ActiveSlot = -1;
 		st_name RecName = 0;

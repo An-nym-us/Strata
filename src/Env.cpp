@@ -1170,9 +1170,83 @@ namespace Strata::Core
 			}
 		}
 
+		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value);
+
+		// A list of changes to the records of a to-many field, applied in order: Odoo's commands.
+		void ApplyCommands(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
+		{
+			const std::string Where = "field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "'";
+			if (!Field.Co)
+			{
+				throw FError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which is not installed");
+			}
+			const FRecordset Others = ModelOf(Env, Field.Comodel);
+			const st_command* Commands = static_cast<const st_command*>(Value.u.p);
+			const st_id Id = Cache->Ids[Row];
+			const auto Links = [&](uint32_t Type, const st_id* Ids, uint32_t Count)
+			{
+				st_value List{};
+				List.type = Type;
+				List.len = Count;
+				List.u.ids = Ids;
+				WriteMany(Env, Cache, Row, Field, List);
+			};
+			for (uint32_t Index = 0; Index < Value.len; ++Index)
+			{
+				const st_command& Command = Commands[Index];
+				switch (Command.op)
+				{
+					case ST_CMD_CREATE:
+					{
+						FVals Values(Command.vals ? Command.vals : GApi->vals_new(&Env->Abi));
+						if (Field.Type == ST_F_ONE2MANY)
+						{ // a line belongs to its record through the link back
+							GApi->vals_set(Values.Raw(), Field.Inverse, FValue::Ref(Id).Raw);
+							Base::Create(Others, Values);
+						}
+						else
+						{
+							const st_id New = Base::Create(Others, Values).Id();
+							Links(ST_IDS_ADD, &New, 1);
+						}
+						break;
+					}
+					case ST_CMD_UPDATE:
+						if (!Command.vals || Command.id <= 0)
+						{
+							throw FError(Where + ": an update names a record and gives values");
+						}
+						Base::Write(Others.Browse({Command.id}), FVals(Command.vals));
+						break;
+					case ST_CMD_DELETE:
+						Base::Unlink(Others.Browse({Command.id}));
+						break;
+					case ST_CMD_UNLINK:
+						Links(ST_IDS_REMOVE, &Command.id, 1);
+						break;
+					case ST_CMD_LINK:
+						Links(ST_IDS_ADD, &Command.id, 1);
+						break;
+					case ST_CMD_CLEAR:
+						Links(ST_IDS, nullptr, 0);
+						break;
+					case ST_CMD_SET:
+						Links(ST_IDS, Command.ids, Command.n);
+						break;
+					default:
+						throw FError(Where + ": there is no command " + std::to_string(Command.op) + "; they go from 0 to 6");
+				}
+			}
+		}
+
 		// Applies a value written to a to-many field of one record: replace, add or remove links.
 		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
 		{
+			if (Value.type == ST_COMMANDS)
+			{
+				ApplyCommands(Env, Cache, Row, Field, Value);
+				return;
+			}
 			std::vector<st_id> Ids;
 			if (Value.type == ST_IDS || Value.type == ST_IDS_ADD || Value.type == ST_IDS_REMOVE)
 			{
@@ -2048,6 +2122,68 @@ namespace Strata::Core
 			return Ids;
 		}
 
+		// The environment a search is being prepared for; none while a rule is.
+		thread_local FEnv* GSearching = nullptr;
+
+		// The given records with all those below them (child_of) or above them
+		// (parent_of) in the tree that the model's "parent_id" makes.
+		std::vector<st_id> TreeIds(FModelClass* Tree, uint32_t Op, const std::string& Where, const st_value& Value)
+		{
+			static const st_name ParentName = Intern("parent_id");
+			FEnv* Env = GSearching;
+			if (!Env)
+			{
+				throw FError("child_of and parent_of cannot be used in a rule");
+			}
+			const int Parent = Tree->Find(ParentName);
+			if (Parent < 0 || Tree->Fields[Parent].Type != ST_F_MANY2ONE || Tree->Fields[Parent].Co != Tree || !Tree->Fields[Parent].Stored() || Tree->Fields[Parent].bInherited)
+			{
+				throw FError("model '" + Tree->NameS + "' has no 'parent_id' that makes a tree of its records, so child_of and parent_of cannot be used on it");
+			}
+			std::vector<st_id> All = IdList(Where, Value);
+			std::unordered_set<st_id> Seen(All.begin(), All.end());
+			std::vector<st_id> Frontier = All;
+			FCache* Cache = Env->Cache(Tree);
+			while (!Frontier.empty())
+			{
+				std::vector<st_id> Next;
+				if (Op == ST_CHILD_OF)
+				{
+					FStoreTerm Below;
+					Below.Column = Tree->Fields[Parent].Column;
+					Below.Op = ST_IN;
+					Below.Ids = Frontier;
+					Next = Env->Store().Search(Tree->Table, {Below}, FStorePage{});
+				}
+				else
+				{
+					for (st_id Id : Frontier)
+					{
+						st_value Above{};
+						if (!CellGet(Env, Cache, Cache->Row(Id), static_cast<uint32_t>(Parent), &Above))
+						{
+							Env->Abi.error = 0; // no such record: it has nothing above it
+							continue;
+						}
+						if (Above.type == ST_REF)
+						{
+							Next.push_back(Above.u.i);
+						}
+					}
+				}
+				Frontier.clear();
+				for (st_id Id : Next)
+				{
+					if (Seen.insert(Id).second)
+					{
+						Frontier.push_back(Id);
+						All.push_back(Id);
+					}
+				}
+			}
+			return All;
+		}
+
 		// Turns one search condition on `Model` into what the store understands. `Path` is a
 		// field name, "id", or a walk through relational fields ("line_ids.price").
 		FStoreTerm SearchTerm(FModelClass* Model, std::string_view Path, uint32_t Op, const st_value& Value)
@@ -2067,6 +2203,12 @@ namespace Strata::Core
 					throw FError("'id' is a record's own number, not a link to other records");
 				}
 				Term.Column = "id";
+				if (Op == ST_CHILD_OF || Op == ST_PARENT_OF)
+				{
+					Term.Op = ST_IN;
+					Term.Ids = TreeIds(Model, Op, Where, Value);
+					return Term;
+				}
 				if (bLists)
 				{
 					Term.Ids = IdList(Where, Value);
@@ -2106,6 +2248,17 @@ namespace Strata::Core
 			if (Field.Computed() && !Field.Stored())
 			{
 				throw FError("searching on " + Where + " is not supported: it is not stored (declare it with .stored() to search on it)");
+			}
+			if (Rest.empty() && (Op == ST_CHILD_OF || Op == ST_PARENT_OF))
+			{
+				if (Field.Type != ST_F_MANY2ONE || !Field.Co || !Field.Stored())
+				{
+					throw FError(Where + " is not a stored link to one record, so child_of and parent_of cannot be used on it");
+				}
+				Term.Column = Field.Column;
+				Term.Op = ST_IN;
+				Term.Ids = TreeIds(Field.Co, Op, Where, Value);
+				return Term;
 			}
 			const bool bRelational = Field.Type == ST_F_MANY2ONE || IsMany(Field.Type);
 			if (!Rest.empty() && !bRelational)
@@ -2196,6 +2349,18 @@ namespace Strata::Core
 			{
 				throw FError("model '" + Model->NameS + "' is abstract and cannot be searched");
 			}
+			struct FSearchingFor
+			{
+				FEnv* Before = GSearching;
+				explicit FSearchingFor(FEnv* Env)
+				{
+					GSearching = Env;
+				}
+				~FSearchingFor()
+				{
+					GSearching = Before;
+				}
+			} SearchingFor(Env);
 			struct FEntry
 			{
 				FStoreTerm Term;
@@ -2545,6 +2710,21 @@ namespace Strata::Core
 				auto* Copy = static_cast<st_id*>(Ptr->Env->Arena.Alloc(sizeof(st_id) * Value.len));
 				std::copy(Value.u.ids, Value.u.ids + Value.len, Copy);
 				Value.u.ids = Copy;
+			}
+			if (Value.type == ST_COMMANDS && Value.len)
+			{
+				auto* Copy = static_cast<st_command*>(Ptr->Env->Arena.Alloc(sizeof(st_command) * Value.len));
+				std::copy(static_cast<const st_command*>(Value.u.p), static_cast<const st_command*>(Value.u.p) + Value.len, Copy);
+				for (uint32_t Index = 0; Index < Value.len; ++Index)
+				{
+					if (Copy[Index].ids && Copy[Index].n)
+					{
+						auto* Ids = static_cast<st_id*>(Ptr->Env->Arena.Alloc(sizeof(st_id) * Copy[Index].n));
+						std::copy(Copy[Index].ids, Copy[Index].ids + Copy[Index].n, Ids);
+						Copy[Index].ids = Ids;
+					}
+				}
+				Value.u.p = Copy;
 			}
 			for (auto& Kv : Ptr->Items)
 			{
