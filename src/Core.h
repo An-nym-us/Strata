@@ -293,6 +293,9 @@ namespace Strata::Core
 		{
 		}
 		virtual st_id Insert(const std::string& Table, const FRow& Row) = 0;
+		// The same with an id the caller chose, which leaves the table's own numbering alone: for a
+		// record that only exists while a form is being worked out and is taken back right after.
+		virtual void InsertAt(const std::string& Table, st_id Id, const FRow& Row) = 0;
 		virtual void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) = 0;
 		// One column, a different value for each record (an id appears once). `Ftype` is the field's type.
 		virtual void UpdateEach(const std::string& Table, const std::string& Column, uint32_t Ftype, const std::vector<std::pair<st_id, FVal>>& Values)
@@ -710,6 +713,12 @@ namespace Strata::Core
 	bool PythonToJson(std::string_view Source, std::string& Json);
 	// The texts an app's menus, window actions and views show, as (namespace, key, source): for translators.
 	void ScreenTexts(FDatabase& Database, const std::string& App, std::vector<std::array<std::string, 3>>& Out);
+	// What a form being filled in does instead of create and write: the framework's own part
+	// only, without the apps' overrides, on a record that is taken back afterwards. An app's
+	// create may number a document or tell another system; none of that is for a form that
+	// is still being typed in. On failure the environment holds the error and nothing is returned.
+	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values);
+	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values);
 	// get_view on every model, and the check a view goes through when it is saved.
 	void DefineViewMethods(FAppDef& App);
 	// After an app left: its data records in the models that stay go with it.

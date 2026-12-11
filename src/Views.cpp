@@ -40,6 +40,34 @@ namespace Strata::Core
 			throw FError("view '" + std::string(View.Get("name").AsStr()) + "': " + Why);
 		}
 
+		// How many elements deep a document goes, found without one call per level.
+		int Deepest(const pugi::xml_document& Doc)
+		{
+			int Most = 0, Now = 0;
+			pugi::xml_node At = Doc.document_element();
+			while (At)
+			{
+				Most = std::max(Most, Now + 1);
+				if (At.first_child())
+				{
+					At = At.first_child();
+					++Now;
+					continue;
+				}
+				while (At && !At.next_sibling() && Now > 0)
+				{
+					At = At.parent();
+					--Now;
+				}
+				At = Now > 0 || At.next_sibling() ? At.next_sibling() : pugi::xml_node();
+			}
+			return Most;
+		}
+
+		// The functions that go through a view call themselves once per level, so a view
+		// nested without end would run the program out of stack. No screen needs this many.
+		constexpr int DeepestView = 100;
+
 		void Parse(const FRecordset& View, pugi::xml_document& Doc)
 		{
 			const std::string Xml(View.Get("arch_db").AsStr());
@@ -51,6 +79,10 @@ namespace Strata::Core
 			if (!Doc.document_element())
 			{
 				ViewFail(View, "it has no XML");
+			}
+			if (Deepest(Doc) > DeepestView)
+			{
+				ViewFail(View, "its elements are nested more than " + std::to_string(DeepestView) + " deep");
 			}
 		}
 
@@ -598,7 +630,7 @@ namespace Strata::Core
 			pugi::xml_document Doc;
 			const std::string Xml = Record.Get("arch_db").IsNull() ? std::string() : std::string(Record.Get("arch_db").AsStr());
 			const FRecordset Root = RootOf(Record);
-			if (Doc.load_buffer(Xml.data(), Xml.size()) && !Root.Get("model").IsNull())
+			if (Doc.load_buffer(Xml.data(), Xml.size()) && Deepest(Doc) <= DeepestView && !Root.Get("model").IsNull())
 			{
 				Walk(Doc.document_element(), std::string(Root.Get("model").AsStr()));
 			}

@@ -1,0 +1,38 @@
+// Fields that point at other records: one (many2one) or several shown as tags
+// (many2many). Records are found by typing: a few matches are asked for, never
+// the whole table.
+import { reactive } from 'vue'
+
+import { api } from '../api.js'
+
+const MATCHES = 8
+
+// The list of matches under a box someone types in.
+export function useMatches(model, exclude) {
+  const state = reactive({ open: false, typed: '', found: [], at: 0 })
+  let timer = null
+  let asked = 0
+  const ask = () => {
+    clearTimeout(timer)
+    timer = setTimeout(async () => {
+      const mine = ++asked
+      try {
+        const ids = exclude()
+        const got = await api.model(model(), 'name_search', { name: state.typed, limit: MATCHES, domain: ids.length ? [['id', 'not in', ids]] : [] })
+        if (mine === asked) {
+          state.found = got.result
+          state.at = 0
+        }
+      } catch {
+        state.found = []
+      }
+    }, 150)
+  }
+  const show = () => {
+    state.open = true
+    ask()
+  }
+  const hide = () => setTimeout(() => (state.open = false), 150) // after a click on a match has landed
+  const move = (by) => (state.at = Math.max(0, Math.min(state.found.length - 1, state.at + by)))
+  return { state, ask, show, hide, move }
+}

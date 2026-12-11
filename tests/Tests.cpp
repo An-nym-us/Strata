@@ -1568,6 +1568,10 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		FRecordset Ada = Env["res.partner"].Browse({AdaId});
 		Base::Write(Ada, Env.Vals({{"email", "ada@lovelace.org"}}));
 		CHECK_EQ(Counter.Changes.load(), Before + 1);
+		// A form being typed in is not a write: the app's own write, which counts, is not run for it.
+		CHECK(Base::Onchange(Ada, Env.Vals({{"name", "Ada L."}}), "name").Has("credit_limit"));
+		Base::Onchange(Env["res.partner"], Env.Vals({{"name", "Somebody"}}), "name");
+		CHECK_EQ(Counter.Changes.load(), Before + 1);
 		CHECK_EQ(Env.Setting("sale.default_credit").AsFloat(), 100.0);
 	});
 
@@ -2310,7 +2314,7 @@ static void RemoteTests(const std::string& Postgres)
 		const std::string Partners = "/api/models/res.partner", Orders = "/api/models/sale.order", Lines = "/api/models/sale.order.line";
 		auto Make = [&](const std::string& Model, const FJsonDoc& Values)
 		{ return Post(Model + "/create", FJsonDoc{{"values", Values}}).Body["id"].get<st_id>(); };
-		const st_id Ada = Make(Partners, {{"name", "Ada"}, {"email", "ada@example.com"}});
+		const st_id Ada = Make(Partners, {{"name", "Ada"}, {"email", "ada@example.com"}, {"credit_limit", 400}});
 		const st_id Order = Make(Orders, {{"name", "R-1"}, {"partner_id", Ada}, {"amount", 50}});
 		const st_id Desk = Make(Lines, {{"name", "Desk"}, {"order_id", Order}, {"price", 300.0}});
 		const st_id Lamp = Make(Lines, {{"name", "Lamp"}, {"order_id", Order}, {"price", 40}});
@@ -2328,9 +2332,32 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Over = Post(Orders + "/call/confirm", FJsonDoc{{"ids", IdList({Big})}});
 		CHECK_EQ(Over.Status, 422);
 		CHECK(Has(Over.Error(), "over the customer's credit limit"));
+		// What an order is worth is its lines as well: one whose lines alone pass the limit is refused too.
+		const st_id Lined = Post(Orders + "/create", FJsonDoc{{"values", {{"name", "R-3"}, {"partner_id", Ada}, {"line_ids", J(R"([[0, 0, {"name": "Sofa", "price": 390}], [0, 0, {"name": "Rug", "price": 20}]])")}}}}).Body["id"].get<st_id>();
+		Over = Post(Orders + "/call/confirm", FJsonDoc{{"ids", IdList({Lined})}});
+		CHECK(Over.Status == 422 && Has(Over.Error(), "order R-3 is over the customer's credit limit"));
+		CHECK(Post(Orders + "/unlink", FJsonDoc{{"ids", IdList({Lined})}}).Status == 200);
 		Got = Post(Orders + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"partner_id", "=", Ada})})}, {"fields", {"state"}}}).Body["records"];
 		CHECK(Got == FJsonDoc::array({FJsonDoc{{"id", Order}, {"state", "sale"}}, FJsonDoc{{"id", Big}, {"state", "draft"}}}));
-		CHECK(Post(Partners + "/call/greeting", FJsonDoc{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 100]"); // three apps, one method
+		CHECK(Post(Partners + "/call/greeting", FJsonDoc{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 400]"); // three apps, one method
+
+		// A form that is still being filled in saves nothing and uses nothing up: the next record gets the next
+		// id, the next order the next number, and what an app does when a record is saved has not happened.
+		const st_id Before = Make(Partners, {{"name", "Before"}, {"email", "b@example.com"}});
+		for (int Turn = 0; Turn < 5; ++Turn)
+		{
+			CHECK(Post(Partners + "/onchange", FJsonDoc{{"values", {{"name", "Typing"}}}, {"field", "name"}}).Status == 200);
+			CHECK(Post(Partners + "/onchange", FJsonDoc{{"id", Ada}, {"values", {{"name", "Ada L."}}}, {"field", "name"}}).Status == 200);
+		}
+		CHECK_EQ(Make(Partners, {{"name", "After"}, {"email", "a@example.com"}}), Before + 1);
+		const st_id First = Make(Orders, {{"partner_id", Ada}});
+		const FRemote Typed = Post(Orders + "/onchange", FJsonDoc{{"values", {{"name", "New"}, {"partner_id", Ada}}}, {"field", "partner_id"}});
+		CHECK(Typed.Status == 200 && Typed.Body["value"]["partner_email"] == "ada@example.com" && !Typed.Body["value"].contains("name"));
+		const st_id Second = Make(Orders, {{"partner_id", Ada}});
+		CHECK_EQ(Second, First + 1);
+		Got = Post(Orders + "/read", FJsonDoc{{"ids", IdList({First, Second})}, {"fields", {"name"}}}).Body["records"];
+		CHECK(Got[0]["name"] == "S00001" && Got[1]["name"] == "S00002");
+		CHECK(Post(Partners + "/read", FJsonDoc{{"ids", IdList({Ada})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "Ada");
 
 		CHECK(Post(Orders + "/search", J(R"({"domain": [["line_ids.price", ">", 100]]})")).Body["ids"] == IdList({Order}));
 		CHECK(Post(Partners + "/search", J(R"({"domain": [["revenue", ">=", 340]]})")).Body["ids"] == IdList({Ada}));
@@ -3729,6 +3756,29 @@ static void ViewTests(const std::string& Postgres)
 		CHECK_ERROR("view 't.team.form.budget': the element <field name=\"code\" position=\"after\"> was not found", Env.Atomic([&]
 		{ Base::Write(Env.Ref("tdata.team_form"), Env.Vals({{"arch", R"(<form><field name="name"/></form>)"}})); }));
 		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>)"}}).Type == "kanban");
+		// Nothing a view or a request holds is followed down without end: text made of a hundred
+		// thousand brackets or elements is refused or left alone, it does not bring the server down.
+		const std::string Brackets = "<search><filter name=\"deep\" string=\"Deep\" domain=\"" + std::string(100000, '[') + std::string(100000, ']') + "\"/></search>";
+		const FIrUiView Bracketed = Views.Create({{"name", "brackets"}, {"model", "t.team"}, {"priority", 1}, {"arch", Brackets.c_str()}});
+		const std::string Shown(Base::GetView(Env["t.team"], Bracketed.Id(), "").Get("arch").AsStr());
+		CHECK(Has(Shown, "<filter name=\"deep\"") && !Has(Shown, "domain-json")); // kept as text, not worked out
+		std::string Nested;
+		for (int Level = 0; Level < 5000; ++Level)
+		{
+			Nested += "<div>";
+		}
+		Nested = "<form>" + Nested + "<field name=\"name\"/>";
+		for (int Level = 0; Level < 5000; ++Level)
+		{
+			Nested += "</div>";
+		}
+		Nested += "</form>";
+		CHECK_ERROR("view 'nested': its elements are nested more than 100 deep", Env.Atomic([&]
+		{ Views.Create({{"name", "nested"}, {"model", "t.team"}, {"arch", Nested.c_str()}}); }));
+		const std::string Body = "{\"values\": {\"member_ids\": " + std::string(200000, '[') + std::string(200000, ']') + "}}";
+		const Server::FReply Refused = Server::Handle("POST", "/api/models/t.team/create", Body);
+		CHECK(Refused.Status == 400 && Has(Refused.Body, "the request body is nested more than 64 deep"));
+		CHECK_EQ(Server::Handle("POST", "/api/models/t.team/search", R"({"domain": [["name", "=", "[[[[{{{{ not nesting, just text"]]})").Status, 200);
 		Env.Rollback();
 	});
 
@@ -3813,10 +3863,14 @@ static void ClientPagesTest()
 		const Server::FReply Page = Server::Request("127.0.0.1", Server.Port(), "GET", "/");
 		CHECK(Page.Status == 200 && Has(Page.Body, "<title>Strata</title>") && Has(Page.Header("Content-Type"), "text/html"));
 		CHECK_EQ(Page.Header("Cache-Control"), std::string("no-cache")); // a client built again is seen at once
+		// What the browser is told it may do with the pages: only this server's own scripts, no other site's frame.
+		CHECK(Has(Page.Header("Content-Security-Policy"), "script-src 'self';") && Has(Page.Header("Content-Security-Policy"), "frame-ancestors 'none'"));
+		CHECK(Page.Header("X-Frame-Options") == "DENY" && Page.Header("X-Content-Type-Options") == "nosniff");
 		const Server::FReply Script = Server::Request("127.0.0.1", Server.Port(), "GET", "/assets/app.js");
 		CHECK(Script.Status == 200 && Script.Body == "console.log('strata')" && Script.Header("Cache-Control").empty());
 		const Server::FReply Info = Server::Request("127.0.0.1", Server.Port(), "GET", "/api");
 		CHECK(Info.Status == 200 && Has(Info.Body, "\"interface\""));
+		CHECK(Info.Header("X-Content-Type-Options") == "nosniff" && Info.Header("Cache-Control") == "no-store");
 		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/nothing.txt").Status, 404);
 		CHECK(!Server.ServeClient(Folder.string(), Err) && Has(Err, "before the server starts"));
 		Server.Stop();

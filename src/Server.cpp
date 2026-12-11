@@ -2220,7 +2220,44 @@ namespace Strata::Server
 		void Send(httplib::Response& Res, const FReply& Reply)
 		{
 			Res.status = Reply.Status;
+			Res.set_header("X-Content-Type-Options", "nosniff"); // JSON is JSON, whatever a browser thinks it looks like
+			Res.set_header("Cache-Control", "no-store");         // answers hold records: no cache keeps them
 			Res.set_content(Reply.Body, "application/json");
+		}
+
+		// Whether a JSON text is nested deeper than `Most`. The functions that read a request call
+		// themselves once per level (values inside commands inside values), so a body made of a
+		// million brackets would run the program out of stack. Found here in one pass, before
+		// anything else looks at the body.
+		bool NestedDeeperThan(const std::string& Json, int Most)
+		{
+			int Depth = 0;
+			bool bText = false;
+			for (size_t At = 0; At < Json.size(); ++At)
+			{
+				const char Ch = Json[At];
+				if (bText)
+				{
+					At += Ch == '\\' ? 1 : 0;
+					bText = Ch != '"';
+				}
+				else if (Ch == '"')
+				{
+					bText = true;
+				}
+				else if (Ch == '[' || Ch == '{')
+				{
+					if (++Depth > Most)
+					{
+						return true;
+					}
+				}
+				else if (Ch == ']' || Ch == '}')
+				{
+					--Depth;
+				}
+			}
+			return false;
 		}
 
 	} // namespace
@@ -2243,6 +2280,10 @@ namespace Strata::Server
 	{
 		try
 		{
+			if (NestedDeeperThan(Body, 64))
+			{
+				return Problem(400, "the request body is nested more than 64 deep");
+			}
 			return Route(Method, Path, Body);
 		}
 		catch (const FProblem& Refusal)
@@ -2350,6 +2391,14 @@ namespace Strata::Server
 			Http.set_mount_point("/", Impl->Client);
 			Http.set_file_request_handler([](const httplib::Request& Req, httplib::Response& Res)
 			{
+				// What the browser may do with the client's pages: run only the scripts that came from this
+				// server (so text that reached a screen can never run as code), load nothing from elsewhere,
+				// send what it reads to nowhere else, and never show the pages inside another site's frame.
+				Res.set_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+				                                          "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+				Res.set_header("X-Content-Type-Options", "nosniff");
+				Res.set_header("X-Frame-Options", "DENY");
+				Res.set_header("Referrer-Policy", "no-referrer");
 				// The page names its scripts by their content, so they may be kept; the page itself is asked for each time,
 				// or a browser would go on showing the client as it was before it was built again.
 				if (Req.path.rfind("/assets/", 0) != 0)

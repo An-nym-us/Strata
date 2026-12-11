@@ -1,3 +1,4 @@
+<script>
 // One record, drawn from the model's form view. The form is always open for
 // typing; Save and Discard appear once something changed.
 import { computed, onMounted, provide, reactive, ref } from 'vue'
@@ -11,7 +12,8 @@ import { fieldNames } from '../views.js'
 
 const copy = (value) => JSON.parse(JSON.stringify(value))
 
-export const FormView = {
+export default {
+  name: 'FormView',
   props: { action: Object, screens: Object, recordId: Number },
   setup(props) {
     const route = useRoute()
@@ -250,27 +252,29 @@ export const FormView = {
 
     return { arch, form, version, missing, dirty, title, save, discard, remove, back, another }
   },
-  template: `
-    <div class="form-page">
-      <div class="cp">
-        <div class="cp-left">
-        <button v-if="form.id" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
-        <h1 class="title"><a class="crumb" href="#" @click.prevent="back">{{ action.name }}</a> <span class="crumb-sep">/</span> {{ title }}</h1>
-        <template v-if="dirty || !form.id">
-          <button class="btn" :class="{ primary: !form.id }" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
-          <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
-          <span v-if="dirty" class="muted unsaved">{{ t('Unsaved changes') }}</span>
-        </template>
-        </div>
-        <div class="cp-right">
-        <button v-if="form.id && !missing" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
-        </div>
-      </div>
-      <div v-if="missing" class="empty"><p class="empty-title">{{ t('This record no longer exists.') }}</p></div>
-      <div v-else-if="version" class="form-body" :class="{ busy: form.busy }">
-        <form-node :key="version" :node="arch"></form-node>
-      </div>
-      <div v-else class="empty">{{ t('Loading...') }}</div>
-    </div>
-  `,
 }
+</script>
+
+<template>
+<div class="form-page">
+  <div class="cp">
+    <div class="cp-left">
+    <button v-if="form.id" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
+    <h1 class="title"><a class="crumb" href="#" @click.prevent="back">{{ action.name }}</a> <span class="crumb-sep">/</span> {{ title }}</h1>
+    <template v-if="dirty || !form.id">
+      <button class="btn" :class="{ primary: !form.id }" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
+      <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
+      <span v-if="dirty" class="muted unsaved">{{ t('Unsaved changes') }}</span>
+    </template>
+    </div>
+    <div class="cp-right">
+    <button v-if="form.id && !missing" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
+    </div>
+  </div>
+  <div v-if="missing" class="empty"><p class="empty-title">{{ t('This record no longer exists.') }}</p></div>
+  <div v-else-if="version" class="form-body" :class="{ busy: form.busy }">
+    <form-node :key="version" :node="arch"></form-node>
+  </div>
+  <div v-else class="empty">{{ t('Loading...') }}</div>
+</div>
+</template>

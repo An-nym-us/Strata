@@ -927,6 +927,20 @@ namespace Strata::Core
 				return std::strtoll(PQgetvalue(Result.get(), 0, 0), nullptr, 10);
 			}
 
+			void InsertAt(const std::string& Table, st_id Id, const FRow& Row) override
+			{
+				FParams Params;
+				Params.Add(FVal::OfInt(Id));
+				std::string Names = "id", Marks = "$1";
+				for (const auto& [Key, Value] : Row)
+				{
+					Params.Add(Value);
+					Names += "," + Ident(Key);
+					Marks += ",$" + std::to_string(Params.Count());
+				}
+				Query("INSERT INTO " + Ident(Table) + " (" + Names + ") VALUES (" + Marks + ")", Params, "inserting a record");
+			}
+
 			void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) override
 			{
 				if (Vals.empty() || Ids.empty())

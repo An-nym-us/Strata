@@ -1,0 +1,42 @@
+<script>
+import { computed, inject, provide, reactive } from 'vue'
+
+import { isNumber } from '../format.js'
+
+// One line: its cells are fields like any others, working on the line's values.
+export default {
+  name: 'X2manyRow',
+  props: { line: Object, columns: Array, fields: Object, model: String, editable: Boolean },
+  emits: ['remove'],
+  setup(props) {
+    const parent = inject('form')
+    provide(
+      'form',
+      reactive({
+        model: props.model,
+        fields: props.fields,
+        values: props.line.values,
+        locked: computed(() => !props.editable),
+        busy: computed(() => parent.busy),
+        lines: {},
+        lineFields: {},
+        tabs: {},
+        setValue(name, value) {
+          props.line.values[name] = value
+          parent.touched += 1
+        },
+        commit() {},
+        press() {},
+      }),
+    )
+    return { isNumber }
+  },
+}
+</script>
+
+<template>
+<tr>
+  <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }"><field-widget :node="column.node"></field-widget></td>
+  <td v-if="editable" class="line-x"><button class="tag-x" type="button" aria-label="Remove line" @click="$emit('remove')">×</button></td>
+</tr>
+</template>

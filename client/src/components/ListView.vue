@@ -1,3 +1,4 @@
+<script>
 // A model's records as a table, drawn from its list view: search, filters,
 // grouping, sorting, and one page at a time. However many records the table
 // holds, only the page on screen is asked for.
@@ -13,7 +14,8 @@ import { listColumns, searchParts } from '../views.js'
 
 const GROUP_PAGE = 80 // records shown when a group is opened
 
-export const ListView = {
+export default {
+  name: 'ListView',
   props: { action: Object, screens: Object },
   setup(props) {
     const route = useRoute()
@@ -194,88 +196,6 @@ export const ListView = {
       activeFilters, search, toggleFilter, sortable, sortBy, sortMark, turn, groupBy, open, toggle, toggleAll, removeSelected, toggleGroup, isTags, show, number,
     }
   },
-  template: `
-    <div class="list-page">
-      <div class="cp">
-        <div class="cp-left">
-          <button class="btn primary" @click="open('new')">{{ t('New') }}</button>
-          <h1 class="title">{{ action.name }}</h1>
-          <button v-if="selected.size" class="btn danger" @click="removeSelected">{{ t('Delete') }} ({{ selected.size }})</button>
-        </div>
-        <div class="cp-search">
-          <div class="searchbox">
-            <span v-for="filter in activeFilters" :key="filter.name" class="facet">{{ filter.label }}<button class="tag-x" type="button" :aria-label="t('Delete')" @click="toggleFilter(filter.name)">×</button></span>
-            <span v-if="grouping" class="facet group">{{ grouping.label }}<button class="tag-x" type="button" :aria-label="t('Delete')" @click="groupBy('')">×</button></span>
-            <input v-if="parts.textFields.length" class="search" type="search" :placeholder="t('Search...')" v-model="data.typed" @keyup.enter="search" @search="search">
-            <span v-else class="search"></span>
-            <button v-if="parts.filters.length || parts.groups.length" class="search-toggle" type="button" :aria-expanded="data.panel" :aria-label="t('Filters')" @click="data.panel = !data.panel">▾</button>
-          </div>
-          <template v-if="data.panel">
-            <div class="search-backdrop" @click="data.panel = false"></div>
-            <div class="search-panel">
-              <div v-if="parts.filters.length" class="sp-col">
-                <div class="sp-title">{{ t('Filters') }}</div>
-                <button v-for="filter in parts.filters" :key="filter.name" class="sp-item" :class="{ on: view.filters.includes(filter.name) }" type="button" @click="toggleFilter(filter.name)">{{ filter.label }}</button>
-              </div>
-              <div v-if="parts.groups.length" class="sp-col">
-                <div class="sp-title">{{ t('Group By') }}</div>
-                <button v-for="group in parts.groups" :key="group.name" class="sp-item" :class="{ on: view.group === group.name }" type="button" @click="groupBy(view.group === group.name ? '' : group.name)">{{ group.label }}</button>
-              </div>
-            </div>
-          </template>
-        </div>
-        <div class="cp-right">
-          <span v-if="!grouping" class="pager">
-            <span class="pager-text">{{ data.count ? view.offset + 1 : 0 }}-{{ view.offset + data.records.length }} / {{ data.count.toLocaleString() }}</span>
-            <button class="btn icon" :disabled="view.offset === 0" @click="turn(-1)" aria-label="Previous page">‹</button>
-            <button class="btn icon" :disabled="view.offset + data.records.length >= data.count" @click="turn(1)" aria-label="Next page">›</button>
-          </span>
-          <span v-else class="pager"><span class="pager-text">{{ data.count.toLocaleString() }}</span></span>
-        </div>
-      </div>
-      <div class="sheet-table">
-        <table class="grid">
-          <thead>
-            <tr>
-              <th class="check"><input v-if="!grouping" type="checkbox" :checked="data.records.length > 0 && data.records.every((record) => selected.has(record.id))" @change="toggleAll" aria-label="Select all"></th>
-              <th v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field), sortable: sortable(column) }" @click="sortBy(column)">{{ column.label }}{{ sortMark(column) }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-for="row in rows" :key="row.key">
-              <tr v-if="row.kind === 'group'" class="group-row" @click="toggleGroup(row.group)">
-                <td class="check">{{ row.group.open ? '▾' : '▸' }}</td>
-                <td v-for="(column, at) in columns" :key="column.name" :class="{ num: isNumber(column.field) && at > 0 }">
-                  <template v-if="at === 0">{{ row.group.label }} <span class="muted">({{ row.group.count.toLocaleString() }})</span></template>
-                  <template v-else-if="column.name in row.group.sums">{{ number(row.group.sums[column.name], column) }}</template>
-                </td>
-              </tr>
-              <tr v-else-if="row.kind === 'more'" class="more-row">
-                <td></td><td :colspan="columns.length" class="muted">{{ t('the first {0} of {1}', row.group.records.length, row.group.count.toLocaleString()) }}</td>
-              </tr>
-              <tr v-else class="record-row" :class="{ picked: selected.has(row.record.id) }" @click="open(row.record.id)">
-                <td class="check" @click.stop><input type="checkbox" :checked="selected.has(row.record.id)" @change="toggle(row.record.id)" aria-label="Select"></td>
-                <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }">
-                  <template v-if="isTags(column)"><span v-for="id in row.record[column.name] || []" :key="id" class="tag">{{ nameOf(column.field.model, id) }}</span></template>
-                  <template v-else>{{ show(row.record, column) }}</template>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-          <tfoot v-if="Object.keys(data.sums).length && data.count">
-            <tr>
-              <td></td>
-              <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }" :title="column.sum">{{ column.name in data.sums ? number(data.sums[column.name], column) : '' }}</td>
-            </tr>
-          </tfoot>
-        </table>
-        <div v-if="!data.loading && data.count === 0" class="empty in-table">
-          <div v-if="action.help && !view.text && !view.filters.length" v-text="helpText"></div>
-          <div v-else>{{ t('No records match.') }}</div>
-        </div>
-      </div>
-    </div>
-  `,
   computed: {
     // An action's help is a little HTML; only its words are shown.
     helpText() {
@@ -283,3 +203,87 @@ export const ListView = {
     },
   },
 }
+</script>
+
+<template>
+<div class="list-page">
+  <div class="cp">
+    <div class="cp-left">
+      <button class="btn primary" @click="open('new')">{{ t('New') }}</button>
+      <h1 class="title">{{ action.name }}</h1>
+      <button v-if="selected.size" class="btn danger" @click="removeSelected">{{ t('Delete') }} ({{ selected.size }})</button>
+    </div>
+    <div class="cp-search">
+      <div class="searchbox">
+        <span v-for="filter in activeFilters" :key="filter.name" class="facet">{{ filter.label }}<button class="tag-x" type="button" :aria-label="t('Delete')" @click="toggleFilter(filter.name)">×</button></span>
+        <span v-if="grouping" class="facet group">{{ grouping.label }}<button class="tag-x" type="button" :aria-label="t('Delete')" @click="groupBy('')">×</button></span>
+        <input v-if="parts.textFields.length" class="search" type="search" :placeholder="t('Search...')" v-model="data.typed" @keyup.enter="search" @search="search">
+        <span v-else class="search"></span>
+        <button v-if="parts.filters.length || parts.groups.length" class="search-toggle" type="button" :aria-expanded="data.panel" :aria-label="t('Filters')" @click="data.panel = !data.panel">▾</button>
+      </div>
+      <template v-if="data.panel">
+        <div class="search-backdrop" @click="data.panel = false"></div>
+        <div class="search-panel">
+          <div v-if="parts.filters.length" class="sp-col">
+            <div class="sp-title">{{ t('Filters') }}</div>
+            <button v-for="filter in parts.filters" :key="filter.name" class="sp-item" :class="{ on: view.filters.includes(filter.name) }" type="button" @click="toggleFilter(filter.name)">{{ filter.label }}</button>
+          </div>
+          <div v-if="parts.groups.length" class="sp-col">
+            <div class="sp-title">{{ t('Group By') }}</div>
+            <button v-for="group in parts.groups" :key="group.name" class="sp-item" :class="{ on: view.group === group.name }" type="button" @click="groupBy(view.group === group.name ? '' : group.name)">{{ group.label }}</button>
+          </div>
+        </div>
+      </template>
+    </div>
+    <div class="cp-right">
+      <span v-if="!grouping" class="pager">
+        <span class="pager-text">{{ data.count ? view.offset + 1 : 0 }}-{{ view.offset + data.records.length }} / {{ data.count.toLocaleString() }}</span>
+        <button class="btn icon" :disabled="view.offset === 0" @click="turn(-1)" aria-label="Previous page">‹</button>
+        <button class="btn icon" :disabled="view.offset + data.records.length >= data.count" @click="turn(1)" aria-label="Next page">›</button>
+      </span>
+      <span v-else class="pager"><span class="pager-text">{{ data.count.toLocaleString() }}</span></span>
+    </div>
+  </div>
+  <div class="sheet-table">
+    <table class="grid">
+      <thead>
+        <tr>
+          <th class="check"><input v-if="!grouping" type="checkbox" :checked="data.records.length > 0 && data.records.every((record) => selected.has(record.id))" @change="toggleAll" aria-label="Select all"></th>
+          <th v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field), sortable: sortable(column) }" @click="sortBy(column)">{{ column.label }}{{ sortMark(column) }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <template v-for="row in rows" :key="row.key">
+          <tr v-if="row.kind === 'group'" class="group-row" @click="toggleGroup(row.group)">
+            <td class="check">{{ row.group.open ? '▾' : '▸' }}</td>
+            <td v-for="(column, at) in columns" :key="column.name" :class="{ num: isNumber(column.field) && at > 0 }">
+              <template v-if="at === 0">{{ row.group.label }} <span class="muted">({{ row.group.count.toLocaleString() }})</span></template>
+              <template v-else-if="column.name in row.group.sums">{{ number(row.group.sums[column.name], column) }}</template>
+            </td>
+          </tr>
+          <tr v-else-if="row.kind === 'more'" class="more-row">
+            <td></td><td :colspan="columns.length" class="muted">{{ t('the first {0} of {1}', row.group.records.length, row.group.count.toLocaleString()) }}</td>
+          </tr>
+          <tr v-else class="record-row" :class="{ picked: selected.has(row.record.id) }" @click="open(row.record.id)">
+            <td class="check" @click.stop><input type="checkbox" :checked="selected.has(row.record.id)" @change="toggle(row.record.id)" aria-label="Select"></td>
+            <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }">
+              <template v-if="isTags(column)"><span v-for="id in row.record[column.name] || []" :key="id" class="tag">{{ nameOf(column.field.model, id) }}</span></template>
+              <template v-else>{{ show(row.record, column) }}</template>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+      <tfoot v-if="Object.keys(data.sums).length && data.count">
+        <tr>
+          <td></td>
+          <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }" :title="column.sum">{{ column.name in data.sums ? number(data.sums[column.name], column) : '' }}</td>
+        </tr>
+      </tfoot>
+    </table>
+    <div v-if="!data.loading && data.count === 0" class="empty in-table">
+      <div v-if="action.help && !view.text && !view.filters.length" v-text="helpText"></div>
+      <div v-else>{{ t('No records match.') }}</div>
+    </div>
+  </div>
+</div>
+</template>

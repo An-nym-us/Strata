@@ -336,8 +336,28 @@ namespace Strata::Core
 				}
 				return Items;
 			}
+			// A value inside a value inside a value: each level is a call inside a call, and a
+			// text made of a hundred thousand brackets would run the program out of stack.
+			int Depth = 0;
+			struct FDeeper
+			{
+				int& Depth;
+				explicit FDeeper(int& In) : Depth(In)
+				{
+					++Depth;
+				}
+				~FDeeper()
+				{
+					--Depth;
+				}
+			};
 			FPy Value()
 			{
+				const FDeeper Deeper(Depth);
+				if (Depth > 64)
+				{
+					Bad("it is nested more than 64 deep");
+				}
 				Skip();
 				if (At >= Src.size())
 				{

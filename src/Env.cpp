@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <random>
 
 namespace Strata::Core
 {
@@ -1564,6 +1565,15 @@ namespace Strata::Core
 			}
 		}
 
+		// An id for a record that only lives until a form's question is answered. It comes from far
+		// above anything a table hands out (2^62 and up), and at random, so that two people working
+		// on the same kind of form never wait for each other's number.
+		st_id DraftId()
+		{
+			static thread_local std::mt19937_64 Random{std::random_device{}()};
+			return (static_cast<st_id>(1) << 62) | static_cast<st_id>(Random() >> 3);
+		}
+
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
 			FEnv* Env = E(Call->env);
@@ -1723,7 +1733,15 @@ namespace Strata::Core
 				st_id Id = 0;
 				try
 				{
-					Id = Store.Insert(Model->Table, Stored);
+					if (Env->bDraft)
+					{ // taken back when the form's question is answered: the table's numbering is not touched
+						Id = DraftId();
+						Store.InsertAt(Model->Table, Id, Stored);
+					}
+					else
+					{
+						Id = Store.Insert(Model->Table, Stored);
+					}
 				}
 				catch (const std::exception& Problem)
 				{
@@ -3439,6 +3457,22 @@ namespace Strata::Core
 		Api.read_group = &ApiReadGroup;
 		Api.for_each_batch = &ApiForEachBatch;
 		Api.increment = &ApiIncrement;
+	}
+
+	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values)
+	{
+		const FModelClass* Class = C(Model.cache)->Cls;
+		const st_chain& Chain = Class->Chains[Base::Create.Id];
+		st_call Call{&Env->Abi, Model, &Chain, Chain.len - 1, Base::Create.Id}; // the last of the chain is the framework's own
+		return BaseCreate(&Call, Values);
+	}
+
+	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values)
+	{
+		const FModelClass* Class = C(Records.cache)->Cls;
+		const st_chain& Chain = Class->Chains[Base::Write.Id];
+		st_call Call{&Env->Abi, Records, &Chain, Chain.len - 1, Base::Write.Id};
+		return BaseWrite(&Call, Values) != 0;
 	}
 
 	void DefineBaseApp(FAppDef& App)

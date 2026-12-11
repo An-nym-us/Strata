@@ -548,6 +548,32 @@ namespace Strata::Core
 				return Id;
 			}
 
+			void InsertAt(const std::string& Table, st_id Id, const FRow& Row) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				if (TableData.Rows.count(Id))
+				{
+					throw FError("inserting a record: table " + Table + " already has a record with id " + std::to_string(Id));
+				}
+				auto& Stored = TableData.Rows[Id];
+				for (const auto& [Key, Value] : Row)
+				{
+					Stored[Key] = Value;
+				}
+				try
+				{
+					Shared->Verify(Table, TableData, Id, Stored, "inserting a record");
+				}
+				catch (...)
+				{
+					TableData.Rows.erase(Id);
+					throw;
+				}
+				Remember([Table, Id](FData& Data)
+				{ Data.Tables[Table].Rows.erase(Id); });
+			}
+
 			void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) override
 			{
 				FLock Lock(Shared->Mu);

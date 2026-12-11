@@ -96,7 +96,7 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 
 	Strata::FChar Name = Char("name").String("Order Reference").Required().Default("New").Copy(false);
 	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict); // a customer with orders cannot be deleted
-	Strata::FFloat Amount = Float("amount").Default(0.0);
+	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                             // charged on top of the lines
 	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
 	Strata::TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");
 	// Kept up to date whenever a line is added, removed, moved or repriced; stored, so it can be searched.
@@ -139,7 +139,8 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	{
 		for (FSaleOrder& Order : *this)
 		{
-			if (Order.Amount > Order.PartnerId->CreditLimit)
+			// What the order is worth: its lines, and the amount entered on the order itself.
+			if (Order.Amount + Order.TotalAmount > Order.PartnerId->CreditLimit)
 			{
 				throw Strata::FError(Strata::FLocText::Format(LOCTEXT("OverLimit", "order {0} is over the customer's credit limit"), std::string(Order.Name)));
 			}

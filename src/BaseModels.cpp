@@ -166,13 +166,21 @@ namespace Strata::Core
 			try
 			{
 				FRecordset Record = Self;
+				// The framework's own create and write, not the apps' overrides of them: nothing is being
+				// saved, so nothing an app does when a record is saved (numbering it, telling others) may happen.
 				if (Self.IsEmpty())
 				{
-					Record = Base::Create(Self, Sent ? Values : Self.Env().Vals());
+					FVals Given = Sent ? Values : Self.Env().Vals();
+					const st_rs Made = DraftCreate(Env, Self.Raw(), Given.Raw());
+					if (Env->Abi.error)
+					{
+						Detail::Raise(&Env->Abi);
+					}
+					Record = FRecordset(&Env->Abi, Made);
 				}
-				else if (Sent && !Sent->Items.empty())
+				else if (Sent && !Sent->Items.empty() && !DraftWrite(Env, Self.Raw(), Values.Raw()))
 				{
-					Base::Write(Self, Values);
+					Detail::Raise(&Env->Abi);
 				}
 				for (const FModelClass::FCheck& Watch : Model->Onchanges)
 				{

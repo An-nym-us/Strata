@@ -1,8 +1,9 @@
+<script>
 // The lines of a record (a one2many field) inside its form: an order's lines,
 // a contact's orders. Drawn from the <list> written inside the field, or from
 // the other model's own list view. With editable="bottom" the lines are typed
 // in place and saved with the record.
-import { computed, inject, onMounted, provide, reactive } from 'vue'
+import { computed, inject, onMounted, reactive } from 'vue'
 
 import { api } from '../api.js'
 import { isMany, isNumber } from '../format.js'
@@ -13,7 +14,8 @@ const SHOWN = 200 // lines read at once; a record with more shows how many are l
 
 let nextKey = 1
 
-export const X2manyList = {
+export default {
+  name: 'X2manyList',
   props: { node: Object, field: Object, readonly: Boolean },
   setup(props) {
     const form = inject('form')
@@ -63,56 +65,23 @@ export const X2manyList = {
     }
     return { state, lines, canEdit, add, remove, isNumber }
   },
-  template: `
-    <div class="lines">
-      <table v-if="state.ready" class="grid inner">
-        <thead>
-          <tr>
-            <th v-for="column in state.columns" :key="column.name" :class="{ num: isNumber(column.field) }">{{ column.label }}</th>
-            <th v-if="canEdit" class="line-x"></th>
-          </tr>
-        </thead>
-        <tbody>
-          <x2many-row v-for="line in lines" :key="line.key" :line="line" :columns="state.columns" :fields="state.fields" :model="field.model" :editable="canEdit" @remove="remove(line)"></x2many-row>
-        </tbody>
-      </table>
-      <div v-if="state.hiddenCount" class="muted lines-more">+ {{ state.hiddenCount.toLocaleString() }}</div>
-      <button v-if="state.ready && canEdit" class="btn link" type="button" @click="add">{{ t('Add a line') }}</button>
-    </div>
-  `,
 }
+</script>
 
-// One line: its cells are fields like any others, working on the line's values.
-export const X2manyRow = {
-  props: { line: Object, columns: Array, fields: Object, model: String, editable: Boolean },
-  emits: ['remove'],
-  setup(props) {
-    const parent = inject('form')
-    provide(
-      'form',
-      reactive({
-        model: props.model,
-        fields: props.fields,
-        values: props.line.values,
-        locked: computed(() => !props.editable),
-        busy: computed(() => parent.busy),
-        lines: {},
-        lineFields: {},
-        tabs: {},
-        setValue(name, value) {
-          props.line.values[name] = value
-          parent.touched += 1
-        },
-        commit() {},
-        press() {},
-      }),
-    )
-    return { isNumber }
-  },
-  template: `
-    <tr>
-      <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }"><field-widget :node="column.node"></field-widget></td>
-      <td v-if="editable" class="line-x"><button class="tag-x" type="button" aria-label="Remove line" @click="$emit('remove')">×</button></td>
-    </tr>
-  `,
-}
+<template>
+<div class="lines">
+  <table v-if="state.ready" class="grid inner">
+    <thead>
+      <tr>
+        <th v-for="column in state.columns" :key="column.name" :class="{ num: isNumber(column.field) }">{{ column.label }}</th>
+        <th v-if="canEdit" class="line-x"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <x2many-row v-for="line in lines" :key="line.key" :line="line" :columns="state.columns" :fields="state.fields" :model="field.model" :editable="canEdit" @remove="remove(line)"></x2many-row>
+    </tbody>
+  </table>
+  <div v-if="state.hiddenCount" class="muted lines-more">+ {{ state.hiddenCount.toLocaleString() }}</div>
+  <button v-if="state.ready && canEdit" class="btn link" type="button" @click="add">{{ t('Add a line') }}</button>
+</div>
+</template>

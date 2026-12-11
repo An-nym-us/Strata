@@ -609,7 +609,12 @@ counted by the database, so it stays usable on tables with millions of rows.
 
 Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
 out conditions such as `state != 'draft'`, `domain.js` joins search
-conditions, and `components/` holds the screens. `npm test` runs their tests.
+conditions, and `components/` holds the screens as `.vue` files. `npm test`
+runs their tests.
+
+The pages are served with a content policy: the browser runs only the scripts
+that came from the server and shows the pages in no other site's frame. Text
+from records is always put on screen as text.
 
 ## Use it from a host program
 
@@ -805,7 +810,7 @@ the database commits once.
 There are no logins yet, so the server only listens on this computer and
 refuses anything a web page of another site could make a browser send
 (requests addressed to another name, from another origin, or not sent as
-JSON). Pages served from this computer, such as a web client under
+JSON). A request body is 32 MB at most and nested 64 deep at most. Pages served from this computer, such as a web client under
 development, may call it.
 
 ## Storage
