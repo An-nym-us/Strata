@@ -13,3 +13,10 @@ strata_fixture(badabi BadAbi.cpp)
 strata_fixture(badsig BadSig.cpp)
 target_compile_definitions(fx_badsig PRIVATE STRATA_APP_NAME="badsig" STRATA_APP_VERSION="1.0"
   STRATA_APP_DEPENDS="contacts" STRATA_APP_SUMMARY="")
+
+# A program that breaks one safety rule on purpose, so the checks can see the protections and the
+# sanitizers stop it (tools/check.mjs: protect, sanitize).
+add_executable(strata_probe Probe.cpp)
+set_target_properties(strata_probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${out}")
+strata_target_flags(strata_probe)
+set_property(GLOBAL APPEND PROPERTY STRATA_FIXTURE_TARGETS strata_probe)

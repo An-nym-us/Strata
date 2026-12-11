@@ -37,6 +37,58 @@ you write, run the check after.
 Needs CMake 3.20+ and a C++20 compiler. Targets are Windows and Linux; so far
 it has been built and tested on Windows only.
 
+## Sanitizers and protections
+
+One CMake function, `strata_target_flags()` in [cmake/StrataApp.cmake](cmake/StrataApp.cmake), gives the
+host, every app and the tests the same switches, so an app built on its own is built like one built
+with the host. Three settings, given with `-D` when a build folder is made:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `STRATA_PROTECT` | `all` | the protections below, or `none`, or a list of their names |
+| `STRATA_SANITIZE` | empty | `address` (cl, clang-cl), `address;undefined` (clang-cl), and on Linux `thread` |
+| `STRATA_WARNINGS_AS_ERRORS` | `ON` | a compiler warning stops the build; an app may set it `OFF` |
+
+The protections, on Windows (Linux equivalents are written, and proven with the Linux build):
+
+| Name | Windows switch | What it stops |
+| --- | --- | --- |
+| `guard` | `/guard:cf` | a call through a damaged pointer that does not land on a function's start |
+| `ehcont` | `/guard:ehcont` | an exception that returns somewhere no `catch` ends (needs `guard`) |
+| `cet` | `/CETCOMPAT` | a return to an address other than the caller (the processor's shadow stack) |
+| `stack` | `/GS` | a function returning after a buffer on its stack was overrun |
+| `sdl` | `/sdl` | unsafe C functions at compile time; a pointer used after `delete` |
+| `aslr` | `/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT` | code at a guessable address; data run as code |
+| `stl` | `_MSVC_STL_HARDENING=1` | an index or size past the end of a standard container |
+
+`node tools/check.mjs --all` proves them from the built files, not from the settings: `dumpbin` must
+find the marks in every program and app library, and `strata_probe` breaks the stack, container,
+call-guard and `/sdl` rules on purpose and must be stopped. `tools\test.ps1 -Sanitize` builds
+everything with the address sanitizer (cl, folder `<build>-asan`) and with address and undefined
+behaviour (clang-cl, `<build>-asan-clang`), runs the whole suite under each, checks each catches a
+planted bug, and prints the first lines of any report.
+
+What each protection costs alone, measured with `strata_bench` (Release, cl 14.51, best of 6 runs,
+interleaved, on a desktop where other builds were running; in-memory store, so no PostgreSQL time
+hides it). Only lines that moved by more than the noise (about 5 to 10%) are shown:
+
+| Line of `strata_bench` | none | `guard` | `guard` + `ehcont` | `cet` | `stl` | all |
+| --- | --- | --- | --- | --- | --- | --- |
+| C++ virtual call | 1.10 ns | +26% | +19% | +21% | 0% | +68% |
+| Strata method, one implementation | 2.32 ns | +25% | +26% | +20% | -2% | +46% |
+| Strata method, 3 apps chained by super | 6.28 ns | +40% | +33% | +6% | -3% | +46% |
+| model class method, one implementation | 4.54 ns | +17% | +27% | +43% | +13% | +60% |
+| Strata call by name | 33.9 ns | +3% | +8% | +29% | +11% | +52% |
+| read one field of one record | 3.46 ns | +3% | +1% | +46% | +4% | -6% |
+| sum a field over the recordset, per row | 1.26 ns | +18% | +18% | 0% | +51% | +51% |
+| create one record (in-memory store) | 2.40 µs | -9% | -1% | -10% | +3% | +9% |
+
+`stack`, `sdl` and `aslr` alone moved nothing beyond the noise (`/GS` and address randomisation were
+on before, as the compiler's defaults). The rule for keeping a protection is its cost on the
+million-row benchmark (`strata_bigtable`, on PostgreSQL), which has still to be run with them; until
+then all are on. A call costs nanoseconds where a database round trip costs tens of microseconds, so
+these lines are the worst case, not what a request feels.
+
 ## Write an app
 
 ```

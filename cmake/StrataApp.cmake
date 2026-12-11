@@ -10,8 +10,9 @@ include(CheckCXXSourceCompiles)
 # The switches every Strata build shares, the host's and each app's alike, so the two cannot drift
 # apart. Each is set with -D when a build folder is made:
 #   STRATA_SANITIZE            the sanitizers to build with, empty for none: address (cl, clang-cl, gcc,
-#                              clang), undefined (clang-cl, gcc, clang), thread (gcc, clang). A sanitizer
-#                              build stops at the first report. With cl or clang-cl use RelWithDebInfo.
+#                              clang), undefined (gcc, clang; clang-cl only as address;undefined), thread
+#                              (gcc, clang). A sanitizer build stops at the first report. With cl or
+#                              clang-cl use RelWithDebInfo.
 #   STRATA_PROTECT             the compiler and linker protections: all (the default), none, or a list
 #                              of guard ehcont cet stack sdl aslr stl (what each is: strata_target_flags)
 #   STRATA_WARNINGS_AS_ERRORS  ON: a compiler warning stops the build. An app that must build with a
@@ -32,7 +33,7 @@ endfunction()
 # Gives a target the warning level, sanitizers and protections the switches above ask for.
 # Windows (cl and clang-cl), each protection by its name in STRATA_PROTECT:
 #   guard   control-flow guard: a call through a pointer must land on a function start (/guard:cf)
-#   ehcont  only listed places may be returned to from an exception (/guard:ehcont)
+#   ehcont  only listed places may be returned to from an exception (/guard:ehcont; needs guard)
 #   cet     the processor's shadow stack may check every return (/CETCOMPAT)
 #   stack   a stack buffer overrun is caught before the function returns (/GS)
 #   sdl     extra checks of the compiler, unsafe C functions refused (/sdl)
@@ -68,6 +69,11 @@ function(strata_target_flags target)
       list(APPEND link /guard:cf)
     endif()
     if("ehcont" IN_LIST protect)
+      # Alone it marks the file as guarded without guarding the calls, and strata_tests and
+      # strata_bench were stopped (0xC0000409) before main when built that way (2026-12-10).
+      if(NOT "guard" IN_LIST protect)
+        message(FATAL_ERROR "Strata: the protection ehcont needs guard beside it")
+      endif()
       list(APPEND compile /guard:ehcont)
       list(APPEND link /guard:ehcont)
     endif()
@@ -131,16 +137,19 @@ function(strata_target_flags target)
   endif()
 
   if(STRATA_SANITIZE)
+    set(clang_cl FALSE)
+    if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      set(clang_cl TRUE)
+    endif()
     if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Debug")
       message(FATAL_ERROR "Strata: a sanitizer build with ${CMAKE_CXX_COMPILER_ID} needs RelWithDebInfo (AddressSanitizer does not mix with /RTC1)")
     endif()
-    if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    if(MSVC AND NOT clang_cl)
       if(NOT STRATA_SANITIZE STREQUAL "address")
         message(FATAL_ERROR "Strata: cl has only the address sanitizer; '${STRATA_SANITIZE}' needs clang-cl")
       endif()
       # cl names the runtime in every object file; the linker finds it by itself.
       list(APPEND compile /fsanitize=address)
-      list(APPEND link /INCREMENTAL:NO)
     else()
       list(JOIN STRATA_SANITIZE "," kinds)
       list(APPEND compile -fsanitize=${kinds} -fno-sanitize-recover=all)
@@ -150,31 +159,30 @@ function(strata_target_flags target)
       endif()
     endif()
     if(WIN32)
-      # The runtimes: cl keeps the address sanitizer's beside itself, clang-cl all of them in its
-      # resource folder. CMake calls the linker itself for clang-cl, so the libraries are named here
-      # the way the clang-cl driver names them (the same for programs and for libraries).
+      if(NOT "address" IN_LIST STRATA_SANITIZE)
+        # clang-cl's undefined-behaviour runtime on its own is built for the static C runtime only.
+        message(FATAL_ERROR "Strata: on Windows a sanitizer build needs address (with clang-cl: address;undefined)")
+      endif()
+      # The runtime: cl keeps it beside itself, clang-cl in its resource folder.
       get_filename_component(bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
       file(GLOB libs LIST_DIRECTORIES true "${bin}/../lib/clang/*/lib/windows")
-      set(clang FALSE)
-      if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        set(clang TRUE)
-        list(APPEND link /INCREMENTAL:NO)
+      file(GLOB runtime "${bin}/clang_rt.asan_dynamic-x86_64.dll" "${libs}/clang_rt.asan_dynamic-x86_64.dll")
+      if(NOT runtime)
+        message(FATAL_ERROR "Strata: the address sanitizer's runtime was not found beside ${CMAKE_CXX_COMPILER}")
       endif()
-      if("address" IN_LIST STRATA_SANITIZE)
-        file(GLOB runtime "${bin}/clang_rt.asan_dynamic-x86_64.dll" "${libs}/clang_rt.asan_dynamic-x86_64.dll")
-        if(NOT runtime)
-          message(FATAL_ERROR "Strata: the address sanitizer's runtime was not found beside ${CMAKE_CXX_COMPILER}")
-        endif()
-        list(GET runtime 0 runtime)
-        if(clang)
-          list(APPEND link "${libs}/clang_rt.asan_dynamic-x86_64.lib" /include:__asan_seh_interceptor "/wholearchive:${libs}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib")
-        endif()
-        if(type STREQUAL "EXECUTABLE")
-          strata_copy_beside(${target} "${runtime}")
-        endif()
-      elseif(clang AND "undefined" IN_LIST STRATA_SANITIZE)
-        # Alone, the undefined-behaviour checker has a runtime of its own (with the address one it is inside it).
-        list(APPEND link "${libs}/clang_rt.ubsan_standalone-x86_64.lib" "${libs}/clang_rt.ubsan_standalone_cxx-x86_64.lib")
+      list(GET runtime 0 runtime)
+      list(APPEND link /INCREMENTAL:NO)
+      if(clang_cl)
+        # CMake calls the linker itself for clang-cl, so the runtime is named here the way the clang-cl
+        # driver names it, for programs and libraries alike (the undefined-behaviour checks are inside it).
+        list(APPEND link "${libs}/clang_rt.asan_dynamic-x86_64.lib" /include:__asan_seh_interceptor "/wholearchive:${libs}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib")
+        # clang-cl 22 at /O2 breaks C++'s `throw;` inside `catch (...)` when it prepares the
+        # use-after-return check (a plain program that rethrows crashes in VCRUNTIME140). That check
+        # is off at run time on Windows unless asked for, so nothing is lost by leaving it out.
+        list(APPEND compile -fsanitize-address-use-after-return=never)
+      endif()
+      if(type STREQUAL "EXECUTABLE")
+        strata_copy_beside(${target} "${runtime}")
       endif()
     endif()
   endif()

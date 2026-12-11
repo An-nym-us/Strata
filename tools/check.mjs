@@ -18,11 +18,16 @@
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
 //              when STRATA_TEST_POSTGRES and STRATA_PG_ROOT are set, on PostgreSQL
 //   texts      the translation files hold exactly the texts the code has now
+//   sanitize   host, apps and tests built with the sanitizers (address with cl; address and
+//              undefined behaviour with clang-cl), the whole suite run under each, and a planted
+//              bug caught by each (tools/test.ps1 -Sanitize)
+//   protect    the built programs and app libraries carry the protections in their file headers
+//              (dumpbin), and strata_probe, which breaks each rule on purpose, is stopped
 //
 // It also prints the biggest files and longest functions: nothing fails on size,
 // but that is where bloat shows first.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { cppSymbols, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
@@ -187,13 +192,27 @@ const WINDOW = 8
   )
 }
 
+// The newest Visual Studio's folder, or '' when there is none.
+function studio() {
+  const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+  return existsSync(vswhere) ? spawnSync(vswhere, ['-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim() : ''
+}
+
+// The folder of the newest toolset's own programs (dumpbin among them), or '' when there is none.
+function toolsetBin() {
+  const tools = studio() && join(studio(), 'VC', 'Tools', 'MSVC')
+  if (!tools || !existsSync(tools)) {
+    return ''
+  }
+  const newest = readdirSync(tools).sort((left, right) => left.localeCompare(right, 'en', { numeric: true })).pop()
+  return join(tools, newest, 'bin', 'Hostx64', 'x64')
+}
+
 // ---- format -----------------------------------------------------------------------------
 {
   const candidates = [process.env.CLANG_FORMAT, 'clang-format']
-  const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
-  if (existsSync(vswhere)) {
-    const found = spawnSync(vswhere, ['-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim()
-    candidates.push(join(found, 'VC', 'Tools', 'Llvm', 'x64', 'bin', 'clang-format.exe'))
+  if (studio()) {
+    candidates.push(join(studio(), 'VC', 'Tools', 'Llvm', 'x64', 'bin', 'clang-format.exe'))
   }
   const tool = candidates.find((candidate) => candidate && spawnSync(candidate, ['--version'], { encoding: 'utf8' }).status === 0)
   if (!tool) {
@@ -219,6 +238,17 @@ const npm = (args) => spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm'
 }
 
 // ---- build (with --all) -----------------------------------------------------------------
+// Runs tools/test.ps1 with `args`: the result lines go to `notes`; when it fails, the lines that
+// say why (and a sanitizer report's first lines) go to `problems`.
+function testScript(args, problems, notes) {
+  const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'test.ps1'), ...args], { cwd: root, encoding: 'utf8' })
+  const lines = (run.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean)
+  notes.push(...lines.filter((line) => /checks, \d+ failed|skipped/.test(line)))
+  if (run.status !== 0) {
+    problems.push(...lines.filter((line) => /FAIL|error|failed|no result|went through|Sanitizer|runtime error|^#\d|^SUMMARY/.test(line) && !/, 0 failed/.test(line)).slice(0, 25), `tools/test.ps1 ${args.join(' ')} did not pass`)
+  }
+}
+
 if (all) {
   const problems = []
   const notes = []
@@ -229,12 +259,7 @@ if (all) {
     }
   }
   if (process.platform === 'win32') {
-    const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'test.ps1'), ...(process.argv.includes('--cross') ? ['-Cross'] : [])], { cwd: root, encoding: 'utf8' })
-    const lines = (run.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean)
-    notes.push(...lines.filter((line) => /checks, \d+ failed|skipped/.test(line)))
-    if (run.status !== 0) {
-      problems.push(...lines.filter((line) => /FAIL|error|failed|no result/.test(line) && !/, 0 failed/.test(line)).slice(0, 20), 'tools/test.ps1 did not pass')
-    }
+    testScript(process.argv.includes('--cross') ? ['-Cross'] : [], problems, notes)
   } else {
     notes.push('skipped: the C++ build script is for Windows so far')
   }
@@ -242,8 +267,8 @@ if (all) {
 
   // `strata gather` rewrites an app's template and keeps its .po files in line with it:
   // when that changes a file, a text was added or changed and nobody gathered since.
-  const built = process.env.STRATA_BUILD_DIR || join(root, 'build')
-  const strata = join(built, process.platform === 'win32' ? 'strata.exe' : 'strata')
+  const builtDir = process.env.STRATA_BUILD_DIR || join(root, 'build')
+  const strata = join(builtDir, process.platform === 'win32' ? 'strata.exe' : 'strata')
   const behind = []
   let gathered = 0
   if (existsSync(strata)) {
@@ -251,7 +276,7 @@ if (all) {
       const folder = template.split('/').slice(0, 2).join('/')
       const mine = files.filter((file) => file.startsWith(`${folder}/i18n/`))
       const before = mine.map(read)
-      const run = spawnSync(strata, ['gather', join(root, folder), join(built, 'apps')], { cwd: root, encoding: 'utf8' })
+      const run = spawnSync(strata, ['gather', join(root, folder), join(builtDir, 'apps')], { cwd: root, encoding: 'utf8' })
       gathered += 1
       if (run.status !== 0) {
         behind.push(`strata gather ${folder} failed: ${(run.stdout + run.stderr).trim().split('\n').pop()}`)
@@ -271,6 +296,61 @@ if (all) {
     }
   }
   report('texts', behind, existsSync(strata) ? `${gathered} apps gathered` : 'skipped: nothing is built')
+
+  // ---- sanitize ----
+  {
+    const problems = []
+    const notes = []
+    if (process.platform === 'win32') {
+      testScript(['-Sanitize'], problems, notes)
+    } else {
+      notes.push('skipped: the C++ build script is for Windows so far')
+    }
+    report('sanitize', problems, notes.join('; '))
+  }
+
+  // ---- protect ----
+  // The proof is read from the built files, not from the build's settings. The file header shows
+  // control-flow guard, exception-continuation guard, shadow stack, address randomisation and
+  // no-execute; the stack check, /sdl and the hardened library leave no mark there, so strata_probe
+  // breaks each of those rules (and control-flow guard's) and must be stopped by Windows' fail-fast
+  // (0xC0000409), or for /sdl by the spoiled pointer it reads (0xC0000005).
+  {
+    const problems = []
+    let note = ''
+    const msvc = process.platform === 'win32' ? toolsetBin() : ''
+    const dumpbin = msvc ? join(msvc, 'dumpbin.exe') : ''
+    if (process.platform !== 'win32') {
+      note = 'skipped: proven on Linux with phase 10'
+    } else if (!existsSync(dumpbin)) {
+      note = 'skipped: dumpbin was not found'
+    } else if (!existsSync(strata)) {
+      note = 'skipped: nothing is built'
+    } else {
+      const marks = ['Dynamic base', 'NX compatible', 'High Entropy Virtual Addresses', 'Control Flow Guard', 'CET compatible', 'CF instrumented', 'EH Continuation table present']
+      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))]
+      for (const file of built) {
+        if (!existsSync(join(builtDir, file))) {
+          problems.push(`${file} is not built`)
+          continue
+        }
+        const header = spawnSync(dumpbin, ['/nologo', '/headers', '/loadconfig', join(builtDir, file)], { encoding: 'utf8' }).stdout || ''
+        const missing = marks.filter((mark) => !header.includes(mark))
+        if (missing.length) {
+          problems.push(`${file} lacks: ${missing.join(', ')}`)
+        }
+      }
+      const stops = { stack: 0xc0000409, stl: 0xc0000409, guard: 0xc0000409, sdl: 0xc0000005 }
+      for (const [rule, status] of Object.entries(stops)) {
+        const run = spawnSync(join(builtDir, 'fixtures', 'strata_probe.exe'), [rule], { encoding: 'utf8', timeout: 20000 })
+        if (run.status !== status) {
+          problems.push(`strata_probe ${rule} was not stopped (ended with ${run.status === null ? run.signal : `0x${(run.status >>> 0).toString(16)}`}, expected 0x${status.toString(16)})`)
+        }
+      }
+      note = `${built.length} files; ${Object.keys(stops).length} rules broken on purpose`
+    }
+    report('protect', problems, note)
+  }
 }
 
 // ---- sizes: nothing fails here, it is where to look ---------------------------------------

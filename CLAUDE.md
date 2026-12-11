@@ -31,7 +31,8 @@ The quick checks: the index is current, no file names the computer it was writte
 with the code and have not lost a section, every app's files are listed and translated, no block of code
 is written twice, the C++ is formatted, the client's unit tests pass. `--all` adds the client build, the
 C++ build and tests (in memory, on PostgreSQL when `STRATA_PG_ROOT` and `STRATA_TEST_POSTGRES` are set),
-and that the translation files hold the texts the code has now. `--cross` adds the sample apps built by
+that the translation files hold the texts the code has now, the whole suite again under the address and
+undefined-behaviour sanitizers, and the protections read back from the built files. `--cross` adds the sample apps built by
 the other compilers found.
 
 A check that fails is fixed at its cause. A repeat is merged, not reworded to get past the check.
@@ -39,5 +40,5 @@ The index files are never edited by hand.
 
 ## What the checks do not prove
 
-They do not prove the code is safe. See "Security" in [ROADMAP.md](ROADMAP.md): sanitizer builds, fuzzing
-and compiler protections are still to do, and there are no logins or access rules yet.
+They do not prove the code is safe. The sanitizers only see what the tests run, and see "Security" in
+[ROADMAP.md](ROADMAP.md): fuzzing and static analysis are still to do, and there are no logins or access rules yet.
