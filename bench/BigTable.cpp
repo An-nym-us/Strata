@@ -6,6 +6,8 @@
 // The connection comes from the environment variable STRATA_TEST_POSTGRES
 // (libpq settings, like "host=127.0.0.1 dbname=strata_test user=postgres").
 // The rows go in a schema of their own, which is left behind for a look.
+#include "Load.h"
+
 #include <Core.h>
 #include <Strata/Host.h>
 #include <Strata/Model.h>
@@ -122,27 +124,15 @@ int main(int ArgCount, char** Args)
 		// Many at once, 10,000 to a call. Each call has an environment and a transaction of
 		// its own: an environment keeps what it has made until it goes away.
 		Began = Seconds();
-		for (int64_t Done = Singles; Done < Rows;)
+		LoadInChunks("big.entry", Singles, Rows, [&](FEnv& Chunk, int64_t Number)
 		{
-			const int64_t Count = std::min<int64_t>(10000, Rows - Done);
-			auto ChunkHandle = Host::NewEnv();
-			FEnv Chunk(ChunkHandle.get());
-			std::vector<FVals> Many;
-			Many.reserve(static_cast<size_t>(Count));
-			for (int64_t Index = 0; Index < Count; ++Index)
-			{
-				const int64_t Number = Done + Index;
-				Many.push_back(Chunk.Vals({{"name", "ENT/" + std::to_string(Number)},
-				                           {"journal", Journals[Number % 8]},
-				                           {"account", Number % 500},
-				                           {"debit", Number % 2 ? static_cast<double>(Number % 1000) + 0.25 : 0.0},
-				                           {"credit", Number % 2 ? 0.0 : static_cast<double>(Number % 1000) + 0.75},
-				                           {"day", FValue(Start + (Number % 2000))}}));
-			}
-			Cast<FBigEntry>(Chunk["big.entry"]).CreateMany(Many);
-			Chunk.Commit();
-			Done += Count;
-		}
+			return Chunk.Vals({{"name", "ENT/" + std::to_string(Number)},
+			                   {"journal", Journals[Number % 8]},
+			                   {"account", Number % 500},
+			                   {"debit", Number % 2 ? static_cast<double>(Number % 1000) + 0.25 : 0.0},
+			                   {"credit", Number % 2 ? 0.0 : static_cast<double>(Number % 1000) + 0.75},
+			                   {"day", FValue(Start + (Number % 2000))}});
+		});
 		Report("create, 10,000 to a call (CreateMany)", Seconds() - Began, static_cast<double>(Rows - Singles));
 		const double AfterLoad = PeakMemory();
 

@@ -421,7 +421,7 @@ if (all) {
       const bare = 'fixtures/strata_probe_bare.exe'
       const marks = ['Dynamic base', 'NX compatible', 'High Entropy Virtual Addresses', 'Control Flow Guard', 'CET compatible', 'EH Continuation table present']
       const header = (file) => spawnSync(dumpbin, ['/nologo', '/headers', '/loadconfig', join(builtDir, file)], { encoding: 'utf8' }).stdout || ''
-      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))].filter((file) => file !== bare)
+      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable', 'strata_ops'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))].filter((file) => file !== bare)
       if (!existsSync(join(builtDir, bare))) {
         problems.push(`${bare} is not built`)
       } else {

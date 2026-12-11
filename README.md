@@ -30,6 +30,7 @@ build/strata_tests
 build/strata_bench
 python bench/compare_python.py   # the same measurements in Python, for comparison
 # bench/odoo: the million-row run done by a real Odoo 19, see "Beside Odoo 19"
+# strata_ops and bench/odoo/bench_ops.py: work on loaded records, beside Odoo 19
 ```
 
 [CLAUDE.md](CLAUDE.md) holds the working rules: look it up in the index before writing, comment what
@@ -598,6 +599,36 @@ Strata's own figures here are lower than in the table above (7,500 single create
 second against 9,400): that table was measured before the compiler protections, the
 user fields every record now carries and the access checks. This table is the
 current one.
+
+### Beside Odoo 19, on records already loaded
+
+The table above times the database. This one times what an app's own code costs once the
+records are in memory: 1,000,000 records of a model with a stored computed field and a method
+that two more apps extend ([bench/Ops.cpp](bench/Ops.cpp), `strata_ops`), and the same model
+and steps in Odoo 19.0 ([bench/odoo/bench_ops.py](bench/odoo/bench_ops.py)). Same PostgreSQL
+server, both as the system user, measured on 2026-12-11, taking turns (Odoo twice, Strata
+three times); each figure is the mean of the runs' quickest of five. Both sides end with the
+same totals.
+
+| What, for each call or record | Odoo 19 | Strata | Strata is |
+| --- | --- | --- | --- |
+| call a method on a record | 45 ns | 7.0 ns | 6.4 times faster |
+| call a method three apps define, each calling the one before | 148 ns | 26 ns | 5.6 times faster |
+| read one field of each record in a loop | 540 ns | 14.6 ns | 37 times faster |
+| run a rule on each record (a method reading three fields) | 1,330 ns | 37 ns | 36 times faster |
+| filtered: keep the records a test says yes to | 584 ns | 47 ns | 12 times faster |
+| sorted: put the records in the order of a field | 1,400 ns | 142 ns | 9.9 times faster |
+| total of one field over the records | 575 ns | 2.1 ns | 270 times faster |
+| one write to every record, the computed field follows, saved | 31,300 ns | 22,700 ns | 1.4 times faster |
+| change each of 20,000 records in a loop, the computed field follows, saved | 77,800 ns | 25,300 ns | 3.1 times faster |
+
+Work on records in memory is 6 to 270 times faster. The two lines that end in a save are not:
+their time is rows going to PostgreSQL, and there Strata does no better than in the table
+above. Odoo keeps the changes of a loop back and sends them together; Strata sends each as
+it is made. The last line leaves out one of Strata's three runs, which took 180,000 ns a
+record while the database was busy with something else; the other two took 24,500 and 26,100.
+With 100,000 records the figures are the same but for filtered and sorted, which are quicker
+on the smaller set (28 and 100 ns).
 
 ## Data files, upgrades and translations
 
@@ -1271,8 +1302,8 @@ both from the rule files in this folder.
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
 - Encrypted connections (HTTPS), without which the server answers this computer only
-- In the web client: screens for API keys and for giving another user a password (the server has both)
-- Field-level limits (`groups=` on a field); menus and actions filtered by role; "why can this user not see this record"
+- Field-level limits (`groups=` on a field); menus and actions filtered by role
+- In the web client: a Settings app for users and roles, with API keys and giving a user a password (the server has all of them; no screens yet)
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods

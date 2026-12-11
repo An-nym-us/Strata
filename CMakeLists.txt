@@ -117,6 +117,12 @@ if(WIN32)
   target_link_libraries(strata_bigtable PRIVATE psapi)
 endif()
 
-foreach(target strata_core strata_server strata strata_tests strata_bench strata_bigtable)
+# What an app's own code costs on records already loaded; bench/odoo/bench_ops.py is the same in Odoo.
+add_executable(strata_ops bench/Ops.cpp)
+target_link_libraries(strata_ops PRIVATE strata_core)
+target_include_directories(strata_ops PRIVATE "${CMAKE_SOURCE_DIR}/src")
+strata_copy_beside(strata_ops ${STRATA_OPENSSL_DLLS})
+
+foreach(target strata_core strata_server strata strata_tests strata_bench strata_bigtable strata_ops)
   strata_target_flags(${target})
 endforeach()
