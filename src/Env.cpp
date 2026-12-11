@@ -979,6 +979,15 @@ namespace Strata::Core
 			return "'" + Field.Label + "' on " + Model->Description + " is worked out from other fields and cannot be set directly";
 		}
 
+		// Refuses an empty value for a required field, except in a form still being filled in.
+		void RequireValue(const FEnv* Env, const FModelClass* Model, const FField& Field, const FVal& Value)
+		{
+			if (Field.Required() && Value.IsNull() && !Env->bDraft)
+			{
+				throw FError("'" + Field.Label + "' is required on " + Model->Description);
+			}
+		}
+
 		// Computed values wait here on their way to storage, so a batch goes out as one statement.
 		void WriteComputed(FEnv* Env)
 		{
@@ -1681,10 +1690,7 @@ namespace Strata::Core
 					{
 						Value = Model->Defaults[Field.Slot];
 					}
-					if (Field.Required() && Value.IsNull() && !Env->bDraft)
-					{
-						throw FError("'" + Field.Label + "' is required on " + Model->Description);
-					}
+					RequireValue(Env, Model, Field, Value);
 					Row[Field.Slot] = std::move(Value);
 				}
 				for (const uint32_t Slot : Model->MonetarySlots)
@@ -1846,17 +1852,19 @@ namespace Strata::Core
 					}
 					if (Field.Computed())
 					{
+						if (!Field.bWriteThrough && !Field.InverseId)
+						{
+							throw FError(NotSettable(Model, Field));
+						}
+						FVal Value = Checked(Model, Field, Kv.second);
+						RequireValue(Env, Model, Field, Value);
 						if (Field.bWriteThrough)
 						{
 							Through.emplace_back(Field.Slot, Kv.second);
 						}
-						else if (Field.InverseId)
-						{
-							Inversed.emplace_back(Field.Slot, Checked(Model, Field, Kv.second));
-						}
 						else
 						{
-							throw FError(NotSettable(Model, Field));
+							Inversed.emplace_back(Field.Slot, std::move(Value));
 						}
 						continue;
 					}
@@ -1866,10 +1874,7 @@ namespace Strata::Core
 						continue;
 					}
 					FVal Value = Checked(Model, Field, Kv.second);
-					if (Field.Required() && Value.IsNull() && !Env->bDraft)
-					{
-						throw FError("'" + Field.Label + "' is required on " + Model->Description);
-					}
+					RequireValue(Env, Model, Field, Value);
 					if (Field.Stored())
 					{
 						Stored.emplace_back(Field.Column, Value);

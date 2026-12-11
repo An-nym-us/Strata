@@ -100,7 +100,7 @@ namespace Strata::Core
 		// A relation table keeps its pairs in the column order it was first created with.
 		struct FRelation
 		{
-			std::string Col1;
+			std::string Col1, Col2;
 			std::set<std::pair<st_id, st_id>> Pairs;
 		};
 
@@ -112,14 +112,21 @@ namespace Strata::Core
 			std::unordered_map<std::string, FRelation> Relations;
 			std::unordered_map<std::string, std::vector<FStoreConstraint>> Constraints;
 
+			// The relation table `Rel` names, made when missing. A table kept under other
+			// column names (from an app that left) is refused, never read as the other side.
 			FRelation& Relation(const FRelSpec& Rel, bool& bSwapped)
 			{
 				auto It = Relations.find(Rel.Table);
 				if (It == Relations.end())
 				{
-					It = Relations.emplace(Rel.Table, FRelation{Rel.Col1, {}}).first;
+					It = Relations.emplace(Rel.Table, FRelation{Rel.Col1, Rel.Col2, {}}).first;
 				}
-				bSwapped = It->second.Col1 != Rel.Col1;
+				const FRelation& Have = It->second;
+				bSwapped = Have.Col1 != Rel.Col1;
+				if (bSwapped ? Have.Col1 != Rel.Col2 || Have.Col2 != Rel.Col1 : Have.Col2 != Rel.Col2)
+				{
+					throw FError(RelationMismatch(Rel, Have.Col1 + ", " + Have.Col2));
+				}
 				return It->second;
 			}
 

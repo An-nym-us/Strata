@@ -678,7 +678,9 @@ writing the children's link field, so their own `write` overrides run. Declaring
 a many-to-many back from the other model shows the same links from that side.
 Without `Relation()`, the table is Odoo's `<table>_<table>_rel`, sorted, with a
 `<table>_id` column for each side; when columns are named, the other side names
-the same two the other way round, and anything else is refused at install.
+the same two the other way round, and anything else is refused at install. A relation
+table already in the database (kept from an app that left) is taken only with the same
+two columns; under other names the install is refused, so its old links are never read as new ones.
 
 `OnDelete` says what happens to records that point at a record being deleted:
 
@@ -758,6 +760,8 @@ with `.Compute(...)`; such a list is not stored). A computed field with
 `.Inverse("_inverse_x")` can be set: the records take the value and the method
 carries it over to the fields it is worked out from. A related field declared
 with `.Readonly(false)` writes the value to the record it reads it from.
+Only a computed field that can be set may be `.Required()` (as `res.company.name`, its
+contact's name): an empty value given to it is refused; what it works out is not checked.
 
 ## Remote calls
 

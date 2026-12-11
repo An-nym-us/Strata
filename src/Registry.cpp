@@ -676,12 +676,26 @@ namespace Strata::Core
 				Field.RelTable = Attrs[K().Relation].StringValue;
 			}
 			if (Has(K().Column1) || Has(K().Column2))
-			{ // Odoo's column1 and column2: both named, and different
+			{ // Odoo's column1 and column2: on a many2many that names its table, both named, and different
 				Field.RelCol1 = Has(K().Column1) ? Attrs[K().Column1].StringValue : std::string();
 				Field.RelCol2 = Has(K().Column2) ? Attrs[K().Column2].StringValue : std::string();
-				if (Type != ST_F_MANY2MANY || Field.RelTable.empty() || Field.RelCol1.empty() || Field.RelCol2.empty() || Field.RelCol1 == Field.RelCol2)
+				const auto Refuse = [&](const std::string& Why)
+				{ throw FError("field '" + Model->NameS + "." + FnameS + "' " + Why + ": Relation(\"table\", \"column1\", \"column2\")"); };
+				if (Type != ST_F_MANY2MANY)
 				{
-					throw FError("field '" + Model->NameS + "." + FnameS + "': a many2many names its relation table and both of its columns, two different ones: Relation(\"table\", \"column1\", \"column2\")");
+					Refuse("names relation table columns, which only a many2many has");
+				}
+				if (Field.RelTable.empty())
+				{
+					Refuse("names the columns of its relation table but not the table");
+				}
+				if (Field.RelCol1.empty() || Field.RelCol2.empty())
+				{
+					Refuse("names one column of its relation table; a many2many names both of its columns");
+				}
+				if (Field.RelCol1 == Field.RelCol2)
+				{
+					Refuse("names the same column twice; the two columns of a relation table are two different ones");
 				}
 			}
 			if (Has(K().Ondelete))
@@ -781,9 +795,9 @@ namespace Strata::Core
 				// A related field is only read, unless it is declared with Readonly(false):
 				// then a value set on it goes to the record it comes from.
 				Field.bWriteThrough = !Field.Related.empty() && Has(K().Readonly) && !Truthy(Attrs[K().Readonly]);
-				if (Field.Flags & ST_FF_REQUIRED)
-				{
-					throw FError(Where + " is computed, so it cannot be required");
+				if ((Field.Flags & ST_FF_REQUIRED) && !Field.bWriteThrough && Field.InverseName.empty())
+				{ // one that can be set may be (Odoo's res.company.name): a value given to it must not be empty
+					throw FError(Where + " is computed and cannot be set, so it cannot be required");
 				}
 				if (Has(K().Def))
 				{

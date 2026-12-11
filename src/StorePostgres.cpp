@@ -365,14 +365,6 @@ namespace Strata::Core
 				Run("COMMIT", "committing");
 			}
 
-			bool Exists(const std::string& Table)
-			{
-				FParams Params;
-				Params.Add(FVal::OfStr(Ident(Table)));
-				FRes Result = Query("SELECT to_regclass($1) IS NOT NULL", Params, "checking a table");
-				return PQgetvalue(Result.get(), 0, 0)[0] == 't';
-			}
-
 			static FVal Value(const PGresult* Result, int Row, int Col)
 			{
 				FVal Value;
@@ -443,10 +435,9 @@ namespace Strata::Core
 				return Value;
 			}
 
-			// Only what is missing is created, so a table that is already right is not locked.
-			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) override
+			// The names of a table's columns; none when there is no such table.
+			std::set<std::string> ColumnNames(const std::string& Table)
 			{
-				KnownTypes.erase(Table); // its columns may change here
 				FParams Params;
 				Params.Add(FVal::OfStr(Ident(Table)));
 				FRes Result = Query("SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped", Params, "checking a table");
@@ -455,6 +446,14 @@ namespace Strata::Core
 				{
 					Have.insert(PQgetvalue(Result.get(), Row, 0));
 				}
+				return Have;
+			}
+
+			// Only what is missing is created, so a table that is already right is not locked.
+			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) override
+			{
+				KnownTypes.erase(Table); // its columns may change here
+				const std::set<std::string> Have = ColumnNames(Table);
 				std::vector<const FColumnSpec*> Missing;
 				for (const FColumnSpec& Column : Cols)
 				{
@@ -1272,10 +1271,22 @@ namespace Strata::Core
 				return Out;
 			}
 
+			// A relation table that is there already must have exactly the two columns
+			// named, in either order (the other side ensures it too); anything else is refused.
 			void EnsureRelation(const FRelSpec& Rel) override
 			{
-				if (Exists(Rel.Table))
+				const std::set<std::string> Have = ColumnNames(Rel.Table);
+				if (!Have.empty())
 				{
+					if (Have != std::set<std::string>{Rel.Col1, Rel.Col2})
+					{
+						std::string Listed;
+						for (const std::string& Column : Have)
+						{
+							Listed += (Listed.empty() ? "" : ", ") + Column;
+						}
+						throw FError(RelationMismatch(Rel, Listed));
+					}
 					return;
 				}
 				const std::string Text = Ident(Rel.Table), C1 = Ident(Rel.Col1), C2 = Ident(Rel.Col2);

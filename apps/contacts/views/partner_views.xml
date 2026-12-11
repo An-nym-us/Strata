@@ -10,9 +10,10 @@
                 <sheet>
                     <group>
                         <group name="main">
-                            <field name="name" placeholder="e.g. Ada Lovelace"/>
+                            <field name="name" placeholder="e.g. Ada Lovelace" required="type == 'contact'"/>
                             <field name="kind"/>
                             <field name="parent_id"/>
+                            <field name="type"/>
                         </group>
                         <group name="contact">
                             <field name="email" placeholder="name@example.com"/>

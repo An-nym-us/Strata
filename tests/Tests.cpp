@@ -290,6 +290,11 @@ STRATA_STATIC_APP(AppTbadrel, "tbadrel", "1.0", "")
 {
 	App.Model("t.br").Field("name", Char()).Field("x", Related("name.length"));
 }
+// A computed value nobody can set cannot be required; one written through to its link can (res.company.name).
+STRATA_STATIC_APP(AppTbadreq, "tbadreq", "1.0", "")
+{
+	App.Model("t.rq").Field("name", Char()).Field("x", Float().Compute(ComputeKeys::NothingM).Required()).Method(ComputeKeys::NothingM, [](TCall<void()>&) {});
+}
 // Folders form a tree that is deleted as a whole; a file must have a folder and may have an owner.
 STRATA_STATIC_APP(AppTdel, "tdel", "1.0", "")
 {
@@ -334,12 +339,37 @@ STRATA_STATIC_APP(AppTcolsbad1, "tcolsbad1", "1.0", "")
 }
 STRATA_STATIC_APP(AppTcolsbad2, "tcolsbad2", "1.0", "")
 {
-	App.Model("t.club").Field("member_ids", Many2many("t.club").Attr("column1", FValue("cid"))); // one column, and no table
+	App.Model("t.club").Field("member_ids", Many2many("t.club").Relation("t_club_self_rel").Attr("column1", FValue("cid"))); // one column only
 }
 STRATA_STATIC_APP(AppTcolsbad3, "tcolsbad3", "1.0", "")
 { // the second field names the same table, but the wrong way round for its own model
 	App.Model("t.club").Field("name", Char()).Field("member_ids", Many2many("t.person").Relation("t_club_person_rel", "cid", "pid"));
 	App.Model("t.person").Field("name", Char()).Field("club_ids", Many2many("t.club").Relation("t_club_person_rel", "cid", "pid2"));
+}
+STRATA_STATIC_APP(AppTcolsbad4, "tcolsbad4", "1.0", "")
+{ // the columns are mirrored, but the second field is on another model and links to the wrong one
+	App.Model("t.club").Field("name", Char()).Field("member_ids", Many2many("t.person").Relation("t_club_person_rel", "cid", "pid"));
+	App.Model("t.person").Field("name", Char());
+	App.Model("t.tag").Field("name", Char()).Field("club_ids", Many2many("t.club").Relation("t_club_person_rel", "pid", "cid"));
+}
+STRATA_STATIC_APP(AppTcolsbad5, "tcolsbad5", "1.0", "")
+{
+	App.Model("t.club").Field("member_ids", Many2many("t.club").Attr("column1", FValue("cid")).Attr("column2", FValue("pid"))); // both columns, no table
+}
+STRATA_STATIC_APP(AppTcolsbad6, "tcolsbad6", "1.0", "")
+{
+	App.Model("t.club").Field("owner_id", Many2one("t.club").Relation("t_club_owner_rel", "cid", "pid")); // a table and both columns, on a many2one
+}
+// Two apps that, one after the other, give the same relation table different columns.
+STRATA_STATIC_APP(AppTrelx, "trelx", "1.0", "")
+{
+	App.Model("t.ra").Field("name", Char()).Field("rb_ids", Many2many("t.rb").Relation("t_any_rel", "x1", "x2"));
+	App.Model("t.rb").Field("name", Char());
+}
+STRATA_STATIC_APP(AppTrely, "trely", "1.0", "")
+{
+	App.Model("t.rc").Field("name", Char()).Field("rd_ids", Many2many("t.rd").Relation("t_any_rel", "y1", "y2"));
+	App.Model("t.rd").Field("name", Char());
 }
 
 // A model for the remote-interface tests: one method for each kind of argument.
@@ -1124,10 +1154,10 @@ STRATA_STATIC_APP(AppTviewbad3, "tviewbad3", "1.0", "tdata")
 static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
-	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
+	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep, &AppTbadreq,
 	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc,
 	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3,
-	                          &AppTcols, &AppTcolsbad1, &AppTcolsbad2, &AppTcolsbad3, &AppTmodel})
+	                          &AppTcols, &AppTcolsbad1, &AppTcolsbad2, &AppTcolsbad3, &AppTcolsbad4, &AppTcolsbad5, &AppTcolsbad6, &AppTrelx, &AppTrely, &AppTmodel})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1459,6 +1489,8 @@ static void ComputedTests()
 		CHECK(Why.find("depends on 'ghost', but model 't.bd' has no field 'ghost'") != std::string::npos);
 		CHECK(!Install({"tbadrel"}, &Why));
 		CHECK(Why.find("goes through 't.br.name', which is not a many2one link") != std::string::npos);
+		CHECK(!Install({"tbadreq"}, &Why));
+		CHECK(Why.find("field 't.rq.x' is computed and cannot be set, so it cannot be required") != std::string::npos);
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "tcomp1"}));
 	});
 
@@ -1540,7 +1572,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(51)); // base + 47 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(57)); // base + 53 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -2670,7 +2702,35 @@ static void RelationColumnTests(const std::string& Postgres)
 		CHECK(!Install({"tcolsbad1"}, &Why) && Has(Why, "two different ones"));
 		CHECK(!Install({"tcolsbad2"}, &Why) && Has(Why, "both of its columns"));
 		CHECK(!Install({"tcolsbad3"}, &Why) && Has(Why, "but not as its two sides"));
+		CHECK(!Install({"tcolsbad4"}, &Why) && Has(Why, "but not as its two sides") && Has(Why, "from 't.tag' to 't.club'")); // mirrored columns, wrong models
+		CHECK(!Install({"tcolsbad5"}, &Why) && Has(Why, "but not the table"));
+		CHECK(!Install({"tcolsbad6"}, &Why) && Has(Why, "which only a many2many has"));
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+	});
+
+	Run("a relation table kept from an app that left is not taken over under other column names", [&]
+	{
+		const std::string Storage = Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, "relreuse");
+		CHECK(Start(Storage));
+		CHECK(Install({"trelx"}));
+		st_id AId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset B = Base::Create(Env["t.rb"], Env.Vals({{"name", "B"}}));
+			AId = Base::Create(Env["t.ra"], Env.Vals({{"name", "A"}, {"rb_ids", FValue::Link(B)}})).Id();
+			Env.Commit();
+		}
+		std::string Why;
+		CHECK(Host::Uninstall("trelx", Why)); // its tables stay, the link in t_any_rel too
+		CHECK(!Install({"trely"}, &Why) && Has(Why, "'t_any_rel'") && Has(Why, "(x1, x2)") && Has(Why, "(y1, y2)"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		CHECK(Install({"trelx"})); // the app that made the table takes it back, with its link
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(NamesOf(Env["t.ra"].Browse({AId}).Related("rb_ids")), (FStrings{"B"}));
+		}
 	});
 }
 
@@ -3415,6 +3475,26 @@ static void FieldTests(const std::string& Postgres)
 		const FRecordset Person = Base::Create(Partners, Env.Vals({{"name", "Pat"}, {"parent_id", FValue::Ref(Shop.Id())}, {"company_id", FValue::Ref(Own.Id())}}));
 		CHECK_EQ(Shop.Related("child_ids").Ids(), (std::vector<st_id>{Person.Id()}));
 		CHECK(Person.Get("active").AsBool() && Person.Related("company_id").Id() == Own.Id());
+		CHECK(Shop.Get("name").AsStr() == "Shop"); // a company's name is its contact's: given one, the contact takes the company's name (Odoo)
+		// A company's name is its contact's name (Odoo's related, stored, writable): renaming either renames both.
+		FResCompany Renamed = Companies.Create({{"name", "Old Name"}, {"currency_id", FValue::Ref(Usd.Id())}});
+		Base::Write(Renamed, Env.Vals({{"name", "Acme Ltd"}}));
+		CHECK(Renamed.PartnerId->Name == "Acme Ltd");
+		Base::Write(Renamed.Related("partner_id"), Env.Vals({{"name", "Acme Group"}}));
+		CHECK(Renamed.Name == "Acme Group");
+		CHECK_EQ(Base::Search(Companies, FDomain{{"name", ST_EQ, "Acme Group"}}).Ids(), (std::vector<st_id>{Renamed.Id()})); // kept in its table, so found
+		CHECK_ERROR("'Company Name' is required on Companies", Env.Atomic([&]
+		{ Base::Write(Renamed, Env.Vals({{"name", FValue()}})); }));
+		// A contact has a name (Odoo's check_name); an address of another type may go without one.
+		CHECK_ERROR("Contacts require a name", Env.Atomic([&]
+		{ Base::Create(Partners, Env.Vals({{"email", "nameless@example.com"}})); }));
+		CHECK_ERROR("Contacts require a name", Env.Atomic([&]
+		{ Base::Write(Person, Env.Vals({{"name", FValue()}})); }));
+		const FRecordset Delivery = Base::Create(Partners, Env.Vals({{"type", "delivery"}, {"parent_id", FValue::Ref(Shop.Id())}}));
+		CHECK(Delivery.Get("name").IsNull() && Person.Get("type").AsStr() == "contact");
+		CHECK_ERROR("Contacts require a name", Env.Atomic([&]
+		{ Base::Write(Delivery, Env.Vals({{"type", "contact"}})); }));
+		CHECK(Person.Get("name").AsStr() == "Pat" && Delivery.Get("type").AsStr() == "delivery"); // the refused writes kept nothing
 		const FRecordset Batch = FRecordset(Companies).CreateMany({Env.Vals({{"name", "North"}, {"currency_id", FValue::Ref(Usd.Id())}}), Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Usd.Id())}})});
 		CHECK_EQ(NamesOf(Batch.Mapped("partner_id").Sorted("name")), (FStrings{"North", "South"})); // many at once: each its own contact
 		CHECK_EQ(Env.Company().Id(), Env.Ref("base.main_company").Id());

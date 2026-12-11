@@ -166,6 +166,9 @@ namespace Strata
 		static constexpr auto _description = "Contact";
 
 		FChar Name = Char("name").Index();
+		FSelection Type = Selection("type", {{"contact", "Contact"}, {"invoice", "Invoice Address"}, {"delivery", "Delivery Address"}, {"other", "Other Address"}})
+		                      .String("Address Type")
+		                      .Default("contact");
 		FChar Email = Char("email");
 		FChar Phone = Char("phone");
 		// A language code such as fr_FR. Odoo picks it from the installed languages; Strata has no res.lang yet.
@@ -174,6 +177,9 @@ namespace Strata
 		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Index();
 		TMany2one<FResPartner> ParentId = Many2one("parent_id", "res.partner").String("Related Company").Index();
 		TOne2many<FResPartner> ChildIds = One2many("child_ids", "res.partner", "parent_id").String("Contact");
+
+		// Odoo's check_name: a contact has a name; an invoice, delivery or other address may go without.
+		FConstraint CheckName = Check("check_name", FDomain{{"type", ST_NE, "contact"}} || FDomain{{"name", ST_NE, FValue()}}, "Contacts require a name");
 	};
 
 	// class Company(models.Model):
@@ -184,7 +190,9 @@ namespace Strata
 		static constexpr auto _description = "Companies";
 		static constexpr auto _order = "sequence, name";
 
-		FChar Name = Char("name").String("Company Name").Required();
+		// The company's contact's name, kept in this table as well (Odoo's related, stored and
+		// writable): renaming the company renames its contact, and the other way round.
+		FChar Name = Char("name").String("Company Name").Required().Related("partner_id.name").Store().Readonly(false);
 		FBoolean Active = Boolean("active").Default(true);
 		FInteger Sequence = Integer("sequence").Default(10).Help("Used to order Companies in the company switcher");
 		TMany2one<FResCompany> ParentId = Many2one("parent_id", "res.company").String("Parent Company").Index();

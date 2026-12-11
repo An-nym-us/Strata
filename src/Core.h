@@ -267,6 +267,14 @@ namespace Strata::Core
 	{
 		std::string Table, Col1, Col2;
 	};
+	// Why a store refuses `Rel`: its table is already there with other columns (`Have`, listed
+	// with ", "), kept from an app that left or from an earlier version. Its rows would be read
+	// as links of other models, so the install stops instead.
+	inline std::string RelationMismatch(const FRelSpec& Rel, const std::string& Have)
+	{
+		return "the relation table '" + Rel.Table + "' is already there with the columns (" + Have + "), not (" + Rel.Col1 + ", " + Rel.Col2 +
+		       "): give the many2many a table of its own with Relation()";
+	}
 	using FIdPairs = std::vector<std::pair<st_id, st_id>>;
 
 	struct IStore
