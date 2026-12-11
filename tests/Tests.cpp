@@ -9,6 +9,7 @@
 #include <Strata/Sdk.h>
 #include <Strata/Server.h>
 
+#include <Core.h>
 #include <Crypto.h>
 #include <json.hpp>
 
@@ -3944,11 +3945,8 @@ static void ClientPagesTest()
 int main(int argc, char** argv)
 {
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
-	std::string AppsDir = STRATA_APPS_DIR, Postgres;
-	if (const char* FromEnv = std::getenv("STRATA_TEST_POSTGRES"))
-	{
-		Postgres = FromEnv; // libpq connection settings
-	}
+	std::string AppsDir = STRATA_APPS_DIR;
+	const std::string Postgres = Core::EnvironmentValue("STRATA_TEST_POSTGRES"); // libpq connection settings
 	for (int Index = 1; Index < argc; ++Index)
 	{
 		std::string Arg = argv[Index];

@@ -5,6 +5,7 @@ function(strata_fixture name source)
   target_include_directories(fx_${name} PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/apps")
   set_target_properties(fx_${name} PROPERTIES OUTPUT_NAME "${name}" PREFIX ""
     RUNTIME_OUTPUT_DIRECTORY "${out}" LIBRARY_OUTPUT_DIRECTORY "${out}")
+  strata_target_flags(fx_${name})
   set_property(GLOBAL APPEND PROPERTY STRATA_FIXTURE_TARGETS fx_${name})
 endfunction()
 strata_fixture(notanapp NotAnApp.cpp)

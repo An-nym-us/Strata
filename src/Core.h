@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -800,5 +801,26 @@ namespace Strata::Core
 			Out.push_back(Cur);
 		}
 		return Out;
+	}
+
+	// The value of an environment variable, empty when it is not set. The text is copied out at once:
+	// the pointer std::getenv gives may be freed by another thread changing the environment, which is
+	// why cl's /sdl refuses std::getenv.
+	inline std::string EnvironmentValue(const char* Name)
+	{
+#ifdef _WIN32
+		char* Value = nullptr;
+		size_t Size = 0;
+		std::string Text;
+		if (_dupenv_s(&Value, &Size, Name) == 0 && Value)
+		{
+			Text = Value;
+		}
+		std::free(Value);
+		return Text;
+#else
+		const char* Value = std::getenv(Name);
+		return Value ? Value : "";
+#endif
 	}
 } // namespace Strata::Core
