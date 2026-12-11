@@ -94,7 +94,7 @@ target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CM
 if(MSVC)
   target_compile_options(strata_tests PRIVATE /bigobj)
 endif()
-target_compile_definitions(strata_tests PRIVATE STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}")
+target_compile_definitions(strata_tests PRIVATE STRATA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}")
 add_dependencies(strata_tests ${fixture_targets})
 if(app_targets)
   add_dependencies(strata_tests ${app_targets})

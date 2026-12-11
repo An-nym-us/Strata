@@ -651,7 +651,9 @@ flowchart TD
 
 Opening a database checks every installed app at once, and does not open while any of these holds:
 its library is missing or stale, older than the version the database has, needs what is not there, or
-breaks against what it was built on. Every problem is listed, framed in `!` so nobody misses it:
+breaks against what it was built on. Switching an app off keeps out what it was built against, not its
+library: a missing, stale or older library keeps the database shut until the right one is mounted.
+Every problem is listed, framed in `!` so nobody misses it:
 
 ```
 strata apps check build/apps --db postgres:dbname=mydb                    # what is wrong, per app
@@ -663,9 +665,12 @@ strata apps check build/apps                                              # ever
 ```
 
 The choices are kept in the database (`ir.config_parameter`, `strata.apps.<app>`). A switched-off app
-stays installed: its tables and records are kept and nothing of it runs; the apps that need it are
-switched off with it. A real break cannot be run anyway. The check also lists each method and field
-two apps override where only their names decided which runs first; `"after"` decides it instead.
+stays installed: its tables and records are kept, and nothing of it runs or shows (what its data files
+put in other apps' models, such as its menus and its changes to their screens, is left out of every
+search until it is back); the apps that need it are switched off with it. A real break cannot be run
+anyway. The check also lists every spot where only the apps' names decided the order: two apps that
+override the same method or field, subscribe to the same event, give the same record in their data
+files, or change the same screen at the same priority; `"after"` decides it instead.
 
 ## Use it from a host program
 
@@ -684,7 +689,7 @@ Env.Commit();
 ```
 
 `strata list <folder>` and `strata describe <folder> <app>...` show mounted apps
-and the composed models, fields and method chains. `Host::CheckApps`,
+and the composed models, fields and method chains. `Host::CheckApps`, `Host::CheckMountedApps`,
 `Host::ChooseForApp` and `Host::NameDecided` are what `strata apps check` uses.
 
 ## Transactions and threads

@@ -711,6 +711,30 @@ namespace Strata::Core
 				Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
 			}
 		}
+		// What switched-off apps' data files put in the models that stay (views that change other apps'
+		// screens, menus, actions, jobs, records) is kept out of every search until they are back.
+		const FModelClass* ExternalIds = Next->Get(Intern("ir.model.data"));
+		if (!Off.empty() && ExternalIds)
+		{
+			FStoreTerm OffApps;
+			OffApps.Group = FStoreTerm::Any;
+			for (const std::string& App : Off)
+			{
+				FStoreTerm One;
+				One.Column = "module";
+				One.Op = ST_EQ;
+				One.Value = FVal::OfStr(App);
+				OffApps.Parts.push_back(std::move(One));
+			}
+			for (const std::vector<FVal>& Row : Store->Read(ExternalIds->Table, Store->Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
+			{
+				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next->Get(Intern(Row[0].Text())) : nullptr;
+				if (Model && Model != ExternalIds)
+				{
+					Model->OffRecords.push_back(static_cast<st_id>(Row[1].IntValue));
+				}
+			}
+		}
 		// Everything succeeded: swap. Environments already open keep the old registry.
 		for (FAppDef* AppDef : Order)
 		{

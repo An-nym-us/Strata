@@ -4034,6 +4034,64 @@ STRATA_STATIC_APP(AppDbad11, "dbad11", "1.0", "dq 999999999999999999999999999999
 STRATA_STATIC_APP(AppDodd, "dodd", "1.0", " , dq  01.0 ,,") // empty entries, two spaces and a leading zero are fine
 {
 }
+STRATA_STATIC_APP(AppDbad12, "dbad12", "1.0-beta", "") // the apps built against it could not say what they saw
+{
+}
+STRATA_STATIC_APP(AppDbad13, "dbad13", "1 0", "")
+{
+}
+
+// Where only names decide besides methods and fields: an event, a record two apps give, two changes to one view.
+STRATA_STATIC_APP(AppDv, "dv", "1.0", "")
+{
+	App.Model("d.v").Field("name", Char()).Field("x", Char()).Field("y", Char()).Field("z", Char());
+	App.Data("data/dv.xml", R"(<odoo>
+	<record id="view_v_form" model="ir.ui.view">
+		<field name="name">d.v.form</field>
+		<field name="model">d.v</field>
+		<field name="arch" type="xml"><form><field name="name"/></form></field>
+	</record>
+	<record id="v_one" model="d.v"><field name="name">one</field></record>
+</odoo>)");
+}
+// What dvx, dvy and dvz each do to dv, `Field` naming which: a subscriber, a change to its form
+// that adds that field, a new name for its record (the field in capitals), a menu.
+static void DvChanges(FApp& App, const std::string& Field)
+{
+	static std::map<std::string, std::string> Files; // the bytes must outlive the app
+	std::string Upper = Field;
+	std::transform(Upper.begin(), Upper.end(), Upper.begin(), [](char Ch)
+	{ return static_cast<char>(std::toupper(static_cast<unsigned char>(Ch))); });
+	Files[Field] = R"(<odoo>
+	<record id="view_v_form_)" +
+	               Field + R"(" model="ir.ui.view">
+		<field name="name">d.v.form.)" +
+	               Field + R"(</field>
+		<field name="model">d.v</field>
+		<field name="inherit_id" ref="dv.view_v_form"/>
+		<field name="arch" type="xml"><field name="name" position="after"><field name=")" +
+	               Field + R"("/></field></field>
+	</record>
+	<record id="dv.v_one" model="d.v"><field name="name">)" +
+	               Upper + R"(</field></record>
+	<menuitem id="menu_)" +
+	               Field + R"(" name=")" + Upper + R"( things"/>
+</odoo>)";
+	App.Subscribe("d.v.ping", [](FEnv, const FValue*, uint32_t) {});
+	App.Data("data/dv" + Field + ".xml", Files[Field]);
+}
+STRATA_STATIC_APP(AppDvx, "dvx", "1.0", "dv")
+{
+	DvChanges(App, "x");
+}
+STRATA_STATIC_APP(AppDvy, "dvy", "1.0", "dv")
+{
+	DvChanges(App, "y");
+}
+STRATA_STATIC_APP(AppDvz, "dvz", "1.0", "dv, after dvx")
+{
+	DvChanges(App, "z");
+}
 
 static bool HasProblem(const std::vector<Host::FAppProblem>& Problems, Host::FAppProblem::EKind Kind, const std::string& App, const char* Part)
 {
@@ -4076,7 +4134,7 @@ static std::string WhoOfQ()
 
 static void DependencyTests(const std::string& Postgres)
 {
-	for (st_entry_fn Entry : {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame, &AppDodd})
+	for (st_entry_fn Entry : {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame, &AppDodd, &AppDv, &AppDvx, &AppDvy, &AppDvz})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -4094,6 +4152,9 @@ static void DependencyTests(const std::string& Postgres)
 			CHECK(!Host::RegisterStatic(Bad, Err) && Has(Err, "its dependencies are not written as Strata reads them"));
 		}
 		CHECK(!Host::RegisterStatic(&AppDbad8, Err) && Has(Err, "its name 'Dbad8' is not lowercase letters"));
+		// An app's own version too: the apps built against it carry it in their build notes.
+		CHECK(!Host::RegisterStatic(&AppDbad12, Err) && Has(Err, "its version '1.0-beta' is not numbers and dots"));
+		CHECK(!Host::RegisterStatic(&AppDbad13, Err) && Has(Err, "its version '1 0' is not numbers and dots"));
 		for (const Host::FAppInfo& Info : Host::Apps())
 		{
 			CHECK(Info.Name.rfind("dbad", 0) != 0 && Info.Name != "Dbad8"); // nothing of them stays
@@ -4168,10 +4229,13 @@ static void DependencyTests(const std::string& Postgres)
 		const std::vector<Host::FAppProblem> Found = Problems();
 		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(0));
 		CHECK(HasProblem(Found, Host::FAppProblem::Warning, "ddrift", "was built against dq 1.0 (headers 00000000000000bb), and dq 1.0 (headers 00000000000000aa) is mounted"));
-		// With no database, every mounted app is looked at as if all were installed.
+		// With no database open, the database in use is an empty one, as for every other call:
+		// a server started without one must not say the mounted apps keep it shut.
 		std::string Err;
 		Host::Close(Err);
-		const std::vector<Host::FAppProblem> All = Problems();
+		CHECK_EQ(Count(Problems(), Host::FAppProblem::Error), size_t(0));
+		// Asked for, every mounted app is looked at as if all were installed.
+		const std::vector<Host::FAppProblem> All = Host::CheckMountedApps();
 		CHECK(HasProblem(All, Host::FAppProblem::Error, "dbreak", "a new major version"));
 		CHECK(HasProblem(All, Host::FAppProblem::Error, "dcy1", "depends on itself"));
 		CHECK(HasProblem(All, Host::FAppProblem::Error, "dmiss", "which is not mounted"));
@@ -4272,6 +4336,8 @@ static void DependencyTests(const std::string& Postgres)
 		std::string Why;
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/oldabi" STRATA_LIB_EXT, Why));
 		CHECK(Has(Why, ("it was built for Strata interface v" + std::to_string(STRATA_ABI_VERSION - 1) + ", this host speaks v" + std::to_string(STRATA_ABI_VERSION) + ": it is stale, rebuild it").c_str()));
+		// A stale library is an error with no database too: installed, it keeps the database shut.
+		CHECK(HasProblem(Host::CheckMountedApps(), Host::FAppProblem::Error, "oldabi", "it is stale, rebuild it"));
 		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
 		std::set<std::string> Broken(Kept.begin(), Kept.end());
 		Broken.insert({"ghost", "oldabi", "dbreak"});
@@ -4285,31 +4351,40 @@ static void DependencyTests(const std::string& Postgres)
 		const std::vector<Host::FAppProblem> Found = Problems(Storage);
 		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(3));
 		CHECK(Has(Choose(Storage, "dbreak", "run anyway"), "A real break cannot be run anyway"));
-		// Switched off, the broken apps no longer keep the database shut.
+		// Switched off, a real break no longer keeps the database shut. A missing or stale library still
+		// does (the owner, Night 1 item 4): switching off is for what an app was built against.
 		CHECK_EQ(Choose(Storage, "ghost", "off"), std::string());
 		CHECK_EQ(Choose(Storage, "oldabi", "off"), std::string());
 		CHECK_EQ(Choose(Storage, "dbreak", "off"), std::string());
+		CHECK(!Reopen(&Why));
+		CHECK(Has(Why, "app 'ghost' is not mounted: no library for it was found. Switched off or not, an installed app's library must be there"));
+		CHECK(Has(Why, "app 'oldabi' is not mounted: its library was refused: "));
+		CHECK(!Has(Why, "dbreak"));
+		Broken.erase("ghost");
+		Broken.erase("oldabi");
+		Core::MakeStore(Storage)->SaveApps(Broken); // as if their libraries were back
 		CHECK(Reopen());
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
-		// A library older than what the database was last set up with.
+		Shut();
+		Core::MakeStore(Storage)->SaveApps(std::set<std::string>(Kept.begin(), Kept.end()));
+		// A library older than what the database was last set up with, switched off or not.
+		const auto SetDqVersion = [&](const char* Version)
 		{
-			auto Handle = Host::NewEnv();
-			FEnv Env(Handle.get());
-			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dq"}}), Env.Vals({{"latest_version", "1.5"}}));
-			Env.Commit();
-		}
+			const std::unique_ptr<Core::IStore> Store = Core::MakeStore(Storage);
+			Core::FStoreTerm Dq;
+			Dq.Column = "name";
+			Dq.Op = ST_EQ;
+			Dq.Value = Core::FVal::OfStr("dq");
+			Store->Update("ir_module_module", Store->Search("ir_module_module", {Dq}, {}), Core::FRow{{"latest_version", Core::FVal::OfStr(Version)}});
+		};
+		SetDqVersion("1.5");
 		CHECK(!Reopen(&Why));
 		CHECK(Has(Why, "app 'dq' is at version 1.0 in its library, older than the database, which has it at 1.5"));
-		Core::MakeStore(Storage)->SaveApps(std::set<std::string>(Kept.begin(), Kept.end())); // as if the broken ones were never there
 		CHECK_EQ(Choose(Storage, "dq", "off"), std::string());
-		CHECK(Reopen()); // the admin's way back in, to set things right
-		{
-			auto Handle = Host::NewEnv();
-			FEnv Env(Handle.get());
-			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dq"}}), Env.Vals({{"latest_version", "1.0"}}));
-			Env.Commit();
-		}
-		Shut();
+		CHECK(!Reopen(&Why));
+		CHECK(Has(Why, "app 'dq' is at version 1.0 in its library, older than the database"));
+		SetDqVersion("1.0"); // as if dq 1.5 had been mounted: the way back in is the right library
+		CHECK(!HasProblem(Problems(Storage), Host::FAppProblem::Error, "dq", ""));
 		CHECK_EQ(Choose(Storage, "dz", "on"), std::string());
 		CHECK_EQ(Choose(Storage, "ddrift", "on"), std::string());
 		CHECK(Reopen());
@@ -4346,12 +4421,36 @@ static void DependencyTests(const std::string& Postgres)
 		{
 			Face = Info.Name == "contacts" ? Info.Interface : Face;
 		}
-		CHECK_EQ(Face.size(), size_t(16)); // the build gave it a fingerprint of its headers
+		// The build's fingerprint, worked out again here as cmake/StrataApp.cmake does: SHA-256 of each
+		// header's name and contents, then of the fingerprints of the apps it builds on.
+		const auto Fingerprint = [](const std::string& App, const std::string& Below)
+		{
+			std::vector<std::filesystem::path> Headers;
+			for (const auto& Entry : std::filesystem::directory_iterator(STRATA_SOURCE_DIR "/apps/" + App))
+			{
+				if (Entry.path().extension() == ".h")
+				{
+					Headers.push_back(Entry.path());
+				}
+			}
+			std::sort(Headers.begin(), Headers.end());
+			std::string Text;
+			for (const std::filesystem::path& Header : Headers)
+			{
+				std::ifstream In(Header, std::ios::binary);
+				std::stringstream Bytes;
+				Bytes << In.rdbuf();
+				Text += Header.filename().string() + ":" + Core::Crypto::Sha256Hex(Bytes.str()) + ";";
+			}
+			return Core::Crypto::Sha256Hex(Text + Below).substr(0, 16);
+		};
+		CHECK_EQ(Face, Fingerprint("contacts", "")); // the build gave it a fingerprint of its headers' contents
 		for (const Host::FAppInfo& Info : Host::Apps())
 		{
 			if (Info.Name == "sale" || Info.Name == "loyalty")
 			{
 				CHECK_EQ(Info.Needs, (FStrings{"contacts @1.0:" + Face})); // and the apps built on it saw the same
+				CHECK_EQ(Info.Interface, Fingerprint(Info.Name, "contacts:" + Face + ";"));
 			}
 		}
 		CHECK(Fresh({"sale", "loyalty"}));
@@ -4363,6 +4462,76 @@ static void DependencyTests(const std::string& Postgres)
 		CHECK(!Install({"needsnewer"}, &Why) && Has(Why, "app 'needsnewer' needs contacts 1.5 or newer, below 2.0, and contacts 1.0 is mounted"));
 		CHECK(Install({"staleheaders"}));
 		CHECK(HasProblem(Problems(), Host::FAppProblem::Warning, "staleheaders", "was built against contacts 1.0 (headers 00000000000000bb)"));
+	});
+
+	Run("where only names decide: also an event, a record two apps give, and two changes to one view", []
+	{
+		const auto Form = []
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			return std::string(Base::GetView(Env["d.v"], 0, "form").Get("arch").AsStr()) + " " + std::string(Env.Ref("dv.v_one").Get("name").AsStr());
+		};
+		CHECK(Fresh({"dvx", "dvy"}));
+		CHECK_EQ(Host::NameDecided(), (FStrings{"event d.v.ping: 'dvx' comes before 'dvy' only because of their names",
+		                                        "record dv.v_one: 'dvx' comes before 'dvy' only because of their names, or which was installed or upgraded last",
+		                                        "view dv.view_v_form: 'dvx' comes before 'dvy' only because their changes were made in that order (by their names, or which was installed first)"}));
+		CHECK_EQ(Form(), std::string(R"(<form><field name="name"/><field name="y"/><field name="x"/></form> Y)"));
+		CHECK(Fresh({"dvx", "dvz"})); // dvz names dvx in "after"
+		CHECK(Host::NameDecided().empty());
+		CHECK_EQ(Form(), std::string(R"(<form><field name="name"/><field name="z"/><field name="x"/></form> Z)"));
+		// Installed one after the other, the view changes follow the order they were made in.
+		CHECK(Fresh({"dvy"}));
+		CHECK(Install({"dvx"}));
+		const FStrings Spots = Host::NameDecided();
+		CHECK(std::any_of(Spots.begin(), Spots.end(), [](const std::string& Spot)
+		{ return Has(Spot, "view dv.view_v_form: 'dvy' comes before 'dvx'"); }));
+		CHECK_EQ(Form(), std::string(R"(<form><field name="name"/><field name="x"/><field name="y"/></form> X)"));
+	});
+
+	Run("a switched-off app shows nothing: its changes to other apps' screens, its menus and its records are out of sight until it is back", [&]
+	{
+		const std::string Shop = Postgres.empty() ? std::string("memory:switchedoff") : FreshSchema(Postgres, "switchedoff");
+		const auto Open = [&]
+		{
+			std::string Err;
+			Host::Close(Err);
+			Err.clear();
+			const bool bOk = Host::Open(Shop, Err);
+			if (!bOk)
+			{
+				std::cout << "    open: " << Err << "\n";
+			}
+			return bOk;
+		};
+		// The contact form, every menu, and how many order sequences a search finds.
+		const auto Seen = []
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			std::string Text(Base::GetView(Env["res.partner"], 0, "form").Get("arch").AsStr());
+			const FRecordset Menus = Base::Search(Env["ir.ui.menu"], FDomain().OrderBy("id"));
+			for (uint32_t Index = 0; Index < Menus.Num(); ++Index)
+			{
+				Text += " menu:" + std::string(Menus[Index].Get("name").AsStr());
+			}
+			return Text + " sequences:" + std::to_string(Base::Search(Env["ir.sequence"], FDomain{{"code", ST_EQ, "sale.order"}}).Num());
+		};
+		CHECK(Open());
+		CHECK(Install({"sale"}));
+		const std::string On = Seen();
+		CHECK(Has(On, "credit_limit") && Has(On, "menu:Orders") && Has(On, "menu:Sales") && Has(On, "sequences:1"));
+		Shut();
+		CHECK_EQ(Choose(Shop, "sale", "off"), std::string());
+		CHECK(Open());
+		const std::string Off = Seen();
+		CHECK(!Has(Off, "credit_limit") && !Has(Off, "menu:Orders") && !Has(Off, "menu:Sales") && !Has(Off, "menu:Customers") && Has(Off, "sequences:0"));
+		CHECK(Has(Off, "menu:Contacts")); // what the apps that run made stays
+		Shut();
+		CHECK_EQ(Choose(Shop, "sale", "on"), std::string());
+		CHECK(Open());
+		CHECK_EQ(Seen(), On); // the same records, back
+		Shut();
 	});
 }
 

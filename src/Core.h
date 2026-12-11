@@ -532,6 +532,9 @@ namespace Strata::Core
 		std::vector<FCheck> Checks;
 		std::vector<FCheck> Onchanges; // methods run when a form changes one of these fields
 		bool bReacts = false;          // some computed field depends on this model's fields
+		// Records a switched-off app's data files made: kept, but no search finds them, so its
+		// screens, menus and jobs do not show or run (filled by FDatabase::Rebuild).
+		std::vector<st_id> OffRecords;
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -718,6 +721,9 @@ namespace Strata::Core
 	// named in `Upgrade`) runs its migration steps and loads its data files again.
 	// One transaction: throws Strata::FError and changes nothing when a step fails.
 	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// The external ids ("app.id") an app's data files give records for, or delete, read from the files
+	// without loading them. A file that is not well-formed gives none here; loading it says why.
+	std::vector<std::string> DataIds(const FAppDef& App);
 	// A value written as Python in a view or an action ("[('state', '=', 'draft')]",
 	// "{'default_type': 'out'}") as JSON text; false when it is more than plain values.
 	bool PythonToJson(std::string_view Source, std::string& Json);

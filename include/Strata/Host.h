@@ -84,20 +84,27 @@ namespace Strata::Host
 	// than the database, needs what is not there, or was built against another major version
 	// of an app it depends on. A library built against other code of the same major version
 	// starts with warnings until the admin chooses, per app, to rebuild it, run it anyway or
-	// switch it off (`strata apps check`).
+	// switch it off (`strata apps check`). Switching an app off keeps out what it was built
+	// against, not its library: that must still be there, current and not older than the database.
 	//
-	// CheckApps lists those problems: for the open database when Storage is "", for the
-	// database in Storage when none is open, and with neither for every mounted app as if
-	// all were installed. False only when the database could not be read.
+	// CheckApps lists those problems: for the database in use when Storage is "" (opened
+	// empty in memory on first use, as by every other call), else for the database in
+	// Storage, which must not be open. False only when the database could not be read.
 	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& Err);
+	// The same problems for every mounted app, as if all were installed, and every library
+	// that was refused (an Error: installed, it would keep a database shut). No database is read.
+	std::vector<FAppProblem> CheckMountedApps();
 	// The admin's choice for an installed app, kept in the database (which must not be open):
 	//   "off"         it and the apps that need it are kept out the next time the database opens; their records stay
 	//   "on"          back in, with the apps it needs
 	//   "run anyway"  its present mismatch is accepted; a different one later warns again. Refused for a real break.
 	// `Changed` gets the apps whose choice changed.
 	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& Err);
-	// Where the order of the open database's apps was decided only by their names: two apps that
-	// override the same method or field, neither depending on the other nor naming it in "after".
+	// Where the order of the open database's apps was decided only by their names, neither app
+	// depending on the other nor naming it in "after": two apps that override the same method or
+	// field, subscribe to the same event, give the same record in their data files, or change the
+	// same view at the same priority (applied in the order the changes were made: by name, or by
+	// which app was installed first).
 	std::vector<std::string> NameDecided();
 	// Runs the scheduled jobs (ir.cron) that are due, each in a transaction of its
 	// own, and says how many ran. A job that fails is undone and noted on its

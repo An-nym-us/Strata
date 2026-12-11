@@ -596,8 +596,8 @@ STRATA_APP()
 			}
 			std::cout << (Changed.empty() ? " nothing changed" : "") << "\n";
 		}
-		std::vector<Host::FAppProblem> Problems;
-		if (!Host::CheckApps(Storage, Problems, Err))
+		std::vector<Host::FAppProblem> Problems = Storage.empty() ? Host::CheckMountedApps() : std::vector<Host::FAppProblem>();
+		if (!Storage.empty() && !Host::CheckApps(Storage, Problems, Err))
 		{
 			std::cerr << "could not read the database: " << Err << "\n"; // the storage text may hold a password: it is not repeated
 			return 1;
@@ -717,9 +717,9 @@ STRATA_APP()
 			return 1;
 		}
 		std::vector<Host::FAppProblem> Problems;
-		if (Host::CheckApps("", Problems, Err))
+		if (Host::CheckApps("", Problems, Err)) // the database in use: without --db, an empty one in memory
 		{
-			SayProblems(Problems, Args[0]); // the database is open: what is left are warnings and notes
+			SayProblems(Problems, Args[0]); // it is open, so what is left are warnings and notes
 		}
 		Server::FServer Server;
 		if (!Client.empty() && !Server.ServeClient(Client, Err))
