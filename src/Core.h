@@ -736,11 +736,26 @@ namespace Strata::Core
 	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values);
 	// get_view on every model, and the check a view goes through when it is saved.
 	void DefineViewMethods(FAppDef& App);
-	// How many elements deep an XML document goes, found without one call per level. What goes
-	// through a view or a data file calls itself once per level, so one nested without end would
-	// run the program out of stack: no screen or data file needs more than DeepestXml.
-	int XmlDepth(const pugi::xml_document& Doc);
+	// How an XML document is built, found without one call per level: how deep it goes, how many
+	// nodes it has, the most children or attributes one node has, and the characters of its text
+	// and attributes. What goes through a view or a data file
+	// calls itself once per level, so one nested without end would run the program out of stack:
+	// no screen or data file needs more than DeepestXml. What an XPath expression costs grows
+	// with the nodes and their children, so a view, with every change made to it, is kept to
+	// LargestView nodes, WidestView children or attributes of one node and LongestView characters
+	// (no screen needs more either).
+	struct FXmlShape
+	{
+		int Depth = 0;
+		int Nodes = 0;
+		int Widest = 0;
+		size_t Characters = 0;
+	};
+	FXmlShape XmlShape(const pugi::xml_document& Doc);
 	inline constexpr int DeepestXml = 100;
+	inline constexpr int LargestView = 10000;
+	inline constexpr int WidestView = 1000;
+	inline constexpr size_t LongestView = 1000000;
 	// After an app left: its data records in the models that stay go with it.
 	void DropAppData(FDatabase& Database, const std::string& App);
 	void DefineBaseApp(FAppDef& App);

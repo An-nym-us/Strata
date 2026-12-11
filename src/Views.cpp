@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <functional>
 #include <sstream>
 
@@ -41,6 +42,21 @@ namespace Strata::Core
 			throw FError("view '" + std::string(View.Get("name").AsStr()) + "': " + Why);
 		}
 
+		// A view as it is written, and again with each change made to it (`What` says which), stays
+		// inside the bounds XmlShape gives.
+		void CheckShape(const FRecordset& View, const pugi::xml_document& Doc, const std::string& What)
+		{
+			const FXmlShape Shape = XmlShape(Doc);
+			if (Shape.Depth > DeepestXml)
+			{
+				ViewFail(View, What + " nested more than " + std::to_string(DeepestXml) + " deep");
+			}
+			if (Shape.Nodes > LargestView || Shape.Widest > WidestView || Shape.Characters > LongestView)
+			{
+				ViewFail(View, What + " more than " + std::to_string(LargestView) + " nodes, more than " + std::to_string(WidestView) + " children or attributes of one, or more than " + std::to_string(LongestView) + " characters");
+			}
+		}
+
 		void Parse(const FRecordset& View, pugi::xml_document& Doc)
 		{
 			const std::string Xml(View.Get("arch_db").AsStr());
@@ -53,10 +69,7 @@ namespace Strata::Core
 			{
 				ViewFail(View, "it has no XML");
 			}
-			if (XmlDepth(Doc) > DeepestXml)
-			{
-				ViewFail(View, "its elements are nested more than " + std::to_string(DeepestXml) + " deep");
-			}
+			CheckShape(View, Doc, "its elements are");
 		}
 
 		bool IsExtension(const FRecordset& View)
@@ -107,6 +120,190 @@ namespace Strata::Core
 			return Expression;
 		}
 
+		// pugixml runs any XPath it is given, and some cost the square or the cube of a view's size
+		// (//*[count(//*[count(//*) > 0]) > 0] kept a server thread for minutes on 3,000 elements).
+		// A change may write what costs about the view's size (LargestView, WidestView) per step:
+		// - paths, . and .. only outside conditions in [ ]: there, text is read from attributes,
+		//   text() and children, not from whole elements;
+		// - conditions at most two deep and 8 in all, each reading children once (two sets of
+		//   children compared cost the product of their sizes); // at most 3 times;
+		// - siblings or ancestors once, and parent::, ancestor:: and the siblings, which reach one
+		//   element from many (and pugixml checks the conditions once for each), with conditions
+		//   on attributes alone;
+		// - not following::, preceding:: (all that comes before or after) nor descendant::.
+		void CheckXPath(std::string_view Expression)
+		{
+			const auto Refuse = [&](const std::string& Why)
+			{ throw FError(std::string("'") + std::string(Expression) + "' is an XPath expression this host does not run: " + Why); };
+			if (Expression.size() > 500)
+			{
+				Refuse("it is longer than 500 characters");
+			}
+			const auto Skip = [&](size_t From)
+			{ return std::min(Expression.size(), Expression.find_first_not_of(" \t\r\n", From)); };
+			int Conditions = 0, AllConditions = 0, Down = 0, Far = 0;
+			bool bManyReach = false;         // the last step reaches an element from many
+			bool bOnlyAttributes = false;    // in a condition on such a step
+			bool bAttribute = false;         // the name that comes next is an attribute's
+			int Reads[3] = {};               // the children each open condition reads
+			const auto ReadsChildren = [&] { // two in one condition could be compared with each other: every pair, on every element
+				if (bOnlyAttributes)
+				{
+					Refuse("a condition on parent::, ancestor:: or the siblings reads attributes only");
+				}
+				if (++Reads[Conditions] > 1)
+				{
+					Refuse("a condition in [ ] reads children once (field[@name='x'], text()='x')");
+				}
+			};
+			for (size_t At = 0; At < Expression.size(); ++At)
+			{
+				const char Ch = Expression[At];
+				if (Ch == '\'' || Ch == '"')
+				{ // a text in quotes is only text
+					const size_t End = Expression.find(Ch, At + 1);
+					At = End == std::string_view::npos ? Expression.size() : End;
+				}
+				else if (Ch == '[')
+				{
+					if (++Conditions > 2 || ++AllConditions > 8)
+					{
+						Refuse("its conditions in [ ] go more than two deep, or are more than 8");
+					}
+					bOnlyAttributes = bOnlyAttributes || bManyReach;
+					Reads[Conditions] = 0;
+				}
+				else if (Ch == ']')
+				{
+					Conditions = std::max(0, Conditions - 1);
+					bOnlyAttributes = bOnlyAttributes && Conditions > 0;
+				}
+				else if (Ch == '/' && Conditions > 0)
+				{
+					Refuse("a condition in [ ] holds a path; write it with [ ] (//page[field[@name='x']])");
+				}
+				else if (Ch == '/' || Ch == '|' || Ch == '(' || Ch == ')')
+				{
+					bManyReach = false;
+					if (Ch == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' && ++Down > 3)
+					{
+						Refuse("it goes down (//) more than 3 times");
+					}
+				}
+				else if (Ch == '.' && Conditions > 0 && !(At > 0 && std::isdigit(static_cast<unsigned char>(Expression[At - 1]))) && !(At + 1 < Expression.size() && std::isdigit(static_cast<unsigned char>(Expression[At + 1]))))
+				{ // . and .. stand for all the text of an element, which every element of the view would copy
+					Refuse("a condition in [ ] holds . or ..; name what to compare (@name, text())");
+				}
+				else if (Ch == '@')
+				{
+					bAttribute = true;
+				}
+				else if (Ch == '*')
+				{
+					if (Conditions > 0 && !bAttribute)
+					{
+						ReadsChildren();
+					}
+					bAttribute = false;
+				}
+				else if (std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_')
+				{
+					size_t End = At;
+					while (End < Expression.size() && (std::isalnum(static_cast<unsigned char>(Expression[End])) || Expression[End] == '_' || Expression[End] == '-' || Expression[End] == '.'))
+					{
+						++End;
+					}
+					const std::string_view Name = Expression.substr(At, End - At);
+					const size_t Next = Skip(End);
+					if (Next + 1 < Expression.size() && Expression[Next] == ':' && Expression[Next + 1] == ':')
+					{ // an axis
+						const bool bFar = Name == "following-sibling" || Name == "preceding-sibling" || Name == "ancestor";
+						if (!(Name == "child" || Name == "attribute" || ((bFar || Name == "self" || Name == "parent") && Conditions == 0)))
+						{
+							Refuse("the axis '" + std::string(Name) + "::' is not taken" + (Conditions > 0 ? " inside a condition in [ ]" : ""));
+						}
+						if (bFar && ++Far > 1)
+						{
+							Refuse("it takes siblings or ancestors more than once");
+						}
+						bManyReach = bFar || Name == "parent";
+						bAttribute = Name == "attribute";
+						End = Next + 2;
+					}
+					else if (Next < Expression.size() && Expression[Next] == '(')
+					{ // a function, or a test like text()
+						const bool bEmpty = Skip(Next + 1) < Expression.size() && Expression[Skip(Next + 1)] == ')';
+						const bool bReadsElement = Name == "text" || Name == "node" || Name == "comment";
+						if (bEmpty && !bReadsElement && Name != "last" && Name != "position" && Name != "true" && Name != "false")
+						{ // string(), string-length() and the like read the same text as .
+							Refuse(std::string(Name) + "() is not taken without what it works on");
+						}
+						if (Conditions > 0 && bReadsElement)
+						{
+							ReadsChildren();
+						}
+					}
+					else if (Conditions > 0 && !bAttribute && Name != "and" && Name != "or" && Name != "div" && Name != "mod")
+					{
+						ReadsChildren();
+					}
+					else
+					{
+						bAttribute = false;
+					}
+					At = End - 1;
+				}
+			}
+		}
+
+		// What a step costs is its starting elements times what each reaches, and those can be the
+		// whole view (//*/following-sibling::* goes through every element's siblings). So before a
+		// step that goes down (//) or reaches an element from many (parent::, ancestor::, siblings),
+		// the path so far is run, and it may have reached at most FewStarts elements. A path Odoo's
+		// views write starts from one named element (//field[@name='x']//...), so it does.
+		constexpr size_t FewStarts = 8;
+		void CheckReach(const pugi::xml_document& Doc, std::string_view Expression)
+		{
+			int Depth = 0;
+			size_t Branch = 0; // where the path that a | began starts
+			for (size_t At = 0; At < Expression.size(); ++At)
+			{
+				const char Ch = Expression[At];
+				if (Ch == '\'' || Ch == '"')
+				{
+					const size_t End = Expression.find(Ch, At + 1);
+					At = End == std::string_view::npos ? Expression.size() : End;
+					continue;
+				}
+				Depth += Ch == '[' || Ch == '(' ? 1 : Ch == ']' || Ch == ')' ? -1
+				                                                             : 0;
+				if (Depth != 0 || (Ch != '/' && Ch != '|'))
+				{
+					continue;
+				}
+				if (Ch == '|' || std::string_view(Expression.substr(Branch, At - Branch)).find_first_not_of(" \t\r\n") == std::string_view::npos)
+				{ // a new path, or the / that begins one
+					Branch = Ch == '|' ? At + 1 : Branch;
+					At += Ch == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' ? 1 : 0;
+					continue;
+				}
+				const bool bDown = At + 1 < Expression.size() && Expression[At + 1] == '/';
+				const std::string_view Step = Expression.substr(At + 1 + (bDown ? 1 : 0));
+				const auto Starts = [&](std::string_view Axis)
+				{ return Step.substr(0, Axis.size()) == Axis; };
+				if (bDown || Starts("parent") || Starts("ancestor") || Starts("following-sibling") || Starts("preceding-sibling"))
+				{
+					const std::string Before(Expression.substr(Branch, At - Branch));
+					const size_t Reached = Doc.select_nodes(PlainXPath(Before).c_str()).size();
+					if (Reached > FewStarts)
+					{
+						throw FError("'" + std::string(Expression) + "' is an XPath expression this host does not run: '" + Before + "' reaches " + std::to_string(Reached) + " elements, and what comes after it would go through what each of them reaches; name the element it starts from (//field[@name='x'])");
+					}
+				}
+				At += bDown ? 1 : 0;
+			}
+		}
+
 		// The element of the view that a change names: by XPath, or by writing the
 		// element itself (<field name="email" position="after">: the first <field>
 		// whose name is "email").
@@ -114,8 +311,10 @@ namespace Strata::Core
 		{
 			if (std::string_view(Spec.name()) == "xpath")
 			{
+				CheckXPath(Spec.attribute("expr").value());
 				try
 				{
+					CheckReach(Doc, Spec.attribute("expr").value());
 					return Doc.select_node(PlainXPath(Spec.attribute("expr").value()).c_str()).node();
 				}
 				catch (const pugi::xpath_exception& Problem)
@@ -297,13 +496,15 @@ namespace Strata::Core
 				if (std::string_view(Root.name()) != "data")
 				{
 					ApplySpec(Doc, Root);
-					return;
 				}
-				for (const pugi::xml_node& Spec : Root.children())
+				else
 				{
-					if (Spec.type() == pugi::node_element)
+					for (const pugi::xml_node& Spec : Root.children())
 					{
-						ApplySpec(Doc, Spec);
+						if (Spec.type() == pugi::node_element)
+						{
+							ApplySpec(Doc, Spec);
+						}
 					}
 				}
 			}
@@ -311,6 +512,7 @@ namespace Strata::Core
 			{
 				ViewFail(View, Problem.what());
 			}
+			CheckShape(View, Doc, "with its changes, the elements of the view it changes are");
 		}
 
 		// The views that change `View`, lowest priority number first, each followed by those that change it.
@@ -583,13 +785,32 @@ namespace Strata::Core
 
 	} // namespace
 
-	int XmlDepth(const pugi::xml_document& Doc)
+	FXmlShape XmlShape(const pugi::xml_document& Doc)
 	{
-		int Most = 0, Now = 0;
+		FXmlShape Shape;
+		int Now = 0;
 		pugi::xml_node At = Doc.document_element();
 		while (At)
 		{
-			Most = std::max(Most, Now + 1);
+			Shape.Depth = std::max(Shape.Depth, Now + 1);
+			++Shape.Nodes;
+			Shape.Characters += std::strlen(At.value());
+			int Attributes = 0;
+			for (const pugi::xml_attribute& Attribute : At.attributes())
+			{
+				++Attributes;
+				Shape.Characters += std::strlen(Attribute.name()) + std::strlen(Attribute.value());
+			}
+			Shape.Widest = std::max(Shape.Widest, Attributes);
+			if (At.first_child())
+			{ // its children counted once, as the walk goes down to the first of them
+				int Children = 0;
+				for (pugi::xml_node Child = At.first_child(); Child; Child = Child.next_sibling())
+				{
+					++Children;
+				}
+				Shape.Widest = std::max(Shape.Widest, Children);
+			}
 			if (At.first_child())
 			{
 				At = At.first_child();
@@ -603,7 +824,7 @@ namespace Strata::Core
 			}
 			At = Now > 0 || At.next_sibling() ? At.next_sibling() : pugi::xml_node();
 		}
-		return Most;
+		return Shape;
 	}
 
 	void ScreenTexts(FDatabase& Database, const std::string& App, std::vector<std::array<std::string, 3>>& Out)
@@ -645,7 +866,7 @@ namespace Strata::Core
 			pugi::xml_document Doc;
 			const std::string Xml = Record.Get("arch_db").IsNull() ? std::string() : std::string(Record.Get("arch_db").AsStr());
 			const FRecordset Root = RootOf(Record);
-			if (Doc.load_buffer(Xml.data(), Xml.size()) && XmlDepth(Doc) <= DeepestXml && !Root.Get("model").IsNull())
+			if (Doc.load_buffer(Xml.data(), Xml.size()) && XmlShape(Doc).Depth <= DeepestXml && !Root.Get("model").IsNull())
 			{
 				Walk(Doc.document_element(), std::string(Root.Get("model").AsStr()));
 			}

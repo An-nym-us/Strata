@@ -925,7 +925,7 @@ namespace Strata::Core
 			{
 				Load.Fail("a data file starts with <odoo>, not <" + std::string(Tag) + ">");
 			}
-			if (XmlDepth(Document) > DeepestXml)
+			if (XmlShape(Document).Depth > DeepestXml)
 			{ // <data> and <menuitem> are read by calling the reader again per level
 				Load.Fail("its elements are nested more than " + std::to_string(DeepestXml) + " deep");
 			}

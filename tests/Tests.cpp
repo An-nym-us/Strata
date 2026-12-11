@@ -3797,6 +3797,63 @@ static void ViewTests(const std::string& Postgres)
 		// An attribute's name is written into what a client gets, so it is a name and nothing more.
 		CHECK_ERROR("is not a name an attribute can have", Env.Atomic([&]
 		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="x=&quot;1&quot; readonly">Who</attribute></field>)"}}); }));
+		// pugixml runs any XPath, and some cost the cube of the view's size: one request held a server
+		// thread for minutes. What a change may write costs about the view's size, and the view is bounded.
+		const auto Change = [&](const std::string& Expression)
+		{ Views.Create({{"name", "where"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", ("<xpath expr=\"" + Expression + "\" position=\"attributes\"><attribute name=\"help\">Here</attribute></xpath>").c_str()}}); };
+		for (const char* Taken : {"//field[@name='member_ids']/list", "//group[@name='main']/field[@name='code']/following-sibling::field[1]", "//field[@name='kind']/ancestor::sheet[@name or not(@name)]",
+		                          "//notebook/page[field[@name='member_ids']]//list", "(//field)[last()]/..", "//page[@name='members'][not(hasclass('x'))]//field[text()='x' or @name='badge']"})
+		{
+			++GChecks;
+			try
+			{
+				Change(Taken);
+			}
+			catch (const FError& Problem)
+			{
+				Fail(__FILE__, __LINE__, Problem.what());
+			}
+		}
+		const std::pair<const char*, const char*> NotRun[] = {
+			{"//*[count(//*[count(//*) &gt; 0]) &gt; 0]", "a condition in [ ] holds a path"},
+			{"//*/following-sibling::*", "'//*' reaches"},
+			{"//*//field", "'//*' reaches"},
+			{"//field/preceding::*", "the axis 'preceding::' is not taken"},
+			{"//field[*=*]", "a condition in [ ] reads children once"},
+			{"//group/field/ancestor::*[field]", "a condition on parent::, ancestor:: or the siblings reads attributes only"},
+			{"//field[string-length() &gt; 0]", "string-length() is not taken without what it works on"},
+			{"//field[. = 'x']", "a condition in [ ] holds . or .."},
+			{"//a[b[c[d]]]", "its conditions in [ ] go more than two deep"},
+			{"//a//b//c//d//e", "it goes down (//) more than 3 times"},
+		};
+		for (const auto& [Expression, Why] : NotRun)
+		{
+			CHECK_ERROR(Why, Env.Atomic([&]
+			{ Change(Expression); }));
+		}
+		CHECK_ERROR("is longer than 500 characters", Env.Atomic([&]
+		{ Change("//field" + std::string(500, ' ')); }));
+		std::string Wide = "<form>";
+		for (int Index = 0; Index < 1001; ++Index)
+		{
+			Wide += "<field name=\"name\"/>";
+		}
+		CHECK_ERROR("more than 1000 children or attributes of one", Env.Atomic([&]
+		{ Views.Create({{"name", "wide"}, {"model", "t.team"}, {"arch", (Wide + "</form>").c_str()}}); }));
+		std::string Grown = "<group name=\"main\" position=\"inside\">"; // 9,991 nodes: within bounds alone, not with the form
+		for (int Index = 0; Index < 10; ++Index)
+		{
+			Grown += "<group>";
+			for (int Inner = 0; Inner < 998; ++Inner)
+			{
+				Grown += "<field name=\"name\"/>";
+			}
+			Grown += "</group>";
+		}
+		CHECK_ERROR("with its changes, the elements of the view it changes are more than 10000 nodes", Env.Atomic([&]
+		{ Views.Create({{"name", "grown"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", (Grown + "</group>").c_str()}}); }));
+		CHECK_ERROR("more than 1000000 characters", Env.Atomic([&]
+		{ Views.Create({{"name", "long"}, {"model", "t.team"}, {"arch", ("<form><field name=\"name\" help=\"" + std::string(1000001, 'x') + "\"/></form>").c_str()}}); }));
 		// Python values a client reads as JSON are JSON: UTF-8 text, numbers that are the ones written.
 		std::string Json;
 		CHECK(Core::PythonToJson("[('name', '=', 'caf\xC3\xA9')]", Json) && Json == "[[\"name\",\"=\",\"caf\xC3\xA9\"]]");
