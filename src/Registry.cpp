@@ -18,7 +18,7 @@ namespace Strata::Core
 					Readonly = Intern("readonly"), Label = Intern("label"), Def = Intern("default"),
 					Comodel = Intern("comodel"), Selection = Intern("selection"), SelectionAdd = Intern("selection_add"),
 					Help = Intern("help"), Store = Intern("store"), Name = Intern("name"), Inverse = Intern("inverse"),
-					Relation = Intern("relation"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
+					Relation = Intern("relation"), Column1 = Intern("column1"), Column2 = Intern("column2"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
 					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order"), Digits = Intern("digits"),
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
@@ -493,8 +493,11 @@ namespace Strata::Core
 					{
 						Field.RelTable = (Mine < Theirs ? Mine + "_" + Theirs : Theirs + "_" + Mine) + "_rel";
 					}
-					Field.RelCol1 = Mine + "_id";
-					Field.RelCol2 = Mine == Theirs ? Theirs + "_rel_id" : Theirs + "_id";
+					if (Field.RelCol1.empty())
+					{ // Odoo's names; a relation of a model with itself needs two different ones
+						Field.RelCol1 = Mine + "_id";
+						Field.RelCol2 = Mine == Theirs ? Theirs + "_rel_id" : Theirs + "_id";
+					}
 					ByTable[Field.RelTable].emplace_back(Model, Field.Slot);
 				}
 			}
@@ -522,10 +525,16 @@ namespace Strata::Core
 						continue;
 					}
 					const FField& Other = OtherModel->Fields[OtherSlot];
+					const std::string Both = "fields '" + UserModel->NameS + "." + NameOf(Field.Name) + "' and '" + OtherModel->NameS + "." + NameOf(Other.Name) + "'";
 					if (Other.RelCol1 == Field.RelCol1 && Other.RelCol2 == Field.RelCol2)
 					{
-						throw FError("fields '" + UserModel->NameS + "." + NameOf(Field.Name) + "' and '" + OtherModel->NameS + "." + NameOf(Other.Name) +
-						             "' would share the relation table '" + Table + "'; give one of them its own with relation()");
+						throw FError(Both + " would share the relation table '" + Table + "'; give one of them its own with relation()");
+					}
+					if (Other.RelCol1 != Field.RelCol2 || Other.RelCol2 != Field.RelCol1 || Other.Co != UserModel || Field.Co != OtherModel)
+					{ // the two sides of one relation see its columns the other way round, each from its own model
+						throw FError(Both + " both use the relation table '" + Table + "', but not as its two sides: one reads (" + Field.RelCol1 + ", " + Field.RelCol2 + ") from '" +
+						             UserModel->NameS + "' to '" + Field.Co->NameS + "', the other (" + Other.RelCol1 + ", " + Other.RelCol2 + ") from '" + OtherModel->NameS + "' to '" +
+						             Other.Co->NameS + "'");
 					}
 					Field.Mirrors.emplace_back(OtherModel, OtherSlot);
 				}
@@ -665,6 +674,15 @@ namespace Strata::Core
 			if (Has(K().Relation))
 			{
 				Field.RelTable = Attrs[K().Relation].StringValue;
+			}
+			if (Has(K().Column1) || Has(K().Column2))
+			{ // Odoo's column1 and column2: both named, and different
+				Field.RelCol1 = Has(K().Column1) ? Attrs[K().Column1].StringValue : std::string();
+				Field.RelCol2 = Has(K().Column2) ? Attrs[K().Column2].StringValue : std::string();
+				if (Type != ST_F_MANY2MANY || Field.RelTable.empty() || Field.RelCol1.empty() || Field.RelCol2.empty() || Field.RelCol1 == Field.RelCol2)
+				{
+					throw FError("field '" + Model->NameS + "." + FnameS + "': a many2many names its relation table and both of its columns, two different ones: Relation(\"table\", \"column1\", \"column2\")");
+				}
 			}
 			if (Has(K().Ondelete))
 			{

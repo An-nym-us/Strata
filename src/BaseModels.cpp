@@ -288,7 +288,7 @@ namespace Strata::Core
 			}
 		}
 		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
-		Sdk.Register<FResCurrency, FResCurrencyRate, FResCompany, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		Sdk.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FIrModel, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
 		DefineViewMethods(App);
 		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
 	}
@@ -301,9 +301,12 @@ namespace Strata::Core
 		{
 			Base::Write(Unused, Env.Vals({{"active", false}}));
 		}
+		// The first company, and its own contact (Odoo's base.main_partner).
 		if (Env.Ref("base.main_company", false).IsEmpty())
 		{
-			const FRecordset Company = Base::Create(Env["res.company"], Env.Vals({{"name", "My Company"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}}));
+			const FRecordset Partner = Base::Create(Env["res.partner"], Env.Vals({{"name", "My Company"}}));
+			FIrModelData::Assign(Env, "base.main_partner", Partner);
+			const FRecordset Company = Base::Create(Env["res.company"], Env.Vals({{"name", "My Company"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}, {"partner_id", FValue::Ref(Partner.Id())}}));
 			FIrModelData::Assign(Env, "base.main_company", Company);
 		}
 	}

@@ -1,6 +1,8 @@
 // The contacts app's models. Other apps include this to use them and to add to them.
+// res.partner itself belongs to the base app (Strata/BaseModels.h), as in Odoo; this
+// app gives it a kind, tags and a greeting, and the screens to work with it.
 #pragma once
-#include <Strata/Model.h>
+#include <Strata/BaseModels.h>
 
 namespace Contacts
 {
@@ -25,14 +27,12 @@ struct FResPartnerTag : Strata::TModel<FResPartnerTag>
 };
 
 // class ResPartner(models.Model):
-//     _name = 'res.partner'
-struct FResPartner : Strata::TModel<FResPartner>
+//     _inherit = 'res.partner'
+//
+// Adds to the base app's contact. Built on its class, so Name, Email and the rest
+// are members here as well.
+struct FContactsPartner : Strata::TExtend<FContactsPartner, Strata::FResPartner>
 {
-	static constexpr auto _name = "res.partner";
-	static constexpr auto _description = "Contact";
-
-	Strata::FChar Name = Char("name").Required().String("Name");
-	Strata::FChar Email = Char("email");
 	Strata::FSelection Kind = Selection("kind", {{"person", "Person"}, {"company", "Company"}}).Default("person");
 	Strata::TMany2many<FResPartnerTag> TagIds = Many2many("tag_ids", "res.partner.tag").String("Tags");
 

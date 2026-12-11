@@ -57,15 +57,15 @@ An app is a folder with `app.json` (name, version, dependencies), a five-line
 way Odoo declares one:
 
 ```cpp
-#include <contacts/Contacts.h>   // the contacts app's classes: FResPartner
+#include <contacts/Contacts.h>   // the contacts app's classes: FContactsPartner adds to base's FResPartner
 using namespace Strata;
 
 // class ResPartner(models.Model):
 //     _inherit = 'res.partner'
-struct FSalePartner : TExtend<FSalePartner, FResPartner>
+struct FSalePartner : TExtend<FSalePartner, FContactsPartner>
 {
-	FFloat CreditLimit = Float("credit_limit").Default(100.0);
-	FChar  Email       = Char("email").Required();   // declared again: only what is named here changes
+	FFloat     CreditLimit = Float("credit_limit").Default(100.0);
+	FSelection Kind        = Selection("kind").SelectionAdd({{"reseller", "Reseller"}}).Required(); // declared again: only what is named here changes
 
 	STRATA_METHOD("greeting", Greeting)              // contacts defines it; this overrides it
 	std::string Greeting_Implementation(FSuper Super)
@@ -122,7 +122,7 @@ STRATA_APP()
 | --- | --- |
 | `class SaleOrder(models.Model):` | `struct FSaleOrder : TModel<FSaleOrder>` |
 | `_name`, `_description`, `_order`, `_rec_name`, `_table` | the same names: `static constexpr auto _name = "sale.order";` |
-| `_inherit = 'res.partner'` | `struct FSalePartner : TExtend<FSalePartner, FResPartner>` with the other app's class, or `static constexpr auto _inherit = "res.partner";` without it |
+| `_inherit = 'res.partner'` | `struct FSalePartner : TExtend<FSalePartner, FContactsPartner>` with the other app's class, or `static constexpr auto _inherit = "res.partner";` without it |
 | `_inherits = {'res.partner': 'partner_id'}` | `static constexpr std::pair _inherits{"res.partner", "partner_id"};` |
 | `name = fields.Char(required=True)` | `FChar Name = Char("name").Required();` |
 | `string=`, `help=`, `default=`, `readonly=`, `ondelete=`, `compute=`, `store=`, `related=`, `selection_add=` | `.String()`, `.Help()`, `.Default()`, `.Readonly()`, `.OnDelete()`, `.Compute()`, `.Store()`, `.Related()`, `.SelectionAdd()` |
@@ -668,6 +668,7 @@ App.Model("sale.order")
 	.Field("partner_id", Many2one("res.partner").Required().OnDelete(Restrict))
 	.Field("line_ids", One2many("sale.order.line", "order_id"));   // lines whose order_id points here
 App.Model("res.partner").Field("tag_ids", Many2many("res.partner.tag")); // links kept in a relation table
+App.Model("res.users").Field("group_ids", Many2many("res.groups").Relation("res_groups_users_rel", "uid", "gid")); // its table and columns named, as Odoo's relation, column1, column2
 ```
 
 Read them as records with a `TField<FRecordset>` key or `Record.Related("line_ids")`.
@@ -675,6 +676,9 @@ Write them through `write` like any field: `FValue::Ids(...)` replaces the list,
 `FValue::Link(...)` adds, `FValue::Unlink(...)` removes. A one-to-many is changed by
 writing the children's link field, so their own `write` overrides run. Declaring
 a many-to-many back from the other model shows the same links from that side.
+Without `Relation()`, the table is Odoo's `<table>_<table>_rel`, sorted, with a
+`<table>_id` column for each side; when columns are named, the other side names
+the same two the other way round, and anything else is refused at install.
 
 `OnDelete` says what happens to records that point at a record being deleted:
 

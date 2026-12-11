@@ -397,11 +397,11 @@ namespace Strata
 				}
 				return *this;
 			}
-			STRATA_INLINE TFieldDecl& Relation(std::string_view Table)
+			STRATA_INLINE TFieldDecl& Relation(std::string_view Table, std::string_view Column1 = {}, std::string_view Column2 = {})
 			{
 				if (Spec)
 				{
-					Spec->Relation(Table);
+					Spec->Relation(Table, Column1, Column2);
 				}
 				return *this;
 			}

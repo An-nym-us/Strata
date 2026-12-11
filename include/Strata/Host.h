@@ -29,7 +29,8 @@ namespace Strata::Host
 	{
 		bool bFound = false;
 		std::string Type, Label, DefaultValue, Selection, Apps, Comodel, Relation;
-		std::string Depends; // for a computed field: what it is worked out from, comma separated
+		std::string Column1, Column2; // many2many: the relation table's columns for this model's record and for the linked one
+		std::string Depends;          // for a computed field: what it is worked out from, comma separated
 		bool bRequired = false, bReadonly = false, bInherited = false, bComputed = false, bStored = false;
 	};
 

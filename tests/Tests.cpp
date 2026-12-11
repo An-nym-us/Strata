@@ -11,6 +11,9 @@
 
 #include <Crypto.h>
 #include <json.hpp>
+#ifdef STRATA_HAVE_POSTGRES
+#	include <libpq-fe.h>
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -311,6 +314,32 @@ STRATA_STATIC_APP(AppTtree, "ttree", "1.0", "")
 		.Field("child_ids", One2many("t.node", "parent_id"))
 		.Field("friend_ids", Many2many("t.node"))
 		.Field("rival_ids", Many2many("t.node").Relation("t_node_rival_rel"));
+}
+// Relation tables with the columns named, as Odoo's res_groups_users_rel (gid, uid): both
+// sides of one table, and a model linked to itself.
+STRATA_STATIC_APP(AppTcols, "tcols", "1.0", "")
+{
+	App.Model("t.club")
+		.Field("name", Char())
+		.Field("member_ids", Many2many("t.person").Relation("t_club_person_rel", "cid", "pid"));
+	App.Model("t.person")
+		.Field("name", Char())
+		.Field("club_ids", Many2many("t.club").Relation("t_club_person_rel", "pid", "cid"))
+		.Field("mentor_ids", Many2many("t.person").Relation("t_person_mentor_rel", "pupil", "mentor"))
+		.Field("pupil_ids", Many2many("t.person").Relation("t_person_mentor_rel", "mentor", "pupil"));
+}
+STRATA_STATIC_APP(AppTcolsbad1, "tcolsbad1", "1.0", "")
+{
+	App.Model("t.club").Field("member_ids", Many2many("t.club").Relation("t_club_self_rel", "cid", "cid"));
+}
+STRATA_STATIC_APP(AppTcolsbad2, "tcolsbad2", "1.0", "")
+{
+	App.Model("t.club").Field("member_ids", Many2many("t.club").Attr("column1", FValue("cid"))); // one column, and no table
+}
+STRATA_STATIC_APP(AppTcolsbad3, "tcolsbad3", "1.0", "")
+{ // the second field names the same table, but the wrong way round for its own model
+	App.Model("t.club").Field("name", Char()).Field("member_ids", Many2many("t.person").Relation("t_club_person_rel", "cid", "pid"));
+	App.Model("t.person").Field("name", Char()).Field("club_ids", Many2many("t.club").Relation("t_club_person_rel", "cid", "pid2"));
 }
 
 // A model for the remote-interface tests: one method for each kind of argument.
@@ -1005,6 +1034,15 @@ STRATA_STATIC_APP(AppTdatabad4, "tdatabad4", "1.0", "tdata")
 {
 	App.Data("data/eval.xml", R"(<odoo><record id="a" model="t.team"><field name="name">A</field><field name="size" eval="1 +"/></record></odoo>)");
 }
+// Names models in a data file the way Odoo's ir.model.access.csv does (model_id:id), adds to
+// another app's model, and has a wizard of its own.
+STRATA_STATIC_APP(AppTmodel, "tmodel", "1.0", "tdata")
+{
+	App.Model("t.grant").Description("Grant").Field("name", Char()).Field("model_id", Many2one("ir.model").Required());
+	App.Model("t.wizard.grant").Transient().Field("name", Char());
+	App.Extend("t.team").Field("grant_note", Char());
+	App.Data("data/t.grant.csv", "id,name,model_id:id\ngrant_team,Teams,tdata.model_t_team\ngrant_partner,Contacts,base.model_res_partner\n");
+}
 
 // Another app changes the first one's screens.
 STRATA_STATIC_APP(AppTview, "tview", "1.0", "tdata")
@@ -1088,7 +1126,8 @@ static void StaticTests()
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
 	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc,
-	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3})
+	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3,
+	                          &AppTcols, &AppTcolsbad1, &AppTcolsbad2, &AppTcolsbad3, &AppTmodel})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1246,6 +1285,7 @@ static void RelationTests()
 		CHECK_EQ(NamesOf(First.Related("rival_ids")), (FStrings{"root"}));
 		CHECK_EQ(Host::Field("t.node", "friend_ids").Relation, std::string("t_node_t_node_rel"));
 		CHECK_EQ(Host::Field("t.node", "rival_ids").Relation, std::string("t_node_rival_rel"));
+		CHECK(Host::Field("t.node", "friend_ids").Column1 == "t_node_id" && Host::Field("t.node", "friend_ids").Column2 == "t_node_rel_id"); // Odoo's names when none are given
 		CHECK_ERROR("does not refer to other records", First.Related("name"));
 
 		// Searching through the same links.
@@ -1500,7 +1540,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(46)); // base + 42 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(51)); // base + 47 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1534,7 +1574,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 
 	Run("create, read, write and search across app boundaries", [&]
 	{
-		CHECK_ERROR("'Email' is required on Contact", Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})));
+		CHECK_ERROR("'Kind' is required on Contact", Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"kind", FValue()}}))); // sale made it so
 		FRecordset Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"email", "ada@example.com"}}));
 		AdaId = Ada.Id();
 		CHECK_EQ(Ada.Get(Contacts::Name), std::string_view("Ada"));
@@ -2543,6 +2583,97 @@ static void RemoteTests(const std::string& Postgres)
 }
 
 // Records and the list of installed apps survive closing and reopening a database.
+// The columns of a table as PostgreSQL itself has them, by name, in storage written the way
+// FreshSchema writes it; empty for any other storage. This is the table, not what Strata says of it.
+static FStrings StoredColumns(const std::string& Storage, const std::string& Table)
+{
+	FStrings Out;
+#ifdef STRATA_HAVE_POSTGRES
+	const size_t Close = Storage.find("]:");
+	if (Storage.rfind("postgres[", 0) != 0 || Close == std::string::npos)
+	{
+		return Out;
+	}
+	const std::string Schema = Storage.substr(9, Close - 9), Conninfo = Storage.substr(Close + 2);
+	PGconn* Connection = PQconnectdb(Conninfo.c_str());
+	if (PQstatus(Connection) == CONNECTION_OK)
+	{
+		const char* Params[] = {Schema.c_str(), Table.c_str()};
+		PGresult* Result = PQexecParams(Connection, "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY column_name", 2,
+		                                nullptr, Params, nullptr, nullptr, 0);
+		for (int Row = 0; PQresultStatus(Result) == PGRES_TUPLES_OK && Row < PQntuples(Result); ++Row)
+		{
+			Out.emplace_back(PQgetvalue(Result, Row, 0));
+		}
+		PQclear(Result);
+	}
+	PQfinish(Connection);
+#endif
+	return Out;
+}
+
+static void RelationColumnTests(const std::string& Postgres)
+{
+	Run("a many2many names its relation table's columns as Odoo's column1 and column2 do", [&]
+	{
+		const std::string Storage = Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, "columns");
+		CHECK(Start(Storage));
+		CHECK(Install({"tcols"}));
+		const Host::FFieldInfo Members = Host::Field("t.club", "member_ids"), Clubs = Host::Field("t.person", "club_ids");
+		CHECK(Members.Relation == "t_club_person_rel" && Members.Column1 == "cid" && Members.Column2 == "pid");
+		CHECK(Clubs.Relation == "t_club_person_rel" && Clubs.Column1 == "pid" && Clubs.Column2 == "cid"); // the same table, seen from the other side
+		CHECK(Host::Field("t.person", "mentor_ids").Column1 == "pupil" && Host::Field("t.person", "mentor_ids").Column2 == "mentor");
+		if (!Postgres.empty())
+		{ // what PostgreSQL holds: only the columns named, never the made-up ones
+			CHECK_EQ(StoredColumns(Storage, "t_club_person_rel"), (FStrings{"cid", "pid"}));
+			CHECK_EQ(StoredColumns(Storage, "t_person_mentor_rel"), (FStrings{"mentor", "pupil"}));
+		}
+		st_id AdaId = 0, BobId = 0, ChessId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset People = Env["t.person"], Groups = Env["t.club"];
+			const FRecordset Ada = Base::Create(People, Env.Vals({{"name", "Ada"}})), Bob = Base::Create(People, Env.Vals({{"name", "Bob"}}));
+			const FRecordset Chess = Base::Create(Groups, Env.Vals({{"name", "Chess"}, {"member_ids", FValue::Ids({Ada.Id(), Bob.Id()})}}));
+			const FRecordset Go = Base::Create(Groups, Env.Vals({{"name", "Go"}}));
+			Base::Write(Bob, Env.Vals({{"club_ids", FValue::Link(Go)}, {"mentor_ids", FValue::Link(Ada)}}));
+			AdaId = Ada.Id(), BobId = Bob.Id(), ChessId = Chess.Id();
+			Env.Commit();
+		}
+		{
+			auto Handle = Host::NewEnv(); // a new cache: what follows is read from storage
+			FEnv Env(Handle.get());
+			const FRecordset People = Env["t.person"], Groups = Env["t.club"];
+			const FRecordset Ada = People.Browse({AdaId}), Bob = People.Browse({BobId});
+			CHECK_EQ(NamesOf(Ada.Related("club_ids")), (FStrings{"Chess"}));
+			CHECK_EQ(NamesOf(Bob.Related("club_ids").Sorted("name")), (FStrings{"Chess", "Go"}));
+			CHECK_EQ(NamesOf(Groups.Browse({ChessId}).Related("member_ids").Sorted("name")), (FStrings{"Ada", "Bob"}));
+			CHECK_EQ(NamesOf(Bob.Related("mentor_ids")), (FStrings{"Ada"}));
+			CHECK_EQ(NamesOf(Ada.Related("pupil_ids")), (FStrings{"Bob"}));
+			CHECK(Ada.Related("mentor_ids").IsEmpty() && Bob.Related("pupil_ids").IsEmpty()); // a link to itself keeps its direction
+			CHECK_EQ(NamesOf(Base::Search(People, FDomain{{"club_ids.name", ST_EQ, "Go"}})), (FStrings{"Bob"}));
+			CHECK_EQ(NamesOf(Base::Search(Groups, FDomain{{"member_ids.name", ST_EQ, "Ada"}})), (FStrings{"Chess"}));
+			CHECK_EQ(NamesOf(Base::Search(People, FDomain{{"mentor_ids.name", ST_EQ, "Ada"}})), (FStrings{"Bob"}));
+			CHECK_EQ(NamesOf(Base::Search(People, FDomain{{"pupil_ids.name", ST_EQ, "Ada"}})), (FStrings{}));
+			CHECK(Base::Unlink(Groups.Browse({ChessId}))); // its rows in the relation table go with it
+			Env.Commit();
+		}
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env["t.person"].Browse({AdaId}).Related("club_ids").IsEmpty());
+			CHECK_EQ(NamesOf(Env["t.person"].Browse({BobId}).Related("club_ids")), (FStrings{"Go"}));
+		}
+
+		std::string Why;
+		CHECK(Start("memory"));
+		CHECK(!Install({"tcolsbad1"}, &Why) && Has(Why, "two different ones"));
+		CHECK(!Install({"tcolsbad2"}, &Why) && Has(Why, "both of its columns"));
+		CHECK(!Install({"tcolsbad3"}, &Why) && Has(Why, "but not as its two sides"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+	});
+}
+
 static void PostgresTests(const std::string& Conninfo)
 {
 	Run("a PostgreSQL database keeps its records and its installed apps", [&]
@@ -2587,12 +2718,12 @@ static void PostgresTests(const std::string& Conninfo)
 		FRecordset Order = Base::Search(Env["sale.order"], FDomain{{"name", ST_EQ, "S1"}});
 		CHECK_EQ(Order.Get(Sale::LineIds).Num(), 2u);
 		CHECK_EQ(Sale::Total(Order), 12.5);
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 3u);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 4u); // and base.main_partner, the first company's contact
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_ILIKE, "AD"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "AD"}}).Num(), 0u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_LT, 100.0}}).Get(Contacts::Name), std::string_view("Bob"));
-		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 3u); // base.main_partner has no kind: not 'reseller' either
 		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_EQ, "reseller"}, {"name", ST_EQ, "Ada"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{}.Limit(2)).Num(), 2u);
 		CHECK_EQ(Base::Search(Partners, FDomain{}).Sum(Sale::CreditLimit), 370.5);
@@ -2623,7 +2754,7 @@ static void PostgresTests(const std::string& Conninfo)
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, Odd}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "100%_"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "%"}}).Num(), 1u); // a literal percent sign, not "anything"
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 3u);                       // the table is still there
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 4u);                       // the table is still there
 	});
 }
 
@@ -3267,6 +3398,25 @@ static void FieldTests(const std::string& Postgres)
 		CHECK_ERROR("'Currency' is required on Companies", Companies.Create({{"name", "Nobody"}}));
 		FResCompany Acme = Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}});
 		FResCompany Branch = Companies.Create({{"name", "Branch"}, {"currency_id", FValue::Ref(Jpy.Id())}, {"parent_id", FValue::Ref(Acme.Id())}, {"sequence", 20}});
+		// A company is also a contact (res.partner, in base as in Odoo): the first one's is base.main_partner,
+		// and a company given without one gets its own, with its name.
+		const FRecordset Partners = Env["res.partner"];
+		CHECK_EQ(Cast<FResCompany>(Env.Ref("base.main_company")).PartnerId->Id(), Env.Ref("base.main_partner").Id());
+		CHECK(Env.Ref("base.main_partner").Get("name").AsStr() == "My Company");
+		CHECK(Acme.PartnerId->Name == "Acme" && Branch.PartnerId->Name == "Branch" && Acme.PartnerId->Id() != Branch.PartnerId->Id());
+		CHECK_EQ(Base::SearchCount(Partners, FDomain{{"name", ST_EQ, "Nobody"}}), int64_t(0)); // the refused company left no contact behind
+		const FRecordset Shop = Base::Create(Partners, Env.Vals({{"name", "Shop & Co"}, {"email", "shop@example.com"}, {"phone", "+1 555 0100"}}));
+		const int64_t Before = Base::SearchCount(Partners, FDomain());
+		FResCompany Own = Companies.Create({{"name", "Shop"}, {"currency_id", FValue::Ref(Usd.Id())}, {"partner_id", FValue::Ref(Shop.Id())}});
+		CHECK(Own.PartnerId->Id() == Shop.Id() && Base::SearchCount(Partners, FDomain()) == Before); // given one: no other is made
+		CHECK_ERROR("'Partner' is required on Companies", Base::Write(Own, Env.Vals({{"partner_id", FValue()}})));
+		CHECK_ERROR("still refers to it through 'Partner'", Env.Atomic([&]
+		{ Base::Unlink(Shop); })); // a company's contact stays while the company does
+		const FRecordset Person = Base::Create(Partners, Env.Vals({{"name", "Pat"}, {"parent_id", FValue::Ref(Shop.Id())}, {"company_id", FValue::Ref(Own.Id())}}));
+		CHECK_EQ(Shop.Related("child_ids").Ids(), (std::vector<st_id>{Person.Id()}));
+		CHECK(Person.Get("active").AsBool() && Person.Related("company_id").Id() == Own.Id());
+		const FRecordset Batch = FRecordset(Companies).CreateMany({Env.Vals({{"name", "North"}, {"currency_id", FValue::Ref(Usd.Id())}}), Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Usd.Id())}})});
+		CHECK_EQ(NamesOf(Batch.Mapped("partner_id").Sorted("name")), (FStrings{"North", "South"})); // many at once: each its own contact
 		CHECK_EQ(Env.Company().Id(), Env.Ref("base.main_company").Id());
 		const FContextScope ForAcme = Env.WithCompany(Acme); // the rest is Acme's work
 		CHECK_EQ(Env.Company().Id(), Acme.Id());
@@ -3668,6 +3818,54 @@ static void DataTests(const std::string& Postgres)
 			CHECK(Env.Ref("tdata.team_core").Get("name").AsStr() == "Core" && !Env.Ref("tdata.seq_member").IsEmpty());
 		}
 	});
+
+	Run("every model has its row in ir.model, under Odoo's external id from each app that declares or adds to it", [&]
+	{
+		const std::string Models = Storage("irmodel");
+		CHECK(Start(Models));
+		CHECK(Install({"tmodel"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Team = Env.Ref("tdata.model_t_team");
+			CHECK(Team.Get("model").AsStr() == "t.team" && Team.Get("name").AsStr() == "Team" && !Team.Get("transient").AsBool());
+			CHECK_EQ(Env.Ref("tmodel.model_t_team").Id(), Team.Id()); // tmodel adds to it: an id of its own for the same row
+			CHECK(Env.Ref("tmodel.model_t_skill", false).IsEmpty());  // and leaves t.skill alone
+			CHECK_EQ(Base::SearchCount(Env["ir.model"], FDomain{{"model", ST_EQ, "t.team"}}), int64_t(1));
+			CHECK(Env.Ref("tdata.model_t_skill").Get("name").AsStr() == "t.skill"); // no description: its name
+			CHECK(Env.Ref("base.model_res_partner").Get("model").AsStr() == "res.partner" && Env.Ref("base.model_res_partner").Get("name").AsStr() == "Contact");
+			CHECK(Env.Ref("base.model_ir_model").Get("model").AsStr() == "ir.model" && Env.Ref("base.model_res_company").Get("model").AsStr() == "res.company");
+			CHECK(Env.Ref("tmodel.model_t_wizard_grant").Get("transient").AsBool());
+			// A data file names a model by that id, as Odoo's model_id:id columns do.
+			CHECK_EQ(Env.Ref("tmodel.grant_team").Related("model_id").Id(), Team.Id());
+			CHECK_EQ(Env.Ref("tmodel.grant_partner").Related("model_id").Id(), Env.Ref("base.model_res_partner").Id());
+			Base::Write(Team, Env.Vals({{"name", "Renamed by hand"}}));
+			Env.Commit();
+		}
+		std::string Err;
+		CHECK(Host::Upgrade({"tdata"}, Err));
+		CHECK(Install({"tcols"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.Ref("tdata.model_t_team").Get("name").AsStr() == "Team");    // put back in line with the class at the upgrade
+			CHECK(Env.Ref("tcols.model_t_club").Get("model").AsStr() == "t.club"); // an app installed later has its rows too
+			CHECK_EQ(Base::SearchCount(Env["ir.model"], FDomain{{"model", ST_EQ, "t.team"}}), int64_t(1));
+		}
+		if (!Postgres.empty())
+		{ // Odoo 19's tables and columns, as PostgreSQL holds them
+			const auto HasAll = [&](const std::string& Table, const FStrings& Columns)
+			{
+				const FStrings Stored = StoredColumns(Models, Table);
+				return std::all_of(Columns.begin(), Columns.end(), [&](const std::string& Column)
+				{ return std::find(Stored.begin(), Stored.end(), Column) != Stored.end(); });
+			};
+			CHECK(HasAll("ir_model", {"model", "name", "info", "transient"}));
+			CHECK(HasAll("res_partner", {"name", "email", "phone", "lang", "active", "company_id", "parent_id"}));
+			CHECK(HasAll("res_company", {"partner_id"}));
+			CHECK(!HasAll("res_company", {"no_such_column"}));
+		}
+	});
 }
 
 static void ViewTests(const std::string& Postgres)
@@ -4025,6 +4223,7 @@ int main(int argc, char** argv)
 	RemoteTests(Postgres);
 	FieldTests(Postgres);
 	ModelTests(Postgres);
+	RelationColumnTests(Postgres);
 	DataTests(Postgres);
 	ViewTests(Postgres);
 	ClientPagesTest();

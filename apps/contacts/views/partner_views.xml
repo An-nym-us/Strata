@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The contacts app's screens: a contact's form and list, the search, the action and the menu. -->
+<!-- The contacts app's screens: a contact's form and list, the search, the action and the menu.
+     The model is the base app's res.partner, with what this app adds to it. -->
 <odoo>
     <record id="view_partner_form" model="ir.ui.view">
         <field name="name">res.partner.form</field>
@@ -11,9 +12,11 @@
                         <group name="main">
                             <field name="name" placeholder="e.g. Ada Lovelace"/>
                             <field name="kind"/>
+                            <field name="parent_id"/>
                         </group>
                         <group name="contact">
                             <field name="email" placeholder="name@example.com"/>
+                            <field name="phone"/>
                             <field name="tag_ids" widget="many2many_tags"/>
                         </group>
                     </group>
@@ -29,6 +32,7 @@
             <list>
                 <field name="name"/>
                 <field name="email"/>
+                <field name="phone"/>
                 <field name="kind"/>
                 <field name="tag_ids" widget="many2many_tags"/>
             </list>

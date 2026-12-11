@@ -6,7 +6,7 @@ using namespace Strata;
 
 // class ResPartner(models.Model):
 //     _inherit = 'res.partner'
-struct FLoyaltyPartner : TExtend<FLoyaltyPartner, FResPartner>
+struct FLoyaltyPartner : TExtend<FLoyaltyPartner, FContactsPartner>
 {
 	STRATA_METHOD("greeting", Greeting)
 	std::string Greeting_Implementation(FSuper Super)

@@ -2384,10 +2384,19 @@ namespace Strata
 		{
 			return Attr("store", FValue(bOn));
 		}
-		// The table holding a many2many's links, when the default name will not do.
-		FFieldSpec& Relation(std::string_view Table)
+		// The table holding a many2many's links, when the default name will not do, and
+		// optionally its two columns, as Odoo's relation, column1 and column2: Column1
+		// holds this model's record, Column2 the linked one.
+		//   Many2many("res.groups").Relation("res_groups_users_rel", "uid", "gid")
+		FFieldSpec& Relation(std::string_view Table, std::string_view Column1 = {}, std::string_view Column2 = {})
 		{
-			return Attr("relation", FValue(Table));
+			Attr("relation", FValue(Table));
+			if (!Column1.empty() || !Column2.empty())
+			{
+				Attr("column1", FValue(Column1));
+				Attr("column2", FValue(Column2));
+			}
+			return *this;
 		}
 		FFieldSpec& Selection(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
 		{

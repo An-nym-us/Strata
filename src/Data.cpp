@@ -1191,6 +1191,38 @@ namespace Strata::Core
 			}
 		}
 
+		// Odoo's _reflect_models: the ir.model row of every model this app declares or
+		// adds to, in line with its class, and the external id <app>.model_<name> that
+		// data files name it by (sale.model_sale_order). The id is given as code gives
+		// one, so the files' own clean-up never takes it.
+		void ReflectModels(FLoad& Load)
+		{
+			const FRecordset Rows = Load.Sdk["ir.model"];
+			for (const auto& Up : Load.Env->Reg->Models)
+			{
+				const FModelClass* Model = Up.get();
+				const bool bTouched = std::any_of(Model->Defs.begin(), Model->Defs.end(), [&](const FModelDef* Def)
+				{ return Def->Name == Model->Name && Def->App && Def->App->Name == Load.App; });
+				if (!bTouched)
+				{
+					continue;
+				}
+				const FVals Values = Load.Sdk.Vals({{"model", Model->NameS}, {"name", Model->Description.empty() ? Model->NameS : Model->Description}, {"transient", Model->bTransient}});
+				FRecordset Row = Base::Search(Rows, FDomain{{"model", ST_EQ, Model->NameS}});
+				if (Row.IsEmpty())
+				{
+					Row = Base::Create(Rows, Values);
+				}
+				else
+				{
+					Base::Write(Row, Values);
+				}
+				std::string Id = Load.App + ".model_" + Model->NameS;
+				std::replace(Id.begin() + static_cast<std::ptrdiff_t>(Load.App.size()) + 1, Id.end(), '.', '_');
+				FIrModelData::Assign(Load.Sdk, Id, Row);
+			}
+		}
+
 		// 1.10 is newer than 1.9: versions compare number by number.
 		int CompareVersions(std::string_view Left, std::string_view Right)
 		{
@@ -1321,6 +1353,7 @@ namespace Strata::Core
 					}
 				}
 				FLoad Load{&Env, Sdk, App->Name, std::string(), {}, {}};
+				ReflectModels(Load);
 				LoadAppData(Load, *App);
 				if (!bNew)
 				{

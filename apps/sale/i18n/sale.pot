@@ -10,11 +10,6 @@ msgid "order {0} is over the customer's credit limit"
 msgstr ""
 
 #: model res.partner
-msgctxt "res.partner,field.email"
-msgid "Email"
-msgstr ""
-
-#: model res.partner
 msgctxt "res.partner,field.kind"
 msgid "Kind"
 msgstr ""

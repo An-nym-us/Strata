@@ -1407,6 +1407,8 @@ namespace Strata::Host
 		}
 		Info.Comodel = NameOf(Field.Comodel);
 		Info.Relation = Field.RelTable;
+		Info.Column1 = Field.RelCol1;
+		Info.Column2 = Field.RelCol2;
 		return Info;
 	}
 

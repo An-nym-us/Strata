@@ -1,7 +1,6 @@
 // The sale app's models. Other apps include this to use them and to add to them.
 #pragma once
 #include <contacts/Contacts.h>
-#include <Strata/BaseModels.h>
 
 #include <atomic>
 
@@ -51,13 +50,13 @@ struct FSaleOrderLine : Strata::TModel<FSaleOrderLine>
 // class ResPartner(models.Model):
 //     _inherit = 'res.partner'
 //
-// Adds to the contacts app's model. Built on its class, so Name, Email and the
-// rest are members here as well.
-struct FSalePartner : Strata::TExtend<FSalePartner, FResPartner>
+// Adds to the contact as the contacts app made it. Built on its class, so Name,
+// Email, Kind and the rest are members here as well.
+struct FSalePartner : Strata::TExtend<FSalePartner, FContactsPartner>
 {
 	Strata::FFloat CreditLimit = Float("credit_limit").String("Credit limit").Default(100.0);
-	Strata::FChar Email = Char("email").Required();                                       // declared again: it only becomes required
-	Strata::FSelection Kind = Selection("kind").SelectionAdd({{"reseller", "Reseller"}}); // one more choice
+	// Declared again: one more choice, and it may no longer be left empty.
+	Strata::FSelection Kind = Selection("kind").SelectionAdd({{"reseller", "Reseller"}}).Required();
 	Strata::FOne2many OrderIds = One2many("order_ids", "sale.order", "partner_id");
 	// Worked out from the orders' totals, which are themselves worked out from their lines.
 	Strata::FFloat Revenue = Float("revenue").Compute("sale_compute_revenue").Depends({"order_ids.total_amount"}).Store();

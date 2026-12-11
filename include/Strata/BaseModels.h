@@ -1,10 +1,11 @@
 // Strata/BaseModels.h
 //
-// The models every database has besides its apps' own: currencies, their
-// rates and companies; the ids data files give records (ir.model.data), the
-// apps the database knows (ir.module.module), sequences, system parameters,
-// scheduled jobs, and what a client draws: views, window actions and menus. They carry Odoo's names and fields. Include this to use
-// their classes:
+// The models every database has besides its apps' own: contacts, currencies,
+// their rates and companies; the models themselves (ir.model), the ids data
+// files give records (ir.model.data), the apps the database knows
+// (ir.module.module), sequences, system parameters, scheduled jobs, and what a
+// client draws: views, window actions and menus. They carry Odoo's names and
+// fields. Include this to use their classes:
 //
 //   TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency");
 //   ...
@@ -19,6 +20,7 @@ namespace Strata
 {
 	struct FResCurrencyRate;
 	struct FResCompany;
+	struct FResPartner;
 
 	namespace Detail
 	{
@@ -152,6 +154,28 @@ namespace Strata
 		FMany2one CompanyId = Many2one("company_id", "res.company").String("Company").DefaultFrom("_default_company");
 	};
 
+	// class Partner(models.Model):
+	//     _name = 'res.partner'
+	//
+	// A person or an organisation: a customer, a supplier, a company's own
+	// address, and (once users exist) everyone who logs in. Apps add to it; the
+	// contacts app gives it its screens.
+	struct FResPartner : TModel<FResPartner>
+	{
+		static constexpr auto _name = "res.partner";
+		static constexpr auto _description = "Contact";
+
+		FChar Name = Char("name").Index();
+		FChar Email = Char("email");
+		FChar Phone = Char("phone");
+		// A language code such as fr_FR. Odoo picks it from the installed languages; Strata has no res.lang yet.
+		FChar Lang = Char("lang").String("Language").Help("All the emails and documents sent to this contact will be translated in this language.");
+		FBoolean Active = Boolean("active").Default(true);
+		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Index();
+		TMany2one<FResPartner> ParentId = Many2one("parent_id", "res.partner").String("Related Company").Index();
+		TOne2many<FResPartner> ChildIds = One2many("child_ids", "res.partner", "parent_id").String("Contact");
+	};
+
 	// class Company(models.Model):
 	//     _name = 'res.company'
 	struct FResCompany : TModel<FResCompany>
@@ -166,6 +190,47 @@ namespace Strata
 		TMany2one<FResCompany> ParentId = Many2one("parent_id", "res.company").String("Parent Company").Index();
 		TOne2many<FResCompany> ChildIds = One2many("child_ids", "res.company", "parent_id").String("Branches");
 		TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency").String("Currency").Required();
+		// The company's own contact: its name and address as documents show them.
+		TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner").String("Partner").Required();
+
+		// A company given without its contact gets a new one with its name, as in
+		// Odoo. Both are made in one step: a refused company leaves no contact behind.
+		STRATA_METHOD("create", OnCreate)
+		FRecordset OnCreate_Implementation(FSuper Super, FVals Vals)
+		{
+			FRecordset Made;
+			Env().Atomic([&]
+			{
+				if (!Vals.Get("partner_id").AsBool() && !Vals.Get("name").AsStr().empty())
+				{
+					const FRecordset Partner = Base::Create(Env()["res.partner"], Env().Vals({{"name", Vals.Get("name")}}));
+					Vals.Set("partner_id", FValue::Ref(Partner.Id()));
+				}
+				Made = Super(Vals);
+			});
+			return Made;
+		}
+	};
+
+	// class IrModel(models.Model):
+	//     _name = 'ir.model'
+	//
+	// One row per model of the database, written by Strata itself whenever an app
+	// is installed or upgraded (Odoo's _reflect_models). Every app that declares a
+	// model or adds to it gives the row the external id <app>.model_<name with dots
+	// as underscores>, as Odoo does, so a data file names it: model_id:id = sale.model_sale_order.
+	struct FIrModel : TModel<FIrModel>
+	{
+		static constexpr auto _name = "ir.model";
+		static constexpr auto _description = "Models";
+		static constexpr auto _order = "model";
+
+		FChar Name = Char("name").String("Model Description").Required().Readonly();
+		FChar Model = Char("model").Required().Index().Readonly();
+		Strata::FText Info = Text("info").String("Information").Readonly();
+		FBoolean Transient = Boolean("transient").String("Transient Model").Readonly();
+
+		FConstraint ModelUnique = Unique("obj_name_uniq", {"model"}, "Each model must have a unique name.");
 	};
 
 	// class IrModelData(models.Model):
