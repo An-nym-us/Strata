@@ -25,7 +25,7 @@ namespace Strata::Core
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
 					CreateUid = Intern("create_uid"), WriteUid = Intern("write_uid"), ResUsers = Intern("res.users"),
 					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret"),
-					Groups = Intern("groups");
+					Groups = Intern("groups"), CheckCompany = Intern("check_company");
 		};
 		const FKeys& K()
 		{
@@ -665,6 +665,7 @@ namespace Strata::Core
 			{
 				Field.Flags |= ST_FF_SECRET;
 			}
+			Field.bCheckCompany = Has(K().CheckCompany) && Truthy(Attrs[K().CheckCompany]);
 			Field.Groups.clear();
 			if (Has(K().Groups))
 			{ // "sale.group_sale_manager,base.group_system": the roles that see the field
@@ -1224,16 +1225,19 @@ namespace Strata::Core
 	{
 		// The tables a user's access is worked out from. Of a user only these fields count, so that
 		// a login or a changed name does not make everyone's access be worked out again.
-		static const std::set<std::string> AccessTables = {"res.users", "res.groups", "ir.model.access", "ir.rule", "ir.model", "ir.model.data"};
-		std::map<std::string, std::string> Taken; // external id -> the model that declares it
+		static const std::set<std::string> AccessTables = {"res.users", "res.company", "res.groups", "ir.model.access", "ir.rule", "ir.model", "ir.model.data"};
+		static const std::map<std::string, std::vector<const char*>> Counted = {{"res.users", {"active", "partner_id", "company_id", "company_ids", "group_ids"}},
+		                                                                        {"res.company", {"user_ids"}}}; // who works in it; the same links as a user's company_ids
+		std::map<std::string, std::string> Taken;                                                               // external id -> the model that declares it
 		for (auto& Up : Models)
 		{
 			FModelClass* Model = Up.get();
 			Model->bAccessTable = AccessTables.count(Model->NameS) != 0;
 			Model->AccessSlots.clear();
-			for (const char* Name : {"active", "partner_id", "company_id", "company_ids", "group_ids"})
+			const auto Of = Counted.find(Model->NameS);
+			for (const char* Name : Of == Counted.end() ? std::vector<const char*>() : Of->second)
 			{
-				if (const int Slot = Model->NameS == "res.users" ? Model->Find(Intern(Name)) : -1; Slot >= 0)
+				if (const int Slot = Model->Find(Intern(Name)); Slot >= 0)
 				{
 					Model->AccessSlots.push_back(static_cast<uint32_t>(Slot));
 				}

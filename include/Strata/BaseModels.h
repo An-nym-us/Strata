@@ -176,7 +176,16 @@ namespace Strata
 		// A language code such as fr_FR. Odoo picks it from the installed languages; Strata has no res.lang yet.
 		FChar Lang = Char("lang").String("Language").Help("All the emails and documents sent to this contact will be translated in this language.");
 		FBoolean Active = Boolean("active").Default(true);
-		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Index();
+		// The companies that share the contact; none: every company. It takes the place of Odoo's
+		// one company_id (the owner: "never 2 or 3 select companies, lets make that happen"); an
+		// imported Odoo database's single company becomes a list of one.
+		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_partner_company_rel", "partner_id", "company_id").String("Companies").Help("The companies that share this contact. None: every company.");
+		// Odoo's base.res_partner_rule, for a list of companies.
+		// speed: every read of contacts asks this through the link table (two sub-queries); a stored
+		// "has no company" flag would make the common case a plain column. Not measured at a million yet.
+		FRecordRule CompanyRule = Rule("res_partner_rule", FLocText("Base", "RulePartnerCompany", "Contacts of every company, and of the companies the user works in"),
+		                               FDomain{{"company_ids", ST_EQ, FValue()}} || FDomain{{"company_ids", ST_IN, UserCompanies}})
+		                              .Global();
 		TMany2one<FResPartner> ParentId = Many2one("parent_id", "res.partner").String("Related Company").Index();
 		TOne2many<FResPartner> ChildIds = One2many("child_ids", "res.partner", "parent_id").String("Contact");
 		FOne2many UserIds = One2many("user_ids", "res.users", "partner_id").String("Users");
@@ -203,9 +212,21 @@ namespace Strata
 		TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency").String("Currency").Required();
 		// The company's own contact: its name and address as documents show them.
 		TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner").String("Partner").Required();
+		// Who works in the company: the other side of a user's company_ids. Adding a user here gives
+		// them the company, removing one takes it away.
+		FMany2many UserIds = Many2many("user_ids", "res.users").Relation("res_company_users_rel", "cid", "user_id").String("Accepted Users");
 
-		// A company given without its contact gets a new one with its name, as in
-		// Odoo. Both are made in one step: a refused company leaves no contact behind.
+		// Odoo's res_company_rule_employee and res_company_rule_erp_manager: a user reads the
+		// companies they work in and learns of no other; who manages users reads them all, to
+		// give them out (the owner, 2026-12-11: "they should have no knowledge that other companies exist").
+		FRecordRule EmployeeRule = Rule("res_company_rule_employee", FLocText("Base", "RuleCompanyOwn", "The companies the user works in"),
+		                                FDomain{{"id", ST_IN, UserCompanies}})
+		                               .OnFor({"base.group_user"});
+		FRecordRule ManagerRule = Rule("res_company_rule_erp_manager", FLocText("Base", "RuleCompanyAll", "Every company"), FDomain()).OnFor({"base.group_erp_manager"});
+
+		// A company given without its contact gets a new one with its name, and whoever makes a
+		// company works in it from then on, as in Odoo. All in one step: a refused company leaves
+		// no contact behind.
 		STRATA_METHOD("create", OnCreate)
 		FRecordset OnCreate_Implementation(FSuper Super, FVals Vals)
 		{
@@ -218,6 +239,10 @@ namespace Strata
 					Vals.Set("partner_id", FValue::Ref(Partner.Id()));
 				}
 				Made = Super(Vals);
+				if (!Env().IsSudo())
+				{
+					Base::Write(Env().User(), Env().Vals({{"company_ids", FValue::Link(Made)}}));
+				}
 			});
 			return Made;
 		}
@@ -254,6 +279,38 @@ namespace Strata
 		FBoolean MustChangePassword = Boolean("must_change_password").Default(false).Help("The user is asked for a new password at the next login and can do nothing else until then.");
 
 		FConstraint LoginKey = Unique("login_key", {"login"}, "You can not have two users with the same login!");
+
+		// A user made without a list of companies works in their own company. (Odoo starts the
+		// list at the maker's current company and then refuses a user whose company is another.)
+		STRATA_METHOD("create", OnCreate)
+		FRecordset OnCreate_Implementation(FSuper Super, FVals Vals)
+		{
+			if (Vals.Get("company_ids").IsNull())
+			{
+				const FValue Own = Vals.Get("company_id").IsNull() ? Base::DefaultCompany(Env()["res.users"]) : Vals.Get("company_id");
+				if (!Own.IsNull())
+				{
+					Vals.Set("company_ids", FValue::Ids({static_cast<st_id>(Own.AsInt())}));
+				}
+			}
+			return Super(Vals);
+		}
+
+		// Odoo's _check_company: a user's own company is one of the companies they work in. So a
+		// company taken away from a user is really gone: it cannot stay behind as their own.
+		STRATA_CONSTRAINS("_check_company", CheckOwnCompany, "company_id", "company_ids")
+		void CheckOwnCompany_Implementation()
+		{
+			const FRecordset All = Sudo(); // what the user has, not what the person saving may see of it
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				const std::vector<st_id> Theirs = All[Index].Related("company_ids").Ids();
+				if (std::find(Theirs.begin(), Theirs.end(), All[Index].Related("company_id").Id()) == Theirs.end())
+				{
+					throw FError(FLocText::Format(FLocText("Base", "UserCompanyNotTheirs", "{0}: the user's own company must be one of the companies they work in"), std::string(Base::DisplayName(All[Index]))));
+				}
+			}
+		}
 	};
 
 	// class GroupsPrivilege(models.Model):
@@ -417,6 +474,9 @@ namespace Strata
 		FSelection Kind = Selection("kind", {{"session", "Session"}, {"device", "Device"}}).Default("session").Required();
 		FDatetime LastSeen = Datetime("last_seen");
 		FDatetime Expires = Datetime("expires").Index();
+		// The companies the user ticked to work in, the current one first: a list of ids. Kept
+		// here, on the server, so that what a browser works in is not the browser's to say.
+		FJson Companies = Json("companies");
 
 		FConstraint TokenHashUnique = Unique("token_hash_uniq", {"token_hash"}, "A session token is given once.");
 	};

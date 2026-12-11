@@ -353,6 +353,44 @@ FRecordset Company = Env().Company();                 // the company the work is
 Env().Context("lang");                                // null when nothing set it
 ```
 
+### Several companies
+
+A user is given the companies they work in. In the web client they tick the ones to work
+in now; the first ticked is the current company, where new records start. The server
+keeps the choice with the session and applies it to every rule.
+
+```mermaid
+flowchart LR
+    Give["Settings: a user's 'Works in',<br/>or a company's 'Users'"] --> Theirs["the user's companies"]
+    Theirs --> Pick["picker in the bar:<br/>tick some, the first is current"]
+    Pick --> Rules["record rules: UserCompanies = the ticked ones<br/>UserCompany = the current one"]
+    Rules --> Sees["lists, links and totals show<br/>only those companies' records"]
+```
+
+| | |
+| --- | --- |
+| A record of one company | `Many2one("company_id", "res.company")`, as in Odoo (`sale.order`) |
+| A record shared by chosen companies | `Many2many("company_ids", "res.company")`: none listed means every company (`res.partner`, where it takes the place of Odoo's `company_id`) |
+| The rule | `FDomain{{"company_ids", ST_EQ, FValue()}} || FDomain{{"company_ids", ST_IN, UserCompanies}}`, global |
+| A link that must stay inside the company | `.CheckCompany()` on the field (Odoo's `check_company=True`): the linked record must be shared with every company of this record, or with all. Otherwise the save is refused, naming the field and the linked record, never another company |
+| Which companies a session works in | `POST /api/session/companies {"ids": [3, 1]}`; until then, the user's own company |
+| For one request (and for an API key, which keeps no choice) | `"context": {"allowed_company_ids": [3, 1]}`, Odoo's key; a key without it works in all of its user's companies |
+| In C++ | `Core::WorkIn(Env, Ids)`, `Core::WorkingIn(Env)`; `Env().Company()` is the current one |
+
+A user learns of no company but theirs: `res.company` has Odoo's two rules (an internal
+user reads the companies they are working in; Access Rights reads all, to give them
+out), a list of linked records names only the ones its reader may read, and a list
+written back replaces only what its writer could see, so links hidden from them stay.
+Two things are left as in Odoo by the owner's choice (2026-12-11): a company's own
+contact is in everyone's Contacts, and every internal user can see the other users, with
+the name of each one's company.
+
+Giving and taking away is done by whoever manages users, from either side: a user's
+**Works in** (`res.users.company_ids`) or a company's **Users** (`res.company.user_ids`,
+the same links). It holds at once, for sessions that are open too: a company taken away
+is unticked, and the user's own company (`company_id`, **Starts in**) must be one of
+theirs, so it cannot be taken away while it is their own: it is moved first.
+
 ### Users and roles
 
 `res.users` (a user is a contact: `_inherits` res.partner), `res.groups` (a role),
@@ -362,11 +400,13 @@ system itself: archived, without a password, it never logs in; it cannot be dele
 made active, and only the system changes it, its contact (`base.partner_root`) and the
 roles it holds, from either side of the link. `base.user_admin`
 (id 2) starts with the password `admin` and `must_change_password` set. Base ships
-the roles Internal User, Access Rights (built on it), Settings (built on that) and
-Contact Creation, and says what they may do with base's own models as Odoo's base
-does: an internal user reads users, roles, contacts, companies, currencies, sequences,
-menus and actions; Access Rights changes users, roles and companies; Contact Creation
-changes contacts; Settings changes the rest. Views, settings, scheduled jobs, external
+the roles Internal User, Contact Creation (built on it), Access Rights (built on both:
+a user and a company each come with a contact of their own, so whoever makes them must
+be able to make that; not so in Odoo) and Settings (built on Access Rights), and says
+what they may do with base's own models as Odoo's base does: an internal user reads
+users, roles, contacts, currencies, sequences, menus, actions and the companies they
+work in; Access Rights changes users, roles and companies; Contact Creation changes
+contacts; Settings changes the rest. Views, settings, scheduled jobs, external
 ids and the app list have no row, so they are the administrators' alone.
 
 A role built on others (`implied_ids`) has what they have, and its own access rows
@@ -485,8 +525,8 @@ A stored computed value is the same for everyone, so it is worked out with every
 reach (Odoo's `compute_sudo`), and so is a related field and the part of a record kept
 on a delegated parent; other computed fields run as the user. A company the context
 names (`WithCompany`, `company_id`) must be one of the user's, or whatever asks for it
-is refused; without one the user's own company is used. `UserCompanies` in a rule is
-every company the user works in.
+is refused; without one the current company is used: the first one ticked, or the user's
+own. `UserCompanies` in a rule is the companies ticked ("Several companies", above).
 
 What `Sudo()` read stays in the request's cache, as in Odoo: the same request's code
 may read that value again without sudo. Nothing carries into the next request.
@@ -956,11 +996,12 @@ flowchart LR
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
 | Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
 | Breadcrumbs | above a record: the screens the person came through (the list, then each record a link was followed from), each a way back |
-| Settings | for whoever manages users (Access Rights): Users and Roles, below |
+| Company picker | in the bar, for someone with more than one company: tick the companies to work in, click a name to work in that one alone |
+| Settings | for whoever manages users (Access Rights): Users, Roles and Companies, below |
 | My account | from the user menu, for everyone: a new password, and the person's own API keys (made with the password given again, shown once, taken away) |
 
 **Settings** is base's own app, drawn from base's views like any other. A user's form
-has their name, login and companies, their roles, and a page to give them a password
+has their name and login, the companies they work in and the one they start in, their roles, and a page to give them a password
 (typed, or made up by the server and shown once; they choose their own at the next
 login) and to see and take away their API keys. Roles are chosen one line per app, as
 in Odoo: "Sales: None / User: Own Documents Only / User: All Documents / Administrator",
@@ -1029,7 +1070,7 @@ counted by the database, so it stays usable on tables with millions of rows.
 
 Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
 out conditions such as `state != 'draft'`, `domain.js` joins search
-conditions, `motion.js` holds how the client moves, `trail.js` reads and writes the address, `roles.js` works out the lines a user's roles
+conditions, `motion.js` holds how the client moves, `trail.js` reads and writes the address, `companies.js` works out what the company picker asks for, `roles.js` works out the lines a user's roles
 are chosen on, and `components/` holds the screens as `.vue` files. `npm test`
 runs their tests.
 
@@ -1299,7 +1340,8 @@ ones a user logs in and out through.
 | --- | --- |
 | `POST /api/session/login` `{"login", "password"}` | opens a session and sets its cookie. Anything wrong (no such login, wrong password, an archived user, a user with no password, the system user) is answered 401 "Wrong login or password", after the same work |
 | `POST /api/session/logout` | ends the session |
-| `GET /api/session` | who the request is for: uid, login, name, companies, roles, `is_admin`, `must_change_password` |
+| `GET /api/session` | who the request is for: uid, login, name, their companies by name (`companies`) and the ones being worked in (`allowed_company_ids`, the current one first), roles, `is_admin`, `must_change_password` |
+| `POST /api/session/companies` `{"ids": [...]}` | the companies to work in from now on, the current one first; kept with the session. One that is not the user's is refused in the same words as one that does not exist |
 | `POST /api/session/password` `{"old", "new"}` | a user changes their own password. Their other sessions end, and this one gets a new cookie |
 | `POST /api/session/password/give` `{"id", "new"?, "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login. With no `"new"` the server makes the password up (8 random bytes as 16 characters) and answers it this once as `"password"` |
 | `GET /api/session/apikeys` | the user's own API keys, without the keys |
@@ -1350,8 +1392,8 @@ make itself permanent.
   read them: a method that looked something up under `Sudo()` does not hand it on.
 - An onchange runs only for someone who could save the form, and on an existing record
   only if they may read and change it.
-- The context may not say who the request is for (`uid`, `su`), and a `company_id` in
-  it must be one of the user's companies.
+- The context may not say who the request is for (`uid`, `su`), and a `company_id` or
+  `allowed_company_ids` in it must be the user's companies.
 - The name of a linked record is shown also when the record itself is hidden from the
   user, as in Odoo. Views, menus and actions are read for every user who may read the
   model they belong to.

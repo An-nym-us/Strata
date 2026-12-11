@@ -208,6 +208,14 @@ namespace Strata::Core
 						{
 							const FVal Was = FVal::From(Sent->Items[Index].second);
 							bAsSent = Was.Type == Now.Type && (Was.IsNull() || Compare(Was, Now) == 0);
+							// A related field that is typed into, on a record that has nothing to read it from yet
+							// (a new company's name, before the company has its contact): what was typed stays.
+							FRecordset From = Record;
+							for (size_t At = 0; Field.bWriteThrough && At + 1 < Field.Related.size() && !From.IsEmpty(); ++At)
+							{
+								From = From.Related(NameOf(Field.Related[At]));
+							}
+							bAsSent = bAsSent || (Field.bWriteThrough && From.IsEmpty());
 						}
 					}
 					if (!bAsSent)
@@ -385,12 +393,19 @@ namespace Strata::Core
         <field name="name">Internal User</field>
         <field name="comment">Someone who works in the database: the role most others are built on.</field>
     </record>
+    <record id="group_partner_manager" model="res.groups">
+        <field name="name">Contact Creation</field>
+        <field name="comment">Makes, changes and deletes contacts.</field>
+        <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
+    </record>
+    <!-- Built on Contact Creation (the owner, 2026-12-11; not so in Odoo): a user and a company
+         each come with a contact of their own, so whoever makes them must be able to make that. -->
     <record id="group_erp_manager" model="res.groups">
         <field name="name">Access Rights</field>
-        <field name="comment">Manages users and the roles they hold.</field>
+        <field name="comment">Manages users, the roles they hold and the companies they work in.</field>
         <field name="privilege_id" ref="res_groups_privilege_administration"/>
         <field name="sequence">10</field>
-        <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
+        <field name="implied_ids" eval="[Command.link(ref('group_user')), Command.link(ref('group_partner_manager'))]"/>
     </record>
     <record id="group_system" model="res.groups">
         <field name="name">Settings</field>
@@ -398,11 +413,6 @@ namespace Strata::Core
         <field name="privilege_id" ref="res_groups_privilege_administration"/>
         <field name="sequence">20</field>
         <field name="implied_ids" eval="[Command.link(ref('group_erp_manager'))]"/>
-    </record>
-    <record id="group_partner_manager" model="res.groups">
-        <field name="name">Contact Creation</field>
-        <field name="comment">Makes, changes and deletes contacts.</field>
-        <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
     </record>
 </odoo>
 )xml";
@@ -461,8 +471,8 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                             <field name="email" placeholder="name@example.com"/>
                         </group>
                         <group name="where">
-                            <field name="company_id"/>
-                            <field name="company_ids" widget="many2many_tags"/>
+                            <field name="company_ids" widget="many2many_tags" string="Works in"/>
+                            <field name="company_id" string="Starts in"/>
                         </group>
                     </group>
                     <notebook>
@@ -487,6 +497,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                 <field name="login"/>
                 <field name="email"/>
                 <field name="group_ids" widget="many2many_tags" string="Roles"/>
+                <field name="company_ids" widget="many2many_tags" string="Works in"/>
             </list>
         </field>
     </record>
@@ -549,6 +560,49 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
         </field>
     </record>
 
+    <record id="view_company_form" model="ir.ui.view">
+        <field name="name">res.company.form</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <form string="Company">
+                <sheet>
+                    <group>
+                        <group name="what">
+                            <field name="name" placeholder="e.g. Northwind Ltd"/>
+                            <field name="currency_id"/>
+                        </group>
+                        <group name="who">
+                            <field name="user_ids" widget="many2many_tags" string="Users" placeholder="Nobody works here yet"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_company_list" model="ir.ui.view">
+        <field name="name">res.company.list</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="currency_id"/>
+                <field name="user_ids" widget="many2many_tags" string="Users"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_company_search" model="ir.ui.view">
+        <field name="name">res.company.search</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
     <record id="action_res_users" model="ir.actions.act_window">
         <field name="name">Users</field>
         <field name="res_model">res.users</field>
@@ -561,9 +615,16 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
         <field name="view_mode">list,form</field>
     </record>
 
+    <record id="action_res_company" model="ir.actions.act_window">
+        <field name="name">Companies</field>
+        <field name="res_model">res.company</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
     <menuitem id="menu_administration" name="Settings" sequence="900" groups="base.group_erp_manager">
         <menuitem id="menu_action_res_users" action="action_res_users" sequence="1"/>
         <menuitem id="menu_action_res_groups" action="action_res_groups" sequence="2"/>
+        <menuitem id="menu_action_res_company" action="action_res_company" sequence="3"/>
     </menuitem>
 </odoo>
 )xml";
@@ -676,9 +737,9 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 			FIrModelData::Assign(Sdk, "base.user_" + std::string(Id), Made);
 		};
 		// The system itself: no password and archived, so it can never log in.
-		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}, {"company_id", FValue::Ref(Company)}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
-		Env.SetWho(FPrincipal{}); // from here on, what is made is made by the system user
-		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}, {"company_id", FValue::Ref(Company)}}),
+		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
+		Env.SetWho(FPrincipal{});                               // from here on, what is made is made by the system user
+		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}}), // their contacts are every company's: no company is listed on them
 		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id(), Sdk.Ref("base.group_partner_manager").Id()})}}));
 	}
 

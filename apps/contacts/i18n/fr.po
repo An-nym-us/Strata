@@ -54,6 +54,11 @@ msgid "name@example.com"
 msgstr "nom@exemple.com"
 
 #: model res.partner
+msgctxt "res.partner,view.Every company"
+msgid "Every company"
+msgstr "Toutes les sociétés"
+
+#: model res.partner
 msgctxt "res.partner,view.People"
 msgid "People"
 msgstr "Personnes"

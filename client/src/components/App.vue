@@ -7,12 +7,13 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { session } from '../api.js'
 import { attempt, begin, logOut, menuRoute, setLanguage, setTheme, state } from '../store.js'
+import CompanyPicker from './CompanyPicker.vue'
 import Login from './Login.vue'
 import Password from './Password.vue'
 
 export default {
   name: 'App',
-  components: { Login, Password },
+  components: { CompanyPicker, Login, Password },
   setup() {
     const route = useRoute()
     const router = useRouter()
@@ -87,6 +88,7 @@ export default {
       </template>
     </nav>
     <span class="bar-space"></span>
+    <company-picker v-if="session.user && (session.user.companies || []).length > 1"></company-picker>
     <button class="bar-theme" type="button" :title="session.theme === 'dark' ? t('Switch to light') : t('Switch to dark')" :aria-label="session.theme === 'dark' ? t('Switch to light') : t('Switch to dark')" @click="switchTheme">{{ session.theme === 'dark' ? '☀' : '☾' }}</button>
     <label v-if="state.languages.length" class="bar-lang">
       <span class="sr">{{ t('Language') }}</span>
@@ -108,7 +110,7 @@ export default {
   <main class="page" :data-slide="state.slide">
     <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
     <div v-else-if="!state.ready" class="empty">{{ t('Loading...') }}</div>
-    <router-view v-else></router-view>
+    <router-view v-else :key="state.epoch"></router-view>
   </main>
 </div>
 </template>

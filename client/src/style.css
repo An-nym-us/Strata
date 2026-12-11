@@ -169,9 +169,71 @@ body {
   background: var(--ground);
 }
 
-.bar-user .bar-drop-list {
+.bar-user .bar-drop-list,
+.bar-company .bar-drop-list {
   left: auto;
   right: 0;
+}
+
+/* ---- the company picker ---- */
+.company-list {
+  min-width: 260px;
+  padding: 8px;
+}
+
+.company-title,
+.company-hint {
+  padding: 2px 6px 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.company-hint {
+  margin-top: 6px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.company-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.company-row:hover {
+  background: var(--ground);
+}
+
+.company-name {
+  flex: 1;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.company-row.on .company-name {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.company-current {
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.company-more {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
 }
 
 button.bar-link,
@@ -1438,7 +1500,8 @@ button.bar-drop-item {
 .record-row,
 .group-row,
 .roles-line,
-.keys-row {
+.keys-row,
+.company-row {
   animation: rise var(--dur-base) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 1ms);
   transition: background-color var(--dur-fast);

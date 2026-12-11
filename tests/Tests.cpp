@@ -2854,17 +2854,17 @@ static void UserTests(const std::string& Postgres)
 		CHECK(Kept.rfind("$argon2id$", 0) == 0); // never the password itself
 		CHECK(Core::Crypto::CheckPassword("admin", Kept, bReplace) && !bReplace);
 		CHECK(!Core::Crypto::CheckPassword("Admin", Kept, bReplace));
-		CHECK_EQ(Admin.Related("group_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_system").Id(), Env.Ref("base.group_partner_manager").Id()}));
+		CHECK_EQ(Admin.Related("group_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_system").Id()}));
 		CHECK_EQ(Admin.Get("partner_id").AsInt(), static_cast<int64_t>(Env.Ref("base.partner_admin").Id()));
 		CHECK_EQ(Env.Ref("base.partner_admin").Related("user_ids").Ids(), (std::vector<st_id>{2}));
 		CHECK_EQ(Admin.Get("company_id").AsInt(), static_cast<int64_t>(Env.Ref("base.main_company").Id()));
 		CHECK_EQ(Admin.Related("company_ids").Ids(), (std::vector<st_id>{Env.Ref("base.main_company").Id()}));
 		CHECK(!Env.Ref("base.partner_root").Get("active").AsBool());
 
-		// Roles built on roles: Settings on Access Rights on Internal User.
+		// Roles built on roles: Settings on Access Rights, which is built on Contact Creation and Internal User.
 		CHECK_EQ(Env.Ref("base.group_system").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_erp_manager").Id()}));
-		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id()}));
-		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_erp_manager").Id(), Env.Ref("base.group_partner_manager").Id()}));
+		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id(), Env.Ref("base.group_partner_manager").Id()}));
+		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_erp_manager").Id()}));
 		const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{});
 		CHECK_EQ(Rows.Num(), 23u);
 		CHECK_EQ(Base::Search(Env["ir.model.access"], FDomain{{"mode", ST_NE, "allow"}}).Num(), 0u);
@@ -3168,14 +3168,14 @@ static void UserTests(const std::string& Postgres)
 		// Internal User put on a role of one's own, by writing, creating or copying.
 		CHECK_ERROR("role 'Internal User' " + Refused, Base::Write(Mine, Env.Vals({{"implied_by_ids", FValue::Link(Users)}})));
 		CHECK_ERROR("role 'Access Rights' " + Refused, Base::Create(Env["res.groups"], Env.Vals({{"name", "Planted"}, {"implied_by_ids", FValue::Link(Managers)}})));
-		CHECK_ERROR("role 'Access Rights' " + Refused, Base::Copy(Users, Env.Vals())); // the copy would be under Access Rights, as Internal User is
+		CHECK_ERROR("role 'Contact Creation' " + Refused, Base::Copy(Users, Env.Vals())); // the copy would be under Contact Creation, as Internal User is
 		CHECK_ERROR("role 'Settings' " + Refused, Base::Write(Mine, Env.Vals({{"implied_by_ids", FCommand::List({FCommand::Link(System.Id())})}})));
 		CHECK_ERROR("role 'Settings' " + Refused, Base::Write(Env["res.groups"].Browse({Under}), Env.Vals({{"implied_by_ids", FValue::Ids({})}}))); // taken from under it
 		CHECK_ERROR("role 'Settings' " + Refused, Base::Unlink(Env["res.groups"].Browse({Under})));
 		CHECK_ERROR("role 'Internal User' comes with the app 'base': only who holds it can be changed", Base::Write(Mine, Env.Vals({{"implied_by_ids", FCommand::List({FCommand::Update(Users.Id(), Env.Vals({{"name", "Staff"}}))})}})));
 		// Nothing refused was kept.
 		CHECK(Users.Related("implied_ids").IsEmpty());
-		CHECK_EQ(Managers.Related("implied_ids").Ids(), (std::vector<st_id>{Users.Id()}));
+		CHECK_EQ(Managers.Related("implied_ids").Ids(), (std::vector<st_id>{Users.Id(), Env.Ref("base.group_partner_manager").Id()}));
 		CHECK_EQ(System.Related("implied_ids").Ids(), (std::vector<st_id>{Managers.Id(), Under}));
 		CHECK(Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Planted"}}).IsEmpty());
 		CHECK_EQ(Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Internal User"}}).Num(), 1u);
@@ -3850,7 +3850,7 @@ static void SudoTests(const std::string& Postgres)
 		{
 			CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
 			CHECK(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "truled"}, {"model", ST_EQ, "ir.rule"}}).IsEmpty());
-			CHECK(Env.Ref("base.group_user").Related("rule_groups").IsEmpty());
+			CHECK_EQ(Env.Ref("base.group_user").Related("rule_groups").Ids(), Env.Ref("base.res_company_rule_employee").Ids()); // base's own stays
 			CHECK(Env.Ref("base.group_erp_manager").Related("forbid_rule_ids").IsEmpty());
 		});
 	});
@@ -3877,7 +3877,7 @@ static void SudoTests(const std::string& Postgres)
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).IsEmpty()); // nothing of theirs was kept
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 3 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own; nothing of theirs was kept
 	});
 
 	Run("a record rule may compare a record's id with the user or the user's contact (Odoo's own-record rules)", [&]
@@ -3902,7 +3902,7 @@ static void SudoTests(const std::string& Postgres)
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).IsEmpty());
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 3 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own only
 		CHECK(Env.Ref("trulefile.group_file", false).IsEmpty());
 	});
 
@@ -3990,14 +3990,14 @@ static void SudoTests(const std::string& Postgres)
 		FEnv Env(Handle.get());
 		const FRecordset Partners = Env["res.partner"];
 		const std::string Refused = "a stand-in for the user (UserId, UserPartner, UserCompany, UserCompanies), which only a record rule can hold";
-		CHECK_ERROR(Refused, Base::Search(Partners, FDomain{{"company_id", ST_EQ, Strata::UserCompany}}));
+		CHECK_ERROR(Refused, Base::Search(Partners, FDomain{{"parent_id", ST_EQ, Strata::UserCompany}}));
 		CHECK_ERROR(Refused, Base::Search(Partners, FDomain{{"user_ids.partner_id", ST_EQ, Strata::UserPartner}}));
-		CHECK_ERROR("takes a record id or a list of them", Base::Search(Partners, FDomain{{"company_id", ST_IN, Strata::UserCompanies}}));
+		CHECK_ERROR("takes a record id or a list of them", Base::Search(Partners, FDomain{{"parent_id", ST_IN, Strata::UserCompanies}}));
 		CHECK_ERROR("takes a record id", Base::Search(Partners, FDomain{{"id", ST_EQ, Strata::UserId}}));
-		CHECK_ERROR(Refused, Base::Create(Partners, Env.Vals({{"name", "Forged"}, {"company_id", Strata::UserCompany}})));
+		CHECK_ERROR(Refused, Base::Create(Partners, Env.Vals({{"name", "Forged"}, {"parent_id", Strata::UserCompany}})));
 		const FRecordset Ada = Base::Create(Partners, Env.Vals({{"name", "Ada"}}));
-		CHECK_ERROR(Refused, Base::Write(Ada, Env.Vals({{"company_id", Strata::UserCompany}})));
-		CHECK(Ada.Get("company_id").IsNull()); // not read as company 3
+		CHECK_ERROR(Refused, Base::Write(Ada, Env.Vals({{"parent_id", Strata::UserCompany}})));
+		CHECK(Ada.Get("parent_id").IsNull()); // not read as record 3
 		CHECK(Base::Search(Partners, FDomain{{"name", ST_EQ, "Forged"}}).IsEmpty());
 	});
 }
@@ -4059,12 +4059,14 @@ STRATA_STATIC_APP(AppTvault, "tvault", "1.0", "")
 // What the tests of hidden things add to a contact: a remark with a default, kept for the sales
 // roles, and the parent's remark read through the link, which is kept with it. Then three fields
 // kept from roles ("!"): from the sales roles, from the sales administrator among the sales
-// roles, and from a role nobody holds.
+// roles, and from a role nobody holds. And a model whose records have several companies.
 STRATA_STATIC_APP(AppThide, "thide", "1.0", "sale")
 {
 	App.Extend("res.partner").Field("t_remark", Char().Default("in house").Groups("sale.group_sale_salesman")).Field("t_parent_remark", Related("parent_id.t_remark"));
 	App.Extend("res.partner").Field("t_house", Char().Groups("!sale.group_sale_salesman")).Field("t_floor", Char().Groups("sale.group_sale_salesman, ! sale.group_sale_manager")).Field("t_open", Char().Groups("!sale.group_no_such"));
 	App.Extend("res.partner").Field("t_job", Many2one("ir.cron")); // a link to records only an administrator may read
+	// A record of several companies with a link that must stay inside them.
+	App.Model("t.shared").Field("name", Char()).Field("company_ids", Many2many("res.company")).Field("partner_id", Many2one("res.partner").CheckCompany());
 }
 
 // The ids of the sales world the tests below start from: two companies, one customer, four
@@ -4844,7 +4846,7 @@ static void LoginTests(const std::string& Postgres)
 		for (const char* Path : {"/api/models/res.partner/search", "/api/models/res.partner/search_read", "/api/models/res.partner/read", "/api/models/res.partner/create",
 		                         "/api/models/res.partner/write", "/api/models/res.partner/unlink", "/api/models/res.partner/call/display_name", "/api/models/res.partner/get_views",
 		                         "/api/models/res.partner/fields_get", "/api/rpc", "/api/rpc/atomic", "/api/menus", "/api/session/password", "/api/session/password/give",
-		                         "/api/session/apikeys", "/api/session/apikeys/revoke"})
+		                         "/api/session/apikeys", "/api/session/apikeys/revoke", "/api/session/companies"})
 		{
 			CHECK_EQ(AskAs(None, "POST", Path, FJsonDoc::object()).Status, 401);
 		}
@@ -4885,6 +4887,7 @@ static void LoginTests(const std::string& Postgres)
 		CHECK_EQ(AskAs(A, "GET", "/api/menus").Status, 403);
 		CHECK_EQ(AskAs(A, "GET", "/api/session").Status, 200);
 		CHECK_EQ(AskAs(A, "POST", "/api/session/apikeys", J(R"({"name": "early", "password": "admin"})")).Status, 403);
+		CHECK_EQ(AskAs(A, "POST", "/api/session/companies", FJsonDoc{{"ids", IdList({W.Company})}}).Status, 403);
 		CHECK_EQ(AskAs(A, "POST", "/api/session/password/give", JF(R"({"id": #, "new": "something long", "password": "admin"})", {W.Sam})).Status, 403);
 
 		const auto Change = [](const Server::FHeaders& Who, const char* Old, const char* New)
@@ -5414,7 +5417,8 @@ static void LoginTests(const std::string& Postgres)
 		// What a user may do with a model comes with its screens, so that a client shows no button the server would refuse.
 		const auto May = [&](const Server::FHeaders& Who, const char* Model)
 		{ return On(Who, Model, "get_views", J(R"({"views": [[null, "list"]]})")).Body["may"].dump(); };
-		CHECK_EQ(May(Eva, "res.partner"), std::string(R"({"create":false,"unlink":false,"write":false})")); // she reads contacts, no more
+		CHECK_EQ(May(Eva, "res.currency"), std::string(R"({"create":false,"unlink":false,"write":false})")); // she reads currencies, no more
+		CHECK_EQ(May(Eva, "res.partner"), std::string(R"({"create":true,"unlink":true,"write":true})"));     // Access Rights is built on Contact Creation
 		CHECK_EQ(May(Sal, "res.partner"), std::string(R"({"create":true,"unlink":false,"write":true})"));
 		CHECK_EQ(May(Sal, "sale.order"), std::string(R"({"create":true,"unlink":false,"write":true})")); // deleting orders is the sales administrator's
 		CHECK_EQ(May(Admin, "sale.order"), std::string(R"({"create":true,"unlink":true,"write":true})"));
@@ -5438,7 +5442,7 @@ static void LoginTests(const std::string& Postgres)
 		CHECK(Under(MenusOf(Sal), "Contacts") == (std::set<std::string>{"Contacts"})); // Configuration is the administrators'
 		CHECK(Under(MenusOf(Sal), "Sales") == (std::set<std::string>{"Orders", "Customers"}));
 		CHECK(Names(MenusOf(Eva)) == (std::set<std::string>{"Contacts", "Settings"})); // reads contacts, manages users, sells nothing
-		CHECK(Under(MenusOf(Eva), "Settings") == (std::set<std::string>{"Users", "Roles"}));
+		CHECK(Under(MenusOf(Eva), "Settings") == (std::set<std::string>{"Users", "Roles", "Companies"}));
 		CHECK(MenusOf(Nia).is_array() && MenusOf(Nia).empty());
 		CHECK(Under(MenusOf(Admin), "Contacts") == (std::set<std::string>{"Contacts", "Configuration"}));
 		CHECK(!Has(MenusOf(Sal).dump(), "group")); // which roles a menu is for is not sent
@@ -5691,6 +5695,295 @@ static void LoginTests(const std::string& Postgres)
 			Base::Unlink(Env["res.users"].Browse({Tom}));
 			Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(Intern)}}));
 			Base::Unlink(Env["res.groups"].Browse({Intern}));
+			Env.Commit();
+		});
+	});
+
+	Run("companies: a session works in the companies it ticked, a contact lists several, and a link the record's companies do not all share is refused (M1)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		Server::FHeaders Admin = LogIn("admin", AdminPw);
+		st_id South = 0, AdminId = 0;
+		const auto Theirs = [&](std::initializer_list<st_id> Companies)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				Base::Write(Env["res.users"].Browse({AdminId}), Env.Vals({{"company_ids", FValue::Ids(Companies)}}));
+				Env.Commit();
+			});
+		};
+		AsSystem([&](FEnv& Env)
+		{
+			South = Base::Create(Env["res.company"], Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
+			AdminId = Env.Ref("base.user_admin").Id();
+			Env.Commit();
+		});
+		Theirs({W.Company, South});
+		const char* Pick = "/api/session/companies";
+		const std::string Main = std::to_string(W.Company), Other = std::to_string(South);
+		const auto Working = [&](const Server::FHeaders& Who)
+		{ return AskAs(Who, "GET", "/api/session").Body["allowed_company_ids"].dump(); };
+		const auto Choose = [&](const Server::FHeaders& Who, std::initializer_list<st_id> Companies)
+		{ return AskAs(Who, "POST", Pick, FJsonDoc{{"ids", IdList(Companies)}}); };
+		const auto Saying = [](std::initializer_list<st_id> Companies)
+		{ return FJsonDoc{{"allowed_company_ids", IdList(Companies)}}; };
+		const auto Sees = [&](const Server::FHeaders& Who, const char* Model, st_id Id, const FJsonDoc& Context = FJsonDoc::object())
+		{
+			const FRemote Got = On(Who, Model, "count", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"id", "=", Id})})}, {"context", Context}});
+			return Got.Status == 200 && Got.Body.value("count", 0) == 1;
+		};
+
+		// Until it chooses, a session works in its user's own company alone; the picker is told all of theirs by name.
+		const FRemote Me = AskAs(Admin, "GET", "/api/session");
+		CHECK(Me.Status == 200 && Me.Body["allowed_company_ids"].dump() == "[" + Main + "]" && Me.Body["companies"].size() == 2 && Me.Body["company_ids"].size() == 2);
+		CHECK(Has(Me.Body["companies"].dump(), "South"));
+		// The choice is kept with the session, the current one first; a company said twice counts once.
+		const FRemote Both = Choose(Admin, {South, W.Company, South});
+		CHECK(Both.Status == 200 && Both.Body["allowed_company_ids"].dump() == "[" + Other + "," + Main + "]");
+		CHECK_EQ(Working(Admin), "[" + Other + "," + Main + "]");
+		CHECK_EQ(Working(LogIn("admin", AdminPw)), "[" + Main + "]"); // another session of the same user chooses for itself
+		// A company that is not theirs and one that does not exist are refused in the same words, and nothing is kept.
+		const FRemote NotHis = Choose(Sal, {South}), NoSuch = Choose(Sal, {987654});
+		CHECK(NotHis.Status == 403 && NoSuch.Status == 403);
+		CHECK(Has(NotHis.Error(), "is not one of the companies you work in") && Has(NoSuch.Error(), "is not one of the companies you work in"));
+		CHECK_EQ(Choose(Sal, {W.Company, South}).Status, 403);
+		CHECK_EQ(Working(Sal), "[" + Main + "]");
+		CHECK_EQ(AskAs(Admin, "POST", Pick, J("{}")).Status, 422);
+		CHECK_EQ(AskAs(Admin, "POST", Pick, J(R"({"ids": []})")).Status, 422);
+		CHECK_EQ(AskAs(Admin, "POST", Pick, J(R"({"ids": ["1"]})")).Status, 422);
+		CHECK_EQ(AskAs(Admin, "POST", Pick, J(R"({"ids": 1})")).Status, 422);
+		CHECK_EQ(AskAs(Admin, "GET", Pick).Status, 405);
+		const FRemote Key = AskAs(Admin, "POST", "/api/session/apikeys", FJsonDoc{{"name", "books"}, {"password", AdminPw}});
+		const Server::FHeaders Keyed{{"Authorization", "Bearer " + Key.Body.value("key", std::string())}};
+		CHECK(Key.Status == 200 && Choose(Keyed, {South}).Status == 403); // a key says its companies with each request
+
+		// A new order starts in the current company, and a list shows the orders of the companies ticked.
+		const FRemote Made = On(Admin, "sale.order", "create", FJsonDoc{{"values", {{"partner_id", W.Partner}}}});
+		CHECK_EQ(Made.Error(), std::string());
+		const st_id SouthOrder = Made.Status == 200 ? Made.Body.value("id", st_id(0)) : 0;
+		const FRemote Where = On(Admin, "sale.order", "read", JF(R"({"ids": [#], "fields": ["company_id"]})", {SouthOrder}));
+		CHECK(Where.Status == 200 && Where.Body["records"].size() == 1 && Where.Body["records"][0]["company_id"]["id"] == South);
+		CHECK(Sees(Admin, "sale.order", SouthOrder) && Sees(Admin, "sale.order", W.Own));
+		CHECK_EQ(Choose(Admin, {W.Company}).Status, 200);
+		CHECK(!Sees(Admin, "sale.order", SouthOrder) && Sees(Admin, "sale.order", W.Own));
+		// A list of linked records names the ones its reader may read: a customer's orders are those of the companies ticked.
+		const auto OrdersOf = [&](const Server::FHeaders& Who, const FJsonDoc& Context = FJsonDoc::object())
+		{
+			const FRemote Got = On(Who, "res.partner", "read", FJsonDoc{{"ids", IdList({W.Partner})}, {"fields", {"order_ids"}}, {"context", Context}});
+			return Got.Status == 200 && Got.Body["records"].size() == 1 ? Got.Body["records"][0]["order_ids"].dump() : Got.Error();
+		};
+		const std::string SouthLast = "," + std::to_string(SouthOrder) + "]";                                     // the South order was made last
+		CHECK(Has(OrdersOf(Admin), std::to_string(W.Other).c_str()) && !Has(OrdersOf(Admin), SouthLast.c_str())); // only the main company is ticked now
+		CHECK(Has(OrdersOf(Admin, Saying({W.Company, South})), std::to_string(W.Other).c_str()) && Has(OrdersOf(Admin, Saying({W.Company, South})), SouthLast.c_str()));
+		CHECK_EQ(OrdersOf(Admin, Saying({South})), "[" + std::to_string(SouthOrder) + "]");
+		CHECK_EQ(OrdersOf(Sal), "[" + std::to_string(W.Own) + "]"); // and a salesperson's are their own
+		// A request can say its own companies (Odoo's allowed_company_ids), for itself alone, and only the user's.
+		CHECK(Sees(Admin, "sale.order", SouthOrder, Saying({South})) && !Sees(Admin, "sale.order", W.Own, Saying({South})));
+		CHECK(!Sees(Admin, "sale.order", SouthOrder) && Working(Admin) == "[" + Main + "]");
+		{ // also between the calls of one request: the second counts in the session's companies again
+			const auto Count = [&](int Id, const FJsonDoc& Context)
+			{ return FJsonDoc{{"jsonrpc", "2.0"}, {"id", Id}, {"method", "sale.order.count"}, {"params", {{"domain", FJsonDoc::array({FJsonDoc::array({"id", "=", SouthOrder})})}, {"context", Context}}}}; };
+			for (const char* Route : {"/api/rpc", "/api/rpc/atomic"})
+			{ // each on its own, and all in one transaction
+				const FRemote Two = AskAs(Admin, "POST", Route, FJsonDoc::array({Count(1, Saying({South})), Count(2, FJsonDoc::object())}));
+				CHECK(Two.Status == 200 && Two.Body.size() == 2 && Two.Body[0]["result"]["count"] == 1 && Two.Body[1]["result"]["count"] == 0);
+			}
+		}
+		CHECK_EQ(On(Sal, "sale.order", "count", FJsonDoc{{"context", Saying({South})}}).Status, 403);
+		CHECK_EQ(On(Sal, "sale.order", "count", FJsonDoc{{"context", Saying({W.Company, 987654})}}).Status, 403);
+		CHECK_EQ(On(Admin, "sale.order", "count", FJsonDoc{{"context", J(R"({"allowed_company_ids": 1})")}}).Status, 400);
+		CHECK_EQ(On(Admin, "sale.order", "count", FJsonDoc{{"context", J(R"({"allowed_company_ids": ["1"]})")}}).Status, 400);
+		// A key works in all of its user's companies unless the request says otherwise.
+		CHECK(Sees(Keyed, "sale.order", SouthOrder) && Sees(Keyed, "sale.order", W.Own) && !Sees(Keyed, "sale.order", W.Own, Saying({South})));
+
+		// A contact lists the companies that share it; none listed: every company's.
+		CHECK_EQ(Choose(Admin, {W.Company, South}).Status, 200);
+		const auto Contact = [&](const char* Name, std::initializer_list<st_id> Companies)
+		{
+			const FRemote Got = On(Admin, "res.partner", "create", FJsonDoc{{"values", {{"name", Name}, {"company_ids", IdList(Companies)}}}});
+			CHECK_EQ(Got.Error(), std::string());
+			return Got.Status == 200 ? Got.Body.value("id", st_id(0)) : st_id(0);
+		};
+		const st_id Shared = Contact("Everyone's", {}), SouthOnly = Contact("South's", {South}), Two = Contact("Both's", {W.Company, South});
+		CHECK(Sees(Sal, "res.partner", Shared) && Sees(Sal, "res.partner", Two) && !Sees(Sal, "res.partner", SouthOnly));
+		CHECK(Sees(Admin, "res.partner", SouthOnly) && !Sees(Admin, "res.partner", SouthOnly, Saying({W.Company})) && Sees(Admin, "res.partner", Two, Saying({W.Company})));
+		CHECK(Sees(Admin, "res.partner", Shared, Saying({South})) && Sees(Admin, "res.partner", SouthOnly, Saying({South})));
+		// Nobody makes a contact for companies they are not working in.
+		CHECK_EQ(On(Sal, "res.partner", "create", FJsonDoc{{"values", {{"name", "Planted"}, {"company_ids", IdList({South})}}}}).Status, 403);
+		CHECK_EQ(On(Admin, "res.partner", "create", FJsonDoc{{"values", {{"name", "Planted"}, {"company_ids", IdList({South})}}}, {"context", Saying({W.Company})}}).Status, 403);
+		CHECK(Sees(Sal, "res.partner", Two));
+
+		// An order links only to a customer its company shares: refused with the field and the customer named.
+		const auto OrderFor = [&](st_id Partner)
+		{ return On(Admin, "sale.order", "create", FJsonDoc{{"values", {{"partner_id", Partner}}}}); }; // in the current company, the first ticked
+		const FRemote Refused = OrderFor(SouthOnly);
+		CHECK(Refused.Status == 422 && Has(Refused.Error(), "'South's' is not shared with every company this record belongs to") && Has(Refused.Error(), "Partner"));
+		const FRemote Fine = OrderFor(Two), Open = OrderFor(Shared);
+		CHECK(Fine.Status == 200 && Open.Status == 200);
+		const st_id MainOrder = Fine.Status == 200 ? Fine.Body.value("id", st_id(0)) : 0, OpenOrder = Open.Status == 200 ? Open.Body.value("id", st_id(0)) : 0;
+		const auto Move = [&](st_id Order, const char* Field, st_id To)
+		{ return On(Admin, "sale.order", "write", FJsonDoc{{"ids", IdList({Order})}, {"values", {{Field, To}}}}); };
+		const FRemote Moved = Move(MainOrder, "partner_id", SouthOnly);
+		CHECK(Moved.Status == 422 && Has(Moved.Error(), "is not shared with every company"));
+		CHECK_EQ(Move(MainOrder, "company_id", South).Status, 200);     // both companies share the customer
+		CHECK_EQ(Move(MainOrder, "partner_id", SouthOnly).Status, 200); // and now the order is South's
+		CHECK_EQ(Move(MainOrder, "company_id", W.Company).Status, 422); // which it cannot leave with that customer
+		CHECK_EQ(Move(OpenOrder, "company_id", South).Status, 200);     // everyone's customer goes anywhere
+
+		AsSystem([&](FEnv& Env) { // a record of several companies links to what all of them share; one of every company, to what every company has
+			const auto Linked = [&](std::initializer_list<st_id> Companies, st_id Partner)
+			{ return Base::Create(Env["t.shared"], Env.Vals({{"name", "x"}, {"company_ids", FValue::Ids(Companies)}, {"partner_id", FValue::Ref(Partner)}})); };
+			CHECK_ERROR("is not shared with every company", Linked({W.Company, South}, SouthOnly));
+			CHECK(!Linked({W.Company, South}, Two).IsEmpty() && !Linked({W.Company, South}, Shared).IsEmpty());
+			CHECK_ERROR("is not shared with every company", Linked({}, Two));
+			CHECK(!Linked({}, Shared).IsEmpty());
+			Base::Unlink(Base::Search(Env["t.shared"], FDomain()));
+			Env.Commit();
+		});
+		// A kept choice follows the user's companies: what is no longer theirs is dropped, down to their own company.
+		CHECK_EQ(Choose(Admin, {South, W.Company}).Status, 200);
+		{ // and it outlives a change of password, which gives the session a new token
+			const auto Change = [](const Server::FHeaders& Who, const char* Old, const char* New)
+			{ return Server::Handle("POST", "/api/session/password", FJsonDoc{{"old", Old}, {"new", New}}.dump(), Who); };
+			const Server::FReply Once = Change(Admin, AdminPw, "another good password");
+			const Server::FHeaders Renewed = With(CookieSet(Once, "session_id"));
+			CHECK(Once.Status == 200 && Working(Renewed) == "[" + Other + "," + Main + "]");
+			const Server::FReply Back = Change(Renewed, "another good password", AdminPw);
+			CHECK_EQ(Back.Status, 200);
+			Admin = With(CookieSet(Back, "session_id"));
+		}
+		Theirs({W.Company});
+		CHECK_EQ(Working(Admin), "[" + Main + "]");
+		CHECK(!Sees(Admin, "sale.order", SouthOrder));
+		Theirs({W.Company, South});
+		CHECK_EQ(Choose(Admin, {South}).Status, 200);
+		Theirs({W.Company});
+		CHECK_EQ(Working(Admin), "[" + Main + "]");
+
+		AsSystem([&](FEnv& Env) { // the world is left as it was found
+			Base::Unlink(Env["sale.order"].Browse({SouthOrder, MainOrder, OpenOrder}).Exists());
+			Base::Unlink(Env["res.partner"].Browse({Shared, SouthOnly, Two}).Exists());
+			Base::Unlink(Base::Search(Env["res.users.apikeys"], FDomain{{"user_id", ST_EQ, FValue::Ref(AdminId)}}));
+			Base::Unlink(Env["res.company"].Browse({South}));
+			Env.Commit();
+		});
+	});
+
+	Run("companies: a user learns of no company but theirs, and who manages users gives a company and takes it away (M2)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw), Eva = LogIn("eva", EvaPw);
+		st_id South = 0, Usd = 0, Shared = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Usd = Env.Ref("base.USD").Id();
+			South = Base::Create(Env["res.company"], Env.Vals({{"name", "Southern"}, {"currency_id", FValue::Ref(Usd)}})).Id();
+			Base::Write(Env["res.users"].Browse({W.Eva}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_erp_manager").Id()})}})); // Access Rights and nothing else
+			Shared = Base::Create(Env["res.partner"], Env.Vals({{"name", "Two's"}, {"company_ids", FValue::Ids({W.Company, South})}})).Id();
+			Env.Commit();
+		});
+		const std::string Main = std::to_string(W.Company), Other = std::to_string(South);
+		const auto Me = [&](const Server::FHeaders& Who)
+		{ return AskAs(Who, "GET", "/api/session").Body; };
+		const auto Companies = [&](const Server::FHeaders& Who)
+		{ return On(Who, "res.company", "search", FJsonDoc{{"fields", {"name"}}}).Body.dump(); };
+		const auto Reads = [&](const Server::FHeaders& Who, st_id Id)
+		{ return On(Who, "res.company", "read", FJsonDoc{{"ids", IdList({Id})}, {"fields", {"name"}}}); };
+		const auto Change = [&](const Server::FHeaders& Who, const char* Model, st_id Id, const FJsonDoc& Values)
+		{ return On(Who, Model, "write", FJsonDoc{{"ids", IdList({Id})}, {"values", Values}}); };
+		const auto Kept = [&](st_id Contact)
+		{
+			std::vector<st_id> Out;
+			AsSystem([&](FEnv& Env)
+			{ Out = Env["res.partner"].Browse({Contact}).Related("company_ids").Ids(); });
+			return Out;
+		};
+
+		// Another company is not there for a user: not in a list, not by its id, not as one of a contact's companies.
+		CHECK(Has(Companies(Sal), "My Company") && !Has(Companies(Sal), "Southern"));
+		const FRemote Hidden = Reads(Sal, South), None = Reads(Sal, 987654);
+		std::string Said = Hidden.Error();
+		if (const size_t At = Said.find(Other); At != std::string::npos)
+		{
+			Said.replace(At, Other.size(), "987654");
+		}
+		CHECK(Hidden.Status == 403 && None.Status == 403 && Said == None.Error() && !Has(Hidden.Error(), "Southern")); // as one that does not exist
+		const auto SeenOn = [&](const Server::FHeaders& Who)
+		{ return On(Who, "res.partner", "read", FJsonDoc{{"ids", IdList({Shared})}, {"fields", {"company_ids"}}}).Body["records"][0]["company_ids"].dump(); };
+		CHECK_EQ(SeenOn(Sal), "[" + Main + "]");
+		// What a user cannot see is not theirs to drop: a new list replaces the companies they knew of.
+		CHECK_EQ(Change(Sal, "res.partner", Shared, {{"company_ids", IdList({W.Company})}}).Status, 200);
+		CHECK(Kept(Shared) == (std::vector<st_id>{W.Company, South}));
+		CHECK_EQ(Change(Sal, "res.partner", Shared, {{"company_ids", FJsonDoc::array()}}).Status, 200);
+		CHECK(Kept(Shared) == std::vector<st_id>{South});
+		{ // the same for lines: a customer's orders written back as their reader saw them leave the colleague's order where it was
+			const FRemote Mine = On(Sal, "res.partner", "read", FJsonDoc{{"ids", IdList({W.Partner})}, {"fields", {"order_ids"}}});
+			CHECK(Mine.Status == 200 && !Has(Mine.Body["records"][0]["order_ids"].dump(), std::to_string(W.Other).c_str()));
+			CHECK_EQ(Change(Sal, "res.partner", W.Partner, {{"order_ids", Mine.Body["records"][0]["order_ids"]}}).Status, 200);
+			st_id Still = 0;
+			AsSystem([&](FEnv& Env)
+			{ Still = Env["sale.order"].Browse({W.Other}).Related("partner_id").Id(); });
+			CHECK_EQ(Still, W.Partner);
+		}
+		// Who manages users sees every company, to give it out.
+		CHECK(Has(Companies(Eva), "My Company") && Has(Companies(Eva), "Southern"));
+		CHECK_EQ(On(Eva, "res.partner", "read", FJsonDoc{{"ids", IdList({Shared})}, {"fields", {"name"}}}).Status, 403); // companies, not their records: the contact is the other company's alone now
+
+		// Giving: from the user's side. It is there for their open session at once, to tick.
+		CHECK_EQ(Change(Sal, "res.users", W.Sal, {{"company_ids", {{"add", IdList({South})}}}}).Status, 403); // not to oneself
+		CHECK_EQ(Change(Sal, "res.company", W.Company, {{"user_ids", {{"add", IdList({W.Sam})}}}}).Status, 403);
+		CHECK_EQ(Change(Eva, "res.users", W.Sal, {{"company_ids", {{"add", IdList({South})}}}}).Status, 200);
+		CHECK(Me(Sal)["companies"].size() == 2 && Has(Me(Sal)["companies"].dump(), "Southern") && Me(Sal)["allowed_company_ids"].dump() == "[" + Main + "]");
+		CHECK_EQ(Reads(Sal, South).Status, 403); // not ticked yet
+		CHECK_EQ(AskAs(Sal, "POST", "/api/session/companies", FJsonDoc{{"ids", IdList({W.Company, South})}}).Status, 200);
+		CHECK(Reads(Sal, South).Status == 200 && Has(Companies(Sal), "Southern") && SeenOn(Sal) == "[" + Other + "]");
+		// Taking away: from the company's side. Gone from the session's ticked companies at once.
+		CHECK_EQ(Change(Eva, "res.company", South, {{"user_ids", {{"remove", IdList({W.Sal})}}}}).Status, 200);
+		CHECK(Me(Sal)["companies"].size() == 1 && Me(Sal)["allowed_company_ids"].dump() == "[" + Main + "]");
+		CHECK(Reads(Sal, South).Status == 403 && !Has(Companies(Sal), "Southern"));
+		CHECK_EQ(AskAs(Sal, "POST", "/api/session/companies", FJsonDoc{{"ids", IdList({South})}}).Status, 403);
+		// And the other way round: given from the company, taken from the user.
+		CHECK_EQ(Change(Eva, "res.company", South, {{"user_ids", {{"add", IdList({W.Sal})}}}}).Status, 200);
+		CHECK_EQ(Me(Sal)["companies"].size(), size_t(2));
+		CHECK_EQ(Change(Eva, "res.users", W.Sal, {{"company_ids", {{"remove", IdList({South})}}}}).Status, 200);
+		CHECK_EQ(Me(Sal)["companies"].size(), size_t(1));
+
+		// A user's own company is one they work in: it is not taken away while it is their own, it is moved.
+		const FRemote Stays = Change(Eva, "res.users", W.Sal, {{"company_ids", {{"remove", IdList({W.Company})}}}});
+		CHECK(Stays.Status == 422 && Has(Stays.Error(), "must be one of the companies they work in"));
+		CHECK_EQ(Change(Eva, "res.users", W.Sal, {{"company_id", South}}).Status, 422);
+		CHECK_EQ(Me(Sal)["allowed_company_ids"].dump(), "[" + Main + "]");
+		CHECK_EQ(Change(Eva, "res.users", W.Sal, {{"company_ids", IdList({South})}, {"company_id", South}}).Status, 200);
+		CHECK(Me(Sal)["allowed_company_ids"].dump() == "[" + Other + "]" && Me(Sal)["company_id"] == South);
+		CHECK(!Has(Companies(Sal), "My Company") && Reads(Sal, W.Company).Status == 403); // the company left behind is gone like any other
+		CHECK_EQ(On(Sal, "sale.order", "count", FJsonDoc::object()).Body.value("count", -1), 0);
+		CHECK_EQ(Change(Eva, "res.users", W.Sal, {{"company_ids", IdList({W.Company})}, {"company_id", W.Company}}).Status, 200);
+		CHECK_EQ(Me(Sal)["allowed_company_ids"].dump(), "[" + Main + "]");
+
+		// Whoever makes a company works in it; a user made without companies works in their own.
+		const FRemote Described = On(Eva, "res.company", "fields_get");
+		for (const FJsonDoc& Field : Described.Body["fields"])
+		{ // a company's name is its contact's, and can be typed all the same
+			CHECK(Field["name"] != "name" || Field["readonly"] == false);
+		}
+		const FRemote Typed = On(Eva, "res.company", "onchange", FJsonDoc{{"values", {{"name", "Western"}}}, {"field", "name"}});
+		CHECK(Typed.Status == 200 && !Typed.Body["value"].contains("name")); // a name typed on a new company is not taken back: its contact comes when it is saved
+		CHECK_EQ(On(Sal, "res.company", "create", FJsonDoc{{"values", {{"name", "Sal's"}, {"currency_id", Usd}}}}).Status, 403);
+		const FRemote West = On(Eva, "res.company", "create", FJsonDoc{{"values", {{"name", "Western"}, {"currency_id", Usd}}}});
+		CHECK_EQ(West.Error(), std::string());
+		CHECK(Me(Eva)["companies"].size() == 2 && Has(Me(Eva)["companies"].dump(), "Western"));
+		const FRemote Tim = On(Eva, "res.users", "create", FJsonDoc{{"values", {{"name", "Tim"}, {"login", "tim"}}}});
+		CHECK_EQ(Tim.Error(), std::string());
+		const st_id TimId = Tim.Status == 200 ? Tim.Body.value("id", st_id(0)) : 0, WestId = West.Status == 200 ? West.Body.value("id", st_id(0)) : 0;
+		const FRemote Works = On(Eva, "res.users", "read", FJsonDoc{{"ids", IdList({TimId})}, {"fields", {"company_ids"}}});
+		CHECK(Works.Status == 200 && Works.Body["records"][0]["company_ids"].dump() == "[" + Main + "]");
+
+		AsSystem([&](FEnv& Env) { // the world is left as it was found
+			Base::Unlink(Env["res.users"].Browse({TimId}).Exists());
+			Base::Write(Env["res.users"].Browse({W.Eva}), Env.Vals({{"company_ids", FValue::Ids({W.Company})}}));
+			Base::Unlink(Env["res.partner"].Browse({Shared}));
+			Base::Unlink(Env["res.company"].Browse({South, WestId}).Exists());
 			Env.Commit();
 		});
 	});
@@ -6460,9 +6753,9 @@ static void FieldTests(const std::string& Postgres)
 		CHECK_ERROR("'Partner' is required on Companies", Base::Write(Own, Env.Vals({{"partner_id", FValue()}})));
 		CHECK_ERROR("still refers to it through 'Partner'", Env.Atomic([&]
 		{ Base::Unlink(Shop); })); // a company's contact stays while the company does
-		const FRecordset Person = Base::Create(Partners, Env.Vals({{"name", "Pat"}, {"parent_id", FValue::Ref(Shop.Id())}, {"company_id", FValue::Ref(Own.Id())}}));
+		const FRecordset Person = Base::Create(Partners, Env.Vals({{"name", "Pat"}, {"parent_id", FValue::Ref(Shop.Id())}, {"company_ids", FValue::Ids({Own.Id()})}}));
 		CHECK_EQ(Shop.Related("child_ids").Ids(), (std::vector<st_id>{Person.Id()}));
-		CHECK(Person.Get("active").AsBool() && Person.Related("company_id").Id() == Own.Id());
+		CHECK(Person.Get("active").AsBool() && Person.Related("company_ids").Ids() == std::vector<st_id>{Own.Id()});
 		CHECK(Shop.Get("name").AsStr() == "Shop"); // a company's name is its contact's: given one, the contact takes the company's name (Odoo)
 		// A company's name is its contact's name (Odoo's related, stored, writable): renaming either renames both.
 		FResCompany Renamed = Companies.Create({{"name", "Old Name"}, {"currency_id", FValue::Ref(Usd.Id())}});
@@ -6929,7 +7222,9 @@ static void DataTests(const std::string& Postgres)
 				{ return std::find(Stored.begin(), Stored.end(), Column) != Stored.end(); });
 			};
 			CHECK(HasAll("ir_model", {"model", "name", "info", "transient"}));
-			CHECK(HasAll("res_partner", {"name", "email", "phone", "lang", "active", "company_id", "parent_id"}));
+			CHECK(HasAll("res_partner", {"name", "email", "phone", "lang", "active", "parent_id"}));
+			CHECK(!HasAll("res_partner", {"company_id"})); // Strata's own: a contact's companies are a list, kept in a table of their own
+			CHECK(HasAll("res_partner_company_rel", {"partner_id", "company_id"}));
 			CHECK(HasAll("res_company", {"partner_id"}));
 			CHECK(!HasAll("res_company", {"no_such_column"}));
 		}
@@ -7208,7 +7503,7 @@ static void ViewTests(const std::string& Postgres)
 		const FRemote Menus = Get("/api/menus");
 		// Base's own Settings comes last; the app's menu is the first.
 		CHECK(Menus.Status == 200 && Menus.Body.size() == 2 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
-		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 2);
+		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 3);
 		const FJsonDoc Below = Menus.Body[0]["children"];
 		CHECK(Below.size() == 1 && Below[0]["name"] == "Teams"); // "Configuration" opens nothing and holds nothing: not sent
 		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}}));

@@ -476,6 +476,7 @@ namespace Strata::Core
 		bool bIndex = false;             // the database keeps an index on it
 		bool bCopy = true;               // carried over when a record is duplicated
 		std::vector<std::string> Groups; // the roles (external ids) that see the field; none: everyone does
+		bool bCheckCompany = false;      // a link held to records that all the record's companies share (CheckCompanies)
 		std::string CurrencyField;       // Monetary: the many2one naming the currency
 		std::string Domain;              // links: which records a client offers, as declared
 		std::string DefaultMethod;       // the method that gives the default, if one does
@@ -770,8 +771,11 @@ namespace Strata::Core
 		// Context values in force, newest last; each entry is one WithContext().
 		std::deque<std::vector<std::pair<st_name, FVal>>> Context;
 		st_id DefaultCompany = 0; // the first company there is, once looked up
-		bool bDraft = false;      // a form is being filled in: required fields may be empty, checking methods wait
-		bool bLent = false;       // its connection is with a batch being worked on: it cannot reach storage meanwhile
+		// The companies the user is working in (Odoo's allowed_company_ids), the current one
+		// first; none: all of theirs. Set by WorkIn, which checks them.
+		std::vector<st_id> Working;
+		bool bDraft = false; // a form is being filled in: required fields may be empty, checking methods wait
+		bool bLent = false;  // its connection is with a batch being worked on: it cannot reach storage meanwhile
 		size_t MemoryUsed() const;
 		void CheckMemory(size_t More = 0) const; // throws when over the limit
 		const FVal* Ctx(st_name Key) const
@@ -998,8 +1002,22 @@ namespace Strata::Core
 	// Empty under sudo and where no rule covers the operation. Rules inside are compiled with rules off.
 	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm);
 	// The company the user works for now: the context's, which must be one of theirs (else an
-	// FAccessError), or their own.
+	// FAccessError), or the first of those they are working in, or their own.
 	st_id UserCompany(FEnv* Env, const FAccessPlan& Plan);
+	// Says which of their companies the environment's user is working in (Odoo's
+	// allowed_company_ids), the current one first: what UserCompanies stands for in the record
+	// rules, and where new records start. None: all of theirs. A company that is not theirs is
+	// an FAccessError, unless the list is a choice `bKept` from before (a session's): then what is
+	// no longer theirs is dropped, and with nothing left the user works in their own company alone.
+	void WorkIn(FEnv* Env, const std::vector<st_id>& Companies, bool bKept = false);
+	// The companies the user is working in: what WorkIn said, or else all of theirs.
+	const std::vector<st_id>& WorkingIn(FEnv* Env);
+	// Odoo's check_company, for records that can have several companies: each of `Records` may
+	// link, through its fields marked CheckCompany, only to records that every one of its companies
+	// shares. A model's companies are its company_ids or its one company_id (none: every
+	// company's, and then what it links to must be every company's too). `Slots` are the fields
+	// written, or null for a new record. Throws an FError naming the field and the record.
+	void CheckCompanies(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots);
 	// Throws an FAccessError unless the user may do `Perm` to every one of these records by the
 	// record rules: one query. A record that is missing and one that is out of reach read the same.
 	void RequireRows(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);

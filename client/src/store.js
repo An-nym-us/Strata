@@ -14,6 +14,7 @@ export const state = reactive({
   pages: {}, // a form's address -> which page of each of its notebooks is open, to come back to
   slide: 'same', // the way the next screen comes in: 'forward', 'back' or 'same' (motion.js)
   saved: false, // a record was saved a moment ago: the form shows its tick
+  epoch: 0, // goes up when what the screens show may all have changed (other companies): they are drawn anew
 })
 
 const actions = new Map()
@@ -27,6 +28,15 @@ export function flashSaved() {
   state.saved = true
   clearTimeout(savedTimer)
   savedTimer = setTimeout(() => (state.saved = false), 1600)
+}
+
+// A save or a delete on these can change who the person is to the server (the companies they
+// work in): the session is read again after one, so the bar shows it at once.
+const aboutSelf = new Set(['res.users', 'res.company'])
+export async function selfMayHaveChanged(model) {
+  if (aboutSelf.has(model)) {
+    session.user = await api.whoami()
+  }
 }
 
 export function notify(text, kind = 'error') {
@@ -86,6 +96,14 @@ export async function logIn(login, password) {
 export async function changePassword(old, fresh) {
   await api.changePassword(old, fresh)
   await entered()
+}
+
+// Works in other companies from now on: the server keeps the choice, and every screen is
+// drawn anew, since which records there are depends on it.
+export async function workIn(companies) {
+  session.user = await api.companies(companies)
+  state.names = {}
+  state.epoch += 1
 }
 
 export async function logOut() {

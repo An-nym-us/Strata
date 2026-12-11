@@ -13,13 +13,15 @@ export default {
   name: 'ActionPage',
   setup() {
     const route = useRoute()
-    const loaded = shallowRef(null) // { path, action, screens, shown: null | { model, id, screens, own } }
+    // What is on screen, and the language its views were read in: a screen is drawn anew only
+    // once the views in a newly chosen language have arrived.
+    const loaded = shallowRef(null) // { path, lang, action, screens, shown: null | { model, id, screens, own } }
     const problem = shallowRef('')
     const trail = computed(() => trailOf(route))
 
     watch(
       () => [route.path, session.lang],
-      async ([path]) => {
+      async ([path, lang]) => {
         const now = trailOf(route)
         if (!now) {
           return
@@ -34,8 +36,8 @@ export default {
             // The action's own record uses the action's views; a linked one its model's form.
             shown = on.model ? { model: on.model, id: on.id, own: false, screens: await loadViews(on.model, [[false, 'form']]) } : { model: action.res_model, id: on.id, own: true, screens }
           }
-          if (route.path === path) {
-            loaded.value = { path, action, screens, shown }
+          if (route.path === path && session.lang === lang) {
+            loaded.value = { path, lang, action, screens, shown }
           }
         } catch (failure) {
           loaded.value = null
@@ -67,7 +69,7 @@ export default {
 <template>
 <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
 <div v-else-if="!loaded" class="empty">{{ t('Loading...') }}</div>
-<form-view v-else-if="loaded.shown" :key="'f' + loaded.path + session.lang" :model="loaded.shown.model" :screens="loaded.shown.screens"
+<form-view v-else-if="loaded.shown" :key="'f' + loaded.path + loaded.lang" :model="loaded.shown.model" :screens="loaded.shown.screens"
   :record-id="loaded.shown.id" :action="loaded.shown.own ? loaded.action : null" :trail="trail" :crumbs="crumbs"></form-view>
-<list-view v-else :key="'l' + loaded.action.id + session.lang" :action="loaded.action" :screens="loaded.screens" :trail="trail"></list-view>
+<list-view v-else :key="'l' + loaded.action.id + loaded.lang" :action="loaded.action" :screens="loaded.screens" :trail="trail"></list-view>
 </template>

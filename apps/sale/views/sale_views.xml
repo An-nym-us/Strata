@@ -54,6 +54,7 @@
                             <field name="name" readonly="1"/>
                             <field name="partner_id"/>
                             <field name="partner_email"/>
+                            <field name="company_id"/>
                         </group>
                         <group name="amounts">
                             <field name="amount"/>

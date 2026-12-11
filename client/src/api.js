@@ -75,6 +75,8 @@ export const api = {
   // Someone who manages users gives user `id` a password, giving their own again. With `fresh`
   // null the server makes one up and answers it once as `password`.
   givePassword: (id, own, fresh) => send('POST', '/session/password/give', fresh === null ? { id, password: own } : { id, password: own, new: fresh }),
+  // Which of the person's companies to work in from now on, the current one first; the answer is who they are now.
+  companies: (ids) => send('POST', '/session/companies', { ids }),
   // API keys, never the keys themselves: one's own, or (for who manages users) those of user `id`.
   keys: () => send('GET', '/session/apikeys'),
   keysOf: (id) => send('POST', '/session/apikeys/of', { id }),

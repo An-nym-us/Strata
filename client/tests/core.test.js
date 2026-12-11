@@ -267,6 +267,20 @@ test('motion: the account page is one step in from the home screen', async () =>
   assert.equal(slideOf({ name: 'account', params: {} }, { name: 'action', params: { action: '3' } }), 'same')
 })
 
+test('companies: ticking, working in one alone, and what the bar shows', async () => {
+  const { alone, shownOf, ticked } = await import('../src/companies.js')
+  assert.deepEqual(ticked([1], 3, true), [1, 3]) // the current one stays current
+  assert.deepEqual(ticked([1, 3], 3, true), [1, 3])
+  assert.deepEqual(ticked([1, 3], 1, false), [3]) // the next one becomes current
+  assert.deepEqual(ticked([3], 3, false), [3]) // the last one stays: a person always works somewhere
+  assert.deepEqual(ticked([1, 3], 7, false), [1, 3])
+  assert.deepEqual(alone(3), [3])
+  const companies = [{ id: 1, name: 'North' }, { id: 3, name: 'South' }]
+  assert.deepEqual(shownOf(companies, [3, 1]), { name: 'South', more: 1 })
+  assert.deepEqual(shownOf(companies, [1]), { name: 'North', more: 0 })
+  assert.deepEqual(shownOf(companies, []), { name: '', more: 0 })
+})
+
 test('trail: the address holds the screens a person came through', async () => {
   const { cutTo, depthOfTrail, routeOf, shownOf, trailOf, withLink, withRecord } = await import('../src/trail.js')
   const at = (...trail) => ({ name: 'action', params: { action: '6', trail } })

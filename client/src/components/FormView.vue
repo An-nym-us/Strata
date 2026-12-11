@@ -7,7 +7,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 
 import { api } from '../api.js'
 import { isMany, sameValue, toServer } from '../format.js'
-import { attempt, flashSaved, notify, rememberName, state } from '../store.js'
+import { attempt, flashSaved, notify, rememberName, selfMayHaveChanged, state } from '../store.js'
 import { t } from '../texts.js'
 import { cutTo, depthOfTrail, routeOf, withLink, withRecord } from '../trail.js'
 import { fieldNames, offered } from '../views.js'
@@ -81,7 +81,9 @@ export default {
       await attempt(async () => {
         let values
         if (form.id) {
-          const got = await api.model(model, 'read', { ids: [form.id], fields: names })
+          // A record that is gone and one the person may not read (another company's, say) are
+          // answered alike, and shown alike: it is not there.
+          const got = await api.model(model, 'read', { ids: [form.id], fields: names }).catch((problem) => (problem.status === 403 || problem.status === 404 ? { records: [] } : Promise.reject(problem)))
           if (got.records.length === 0) {
             missing.value = true
             return
@@ -191,6 +193,7 @@ export default {
         }
         saved = true
         flashSaved()
+        await selfMayHaveChanged(model)
       })
       form.busy = false
       return saved
@@ -210,6 +213,7 @@ export default {
       }
       const done = await attempt(async () => {
         await api.model(model, 'unlink', { ids: [form.id] })
+        await selfMayHaveChanged(model)
         return true
       })
       if (done) {

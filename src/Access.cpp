@@ -827,7 +827,7 @@ namespace Strata::Core
 				Condition.Value.Type = ST_REF;
 				if (Which == ST_ENVREF_COMPANIES)
 				{
-					Condition.Ids = Plan.Companies;
+					Condition.Ids = Env->Working.empty() ? Plan.Companies : Env->Working;
 					continue;
 				}
 				Condition.Value.IntValue = Which == ST_ENVREF_USER ? Env->Who.Uid : (Which == ST_ENVREF_PARTNER ? Plan.Partner : UserCompany(Env, Plan));
@@ -930,20 +930,127 @@ namespace Strata::Core
 		return !Env->bSu && (PlanOf(Env).Ruled[Model->Abi.index] & Perm);
 	}
 
+	namespace
+	{
+		// Whether the user may work in the company.
+		bool IsTheirs(const FAccessPlan& Plan, st_id Company)
+		{
+			return std::find(Plan.Companies.begin(), Plan.Companies.end(), Company) != Plan.Companies.end();
+		}
+
+		// What is said of a company that is not the user's, whether or not there is such a company.
+		std::string NotTheirs(st_id Company)
+		{
+			return "company " + std::to_string(Company) + " is not one of the companies you work in";
+		}
+	} // namespace
+
 	st_id UserCompany(FEnv* Env, const FAccessPlan& Plan)
 	{
 		static const st_name Key = Intern("company_id");
 		const FVal* Set = Env->Ctx(Key);
 		if (!Set)
 		{
-			return Plan.Company;
+			return Env->Working.empty() ? Plan.Company : Env->Working.front();
 		}
 		const st_id Id = Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
-		if (Id && std::find(Plan.Companies.begin(), Plan.Companies.end(), Id) == Plan.Companies.end())
+		if (Id && !IsTheirs(Plan, Id))
 		{
-			throw FAccessError("company " + std::to_string(Id) + " is not one of the companies you work in");
+			throw FAccessError(NotTheirs(Id));
 		}
 		return Id;
+	}
+
+	namespace
+	{
+		// The field that says which companies a model's records belong to: company_ids (several)
+		// or company_id (one), a link to res.company. Null: its records are every company's.
+		const FField* CompanyField(const FModelClass* Model)
+		{
+			for (const char* Name : {"company_ids", "company_id"})
+			{
+				const st_name Known = FindName(Name);
+				const int Slot = Known ? Model->Find(Known) : -1;
+				if (Slot >= 0 && Model->Fields[static_cast<size_t>(Slot)].Co && Model->Fields[static_cast<size_t>(Slot)].Co->NameS == "res.company")
+				{
+					return &Model->Fields[static_cast<size_t>(Slot)];
+				}
+			}
+			return nullptr;
+		}
+	} // namespace
+
+	void CheckCompanies(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
+	{
+		const FModelClass* Model = Cache->Cls;
+		std::vector<const FField*> Marked;
+		for (const FField& Field : Model->Fields)
+		{
+			if (Field.bCheckCompany && Field.Co)
+			{
+				Marked.push_back(&Field);
+			}
+		}
+		const FField* Own = Marked.empty() || Env->bDraft ? nullptr : CompanyField(Model); // a form being filled in is checked when it is saved
+		const auto bWritten = [&](const FField* Field)
+		{ return !Slots || std::find(Slots->begin(), Slots->end(), Field->Slot) != Slots->end(); };
+		if (!Own || (!bWritten(Own) && std::none_of(Marked.begin(), Marked.end(), bWritten)))
+		{
+			return; // no link is held to companies here, or none of what was written bears on it
+		}
+		// speed: one look at each linked record's companies per record saved; they are in the
+		// cache after the first, but a batch of new records could ask for them in one go.
+		for (uint32_t Index = 0; Index < Records.n; ++Index)
+		{
+			// Read as the system: the question is what the records are, not what the user may see of them.
+			const FRecordset Record(&Env->SudoAbi, st_rs{Records.cache, Records.rows + Index, 1, 0});
+			const std::vector<st_id> Mine = Record.Related(NameOf(Own->Name)).Ids();
+			for (const FField* Field : Marked)
+			{
+				const FField* Theirs = CompanyField(Field->Co);
+				const FRecordset Linked = Theirs ? Record.Related(NameOf(Field->Name)) : FRecordset();
+				for (uint32_t At = 0; Theirs && At < Linked.Num(); ++At)
+				{
+					const std::vector<st_id> Shared = Linked[At].Related(NameOf(Theirs->Name)).Ids();
+					const bool bEveryOne = !Mine.empty() && std::all_of(Mine.begin(), Mine.end(), [&](st_id Company)
+					{ return std::find(Shared.begin(), Shared.end(), Company) != Shared.end(); });
+					if (!Shared.empty() && !bEveryOne)
+					{ // the other record's companies are not named: the user may know nothing of them
+						throw FError(Field->Label + ": '" + std::string(Base::DisplayName(Linked[At])) + "' is not shared with every company this record belongs to");
+					}
+				}
+			}
+		}
+	}
+
+	void WorkIn(FEnv* Env, const std::vector<st_id>& Companies, bool bKept)
+	{
+		const FAccessPlan& Plan = PlanOf(Env);
+		std::vector<st_id> Chosen;
+		for (const st_id Id : Companies)
+		{
+			if (!IsTheirs(Plan, Id))
+			{
+				if (!bKept)
+				{
+					throw FAccessError(NotTheirs(Id));
+				}
+			}
+			else if (std::find(Chosen.begin(), Chosen.end(), Id) == Chosen.end())
+			{
+				Chosen.push_back(Id);
+			}
+		}
+		if (bKept && Chosen.empty() && Plan.Company)
+		{
+			Chosen.push_back(Plan.Company);
+		}
+		Env->Working = std::move(Chosen);
+	}
+
+	const std::vector<st_id>& WorkingIn(FEnv* Env)
+	{
+		return Env->Working.empty() ? PlanOf(Env).Companies : Env->Working;
 	}
 
 	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm)

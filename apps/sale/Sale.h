@@ -100,8 +100,8 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	static constexpr auto _description = "Sales order";
 
 	Strata::FChar Name = Char("name").String("Order Reference").Required().Default("New").Copy(false);
-	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict); // a customer with orders cannot be deleted
-	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                             // charged on top of the lines
+	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict).CheckCompany(); // a customer with orders cannot be deleted; one the order's company shares
+	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                                            // charged on top of the lines
 	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
 	Strata::TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");
 	// Kept up to date whenever a line is added, removed, moved or repriced; stored, so it can be searched.

@@ -32,6 +32,9 @@ namespace Strata::Core::Auth
 		st_id Uid = 0;
 		bool bMustChange = false; // the password must be changed before anything else is allowed
 		bool bKey = false;        // came with an API key, not a session
+		// The companies the session's user chose to work in, the current one first, as kept; they
+		// are checked against the user's own when used (Core::WorkIn). None: nothing was chosen.
+		std::vector<st_id> Companies;
 	};
 
 	// The user of a session token (the cookie's value), if the session is alive and its user
@@ -62,6 +65,8 @@ namespace Strata::Core::Auth
 	FLogin Login(std::string_view Login, std::string_view Password, std::string_view Device);
 	// Ends a session.
 	void Logout(std::string_view Token);
+	// Keeps with a session the companies its user chose to work in, the current one first.
+	void KeepCompanies(std::string_view Token, const std::vector<st_id>& Companies);
 
 	struct FChange
 	{

@@ -2557,6 +2557,14 @@ namespace Strata
 		{
 			return Attr("groups", FValue(Roles));
 		}
+		// Odoo's check_company=True, on a link: the record may link only to records that every one
+		// of its companies shares. A model's companies are its company_ids (several; none: every
+		// company) or its one company_id; a save that links to a record of other companies is
+		// refused, naming the field.
+		FFieldSpec& CheckCompany(bool bOn = true)
+		{
+			return Attr("check_company", FValue(bOn));
+		}
 		// Keeps a computed or related field in the database as well, so it can be
 		// searched. Without it the value is worked out when it is read.
 		FFieldSpec& Stored(bool bOn = true)

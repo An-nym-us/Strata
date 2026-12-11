@@ -82,6 +82,10 @@ namespace Strata::Server
 				: Handle(Host::NewEnvAs(Who.Uid)), Env(Owner(Handle.get())), Before(GAsking)
 			{
 				GAsking = Env;
+				if (!Who.bKey)
+				{ // a session works in the companies it kept, or in the user's own until it chooses; a key in all of the user's
+					Core::WorkIn(Env, Who.Companies, true);
+				}
 			}
 			~FRequest()
 			{
@@ -654,6 +658,20 @@ namespace Strata::Server
 		FJson FieldValue(FRequest& Rq, FCache* Cache, uint32_t Row, uint32_t Slot)
 		{
 			const Core::FField& Field = Cache->Cls->Fields[Slot];
+			if (IsMany(Field.Type) && Field.Co && Core::Ruled(Rq.Env, Field.Co, ST_PERM_READ))
+			{ // a list names the records its reader may read, as in Odoo: the others are not counted either
+				const st_rs Mine = Core::RelGet(Rq.Env, Cache, Row, Slot);
+				if (!Rq.Env->Error.empty())
+				{
+					Raise(Rq.Env);
+				}
+				FJson Out = FJson::array();
+				for (uint32_t Index = 0; Index < Mine.n; ++Index)
+				{
+					Out.push_back(Core::C(Mine.cache)->Ids[Mine.rows[Index]]);
+				}
+				return Out;
+			}
 			st_value Value{};
 			if (!CellGet(Rq.Env, Cache, Row, Slot, &Value))
 			{
@@ -850,7 +868,9 @@ namespace Strata::Server
 				Json["help"] = Shown(Model, "help." + Name, Field.Help);
 			}
 			Json["required"] = Field.Required();
-			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0 || Field.Computed();
+			// A computed field is only read, unless a value set on it goes somewhere: a related field
+			// declared with Readonly(false) (a company's name), or one with an inverse method.
+			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0 || (Field.Computed() && !Field.bWriteThrough && Field.InverseName.empty());
 			Json["searchable"] = !Field.Computed() || Field.Stored();
 			if (Field.Comodel)
 			{
@@ -1734,7 +1754,7 @@ namespace Strata::Server
 				}
 				if (Item.value().is_array() || Item.value().is_object())
 				{
-					continue; // lists and objects in a context are for the client; nothing here reads them
+					continue; // lists and objects in a context are for the client; allowed_company_ids alone is read, below
 				}
 				Values.Set(Item.key(), FValue(Loose(Rq, Item.value(), "\"" + Item.key() + "\" in the context")));
 			}
@@ -1747,6 +1767,25 @@ namespace Strata::Server
 					GApi->context_pop(Env, Mark);
 				}
 			} Pushed{Rq.Env->Raw(), GApi->context_push(Rq.Env->Raw(), Values.Raw())};
+			struct FWorking
+			{ // the companies the request worked in before this action said its own
+				Core::FEnv* Env;
+				std::vector<st_id> Was;
+				~FWorking()
+				{
+					Env->Working = std::move(Was);
+				}
+			} Working{Rq.Env, Rq.Env->Working};
+			if (Given.contains("allowed_company_ids"))
+			{ // Odoo's key: the companies to work in for this action, the current one first; none: all of the user's
+				const FJson& List = Given["allowed_company_ids"];
+				if (!List.is_array() || !std::all_of(List.begin(), List.end(), [](const FJson& One)
+				{ return One.is_number_integer(); }))
+				{
+					Fail(400, "\"allowed_company_ids\" in the context is a list of company ids, the one to work in first");
+				}
+				Core::WorkIn(Rq.Env, List.get<std::vector<st_id>>());
+			}
 			if (Given.contains("company_id"))
 			{ // a company that is not one of the user's is refused here, before anything is done for it
 				Strata::FEnv(Rq.Env->Raw()).Company();

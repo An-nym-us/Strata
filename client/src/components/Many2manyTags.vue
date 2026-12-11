@@ -5,7 +5,8 @@ import { useMatches } from './matches.js'
 
 export default {
   name: 'Many2manyTags',
-  props: { field: Object, modelValue: Array, readonly: Boolean },
+  // placeholder: what the empty field says of itself ("Every company"); with tags in it, how to add more
+  props: { field: Object, modelValue: Array, readonly: Boolean, placeholder: String },
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     const matches = useMatches(() => props.field.model, () => props.modelValue || [])
@@ -36,7 +37,7 @@ export default {
 <div class="tags">
   <span v-for="id in modelValue || []" :key="id" class="tag">{{ label(id) }}<button v-if="!readonly" class="tag-x" type="button" aria-label="Remove" @click="remove(id)">×</button></span>
   <div v-if="!readonly" class="rel tags-add">
-    <input type="text" class="f-input" :value="matches.typed" :placeholder="t('Search to add...')"
+    <input type="text" class="f-input" :value="matches.typed" :placeholder="placeholder && !(modelValue || []).length ? placeholder : t('Search to add...')"
       @focus="show" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="enter" @keydown.esc="matches.open = false">
     <div v-if="matches.open && matches.found.length" class="rel-list">
       <div v-for="(pair, at) in matches.found" :key="pair[0]" class="rel-item" :class="{ on: at === matches.at }" @mousedown.prevent="add(pair)">{{ pair[1] }}</div>

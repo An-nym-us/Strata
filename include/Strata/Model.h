@@ -345,6 +345,15 @@ namespace Strata
 				}
 				return *this;
 			}
+			// A link held to records that every one of the record's companies shares (Odoo's check_company).
+			STRATA_INLINE TFieldDecl& CheckCompany(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->CheckCompany(bOn);
+				}
+				return *this;
+			}
 			STRATA_INLINE TFieldDecl& CurrencyField(std::string_view Field)
 			{
 				if (Spec)

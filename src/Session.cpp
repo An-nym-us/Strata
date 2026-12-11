@@ -132,6 +132,10 @@ namespace Strata::Server::Session
 		{
 			const Host::FEnvPtr Handle = Host::NewEnvAs(Who.Uid);
 			const Strata::FEnv Env(Handle.get());
+			if (!Who.bKey)
+			{ // a session works in the companies it kept, or in the user's own until it chooses
+				Core::WorkIn(Core::Owner(Handle.get()), Who.Companies, true);
+			}
 			const FRecordset User = Env.User();
 			FJson Out = FJson::object();
 			Out["uid"] = Who.Uid;
@@ -148,8 +152,16 @@ namespace Strata::Server::Session
 			const FRecordset Company = User.Related("company_id");
 			Out["company_id"] = Company.IsEmpty() ? FJson() : FJson(Company.Id());
 			Out["company_ids"] = User.Related("company_ids").Ids();
+			Out["allowed_company_ids"] = Core::WorkingIn(Core::Owner(Handle.get())); // the ones being worked in, the current one first
 			if (bFull)
 			{
+				FJson Names = FJson::array(); // for the picker: the user's companies by name, whatever their roles let them read
+				const FRecordset Theirs = User.Related("company_ids");
+				for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
+				{
+					Names.push_back({{"id", Theirs[Index].Id()}, {"name", std::string(Base::DisplayName(Theirs[Index]))}});
+				}
+				Out["companies"] = std::move(Names);
 				Out["groups"] = User.Related("group_ids").Ids();
 				Out["is_admin"] = Env.HasGroup("base.group_system");
 			}
@@ -201,9 +213,9 @@ namespace Strata::Server::Session
 		                                              : Parts.size() == 4   ? Parts[2] + "/" + Parts[3]
 		                                                                    : "?";
 		const bool bReads = What.empty() || What == "apikeys";
-		if (What != "" && What != "login" && What != "logout" && What != "password" && What != "apikeys" && What != "apikeys/revoke" && What != "apikeys/of" && What != "password/give")
+		if (What != "" && What != "login" && What != "logout" && What != "password" && What != "apikeys" && What != "apikeys/revoke" && What != "apikeys/of" && What != "password/give" && What != "companies")
 		{
-			return Refuse(404, "under /api/session there are login, logout, password, password/give, apikeys, apikeys/of and apikeys/revoke");
+			return Refuse(404, "under /api/session there are login, logout, password, password/give, companies, apikeys, apikeys/of and apikeys/revoke");
 		}
 		if (!bPost && !(bGet && bReads))
 		{
@@ -253,6 +265,37 @@ namespace Strata::Server::Session
 			}
 			return Answer(Out);
 		}
+		if (What == "companies")
+		{ // which of their companies the person works in from now on, the current one first: kept with the session
+			if (Who.bKey)
+			{
+				return Refuse(403, "a request with an API key says its companies itself: {\"context\": {\"allowed_company_ids\": [...]}}", "session_required");
+			}
+			if (Who.bMustChange)
+			{
+				return ChangeFirst();
+			}
+			const bool bList = Given.contains("ids") && Given["ids"].is_array() && !Given["ids"].empty() &&
+			                   std::all_of(Given["ids"].begin(), Given["ids"].end(), [](const FJson& One)
+			{ return One.is_number_integer(); });
+			if (!bList)
+			{
+				return Refuse(422, "say which: {\"ids\": [<a company's id>, ...]}, the one to work in first");
+			}
+			const Host::FEnvPtr Handle = Host::NewEnvAs(Who.Uid);
+			try
+			{
+				Core::WorkIn(Core::Owner(Handle.get()), Given["ids"].get<std::vector<st_id>>());
+			}
+			catch (const FAccessError& Error)
+			{ // a company that is not theirs, or that does not exist: the same words
+				return Refuse(403, Error.what());
+			}
+			Auth::FWho Now = Who;
+			Now.Companies = Core::Owner(Handle.get())->Working;
+			Auth::KeepCompanies(CookieOf(In, SessionCookie), Now.Companies);
+			return Answer(Describe(Now, true));
+		}
 		if (Who.bKey)
 		{ // a key that leaked cannot make itself permanent: it changes no password and makes no key
 			return Refuse(403, "an API key cannot change the password or the keys: log in with the password", "session_required");
@@ -273,6 +316,7 @@ namespace Strata::Server::Session
 			}
 			Auth::FWho Now = Who;
 			Now.bMustChange = false;
+			Auth::KeepCompanies(Changed.Token, Who.Companies); // the session goes on where it was, under its new token
 			FReply Out = Answer(Describe(Now, false));
 			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Changed.Token, "/api", Auth::SessionSeconds));
 			return Out;

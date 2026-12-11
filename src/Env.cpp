@@ -1735,6 +1735,23 @@ namespace Strata::Core
 				Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::Before);
 				if (Op == ST_IDS)
 				{
+					if (Ruled(Env, Field.Co, ST_PERM_READ))
+					{ // a new list replaces what its writer could see: links to records the rules hide from them stay (Odoo)
+						// access: read to keep, never shown: the hidden links go back as they were
+						std::vector<st_id> Linked;
+						for (const auto& [Mine, Other] : Store.RelRead(Rel, {Id}))
+						{
+							Linked.push_back(Other);
+						}
+						const std::vector<st_id> Seen = ReadableOf(Env, Field.Co, Linked);
+						for (const st_id Other : Linked)
+						{
+							if (std::find(Seen.begin(), Seen.end(), Other) == Seen.end() && std::find(Ids.begin(), Ids.end(), Other) == Ids.end())
+							{
+								Ids.push_back(Other);
+							}
+						}
+					}
 					Store.RelRemove(Rel, {Id}, nullptr);
 					Store.RelAdd(Rel, Id, Ids);
 				}
@@ -1771,6 +1788,10 @@ namespace Strata::Core
 					Env->Rethrow();
 				}
 				std::vector<st_id> Current(Now.u.ids, Now.u.ids + (Now.type == ST_IDS ? Now.len : 0));
+				if (Ruled(Env, Field.Co, ST_PERM_READ))
+				{ // as for a many2many: the lines the rules hide from the writer are not theirs to drop
+					Current = ReadableOf(Env, Field.Co, Current);
+				}
 				for (st_id Id : Current)
 				{
 					if (std::find(Ids.begin(), Ids.end(), Id) == Ids.end())
@@ -1808,9 +1829,9 @@ namespace Strata::Core
 				{
 					return UserCompany(Env, Plan);
 				}
-				if (!Env->Ctx(Key) && Plan.Company)
+				if (!Env->Ctx(Key) && (Plan.Company || !Env->Working.empty()))
 				{
-					return Plan.Company;
+					return UserCompany(Env, Plan); // the first of those they are working in, or their own
 				}
 			}
 			if (const FVal* Set = Env->Ctx(Key))
@@ -2183,6 +2204,7 @@ namespace Strata::Core
 				{
 					RunChecks(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
 				}
+				CheckCompanies(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
 				if (bRuled)
 				{
 					if (Env->CreatedInBatch)
@@ -2539,6 +2561,7 @@ namespace Strata::Core
 				{
 					RunChecks(Env, Cache, Call->self, &Written);
 				}
+				CheckCompanies(Env, Cache, Call->self, &Written);
 				if (Cache->SeenEpoch == Env->SeenEpoch)
 				{ // whether the user may read these is asked again: the change may have moved them out of reach
 					for (uint32_t Index = 0; Index < Call->self.n; ++Index)

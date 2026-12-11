@@ -4,6 +4,8 @@
 #include "Core.h"
 #include "Crypto.h"
 
+#include <json.hpp>
+
 #include <Strata/BaseModels.h>
 #include <Strata/Host.h>
 
@@ -298,7 +300,12 @@ namespace Strata::Core::Auth
 			Sys.Env.Commit();
 			return {};
 		}
-		const FWho Who{User.Id(), User.Get("must_change_password").AsBool(), false};
+		FWho Who{User.Id(), User.Get("must_change_password").AsBool(), false, {}};
+		const FValue Kept = Session.Get("companies");
+		if (!Kept.IsNull())
+		{ // written by KeepCompanies alone: a list of ids
+			Who.Companies = nlohmann::json::parse(Kept.AsStr()).get<std::vector<st_id>>();
+		}
 		if (At - Seen > TouchSeconds * Second)
 		{
 			Base::Write(Session, Sys.Env.Vals({{"last_seen", FValue(FDatetimeValue{At})}, {"expires", FValue(FDatetimeValue{At + SessionSeconds * Second})}}));
@@ -404,6 +411,17 @@ namespace Strata::Core::Auth
 		if (!Session.IsEmpty())
 		{
 			Base::Unlink(Session);
+			Sys.Env.Commit();
+		}
+	}
+
+	void KeepCompanies(std::string_view Token, const std::vector<st_id>& Companies)
+	{
+		FSystem Sys;
+		const FRecordset Session = Row(Sys.Env, Token, "session");
+		if (!Session.IsEmpty())
+		{
+			Base::Write(Session, Sys.Env.Vals({{"companies", FValue(nlohmann::json(Companies).dump())}}));
 			Sys.Env.Commit();
 		}
 	}
