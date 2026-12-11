@@ -481,7 +481,16 @@ extern "C"
 		uint64_t layout_hash;
 		const char* name;
 		const char* version;
-		const char* depends; /* comma separated app names */
+		/* Comma separated entries, each one of:
+		 *   "contacts"                    an app this one depends on
+		 *   "contacts 1.2"                ... at 1.2 or newer, below 2.0
+		 *   "contacts 1.2 @1.4:<hex>"     ... and the build saw contacts 1.4, whose headers have that fingerprint
+		 *   "after hr"                    set up after hr when hr is installed too; hr is not needed
+		 *   "=<hex>"                      the fingerprint of this app's own headers
+		 * Names are lowercase letters, digits and '_' ("after" is not one); versions are numbers
+		 * and dots; fingerprints lowercase hexadecimal.
+		 * cmake/StrataApp.cmake writes it from app.json. */
+		const char* depends;
 		const char* summary;
 		int(STRATA_CALL* define)(const st_host_api* api, st_appdef* app); /* 1 = ok */
 	} st_app_info;

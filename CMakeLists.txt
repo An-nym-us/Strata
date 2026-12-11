@@ -26,7 +26,7 @@ endif()
 file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/Fuzz*.cpp")
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
-add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
+add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
   src/Data.cpp src/Views.cpp src/Crypto.cpp third_party/pugixml/pugixml.cpp)
 target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
 
@@ -106,7 +106,7 @@ target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CM
 if(MSVC)
   target_compile_options(strata_tests PRIVATE /bigobj)
 endif()
-target_compile_definitions(strata_tests PRIVATE STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}"
+target_compile_definitions(strata_tests PRIVATE STRATA_SOURCE_DIR="${CMAKE_SOURCE_DIR}" STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}"
   STRATA_FUZZ_DIR="${CMAKE_SOURCE_DIR}/tests/fuzz")
 add_dependencies(strata_tests ${fixture_targets})
 if(app_targets)

@@ -23,6 +23,25 @@ namespace Strata::Host
 	{
 		std::string Name, Version, Summary, Path;
 		std::vector<std::string> Depends;
+		// Each dependency as the library gives it: "contacts 1.2 @1.4:<interface>" is contacts 1.2 or
+		// newer, below 2.0, and the build saw contacts 1.4 with headers whose fingerprint is <interface>.
+		std::vector<std::string> Needs;
+		std::vector<std::string> After; // set up after these apps when they are installed too
+		std::string Interface;          // the fingerprint of this app's own headers, from its build
+	};
+
+	// Something wrong between the mounted apps, their libraries and the database.
+	struct FAppProblem
+	{
+		enum EKind
+		{
+			Error,   // refused: the database is not opened (the server does not start), the app is not installed
+			Warning, // it runs, but its library was built against other code than what is mounted now
+			Note     // a choice the admin made, said so it is not forgotten
+		};
+		EKind Kind = Error;
+		std::string App; // the app it is about
+		std::string Text;
 	};
 
 	struct FFieldInfo
@@ -45,10 +64,12 @@ namespace Strata::Host
 	// The database. A running program has exactly one, with one set of installed
 	// apps. Open() says where its records are kept:
 	//   "memory"                                  nothing is kept (tests, experiments)
+	//   "memory:<name>"                           kept until the program ends, to close and open again (tests)
 	//   "postgres:host=... dbname=... user=..."   libpq connection settings
 	//   "postgres://user@host/dbname"             or a libpq connection address
 	//   "postgres[schema]:..."                    keep everything in one schema
-	// Opening restores the apps that were installed last time. Without Open(),
+	// Opening restores the apps that were installed last time, after the checks
+	// below (CheckApps); with an error among them it is refused. Without Open(),
 	// the first use starts an empty database in memory.
 	bool Open(const std::string& Storage, std::string& Err);
 	bool Close(std::string& Err); // refused while environments are open
@@ -58,6 +79,33 @@ namespace Strata::Host
 	// of any whose stored version is older than the one mounted. Opening the
 	// database does this by itself for every app whose version changed.
 	bool Upgrade(const std::vector<std::string>& Apps, std::string& Err);
+	// App dependencies. Opening a database refuses, listing every problem, when an installed
+	// app's library is missing, could not be mounted (built for another interface), is older
+	// than the database, needs what is not there, or was built against another major version
+	// of an app it depends on. A library built against other code of the same major version
+	// starts with warnings until the admin chooses, per app, to rebuild it, run it anyway or
+	// switch it off (`strata apps check`). Switching an app off keeps out what it was built
+	// against, not its library: that must still be there, current and not older than the database.
+	//
+	// CheckApps lists those problems: for the database in use when Storage is "" (opened
+	// empty in memory on first use, as by every other call), else for the database in
+	// Storage, which must not be open. False only when the database could not be read.
+	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& Err);
+	// The same problems for every mounted app, as if all were installed, and every library
+	// that was refused (an Error: installed, it would keep a database shut). No database is read.
+	std::vector<FAppProblem> CheckMountedApps();
+	// The admin's choice for an installed app, kept in the database (which must not be open):
+	//   "off"         it and the apps that need it are kept out the next time the database opens; their records stay
+	//   "on"          back in, with the apps it needs
+	//   "run anyway"  its present mismatch is accepted; a different one later warns again. Refused for a real break.
+	// `Changed` gets the apps whose choice changed.
+	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& Err);
+	// Where the order of the open database's apps was decided only by their names, neither app
+	// depending on the other nor naming it in "after": two apps that override the same method or
+	// field, subscribe to the same event, give the same record in their data files, or change the
+	// same view at the same priority (applied in the order the changes were made: by name, or by
+	// which app was installed first).
+	std::vector<std::string> NameDecided();
 	// Runs the scheduled jobs (ir.cron) that are due, each in a transaction of its
 	// own, and says how many ran. A job that fails is undone and noted on its
 	// record; what went wrong is added to Err. The server calls this every minute.

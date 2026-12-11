@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <sstream>
 
 namespace Strata::Core
@@ -151,9 +152,9 @@ namespace Strata::Core
 			}
 		};
 
-		std::string FullId(const FLoad& Load, std::string_view Id)
+		std::string FullId(const std::string& App, std::string_view Id)
 		{
-			return Id.find('.') == std::string_view::npos ? Load.App + "." + std::string(Id) : std::string(Id);
+			return Id.find('.') == std::string_view::npos ? App + "." + std::string(Id) : std::string(Id);
 		}
 
 		// The row of ir.model.data for an external id; empty when there is none.
@@ -166,7 +167,7 @@ namespace Strata::Core
 		// The record an external id names.
 		st_id RefId(FLoad& Load, std::string_view Id)
 		{
-			const std::string Full = FullId(Load, Id);
+			const std::string Full = FullId(Load.App, Id);
 			auto Found = Load.Known.find(Full);
 			if (Found == Load.Known.end())
 			{
@@ -728,7 +729,7 @@ namespace Strata::Core
 				Load.Fail("a record of " + Model->NameS + " has no id. Every record needs one, so that loading the file again updates it instead of making another");
 			}
 			const FRecordset Records = Load.Sdk[Model->NameS];
-			const std::string Full = FullId(Load, Id);
+			const std::string Full = FullId(Load.App, Id);
 			const size_t Dot = Full.find('.');
 			Load.Seen.insert(Full);
 			const FRecordset Row = DataRow(Load, Full);
@@ -827,7 +828,7 @@ namespace Strata::Core
 			if (const pugi::xml_attribute Action = Node.attribute("action"))
 			{
 				const st_id ActionId = RefId(Load, Action.value());
-				const std::string ActionModel = Load.Known[FullId(Load, Action.value())].first;
+				const std::string ActionModel = Load.Known[FullId(Load.App, Action.value())].first;
 				Values.Set("action", ActionModel + "," + std::to_string(ActionId));
 				if (Name.empty())
 				{ // an entry without a name takes its action's
@@ -891,7 +892,7 @@ namespace Strata::Core
 				}
 				else if (Tag == "delete")
 				{
-					const std::string Full = FullId(Load, Node.attribute("id").value());
+					const std::string Full = FullId(Load.App, Node.attribute("id").value());
 					const FRecordset Row = DataRow(Load, Full);
 					if (!Row.IsEmpty())
 					{
@@ -1075,14 +1076,18 @@ namespace Strata::Core
 			Load.File = FileName;
 		}
 
+		bool IsCsv(const FAppDef::FFile& File)
+		{
+			return File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
+		}
+
 		// One file: CSV when its name ends in .csv, XML otherwise.
 		void LoadFile(FLoad& Load, const FAppDef::FFile& File)
 		{
 			Load.File = File.Name;
-			const bool bCsv = File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
 			try
 			{
-				if (bCsv)
+				if (IsCsv(File))
 				{
 					LoadCsv(Load, File.Bytes);
 				}
@@ -1256,34 +1261,6 @@ namespace Strata::Core
 			}
 		}
 
-		// 1.10 is newer than 1.9: versions compare number by number.
-		int CompareVersions(std::string_view Left, std::string_view Right)
-		{
-			size_t LeftAt = 0, RightAt = 0;
-			const auto Part = [](std::string_view Text, size_t& At)
-			{
-				long long Number = 0;
-				for (; At < Text.size() && Text[At] != '.'; ++At)
-				{
-					if (std::isdigit(static_cast<unsigned char>(Text[At])))
-					{
-						Number = Number * 10 + (Text[At] - '0');
-					}
-				}
-				++At;
-				return Number;
-			};
-			while (LeftAt < Left.size() || RightAt < Right.size())
-			{
-				const long long First = Part(Left, LeftAt), Second = Part(Right, RightAt);
-				if (First != Second)
-				{
-					return First < Second ? -1 : 1;
-				}
-			}
-			return 0;
-		}
-
 	} // namespace
 
 	bool PythonToJson(std::string_view Source, std::string& Json)
@@ -1414,7 +1391,7 @@ namespace Strata::Core
 			// Apps that are mounted but not installed are listed too, so a client can offer them.
 			for (const FAppDef& App : Rt().Apps)
 			{
-				if (Installed.count(App.Name))
+				if (Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}
@@ -1441,6 +1418,51 @@ namespace Strata::Core
 			}
 			throw;
 		}
+	}
+
+	std::vector<std::string> DataIds(const FAppDef& App)
+	{
+		std::vector<std::string> Out;
+		// <record>, <menuitem> (inside another, too) and <delete>, inside <odoo> or <data>.
+		const std::function<void(const pugi::xml_node&)> Walk = [&](const pugi::xml_node& Parent)
+		{
+			for (const pugi::xml_node& Node : Parent.children())
+			{
+				const std::string_view Tag = Node.name(), Id = Node.attribute("id").value();
+				if ((Tag == "record" || Tag == "menuitem" || Tag == "delete") && !Id.empty())
+				{
+					Out.push_back(FullId(App.Name, Id));
+				}
+				if (Tag == "data" || Tag == "menuitem")
+				{
+					Walk(Node);
+				}
+			}
+		};
+		for (const FAppDef::FFile& File : App.Data)
+		{
+			if (IsCsv(File))
+			{
+				const std::vector<std::vector<std::string>> Rows = ParseCsv(File.Bytes);
+				for (size_t Column = 0; !Rows.empty() && Column < Rows[0].size(); ++Column)
+				{
+					for (size_t Row = 1; Trimmed(Rows[0][Column]) == "id" && Row < Rows.size(); ++Row)
+					{
+						if (Column < Rows[Row].size() && !Trimmed(Rows[Row][Column]).empty())
+						{
+							Out.push_back(FullId(App.Name, Trimmed(Rows[Row][Column])));
+						}
+					}
+				}
+				continue;
+			}
+			pugi::xml_document Document;
+			if (Document.load_buffer(File.Bytes.data(), File.Bytes.size()))
+			{
+				Walk(Document.document_element());
+			}
+		}
+		return Out;
 	}
 
 	void DropAppData(FDatabase& Database, const std::string& App)

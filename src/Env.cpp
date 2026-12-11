@@ -2640,6 +2640,14 @@ namespace Strata::Core
 				Active.Value.IntValue = 1;
 				Terms.push_back(std::move(Active));
 			}
+			if (Env && !Model->OffRecords.empty())
+			{ // a switched-off app's records stay out of sight, archived or not
+				FStoreTerm Off;
+				Off.Column = "id";
+				Off.Op = ST_NOT_IN;
+				Off.Ids = Model->OffRecords;
+				Terms.push_back(std::move(Off));
+			}
 			return Terms;
 		}
 

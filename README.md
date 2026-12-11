@@ -117,7 +117,7 @@ benchmark (`strata_bigtable`, on PostgreSQL), which has still to be run with the
 build/strata new todo            # creates apps/todo
 ```
 
-An app is a folder with `app.json` (name, version, dependencies), a five-line
+An app is a folder with `app.json` (name, version, dependencies: see [App dependencies](#app-dependencies)), a five-line
 `CMakeLists.txt` and one or more `.cpp` files. A model is a class, declared the
 way Odoo declares one:
 
@@ -692,6 +692,60 @@ The pages are served with a content policy: the browser runs only the scripts
 that came from the server and shows the pages in no other site's frame. Text
 from records is always put on screen as text.
 
+## App dependencies
+
+```json
+{
+  "name": "loyalty",
+  "version": "1.3",
+  "depends": ["contacts 1.2"],
+  "after": ["sale"]
+}
+```
+
+`"contacts 1.2"` takes contacts 1.2 or newer, below 2.0; `"contacts"` takes any version. `"after"`
+needs nothing: when sale is installed too, loyalty is set up after it (its overrides run first), and
+when it is not, nothing happens. Apps are set up after what they depend on and what they name in
+`"after"`; where that leaves a choice, the first by name goes next. Two apps that depend on each other,
+directly or not, are refused with the circle named.
+
+The build writes into each library the fingerprint of its headers and, for every app it depends on,
+the version and fingerprint it was built against. When the apps meet:
+
+```mermaid
+flowchart TD
+    Lib[an app's library] --> Abi{built for this<br>interface version?}
+    Abi -- no --> Stale[stale: not mounted]
+    Abi -- yes --> Major{built against the same major<br>version of each app it needs?}
+    Major -- no --> Break[real break: refused]
+    Major -- yes --> Same{same version and headers?}
+    Same -- yes --> Runs[runs]
+    Same -- no --> Warn[runs with a loud warning, until<br>the admin rebuilds it, runs it anyway<br>or switches it off]
+```
+
+Opening a database checks every installed app at once, and does not open while any of these holds:
+its library is missing or stale, older than the version the database has, needs what is not there, or
+breaks against what it was built on. Switching an app off keeps out what it was built against, not its
+library: a missing, stale or older library keeps the database shut until the right one is mounted.
+Every problem is listed, framed in `!` so nobody misses it:
+
+```
+strata apps check build/apps --db postgres:dbname=mydb                    # what is wrong, per app
+strata apps check build/apps --db postgres:dbname=mydb --off sale         # kept out at start, records stay
+strata apps check build/apps --db postgres:dbname=mydb --on sale          # back in, with what it needs
+strata apps check build/apps --db postgres:dbname=mydb --run-anyway sale  # accept this mismatch, not the next
+strata apps check build/apps --rebuild sale                               # cmake --build, then check again
+strata apps check build/apps                                              # every mounted app, no database
+```
+
+The choices are kept in the database (`ir.config_parameter`, `strata.apps.<app>`). A switched-off app
+stays installed: its tables and records are kept, and nothing of it runs or shows (what its data files
+put in other apps' models, such as its menus and its changes to their screens, is left out of every
+search until it is back); the apps that need it are switched off with it. A real break cannot be run
+anyway. The check also lists every spot where only the apps' names decided the order: two apps that
+override the same method or field, subscribe to the same event, give the same record in their data
+files, or change the same screen at the same priority; `"after"` decides it instead.
+
 ## Use it from a host program
 
 ```cpp
@@ -709,7 +763,8 @@ Env.Commit();
 ```
 
 `strata list <folder>` and `strata describe <folder> <app>...` show mounted apps
-and the composed models, fields and method chains.
+and the composed models, fields and method chains. `Host::CheckApps`, `Host::CheckMountedApps`,
+`Host::ChooseForApp` and `Host::NameDecided` are what `strata apps check` uses.
 
 ## Transactions and threads
 

@@ -164,7 +164,16 @@ namespace Strata::Core
 	struct FAppDef
 	{
 		std::string Name, Version, Summary, Path, Error;
-		std::vector<std::string> Depends;
+		std::vector<std::string> Depends; // the names of the apps in Needs
+		// One app this one depends on: the oldest version it accepts ("": any; "1.2" takes 1.2 or
+		// newer, below 2.0), and the version and interface of it that the build saw ("": not known).
+		struct FNeed
+		{
+			std::string App, Min, Built, Interface;
+		};
+		std::vector<FNeed> Needs;
+		std::vector<std::string> After; // apps it is set up after when they are installed too; no need for them
+		std::string Interface;          // a fingerprint of this app's headers, given by its build; "" if not known
 		std::deque<FModelDef> Models;
 		std::vector<FServiceDef> Services;
 		std::vector<FHookDef> Hooks;
@@ -389,7 +398,8 @@ namespace Strata::Core
 		{
 		}
 	};
-	std::unique_ptr<IStore> MakeMemoryStore();
+	// Name "": a store of its own. A name: the store kept under it for the life of the process.
+	std::unique_ptr<IStore> MakeMemoryStore(const std::string& Name = "");
 	// Connects with libpq. `Schema` may be empty; both throw Strata::FError on failure.
 	std::unique_ptr<IStore> MakePostgresStore(const std::string& Conninfo, const std::string& Schema);
 
@@ -534,6 +544,9 @@ namespace Strata::Core
 		std::vector<FCheck> Checks;
 		std::vector<FCheck> Onchanges; // methods run when a form changes one of these fields
 		bool bReacts = false;          // some computed field depends on this model's fields
+		// Records a switched-off app's data files made: kept, but no search finds them, so its
+		// screens, menus and jobs do not show or run (filled by FDatabase::Rebuild).
+		std::vector<st_id> OffRecords;
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -726,6 +739,9 @@ namespace Strata::Core
 	// function, delete), or CSV when `File` ends in .csv (named after its model). Throws
 	// Strata::FError naming the app and the file; what it wrote is in Env's transaction.
 	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes);
+	// The external ids ("app.id") an app's data files give records for, or delete, read from the files
+	// without loading them. A file that is not well-formed gives none here; loading it says why.
+	std::vector<std::string> DataIds(const FAppDef& App);
 	// A value written as Python in a view or an action ("[('state', '=', 'draft')]",
 	// "{'default_type': 'out'}") as JSON text; false when it is more than plain values.
 	bool PythonToJson(std::string_view Source, std::string& Json);
@@ -776,6 +792,7 @@ namespace Strata::Core
 	{
 		std::unique_ptr<IStore> Store; // the connection that changes tables and the list of installed apps
 		std::set<std::string> Installed{"base"};
+		std::set<std::string> Off; // installed, but switched off by the admin: kept out of the classes
 		std::atomic<int> OpenEnvs{0};
 		std::shared_ptr<FRegistry> Reg;
 		std::unordered_map<st_name, FVal> Settings;                              // guarded by Runtime::SharedMu
@@ -796,6 +813,7 @@ namespace Strata::Core
 		std::deque<FAppDef> Apps;
 		std::unordered_map<std::string, FAppDef*> ByName;
 		std::unique_ptr<FDatabase> Database;                                     // the one database of this process
+		std::map<std::string, std::string> Unmounted;                            // library file name without extension: why it was refused
 		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by SharedMu
 		// Mounting, installing, opening and closing take `Mu` alone; opening an
 		// environment shares it. Environments then run without it: each keeps the
@@ -809,11 +827,42 @@ namespace Strata::Core
 		FRuntime();
 		~FRuntime();
 		bool RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err);
-		std::vector<FAppDef*> Order(const std::set<std::string>& Want); // dependency order; throws
-		FDatabase& Db();                                                // opened in memory on first use, unless Host::Open() chose other storage
+		// The order apps are set up in: each after what it depends on and after the installed apps
+		// it names in "after"; where that leaves a choice, the first by name. Throws FError listing every problem.
+		std::vector<FAppDef*> Order(const std::set<std::string>& Want);
+		FDatabase& Db(); // opened in memory on first use, unless Host::Open() chose other storage
 	};
 	FRuntime& Rt();
 	void FillEnvApi(st_host_api& Api);
+
+	// ---- app dependencies (Apps.cpp) -----------------------------------------------
+
+	// 1.10 is newer than 1.9: versions compare number by number.
+	int CompareVersions(std::string_view Left, std::string_view Right);
+	// Reads an app's "depends" text (see st_app_info in Abi.h) into Needs, Depends, After and Interface,
+	// and checks the app's name. Throws FError.
+	void ReadDepends(FAppDef& App, std::string_view Text);
+	// What keeps these apps from being set up together: one that is not mounted, a dependency
+	// missing or at a version it does not accept, apps that depend on each other in a circle.
+	std::vector<Host::FAppProblem> NeedsProblems(const std::set<std::string>& Want);
+	// What a database keeps about its apps, read straight from the store before any class is built.
+	struct FStoredApps
+	{
+		std::set<std::string> Installed;             // switched-off apps included; base is not listed
+		std::map<std::string, std::string> Versions; // the version each app was last set up at (ir.module.module)
+		std::map<std::string, std::string> Choices;  // the admin's choice per app: "off", or "run anyway: <what was accepted>"
+	};
+	FStoredApps ReadStoredApps(IStore& Store);
+	// How an app's library compares with the apps it was built against, as they are mounted now. A
+	// different major version is a real break (an Error); another version or other headers of the same
+	// major are a Warning, or a Note when the admin chose to run it anyway. Gives the mismatch as a
+	// text that a "run anyway" choice keeps ("" when there is none).
+	std::string BuildProblems(const FAppDef& App, const std::map<std::string, std::string>& Choices, std::vector<Host::FAppProblem>& Out);
+	// Everything wrong with starting these apps, every problem at once. `Off` gets the apps that are
+	// switched off, those that need one included. An Error means the database must not be opened.
+	std::vector<Host::FAppProblem> StartProblems(const FStoredApps& Stored, std::set<std::string>& Off);
+	// "memory", "memory:<name>" (kept for the life of the process, for tests of a restart) or "postgres...".
+	std::unique_ptr<IStore> MakeStore(const std::string& Storage);
 
 	// The pieces of a text between separators, without spaces and without empty pieces:
 	// "a, b,,c" at ',' is a, b, c.

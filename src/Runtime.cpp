@@ -543,7 +543,7 @@ namespace Strata::Core
 		if (Info->abi_version != STRATA_ABI_VERSION)
 		{
 			Err = "it was built for Strata interface v" + std::to_string(Info->abi_version) + ", this host speaks v" +
-			      std::to_string(STRATA_ABI_VERSION);
+			      std::to_string(STRATA_ABI_VERSION) + (Info->abi_version < STRATA_ABI_VERSION ? ": it is stale, rebuild it" : "");
 			return false;
 		}
 		if (Info->struct_size != sizeof(st_app_info) || Info->layout_hash != STRATA_LAYOUT_HASH)
@@ -566,8 +566,17 @@ namespace Strata::Core
 		AppDef.Name = Info->name;
 		AppDef.Version = Info->version ? Info->version : "";
 		AppDef.Summary = Info->summary ? Info->summary : "";
-		AppDef.Depends = Split(Info->depends ? Info->depends : "", ',');
 		AppDef.Path = Path;
+		try
+		{
+			ReadDepends(AppDef, Info->depends ? Info->depends : "");
+		}
+		catch (const FError& Wrong)
+		{
+			Err = Wrong.what();
+			Apps.pop_back();
+			return false;
+		}
 		AppDef.Lib = Lib;
 		int Ok = Info->define(&Api, reinterpret_cast<st_appdef*>(&AppDef));
 		if (!Ok || !AppDef.Error.empty())
@@ -582,55 +591,6 @@ namespace Strata::Core
 			AddTexts(*this, Table.Name, Table.Bytes);
 		}
 		return true;
-	}
-
-	std::vector<FAppDef*> FRuntime::Order(const std::set<std::string>& Want)
-	{
-		std::map<std::string, int> Depth;
-		std::set<std::string> Visiting;
-		std::function<int(const std::string&)> Visit = [&](const std::string& Name) -> int
-		{
-			auto Found = Depth.find(Name);
-			if (Found != Depth.end())
-			{
-				return Found->second;
-			}
-			auto It = ByName.find(Name);
-			if (It == ByName.end())
-			{
-				throw FError("app '" + Name + "' is not mounted");
-			}
-			if (!Visiting.insert(Name).second)
-			{
-				throw FError("app '" + Name + "' depends on itself through other apps");
-			}
-			int Best = Name == "base" ? 0 : 1;
-			for (const std::string& Dep : It->second->Depends)
-			{
-				if (!ByName.count(Dep))
-				{
-					throw FError("app '" + Name + "' depends on '" + Dep + "', which is not mounted");
-				}
-				if (!Want.count(Dep))
-				{
-					throw FError("app '" + Name + "' needs app '" + Dep + "'");
-				}
-				Best = std::max(Best, Visit(Dep) + 1);
-			}
-			Visiting.erase(Name);
-			return Depth[Name] = Best;
-		};
-		std::vector<FAppDef*> Out;
-		for (const std::string& Name : Want)
-		{
-			Visit(Name);
-			Out.push_back(ByName[Name]);
-		}
-		std::sort(Out.begin(), Out.end(), [&](FAppDef* AppDef, FAppDef* OtherApp)
-		{
-			return std::make_pair(Depth[AppDef->Name], AppDef->Name) < std::make_pair(Depth[OtherApp->Name], OtherApp->Name);
-		});
-		return Out;
 	}
 
 	// The database is kept in memory unless Host::Open() chose other storage first.
@@ -751,6 +711,30 @@ namespace Strata::Core
 				Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
 			}
 		}
+		// What switched-off apps' data files put in the models that stay (views that change other apps'
+		// screens, menus, actions, jobs, records) is kept out of every search until they are back.
+		const FModelClass* ExternalIds = Next->Get(Intern("ir.model.data"));
+		if (!Off.empty() && ExternalIds)
+		{
+			FStoreTerm OffApps;
+			OffApps.Group = FStoreTerm::Any;
+			for (const std::string& App : Off)
+			{
+				FStoreTerm One;
+				One.Column = "module";
+				One.Op = ST_EQ;
+				One.Value = FVal::OfStr(App);
+				OffApps.Parts.push_back(std::move(One));
+			}
+			for (const std::vector<FVal>& Row : Store->Read(ExternalIds->Table, Store->Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
+			{
+				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next->Get(Intern(Row[0].Text())) : nullptr;
+				if (Model && Model != ExternalIds)
+				{
+					Model->OffRecords.push_back(static_cast<st_id>(Row[1].IntValue));
+				}
+			}
+		}
 		// Everything succeeded: swap. Environments already open keep the old registry.
 		for (FAppDef* AppDef : Order)
 		{
@@ -759,7 +743,9 @@ namespace Strata::Core
 				Next->Subs[Sub.Event].push_back(Sub);
 			}
 		}
-		Store->SaveApps(Want);
+		std::set<std::string> Kept = Want; // a switched-off app stays installed
+		Kept.insert(Off.begin(), Off.end());
+		Store->SaveApps(Kept);
 		Reg = std::move(Next);
 		Installed = Want;
 		std::lock_guard Lock(Rt().SharedMu);
@@ -770,6 +756,56 @@ namespace Strata::Core
 				Settings.emplace(Key, Value);
 			}
 		}
+	}
+
+	// "postgres:<settings>", "postgres[<schema>]:<settings>", or a postgres:// address.
+	// The settings are passed to libpq untouched and are never put in an error message.
+	static bool ParsePostgres(const std::string& Text, std::string& Conninfo, std::string& Schema)
+	{
+		if (Text.rfind("postgresql://", 0) == 0 || Text.rfind("postgres://", 0) == 0)
+		{
+			Conninfo = Text;
+			return true;
+		}
+		if (Text.rfind("postgres", 0) != 0)
+		{
+			return false;
+		}
+		size_t At = 8;
+		if (At < Text.size() && Text[At] == '[')
+		{
+			size_t End = Text.find(']', At);
+			if (End == std::string::npos)
+			{
+				return false;
+			}
+			Schema = Text.substr(At + 1, End - At - 1);
+			At = End + 1;
+		}
+		if (At >= Text.size() || Text[At] != ':')
+		{
+			return false;
+		}
+		Conninfo = Text.substr(At + 1);
+		return true;
+	}
+
+	std::unique_ptr<IStore> MakeStore(const std::string& Storage)
+	{
+		std::string Conninfo, Schema;
+		if (Storage == "memory")
+		{
+			return MakeMemoryStore();
+		}
+		if (Storage.rfind("memory:", 0) == 0 && Storage.size() > 7)
+		{
+			return MakeMemoryStore(Storage.substr(7));
+		}
+		if (ParsePostgres(Storage, Conninfo, Schema))
+		{
+			return MakePostgresStore(Conninfo, Schema);
+		}
+		throw FError("unknown kind of storage (use \"memory\" or \"postgres:<connection settings>\")");
 	}
 
 } // namespace Strata::Core
@@ -791,29 +827,29 @@ namespace Strata::Host
 		return &Rt().Api;
 	}
 
-	// The caller holds the runtime lock.
+	// The caller holds the runtime lock. A library that is refused is remembered under its file
+	// name, which the build makes the app's name, so a database that has the app installed can say why it is missing.
 	static bool LoadOne(const std::string& Path, std::string& Err)
 	{
+		const std::string File = std::filesystem::path(Path).stem().string();
 		std::string Why;
 		void* Lib = LibOpen(Path, Why);
-		if (!Lib)
+		auto Entry = Lib ? reinterpret_cast<st_entry_fn>(LibSymbol(Lib, STRATA_ENTRY_SYMBOL)) : nullptr;
+		if (Lib && !Entry)
 		{
+			Why = "not a Strata app (no '" STRATA_ENTRY_SYMBOL "' entry point)";
+		}
+		if (!Entry || !Rt().RegisterEntry(Entry, Path, Lib, Why))
+		{
+			if (Lib)
+			{
+				LibClose(Lib);
+			}
+			Rt().Unmounted[File] = Path + ": " + Why;
 			Err = Path + ": " + Why;
 			return false;
 		}
-		auto Entry = reinterpret_cast<st_entry_fn>(LibSymbol(Lib, STRATA_ENTRY_SYMBOL));
-		if (!Entry)
-		{
-			LibClose(Lib);
-			Err = Path + ": not a Strata app (no '" STRATA_ENTRY_SYMBOL "' entry point)";
-			return false;
-		}
-		if (!Rt().RegisterEntry(Entry, Path, Lib, Why))
-		{
-			LibClose(Lib);
-			Err = Path + ": " + Why;
-			return false;
-		}
+		Rt().Unmounted.erase(File);
 		return true;
 	}
 
@@ -870,7 +906,13 @@ namespace Strata::Host
 		std::vector<FAppInfo> Out;
 		for (const FAppDef& AppDef : Rt().Apps)
 		{
-			Out.push_back({AppDef.Name, AppDef.Version, AppDef.Summary, AppDef.Path, AppDef.Depends});
+			FAppInfo Info{AppDef.Name, AppDef.Version, AppDef.Summary, AppDef.Path, AppDef.Depends, {}, AppDef.After, AppDef.Interface};
+			for (const FAppDef::FNeed& Need : AppDef.Needs)
+			{
+				Info.Needs.push_back(Need.App + (Need.Min.empty() ? "" : " " + Need.Min) + (Need.Built.empty() ? "" : " @" + Need.Built) +
+				                     (Need.Interface.empty() ? "" : ":" + Need.Interface));
+			}
+			Out.push_back(std::move(Info));
 		}
 		return Out;
 	}
@@ -925,6 +967,10 @@ namespace Strata::Host
 				{
 					throw FError("app '" + Name + "' is not mounted");
 				}
+				if (Database.Off.count(Name))
+				{
+					throw FError("app '" + Name + "' is switched off: bring it back with strata apps check --on " + Name);
+				}
 				if (!Want.insert(Name).second)
 				{
 					return;
@@ -943,6 +989,22 @@ namespace Strata::Host
 			for (const std::string& Name : Names)
 			{
 				Add(Name);
+			}
+			// A library built against another major version of an app it needs is not installed.
+			std::vector<FAppProblem> Built;
+			for (const std::string& Name : Want)
+			{
+				if (!Before.count(Name))
+				{
+					BuildProblems(*Runtime.ByName[Name], {}, Built);
+				}
+			}
+			for (const FAppProblem& Found : Built)
+			{
+				if (Found.Kind == FAppProblem::Error)
+				{
+					throw FError(Found.Text);
+				}
 			}
 			Database.Rebuild(Want);
 			FillNewComputed(Database, ClassesBefore);
@@ -987,11 +1049,14 @@ namespace Strata::Host
 			}
 			if (!Database.Installed.count(App))
 			{
-				throw FError("app '" + App + "' is not installed");
+				throw FError("app '" + App + "' is " + (Database.Off.count(App) ? "switched off: switch it on first" : "not installed"));
 			}
-			for (const std::string& Other : Database.Installed)
+			std::set<std::string> Others = Database.Installed;
+			Others.insert(Database.Off.begin(), Database.Off.end()); // a switched-off app still needs what it needs
+			for (const std::string& Other : Others)
 			{
-				const auto& Deps = Runtime.ByName[Other]->Depends;
+				const auto It = Runtime.ByName.find(Other);
+				const std::vector<std::string> Deps = It == Runtime.ByName.end() ? std::vector<std::string>() : It->second->Depends;
 				if (std::find(Deps.begin(), Deps.end(), App) != Deps.end())
 				{
 					throw FError("app '" + App + "' is still needed by '" + Other + "'");
@@ -1182,38 +1247,6 @@ namespace Strata::Host
 		return Ran;
 	}
 
-	// "postgres:<settings>", "postgres[<schema>]:<settings>", or a postgres:// address.
-	// The settings are passed to libpq untouched and are never put in an error message.
-	static bool ParsePostgres(const std::string& Text, std::string& Conninfo, std::string& Schema)
-	{
-		if (Text.rfind("postgresql://", 0) == 0 || Text.rfind("postgres://", 0) == 0)
-		{
-			Conninfo = Text;
-			return true;
-		}
-		if (Text.rfind("postgres", 0) != 0)
-		{
-			return false;
-		}
-		size_t At = 8;
-		if (At < Text.size() && Text[At] == '[')
-		{
-			size_t End = Text.find(']', At);
-			if (End == std::string::npos)
-			{
-				return false;
-			}
-			Schema = Text.substr(At + 1, End - At - 1);
-			At = End + 1;
-		}
-		if (At >= Text.size() || Text[At] != ':')
-		{
-			return false;
-		}
-		Conninfo = Text.substr(At + 1);
-		return true;
-	}
-
 	bool Open(const std::string& Storage, std::string& Err)
 	{
 		try
@@ -1225,23 +1258,26 @@ namespace Strata::Host
 				throw FError("the database is already open");
 			}
 			auto Fresh = std::make_unique<FDatabase>();
-			std::string Conninfo, Schema;
-			if (Storage == "memory")
+			Fresh->Store = MakeStore(Storage);
+			// What it had installed last time, checked against the libraries mounted now: every problem is said at once.
+			const FStoredApps Stored = ReadStoredApps(*Fresh->Store);
+			const std::vector<FAppProblem> Problems = StartProblems(Stored, Fresh->Off);
+			std::string Refused;
+			for (const FAppProblem& Found : Problems)
 			{
-				Fresh->Store = MakeMemoryStore();
+				Refused += Found.Kind == FAppProblem::Error ? "\n  " + Found.Text : "";
 			}
-			else if (ParsePostgres(Storage, Conninfo, Schema))
+			if (!Refused.empty())
 			{
-				Fresh->Store = MakePostgresStore(Conninfo, Schema);
-			}
-			else
-			{
-				throw FError("unknown kind of storage (use \"memory\" or \"postgres:<connection settings>\")");
+				throw FError("the database was not opened, because of its apps:" + Refused);
 			}
 			std::set<std::string> Want{"base"};
-			for (const std::string& AppName : Fresh->Store->LoadApps())
+			for (const std::string& AppName : Stored.Installed)
 			{
-				Want.insert(AppName); // what it had installed last time
+				if (!Fresh->Off.count(AppName))
+				{
+					Want.insert(AppName);
+				}
 			}
 			Fresh->Rebuild(Want);
 			Runtime.Database = std::move(Fresh);
