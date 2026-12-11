@@ -6,6 +6,7 @@
 // The connection comes from the environment variable STRATA_TEST_POSTGRES
 // (libpq settings, like "host=127.0.0.1 dbname=strata_test user=postgres").
 // The rows go in a schema of their own, which is left behind for a look.
+#include <Core.h>
 #include <Strata/Host.h>
 #include <Strata/Model.h>
 
@@ -76,8 +77,8 @@ static void Report(const char* What, double Took, double Rows)
 int main(int ArgCount, char** Args)
 {
 	const int64_t Rows = ArgCount > 1 ? std::strtoll(Args[1], nullptr, 10) : 1000000;
-	const char* Settings = std::getenv("STRATA_TEST_POSTGRES");
-	if (!Settings || Rows < 1000)
+	const std::string Settings = Core::EnvironmentValue("STRATA_TEST_POSTGRES");
+	if (Settings.empty() || Rows < 1000)
 	{
 		std::printf("set STRATA_TEST_POSTGRES to libpq connection settings; rows must be 1000 or more\n");
 		return 2;

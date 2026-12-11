@@ -1333,7 +1333,7 @@ namespace Strata::Host
 			}
 		}
 		int64_t Gone = 0;
-		const FDatetimeValue Before = Now().AddSeconds(-OlderThanSeconds);
+		const FDatetimeValue Before = Now().AddSeconds(-static_cast<double>(OlderThanSeconds));
 		for (const std::string& Name : Names)
 		{
 			const FRecordset Old = Base::Search(Env[Name], FDomain{{"create_date", ST_LT, FValue(Before)}}.WithArchived());

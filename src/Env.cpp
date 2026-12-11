@@ -521,8 +521,7 @@ namespace Strata::Core
 
 	static size_t StartingLimit()
 	{
-		const char* Given = std::getenv("STRATA_MEMORY_MB");
-		return Given ? static_cast<size_t>(std::strtoull(Given, nullptr, 10)) * 1024 * 1024 : 0;
+		return static_cast<size_t>(std::strtoull(EnvironmentValue("STRATA_MEMORY_MB").c_str(), nullptr, 10)) * 1024 * 1024;
 	}
 	std::atomic<size_t> GMemoryLimit{StartingLimit()};
 	thread_local std::string GLang;

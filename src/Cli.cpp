@@ -1,4 +1,5 @@
 // The `strata` command: scaffold an app, list mounted apps, describe the models, serve them.
+#include "Core.h"
 #include "Strata/Host.h"
 #include "Strata/Server.h"
 
@@ -433,10 +434,7 @@ STRATA_APP()
 		std::string Storage, Err, Client;
 		std::vector<std::string> InstallList, Upgrade;
 		int Port = 8700;
-		if (const char* FromEnv = std::getenv("STRATA_DATABASE"))
-		{
-			Storage = FromEnv;
-		}
+		Storage = Core::EnvironmentValue("STRATA_DATABASE");
 		for (size_t Index = 1; Index < Args.size(); ++Index)
 		{
 			const bool bMore = Index + 1 < Args.size();
