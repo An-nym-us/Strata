@@ -533,11 +533,7 @@ STRATA_APP()
 			return Usage();
 		}
 		const std::string Folder = Args[1];
-		std::string Storage, Err;
-		if (const char* FromEnv = std::getenv("STRATA_DATABASE"))
-		{
-			Storage = FromEnv;
-		}
+		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), Err;
 		Fs::path BuildDir = Fs::path(Folder).parent_path();
 		std::vector<std::string> Rebuilds;
 		std::vector<std::pair<std::string, std::string>> Choices; // (app, choice), in the order given

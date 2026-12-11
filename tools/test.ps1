@@ -40,11 +40,12 @@ function Test([string]$Name, [string]$Exe, [string[]]$More) {
     return ($code -eq 0)
 }
 
-# Runs the tests on PostgreSQL: its programs on the path and the test database named, for this run only.
-function Test-Postgres([string]$Name, [string]$Exe) {
+# Runs the tests of a build made with PostgreSQL: its libraries (libpq) on the path and the tests on the
+# database named, in memory when it is empty, for this run only. Without the path the program does not start.
+function Test-Postgres([string]$Name, [string]$Exe, [string]$Database) {
     $before = $env:PATH
     $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH"
-    $env:STRATA_TEST_POSTGRES = $database
+    $env:STRATA_TEST_POSTGRES = $Database
     $ok = Test $Name $Exe @()
     $env:STRATA_TEST_POSTGRES = $null
     $env:PATH = $before
@@ -79,10 +80,10 @@ if ($Sanitize) {
             $failed = $true
             continue
         }
-        if (-not (Test "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") @())) { $failed = $true }
         if ($env:STRATA_PG_ROOT -and $database) {
-            if (-not (Test-Postgres "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe"))) { $failed = $true }
-        }
+            if (-not (Test-Postgres "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") "")) { $failed = $true }
+            if (-not (Test-Postgres "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe") $database)) { $failed = $true }
+        } elseif (-not (Test "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") @())) { $failed = $true }
         $patterns = @{ heap = "AddressSanitizer: heap-buffer-overflow"; overflow = "runtime error: signed integer overflow" }
         foreach ($rule in $set.Probes) {
             if (-not (Probe $set.Name (Join-Path $dir "fixtures\strata_probe.exe") $rule $patterns[$rule])) { $failed = $true }
@@ -104,7 +105,7 @@ if (Build $latest $root $build "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=
 if ($env:STRATA_PG_ROOT -and $database) {
     $pg = $env:STRATA_PG_ROOT -replace '\\', '/'
     if (Build $latest $root "$build-pg" "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl `"-DPostgreSQL_ROOT=$pg`"") {
-        if (-not (Test-Postgres "on PostgreSQL" (Join-Path "$build-pg" "strata_tests.exe"))) { $failed = $true }
+        if (-not (Test-Postgres "on PostgreSQL" (Join-Path "$build-pg" "strata_tests.exe") $database)) { $failed = $true }
     } else {
         Write-Host "error: the build with PostgreSQL failed"
         $failed = $true
