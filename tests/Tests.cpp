@@ -9,6 +9,7 @@
 #include <Strata/Sdk.h>
 #include <Strata/Server.h>
 
+#include <Core.h>
 #include <Crypto.h>
 #include <json.hpp>
 
@@ -3941,6 +3942,396 @@ static void ClientPagesTest()
 	});
 }
 
+// ---- app dependencies: order, "after", versions, circles, and what a library was built against ----
+
+STRATA_STATIC_APP(AppDq, "dq", "1.0", "=00000000000000aa")
+{
+	App.Model("d.q").Field("name", Char()).Method(TestKeys::Who, [](TCall<std::string_view()>&)
+	{ return std::string_view("Q"); });
+}
+STRATA_STATIC_APP(AppDz, "dz", "1.0", "dq")
+{
+	App.Extend("d.q").Method(TestKeys::Who, [](TCall<std::string_view()>& Self)
+	{ return Self.Env().Hold("Z>" + std::string(Self.Super())); });
+}
+STRATA_STATIC_APP(AppDa, "da", "1.0", "dq, after dz, after nowhere") // dz and nowhere are not needed
+{
+	App.Extend("d.q").Method(TestKeys::Who, [](TCall<std::string_view()>& Self)
+	{ return Self.Env().Hold("A>" + std::string(Self.Super())); });
+}
+STRATA_STATIC_APP(AppDm, "dm", "1.0", "dq")
+{
+	App.Extend("d.q").Method(TestKeys::Who, [](TCall<std::string_view()>& Self)
+	{ return Self.Env().Hold("M>" + std::string(Self.Super())); });
+}
+STRATA_STATIC_APP(AppDcy1, "dcy1", "1.0", "dcy2")
+{
+}
+STRATA_STATIC_APP(AppDcy2, "dcy2", "1.0", "dcy1")
+{
+}
+STRATA_STATIC_APP(AppDcy3, "dcy3", "1.0", "dq, after dcy4") // a circle only once dcy4 is installed
+{
+}
+STRATA_STATIC_APP(AppDcy4, "dcy4", "1.0", "dcy3")
+{
+}
+STRATA_STATIC_APP(AppDmiss, "dmiss", "1.0", "nowhere")
+{
+}
+STRATA_STATIC_APP(AppDold, "dold", "1.0", "dq 1.5")
+{
+}
+STRATA_STATIC_APP(AppDmajor, "dmajor", "1.0", "dq 0.5")
+{
+}
+STRATA_STATIC_APP(AppDok, "dok", "1.0", "dq 1.0")
+{
+}
+STRATA_STATIC_APP(AppDbreak, "dbreak", "1.0", "dq @2.0:00000000000000aa") // built against another major version
+{
+}
+STRATA_STATIC_APP(AppDdrift, "ddrift", "1.0", "dq @1.0:00000000000000bb") // the same version, other headers
+{
+}
+STRATA_STATIC_APP(AppDsame, "dsame", "1.0", "dq 1.0 @1.0:00000000000000aa, =00000000000000cc")
+{
+}
+// Dependencies written in ways Strata does not read.
+STRATA_STATIC_APP(AppDbad1, "dbad1", "1.0", "dq 1.x")
+{
+}
+STRATA_STATIC_APP(AppDbad2, "dbad2", "1.0", "Dq")
+{
+}
+STRATA_STATIC_APP(AppDbad3, "dbad3", "1.0", "dq, dq")
+{
+}
+STRATA_STATIC_APP(AppDbad4, "dbad4", "1.0", "dq @1.0:XYZ")
+{
+}
+STRATA_STATIC_APP(AppDbad5, "dbad5", "1.0", "after")
+{
+}
+STRATA_STATIC_APP(AppDbad6, "dbad6", "1.0", "dq 1.0 2.0")
+{
+}
+STRATA_STATIC_APP(AppDbad7, "dbad7", "1.0", "dbad7")
+{
+}
+STRATA_STATIC_APP(AppDbad8, "Dbad8", "1.0", "")
+{
+}
+
+static bool HasProblem(const std::vector<Host::FAppProblem>& Problems, Host::FAppProblem::EKind Kind, const std::string& App, const char* Part)
+{
+	return std::any_of(Problems.begin(), Problems.end(), [&](const Host::FAppProblem& Found)
+	{ return Found.Kind == Kind && Found.App == App && Has(Found.Text, Part); });
+}
+static std::vector<Host::FAppProblem> Problems(const std::string& Storage = "")
+{
+	std::vector<Host::FAppProblem> Out;
+	std::string Err;
+	if (!Host::CheckApps(Storage, Out, Err))
+	{
+		std::cout << "    check: " << Err << "\n";
+	}
+	return Out;
+}
+static size_t Count(const std::vector<Host::FAppProblem>& Problems, Host::FAppProblem::EKind Kind)
+{
+	return static_cast<size_t>(std::count_if(Problems.begin(), Problems.end(), [&](const Host::FAppProblem& Found)
+	{ return Found.Kind == Kind; }));
+}
+static std::string Choose(const std::string& Storage, const std::string& App, const std::string& Choice, FStrings* Changed = nullptr)
+{
+	FStrings Done;
+	std::string Err;
+	Host::ChooseForApp(Storage, App, Choice, Done, Err);
+	if (Changed)
+	{
+		std::sort(Done.begin(), Done.end());
+		*Changed = Done;
+	}
+	return Err;
+}
+static std::string WhoOfQ()
+{
+	auto Handle = Host::NewEnv();
+	FEnv Env(Handle.get());
+	return std::string(TestKeys::Who(Base::Create(Env["d.q"], Env.Vals({{"name", "x"}}))));
+}
+
+static void DependencyTests(const std::string& Postgres)
+{
+	for (st_entry_fn Entry : {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame})
+	{
+		std::string Err;
+		if (!Host::RegisterStatic(Entry, Err))
+		{
+			std::cout << "  register: " << Err << "\n";
+		}
+	}
+
+	Run("app dependencies are read as the library writes them, and refused when they are not", []
+	{
+		std::string Err;
+		for (st_entry_fn Bad : {&AppDbad1, &AppDbad2, &AppDbad3, &AppDbad4, &AppDbad5, &AppDbad6, &AppDbad7})
+		{
+			Err.clear();
+			CHECK(!Host::RegisterStatic(Bad, Err) && Has(Err, "its dependencies are not written as Strata reads them"));
+		}
+		CHECK(!Host::RegisterStatic(&AppDbad8, Err) && Has(Err, "its name 'Dbad8' is not lowercase letters"));
+		for (const Host::FAppInfo& Info : Host::Apps())
+		{
+			CHECK(Info.Name.rfind("dbad", 0) != 0 && Info.Name != "Dbad8"); // nothing of them stays
+			if (Info.Name == "dsame")
+			{
+				CHECK_EQ(Info.Needs, (FStrings{"dq 1.0 @1.0:00000000000000aa"}));
+				CHECK_EQ(Info.Depends, (FStrings{"dq"}));
+				CHECK_EQ(Info.Interface, std::string("00000000000000cc"));
+			}
+			if (Info.Name == "da")
+			{
+				CHECK_EQ(Info.After, (FStrings{"dz", "nowhere"}));
+				CHECK_EQ(Info.Depends, (FStrings{"dq"}));
+			}
+		}
+	});
+
+	Run("apps are set up after what they need, then by name; \"after\" counts only when that app is installed", []
+	{
+		CHECK(Fresh({"da"})); // after dz and after nowhere: neither is installed, neither is needed
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "da"}));
+		CHECK_EQ(WhoOfQ(), std::string("A>Q"));
+		CHECK(Install({"dz"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "dz", "da"})); // by name da would come first
+		CHECK_EQ(Host::Chain("d.q", "t_who"), (FStrings{"da", "dz", "dq"}));
+		CHECK_EQ(WhoOfQ(), std::string("A>Z>Q"));
+		CHECK(Host::NameDecided().empty()); // dz before da is said by "after"
+		CHECK(Fresh({"dz", "dm"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "dm", "dz"}));
+		CHECK_EQ(Host::NameDecided(), (FStrings{"d.q, method t_who: 'dm' comes before 'dz' only because of their names"}));
+		CHECK(Fresh({"da", "dz", "dm"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "dm", "dz", "da"}));
+		CHECK_EQ(Host::NameDecided(), (FStrings{"d.q, method t_who: 'dm' comes before 'da' only because of their names",
+		                                        "d.q, method t_who: 'dm' comes before 'dz' only because of their names"}));
+	});
+
+	Run("apps that depend on each other in a circle are refused, with the circle named", []
+	{
+		std::string Why;
+		CHECK(Fresh({"dq"}));
+		CHECK(!Install({"dcy1"}, &Why));
+		CHECK(Has(Why, "app 'dcy1' depends on itself through other apps: dcy1 -> dcy2 -> dcy1"));
+		CHECK(Install({"dcy3"})); // its "after" names an app that is not installed: no circle
+		CHECK(!Install({"dcy4"}, &Why));
+		CHECK(Has(Why, "app 'dcy3' depends on itself through other apps: dcy3 -> dcy4 -> dcy3"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "dcy3"})); // nothing changed
+	});
+
+	Run("a dependency that is missing, or at a version it does not take, is refused", []
+	{
+		std::string Why;
+		CHECK(Fresh({"dq"}));
+		CHECK(!Install({"dmiss"}, &Why) && Has(Why, "app 'dmiss' depends on 'nowhere', which is not mounted"));
+		CHECK(!Install({"dold"}, &Why) && Has(Why, "app 'dold' needs dq 1.5 or newer, below 2.0, and dq 1.0 is mounted"));
+		CHECK(!Install({"dmajor"}, &Why) && Has(Why, "app 'dmajor' needs dq 0.5 or newer, below 1.0, and dq 1.0 is mounted"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq"}));
+		CHECK(Install({"dok"}));
+	});
+
+	Run("a library built against another major version is refused; one built against other code of the same major warns", []
+	{
+		std::string Why;
+		CHECK(Fresh({"dsame"}));
+		CHECK(!HasProblem(Problems(), Host::FAppProblem::Warning, "dsame", "")); // built against the dq that is mounted
+		CHECK(!Install({"dbreak"}, &Why));
+		CHECK(Has(Why, "app 'dbreak' was built against dq 2.0 (headers 00000000000000aa), and dq 1.0 (headers 00000000000000aa) is mounted: a new major version"));
+		CHECK(Install({"ddrift"}));
+		const std::vector<Host::FAppProblem> Found = Problems();
+		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(0));
+		CHECK(HasProblem(Found, Host::FAppProblem::Warning, "ddrift", "was built against dq 1.0 (headers 00000000000000bb), and dq 1.0 (headers 00000000000000aa) is mounted"));
+		// With no database, every mounted app is looked at as if all were installed.
+		std::string Err;
+		Host::Close(Err);
+		const std::vector<Host::FAppProblem> All = Problems();
+		CHECK(HasProblem(All, Host::FAppProblem::Error, "dbreak", "a new major version"));
+		CHECK(HasProblem(All, Host::FAppProblem::Error, "dcy1", "depends on itself"));
+		CHECK(HasProblem(All, Host::FAppProblem::Error, "dmiss", "which is not mounted"));
+		CHECK(HasProblem(All, Host::FAppProblem::Warning, "ddrift", "headers 00000000000000bb"));
+	});
+
+	// Stopping and starting again: the store keeps the list of installed apps and their versions.
+	const std::string Storage = Postgres.empty() ? std::string("memory:dependencies") : FreshSchema(Postgres, "deps");
+	const auto Reopen = [&](std::string* Why = nullptr)
+	{
+		std::string Err;
+		Host::Close(Err);
+		Err.clear();
+		const bool bOk = Host::Open(Storage, Err);
+		if (Why)
+		{
+			*Why = Err;
+		}
+		else if (!bOk)
+		{
+			std::cout << "    open: " << Err << "\n";
+		}
+		return bOk;
+	};
+	const auto Shut = []
+	{
+		std::string Err;
+		Host::Close(Err);
+	};
+
+	Run("at start: the admin runs a mismatch anyway, or switches an app off, and it holds across restarts", [&]
+	{
+		CHECK(Reopen());
+		CHECK(Install({"ddrift", "dz"}));
+		Shut();
+		CHECK(HasProblem(Problems(Storage), Host::FAppProblem::Warning, "ddrift", "rebuild it, run it anyway or switch it off"));
+		FStrings Changed;
+		CHECK(Has(Choose(Storage, "dq", "run anyway"), "app 'dq' was built against what is mounted now: there is nothing to accept"));
+		CHECK(Has(Choose(Storage, "nope", "off"), "app 'nope' is not installed in this database"));
+		CHECK(Has(Choose(Storage, "base", "off"), "the base app always runs"));
+		CHECK(Has(Choose(Storage, "dz", "maybe"), "the choices are"));
+		CHECK_EQ(Choose(Storage, "ddrift", "run anyway", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"ddrift"}));
+		std::vector<Host::FAppProblem> Found = Problems(Storage);
+		CHECK(HasProblem(Found, Host::FAppProblem::Note, "ddrift", "runs anyway, as the admin chose"));
+		CHECK(!HasProblem(Found, Host::FAppProblem::Warning, "ddrift", ""));
+		CHECK(Reopen());
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Note, "ddrift", "runs anyway")); // the open database says the same
+		CHECK(Has(Choose(Storage, "dz", "off"), "close the database first"));
+		Shut();
+		// Switching off dq takes what needs it along; their records stay.
+		CHECK_EQ(Choose(Storage, "dq", "off", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"ddrift", "dq", "dz"}));
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_ERROR("no model 'd.q'", Env["d.q"]);
+			CHECK(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dq"}}).Get("state").AsStr() == "installed");
+		}
+		Found = Problems();
+		CHECK(HasProblem(Found, Host::FAppProblem::Note, "dq", "switched off by the admin"));
+		CHECK(HasProblem(Found, Host::FAppProblem::Note, "dz", "switched off by the admin"));
+		std::string Why;
+		CHECK(!Install({"dz"}, &Why) && Has(Why, "app 'dz' is switched off: bring it back with strata apps check --on dz"));
+		Shut();
+		// Switching dz on brings what it needs, and nothing else.
+		CHECK_EQ(Choose(Storage, "dz", "on", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"dq", "dz"}));
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "dz"}));
+		CHECK_EQ(WhoOfQ(), std::string("Z>Q"));
+		CHECK(!Host::Uninstall("dq", Why) && Has(Why, "app 'dq' is still needed by")); // ddrift, switched off, still needs it
+		Shut();
+		CHECK_EQ(Choose(Storage, "ddrift", "on", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"ddrift"}));
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Warning, "ddrift", "headers 00000000000000bb")); // switching it off ended the "run anyway"
+		// A "run anyway" holds for the mismatch it was given for, no other. It is a system parameter like any.
+		const auto Accept = [](const char* What)
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Cast<FIrConfigParameter>(Env["ir.config_parameter"]).SetParam("strata.apps.ddrift", What);
+			Env.Commit();
+		};
+		Accept("run anyway: dq 1.0:0000000000000099");
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Warning, "ddrift", "headers 00000000000000bb"));
+		Accept("run anyway: dq 1.0:00000000000000aa");
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Note, "ddrift", "runs anyway"));
+		Shut();
+	});
+
+	Run("at start: a missing, stale or older library, or a real break, keeps the database shut and every problem is listed", [&]
+	{
+		std::string Why;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/oldabi" STRATA_LIB_EXT, Why));
+		CHECK(Has(Why, ("it was built for Strata interface v" + std::to_string(STRATA_ABI_VERSION - 1) + ", this host speaks v" + std::to_string(STRATA_ABI_VERSION) + ": it is stale, rebuild it").c_str()));
+		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
+		std::set<std::string> Broken(Kept.begin(), Kept.end());
+		Broken.insert({"ghost", "oldabi", "dbreak"});
+		Core::MakeStore(Storage)->SaveApps(Broken);
+		CHECK(!Reopen(&Why));
+		CHECK(Has(Why, "the database was not opened, because of its apps:"));
+		CHECK(Has(Why, "app 'ghost' is not mounted: no library for it was found"));
+		CHECK(Has(Why, "app 'oldabi' is not mounted: its library was refused: "));
+		CHECK(Has(Why, "it is stale, rebuild it"));
+		CHECK(Has(Why, "app 'dbreak' was built against dq 2.0"));
+		const std::vector<Host::FAppProblem> Found = Problems(Storage);
+		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(3));
+		CHECK(Has(Choose(Storage, "dbreak", "run anyway"), "A real break cannot be run anyway"));
+		// Switched off, the broken apps no longer keep the database shut.
+		CHECK_EQ(Choose(Storage, "ghost", "off"), std::string());
+		CHECK_EQ(Choose(Storage, "oldabi", "off"), std::string());
+		CHECK_EQ(Choose(Storage, "dbreak", "off"), std::string());
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
+		// A library older than what the database was last set up with.
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dq"}}), Env.Vals({{"latest_version", "1.5"}}));
+			Env.Commit();
+		}
+		CHECK(!Reopen(&Why));
+		CHECK(Has(Why, "app 'dq' is at version 1.0 in its library, older than the database, which has it at 1.5"));
+		Core::MakeStore(Storage)->SaveApps(std::set<std::string>(Kept.begin(), Kept.end())); // as if the broken ones were never there
+		CHECK_EQ(Choose(Storage, "dq", "off"), std::string());
+		CHECK(Reopen()); // the admin's way back in, to set things right
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dq"}}), Env.Vals({{"latest_version", "1.0"}}));
+			Env.Commit();
+		}
+		Shut();
+		CHECK_EQ(Choose(Storage, "dz", "on"), std::string());
+		CHECK_EQ(Choose(Storage, "ddrift", "on"), std::string());
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
+		Shut();
+	});
+
+	Run("libraries on disk: built against another contacts, or needing a newer one", [&]
+	{
+		std::string Why;
+		CHECK(Host::LoadApp(STRATA_FIXTURES_DIR "/stalemajor" STRATA_LIB_EXT, Why));
+		CHECK(Host::LoadApp(STRATA_FIXTURES_DIR "/staleheaders" STRATA_LIB_EXT, Why));
+		CHECK(Host::LoadApp(STRATA_FIXTURES_DIR "/needsnewer" STRATA_LIB_EXT, Why));
+		std::string Face;
+		for (const Host::FAppInfo& Info : Host::Apps())
+		{
+			Face = Info.Name == "contacts" ? Info.Interface : Face;
+		}
+		CHECK_EQ(Face.size(), size_t(16)); // the build gave it a fingerprint of its headers
+		for (const Host::FAppInfo& Info : Host::Apps())
+		{
+			if (Info.Name == "sale" || Info.Name == "loyalty")
+			{
+				CHECK_EQ(Info.Needs, (FStrings{"contacts @1.0:" + Face})); // and the apps built on it saw the same
+			}
+		}
+		CHECK(Fresh({"sale", "loyalty"}));
+		const std::vector<Host::FAppProblem> Found = Problems();
+		CHECK(!HasProblem(Found, Host::FAppProblem::Warning, "sale", "") && !HasProblem(Found, Host::FAppProblem::Warning, "loyalty", ""));
+		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(0));
+		CHECK_EQ(Host::NameDecided(), (FStrings{"res.partner, method greeting: 'loyalty' comes before 'sale' only because of their names"}));
+		CHECK(!Install({"stalemajor"}, &Why) && Has(Why, (std::string("app 'stalemajor' was built against contacts 0.9 (headers 00000000000000aa), and contacts 1.0 (headers " + Face + ") is mounted").c_str())));
+		CHECK(!Install({"needsnewer"}, &Why) && Has(Why, "app 'needsnewer' needs contacts 1.5 or newer, below 2.0, and contacts 1.0 is mounted"));
+		CHECK(Install({"staleheaders"}));
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Warning, "staleheaders", "was built against contacts 1.0 (headers 00000000000000bb)"));
+	});
+}
+
 int main(int argc, char** argv)
 {
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
@@ -3971,6 +4362,7 @@ int main(int argc, char** argv)
 	ViewTests(Postgres);
 	ClientPagesTest();
 	CryptoTests();
+	DependencyTests(Postgres);
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

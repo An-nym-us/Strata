@@ -1191,34 +1191,6 @@ namespace Strata::Core
 			}
 		}
 
-		// 1.10 is newer than 1.9: versions compare number by number.
-		int CompareVersions(std::string_view Left, std::string_view Right)
-		{
-			size_t LeftAt = 0, RightAt = 0;
-			const auto Part = [](std::string_view Text, size_t& At)
-			{
-				long long Number = 0;
-				for (; At < Text.size() && Text[At] != '.'; ++At)
-				{
-					if (std::isdigit(static_cast<unsigned char>(Text[At])))
-					{
-						Number = Number * 10 + (Text[At] - '0');
-					}
-				}
-				++At;
-				return Number;
-			};
-			while (LeftAt < Left.size() || RightAt < Right.size())
-			{
-				const long long First = Part(Left, LeftAt), Second = Part(Right, RightAt);
-				if (First != Second)
-				{
-					return First < Second ? -1 : 1;
-				}
-			}
-			return 0;
-		}
-
 	} // namespace
 
 	bool PythonToJson(std::string_view Source, std::string& Json)
@@ -1343,7 +1315,7 @@ namespace Strata::Core
 			// Apps that are mounted but not installed are listed too, so a client can offer them.
 			for (const FAppDef& App : Rt().Apps)
 			{
-				if (Installed.count(App.Name))
+				if (Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}

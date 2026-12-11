@@ -15,7 +15,7 @@ set(STRATA_APPS_OUT "${CMAKE_BINARY_DIR}/apps" CACHE PATH "Output folder for app
 include(cmake/StrataApp.cmake)
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
-add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
+add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
   src/Data.cpp src/Views.cpp src/Crypto.cpp third_party/pugixml/pugixml.cpp)
 target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
 
