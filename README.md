@@ -29,6 +29,7 @@ cmake --build build
 build/strata_tests
 build/strata_bench
 python bench/compare_python.py   # the same measurements in Python, for comparison
+# bench/odoo: the million-row run done by a real Odoo 19, see "Beside Odoo 19"
 ```
 
 [CLAUDE.md](CLAUDE.md) holds the working rules: look it up in the index before writing, comment what
@@ -557,6 +558,43 @@ The process held 32 MB after loading the million rows and 42 MB after reading
 every one of them. The two update lines are what PostgreSQL itself takes to
 write a new version of 125,000 rows with four indexes; changing them one by one
 in a loop costs no more than one statement for all of them.
+
+### Beside Odoo 19
+
+The same table (seven fields, four indexes), the same twelve steps and the same
+PostgreSQL server and database settings, with Odoo 19.0 (Python 3.13) doing the work
+through its ORM the way an Odoo developer writes it for speed: `create` with a
+list, `search_fetch`, `_read_group` ([bench/odoo](bench/odoo/bench_odoo.py)). Both
+work as the system user, so neither applies access rules. Measured on 2026-12-11,
+two runs each, taking turns; the figures are the mean of the two.
+
+| What | Odoo 19 | Strata | Strata is |
+| --- | --- | --- | --- |
+| create, one at a time | 2,500 a second | 7,500 a second | 3.0 times faster |
+| create, 10,000 to a call | 13,800 a second | 33,500 a second | 2.4 times faster |
+| read two fields of every row in a loop | 380,000 a second | 753,000 a second | 2.0 times faster |
+| search and set one field on an eighth of the rows | 4.7 s | 3.1 s | 1.5 times faster |
+| change one field row by row on an eighth of the rows | 7.7 s | 2.5 s | 3.1 times faster |
+| delete an eighth of the rows, 50,000 at a time | 2.3 s | 0.68 s | 3.4 times faster |
+| count rows of one journal since a day (indexed) | 85 ms | 72 ms | the same |
+| a page of 80 rows of one account, newest first, read | 8.9 ms | 7.8 ms | the same |
+| find one row by a field that is not indexed | 60 ms | 63 ms | the same |
+| totals per journal over every row | 105 ms | 97 ms | the same |
+| one journal's total per month | 67 ms | 68 ms | the same |
+| the whole run | 97 s | 40 s | 2.4 times faster |
+| most memory held | 143 MB | 77 MB | a little over half |
+
+Where PostgreSQL does the work (counts, totals, a page, a search) there is nothing
+to choose between them: both send one statement and wait. Where the framework does
+the work, Strata is two to three and a half times faster, and no more than that,
+because most of those seconds are still PostgreSQL writing rows and indexes. "Count
+every row" is left out: straight after the load it measures PostgreSQL tidying up
+(84 ms for Odoo, 151 and 502 ms for Strata, whose load ends sooner).
+
+Strata's own figures here are lower than in the table above (7,500 single creates a
+second against 9,400): that table was measured before the compiler protections, the
+user fields every record now carries and the access checks. This table is the
+current one.
 
 ## Data files, upgrades and translations
 

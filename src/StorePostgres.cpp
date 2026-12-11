@@ -185,6 +185,8 @@ namespace Strata::Core
 			}
 			void AddIds(const std::vector<st_id>& Ids)
 			{ // as a bigint[] literal
+				// speed: every id is written as text here and read back by PostgreSQL; a binary
+				// array parameter would skip both, which counts when a batch holds 50,000 ids.
 				std::string Text = "{";
 				for (size_t Index = 0; Index < Ids.size(); ++Index)
 				{
@@ -205,7 +207,8 @@ namespace Strata::Core
 			std::unordered_map<std::string, std::string> Prepared; // statement text -> server-side name
 
 			// `First` is the connection that opens the database; it creates what Strata itself needs.
-			FPgStore(const std::string& Settings, const std::string& InSchema, bool bFirst) : Conninfo(Settings), Schema(InSchema)
+			FPgStore(const std::string& Settings, const std::string& InSchema, bool bFirst)
+				: Conninfo(Settings), Schema(InSchema)
 			{
 				Conn = PQconnectdb(Conninfo.c_str());
 				if (PQstatus(Conn) != CONNECTION_OK)
@@ -841,6 +844,9 @@ namespace Strata::Core
 						{
 							Names += "," + Ident(Column);
 						}
+						// speed: every value is written as text, quoted into an array literal and cast back by
+						// PostgreSQL. COPY ... FROM STDIN (BINARY) is PostgreSQL's fast road for bulk loads and
+						// is worth measuring against this for CreateMany and for the importer.
 						// Each column travels as one array, so the statement is the same whatever the number of rows.
 						std::string Select = "v.c0", Aliases = "c0", Arrays = "$1::text[]";
 						for (size_t Column = 1; Column < Width; ++Column)
@@ -1007,6 +1013,10 @@ namespace Strata::Core
 				Params.AddIds(Ids);
 				FRes Result = Query(Sql + " FROM " + Ident(Table) + " WHERE id = ANY($1::bigint[])", Params, "reading records");
 
+				// speed: the answer comes as text and every number is parsed again (binary results would
+				// not need it); and each row is built as a vector of its own with a map entry per id, to
+				// be copied into the cache's columns after. Filling the columns straight from the answer
+				// would save an allocation or two per row: this is the path of every read in a loop.
 				std::unordered_map<st_id, std::vector<size_t>> Where; // an id may be asked for more than once
 				for (size_t Index = 0; Index < Ids.size(); ++Index)
 				{

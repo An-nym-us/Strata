@@ -3255,6 +3255,10 @@ namespace Strata::Core
 						}
 					}
 				}
+				// speed: setting one field of one record goes the whole way of a write (a values object,
+				// a record set, the method chain, the checks of every kind). A plain stored field no
+				// method extends and nothing depends on could be set in the cache and noted for the next
+				// flush directly: this is the inner step of every "for each record, set a field" loop.
 				Base::Write(FRecordset(RawEnv, Env->Rows(Cache, {Row})), MakeVals(Env, {{Cache->Cls->Fields[Slot].Name, Value}}));
 				return 1;
 			}

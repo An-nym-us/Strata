@@ -69,8 +69,11 @@ export function purposeOf(file, text) {
   }
   let at = 0
   if (file.endsWith('.py')) {
+    // A docstring, or lines starting with # (an Odoo manifest is one dictionary and can hold no docstring).
     const doc = /^\s*"""([\s\S]*?)(\n\n|""")/.exec(text)
-    return doc ? brief([doc[1]]) : ''
+    if (doc) {
+      return brief([doc[1]])
+    }
   }
   const block = (file.endsWith('.css') ? /\/\*([\s\S]*?)\*\// : /^\s*\/\*([\s\S]*?)\*\//).exec(text)
   if (block) {

@@ -650,6 +650,10 @@ namespace Strata::Server
 				return Out;
 			}
 			FCache* Cache = C(Rs.cache);
+			// speed: a JSON tree is built (a map node per field of every record) and then written out
+			// as text. Writing the text straight from the cache's columns, with each field's name
+			// looked up once and not per record, is the usual way to make search_read several times
+			// faster on long lists.
 			for (uint32_t Index = 0; Index < Rs.n; ++Index)
 			{
 				const uint32_t Row = Rs.rows[Index];
@@ -2215,7 +2219,8 @@ namespace Strata::Server
 		std::string Client; // the folder of pages ServeClient() was given
 	};
 
-	FServer::FServer() : Impl(std::make_unique<FImpl>())
+	FServer::FServer()
+		: Impl(std::make_unique<FImpl>())
 	{
 	}
 	FServer::~FServer()
