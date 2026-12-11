@@ -484,6 +484,7 @@ namespace Strata::Host
 			FRuntime& Runtime = Rt();
 			std::unique_lock Lock(Runtime.Mu);
 			FStoredApps Stored;
+			const bool bEveryApp = Storage.empty() && !Runtime.Database;
 			if (!Storage.empty())
 			{
 				if (Runtime.Database)
@@ -507,7 +508,7 @@ namespace Strata::Host
 			Out = StartProblems(Stored, Off);
 			for (const auto& [File, Why] : Runtime.Unmounted)
 			{
-				if (!Stored.Installed.count(File) && !Runtime.ByName.count(File))
+				if (bEveryApp && !Runtime.ByName.count(File))
 				{
 					Out.push_back(Problem(FAppProblem::Warning, File, "library '" + File + "' was not mounted: " + Why));
 				}

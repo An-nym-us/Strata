@@ -64,10 +64,12 @@ namespace Strata::Host
 	// The database. A running program has exactly one, with one set of installed
 	// apps. Open() says where its records are kept:
 	//   "memory"                                  nothing is kept (tests, experiments)
+	//   "memory:<name>"                           kept until the program ends, to close and open again (tests)
 	//   "postgres:host=... dbname=... user=..."   libpq connection settings
 	//   "postgres://user@host/dbname"             or a libpq connection address
 	//   "postgres[schema]:..."                    keep everything in one schema
-	// Opening restores the apps that were installed last time. Without Open(),
+	// Opening restores the apps that were installed last time, after the checks
+	// below (CheckApps); with an error among them it is refused. Without Open(),
 	// the first use starts an empty database in memory.
 	bool Open(const std::string& Storage, std::string& Err);
 	bool Close(std::string& Err); // refused while environments are open
