@@ -498,9 +498,15 @@ namespace Strata::Core
 		std::string NameS, Table, Description, OriginApp;
 		bool bAbstract = false;
 		bool bTransient = false; // a wizard: its records are thrown away after a while
-		bool bLogAccess = true;  // keeps create_date and write_date
+		bool bLogAccess = true;  // keeps create_date, write_date, create_uid and write_uid
 		// Fields the base model looks after itself; -1: the model has none.
-		int CreateDateSlot = -1, WriteDateSlot = -1, ActiveSlot = -1;
+		int CreateDateSlot = -1, WriteDateSlot = -1, CreateUidSlot = -1, WriteUidSlot = -1, ActiveSlot = -1;
+		// Whether a field is one of the four that say who made a record and changed it last, and
+		// when: the base model writes them, and what a caller gives for them is ignored.
+		bool IsLogField(int Slot) const
+		{
+			return Slot >= 0 && (Slot == CreateDateSlot || Slot == WriteDateSlot || Slot == CreateUidSlot || Slot == WriteUidSlot);
+		}
 		st_name RecName = 0;
 		std::string OrderSpec;          // as declared: "name, id desc"
 		std::vector<FStoreOrder> Order; // the same, checked; empty: by id
@@ -693,6 +699,11 @@ namespace Strata::Core
 	{
 		return reinterpret_cast<FEnv*>(Env);
 	}
+	// The host's environment behind an app-side recordset.
+	inline FEnv* HostEnv(const Strata::FRecordset& Records)
+	{
+		return reinterpret_cast<FEnv*>(Records.RawEnv());
+	}
 	inline FCache* C(st_cache* Cache)
 	{
 		return reinterpret_cast<FCache*>(Cache);
@@ -732,9 +743,20 @@ namespace Strata::Core
 	// After an app left: its data records in the models that stay go with it.
 	void DropAppData(FDatabase& Database, const std::string& App);
 	void DefineBaseApp(FAppDef& App);
-	void DefineBaseModels(FAppDef& App); // currencies, companies, external ids, sequences and the rest
+	void DefineBaseModels(FAppDef& App); // currencies, companies, users, roles, external ids, sequences and the rest
+	// The definition of one of an app's own models, for the host to add methods to; throws when the app has none.
+	st_modeldef* ModelDefOf(FAppDef& App, std::string_view Model);
+	// The checks roles, access rows and record rules go through when they are saved (src/Access.cpp).
+	void DefineAccessMethods(FAppDef& App);
+	// Whether an environment is the system's, which every access check lets through: uid 1
+	// (base.user_root), or 0 while base makes its first records. To be replaced by the sudo flag.
+	bool IsSuperuser(const st_env* Env);
 	// What a new database gets that is not in a data file, because people change it: the first company, which currencies are in use.
 	void BaseFirstInstall(const Strata::FEnv& Env);
+	// The system user (id 1, base.user_root, who never logs in) and the first administrator (id 2,
+	// base.user_admin, password "admin" to be changed at the first login), when the database has no
+	// system user yet. Records made before there is one name no one as their maker (uid 0).
+	void BaseUsers(FEnv& Env);
 	const char* TypeName(uint32_t Ftype);
 
 	// ---- the database and the process-wide runtime --------------------------------

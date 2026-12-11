@@ -1328,9 +1328,16 @@ namespace Strata::Core
 				const auto Had = Stored.find(App->Name);
 				const bool bNew = Had == Stored.end() || Had->second.first != "installed";
 				const bool bOlder = !bNew && CompareVersions(Had->second.second, App->Version) < 0;
-				if (!bNew && !bOlder && !Upgrade.count(App->Name))
+				// A database without the system user (a new one, or one made before there were users)
+				// gets it with base. Until it exists, what is made names no one as its maker.
+				const bool bNoUsers = App->Name == "base" && Sdk.Ref("base.user_root", false).IsEmpty();
+				if (!bNew && !bOlder && !Upgrade.count(App->Name) && !bNoUsers)
 				{
 					continue;
+				}
+				if (bNoUsers)
+				{
+					Env.Abi.uid = 0;
 				}
 				if (bOlder)
 				{
@@ -1362,6 +1369,10 @@ namespace Strata::Core
 				else if (App->Name == "base")
 				{
 					BaseFirstInstall(Sdk);
+				}
+				if (bNoUsers)
+				{
+					BaseUsers(Env); // the uid is 1 again from here
 				}
 				const FVals Values = Sdk.Vals({{"name", App->Name}, {"shortdesc", App->Summary}, {"summary", App->Summary}, {"state", "installed"}, {"latest_version", App->Version}});
 				if (Had == Stored.end())

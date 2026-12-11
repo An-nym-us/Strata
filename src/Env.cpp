@@ -1583,6 +1583,19 @@ namespace Strata::Core
 			return (static_cast<st_id>(1) << 62) | static_cast<st_id>(Random() >> 3);
 		}
 
+		// What create_uid and write_uid get: the environment's user, the real one also under sudo
+		// (Odoo). Empty while base makes its first records, before there is any user (uid 0).
+		FVal ActingUser(const FEnv* Env)
+		{
+			FVal Who;
+			if (Env->Abi.uid)
+			{
+				Who.Type = ST_REF;
+				Who.IntValue = Env->Abi.uid;
+			}
+			return Who;
+		}
+
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
 			FEnv* Env = E(Call->env);
@@ -1611,7 +1624,7 @@ namespace Strata::Core
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
 					const FField& Field = Model->Fields[Fi];
-					if (Fi == Model->CreateDateSlot || Fi == Model->WriteDateSlot)
+					if (Model->IsLogField(Fi))
 					{
 						continue; // kept by the base model itself; what a caller gives is ignored, as in Odoo
 					}
@@ -1727,6 +1740,13 @@ namespace Strata::Core
 						Row[Slot].IntValue = Env->TxNow;
 					}
 				}
+				for (const int Slot : {Model->CreateUidSlot, Model->WriteUidSlot})
+				{
+					if (Slot >= 0)
+					{
+						Row[Slot] = ActingUser(Env);
+					}
+				}
 				FRow Stored;
 				for (const FField& Field : Model->Fields)
 				{
@@ -1840,7 +1860,7 @@ namespace Strata::Core
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
 					const FField& Field = Model->Fields[Fi];
-					if (Fi == Model->CreateDateSlot || Fi == Model->WriteDateSlot)
+					if (Model->IsLogField(Fi))
 					{
 						continue;
 					}
@@ -1931,6 +1951,11 @@ namespace Strata::Core
 					Stored.emplace_back(Model->Fields[Model->WriteDateSlot].Column, Now);
 					Own.emplace_back(static_cast<uint32_t>(Model->WriteDateSlot), std::move(Now));
 				}
+				if (Model->WriteUidSlot >= 0 && !Vals->Items.empty())
+				{
+					Stored.emplace_back(Model->Fields[Model->WriteUidSlot].Column, ActingUser(Env));
+					Own.emplace_back(static_cast<uint32_t>(Model->WriteUidSlot), ActingUser(Env));
+				}
 
 				for (const auto& [Parent, Items] : Passed)
 				{ // forward to the linked parent records
@@ -1997,8 +2022,9 @@ namespace Strata::Core
 								Slot = Model->WriteDateSlot;
 							}
 							const uint32_t Type = Slot < 0 ? 0u : Model->Fields[Slot].Type;
+							// write_uid is a link, but always to the user doing the work, who exists: no rule can refuse it.
 							bLater = Slot >= 0 && !Model->Fields[Slot].Computed() &&
-							         (Type == ST_F_BOOL || Type == ST_F_INT || Type == ST_F_FLOAT || Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION || Type == ST_F_DATE ||
+							         (Slot == Model->WriteUidSlot || Type == ST_F_BOOL || Type == ST_F_INT || Type == ST_F_FLOAT || Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION || Type == ST_F_DATE ||
 							          Type == ST_F_DATETIME || Type == ST_F_MONETARY || Type == ST_F_HTML);
 							Later.emplace_back(static_cast<uint32_t>(Slot), &Stored[Index].second);
 						}

@@ -220,8 +220,10 @@ FDateValue::Of(2026, 12, 31).ToString();                // "2026-12-31"
 Orders.Search(FDomain{{"date_order", ST_GE, "2026-01-01"}});   // text is read as a date
 ```
 
-Every model that holds records also has `create_date` and `write_date`, kept by
-the base model (`static constexpr bool _log_access = false;` turns that off).
+Every model that holds records also has `create_date` and `write_date`, and
+`create_uid` and `write_uid` (the user who did the work), kept by the base model
+(`static constexpr bool _log_access = false;` turns that off). Values given for
+them are ignored.
 A model with an `active` field hides the records where it is off from every
 search, unless the conditions name `active`, the search is made
 `.WithArchived()`, or the context has `active_test` off.
@@ -250,6 +252,24 @@ FRecordset Company = Env().Company();                 // the company the work is
 }
 Env().Context("lang");                                // null when nothing set it
 ```
+
+### Users and roles
+
+`res.users` (a user is a contact: `_inherits` res.partner), `res.groups` (a role),
+`ir.model.access`, `ir.rule`, `res.users.apikeys` and `res.users.session` are base
+models with Odoo 19's tables. User 1 (`base.user_root`, login `__system__`) is the
+system itself: archived, without a password, it never logs in. `base.user_admin`
+(id 2) starts with the password `admin` and `must_change_password` set. Base ships
+the roles Internal User, Access Rights (built on it) and Settings (built on that).
+
+A role built on others (`implied_ids`) has what they have, and its own access rows
+say what it changes: `mode` allow (Odoo's), remove (takes back an allow of a base,
+for this role only) or forbid (holds for every role built on it). Record rules are
+switched on per role the same three ways (`rule_groups`, `remove_rule_ids`,
+`forbid_rule_ids`). A role is refused when saved if it is built on itself, allows and
+removes one thing, or allows or removes what a base forbids. Roles, access rows and
+rules an app ships change with the app only: anyone else may change who holds such a
+role, nothing more. Logins, and access rights actually being enforced, are not built yet.
 
 ## Rules, copies, forms and lists
 
@@ -890,7 +910,7 @@ both from the rule files in this folder.
 - Graph, pivot and calendar views; reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
-- Logins and access rules
+- Logins, and access rights and record rules being enforced (the users, roles and their tables are there)
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods

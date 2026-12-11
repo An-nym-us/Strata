@@ -446,7 +446,7 @@ namespace Strata::Core
 		{
 			const auto Plain = [&](const FField& Field)
 			{
-				return static_cast<int>(Field.Slot) != Model->CreateDateSlot && static_cast<int>(Field.Slot) != Model->WriteDateSlot && NameOf(Field.Name) != "id";
+				return !Model->IsLogField(static_cast<int>(Field.Slot)) && NameOf(Field.Name) != "id";
 			};
 			const std::string Named = Model->RecName ? NameOf(Model->RecName) : Model->Find(Intern("name")) >= 0 ? "name"
 			                                                                                                     : std::string();
@@ -639,21 +639,12 @@ namespace Strata::Core
 
 	void DefineViewMethods(FAppDef& App)
 	{
-		for (FModelDef& ModelDef : App.Models)
-		{
-			if (ModelDef.Name == Intern("base"))
-			{
-				FModelBuilder(reinterpret_cast<st_modeldef*>(&ModelDef)).Method(Base::GetView, [](TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view Type)
-				{ return ViewOf(Self, ViewId, Type); });
-			}
-			else if (ModelDef.Name == Intern("ir.ui.view"))
-			{
-				FModelBuilder(reinterpret_cast<st_modeldef*>(&ModelDef))
-					.Method(CheckXml, [](TCall<void()>& Self)
-				{ CheckViews(Self); })
-					.Constrains("_check_xml", {"arch_db", "inherit_id", "model", "type", "mode", "active"});
-			}
-		}
+		FModelBuilder(ModelDefOf(App, "base")).Method(Base::GetView, [](TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view Type)
+		{ return ViewOf(Self, ViewId, Type); });
+		FModelBuilder(ModelDefOf(App, "ir.ui.view"))
+			.Method(CheckXml, [](TCall<void()>& Self)
+		{ CheckViews(Self); })
+			.Constrains("_check_xml", {"arch_db", "inherit_id", "model", "type", "mode", "active"});
 	}
 
 } // namespace Strata::Core

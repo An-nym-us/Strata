@@ -2206,7 +2206,8 @@ static void RemoteTests(const std::string& Postgres)
 			Names.push_back(Item["name"]);
 			ByName[Names.back()] = Item;
 		}
-		CHECK_EQ(Names, (FStrings{"name", "points", "ratio", "done", "parent_id", "child_ids", "create_date", "write_date"})); // in the order they were declared
+		CHECK_EQ(Names, (FStrings{"name", "points", "ratio", "done", "parent_id", "child_ids", "create_date", "write_date", "create_uid", "write_uid"})); // in the order they were declared
+		CHECK(ByName["create_uid"]["model"] == "res.users" && ByName["create_uid"]["readonly"] == true && ByName["write_uid"]["on_delete"] == "set null");
 		CHECK(ByName["name"]["type"] == "char" && ByName["name"]["required"] == true);
 		CHECK(ByName["points"]["type"] == "integer" && ByName["points"]["default"] == 0);
 		CHECK(ByName["parent_id"]["model"] == "t.note" && ByName["parent_id"]["on_delete"] == "set null");
@@ -2734,6 +2735,328 @@ static void RelationColumnTests(const std::string& Postgres)
 	});
 }
 
+// ---- users, roles and what roles may do -----------------------------------------
+
+// An environment working as user `Uid`, which is not the system's, so the checks that only the system
+// skips run. (Logins come later; this is what a logged-in request will get.)
+static Host::FEnvPtr EnvAs(uint32_t Uid)
+{
+	Host::FEnvPtr Handle = Host::NewEnv();
+	Handle->uid = Uid;
+	return Handle;
+}
+
+static void UserTests(const std::string& Postgres)
+{
+	const auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+
+	Run("base has the system user (id 1, cannot log in) and admin/admin, who must change the password", [&]
+	{
+		const std::string Where = Storage("users");
+		CHECK(Start(Where));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Root = Env.Ref("base.user_root"), Admin = Env.Ref("base.user_admin");
+		CHECK_EQ(Root.Id(), st_id(1));
+		CHECK_EQ(Admin.Id(), st_id(2));
+		CHECK_EQ(std::string(Root.Get("login").AsStr()), std::string("__system__"));
+		CHECK(!Root.Get("active").AsBool() && Root.Get("password").AsStr().empty());              // archived and without a password
+		CHECK(Base::Search(Env["res.users"], FDomain{{"login", ST_EQ, "__system__"}}).IsEmpty()); // archived: not found by a plain search
+		CHECK_EQ(std::string(Admin.Get("login").AsStr()), std::string("admin"));
+		CHECK_EQ(std::string(Admin.Get("name").AsStr()), std::string("Administrator")); // kept on the user's contact
+		CHECK(Admin.Get("must_change_password").AsBool());
+		const std::string Kept(Admin.Get("password").AsStr());
+		bool bReplace = false;
+		CHECK(Kept.rfind("$argon2id$", 0) == 0); // never the password itself
+		CHECK(Core::Crypto::CheckPassword("admin", Kept, bReplace) && !bReplace);
+		CHECK(!Core::Crypto::CheckPassword("Admin", Kept, bReplace));
+		CHECK_EQ(Admin.Related("group_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_system").Id()}));
+		CHECK_EQ(Admin.Get("partner_id").AsInt(), static_cast<int64_t>(Env.Ref("base.partner_admin").Id()));
+		CHECK_EQ(Env.Ref("base.partner_admin").Related("user_ids").Ids(), (std::vector<st_id>{2}));
+		CHECK_EQ(Admin.Get("company_id").AsInt(), static_cast<int64_t>(Env.Ref("base.main_company").Id()));
+		CHECK_EQ(Admin.Related("company_ids").Ids(), (std::vector<st_id>{Env.Ref("base.main_company").Id()}));
+		CHECK(!Env.Ref("base.partner_root").Get("active").AsBool());
+
+		// Roles built on roles: Settings on Access Rights on Internal User.
+		CHECK_EQ(Env.Ref("base.group_system").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_erp_manager").Id()}));
+		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id()}));
+		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_erp_manager").Id()}));
+		const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{});
+		CHECK_EQ(Rows.Num(), 10u);
+		CHECK_EQ(Base::Search(Env["ir.model.access"], FDomain{{"mode", ST_NE, "allow"}}).Num(), 0u);
+		const FRecordset Managers = Env.Ref("base.access_res_users_group_erp_manager");
+		CHECK(Managers.Get("perm_unlink").AsBool() && Managers.Get("group_id").AsInt() == static_cast<int64_t>(Env.Ref("base.group_erp_manager").Id()));
+		CHECK_EQ(Managers.Get("model_id").AsInt(), static_cast<int64_t>(Env.Ref("base.model_res_users").Id()));
+		CHECK(!Env.Ref("base.access_res_users_group_user").Get("perm_write").AsBool());
+		CHECK(Base::Search(Env["ir.model.access"], FDomain{{"model_id.model", ST_EQ, "res.users.apikeys"}}).IsEmpty());
+		CHECK(Base::Search(Env["ir.model.access"], FDomain{{"model_id.model", ST_EQ, "res.users.session"}}).IsEmpty());
+
+		// A password is kept as its hash whoever writes it; the system user is never given one.
+		const FRecordset Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}, {"password", "bea's secret"}}));
+		const std::string BeaKept(Bea.Get("password").AsStr());
+		CHECK(BeaKept.rfind("$argon2id$", 0) == 0 && Core::Crypto::CheckPassword("bea's secret", BeaKept, bReplace));
+		Base::Write(Bea, Env.Vals({{"password", "another one"}}));
+		CHECK(Core::Crypto::CheckPassword("another one", std::string(Bea.Get("password").AsStr()), bReplace));
+		CHECK(!Core::Crypto::CheckPassword("bea's secret", std::string(Bea.Get("password").AsStr()), bReplace));
+		Base::Write(Bea, Env.Vals({{"password", ""}}));
+		CHECK(Bea.Get("password").IsNull()); // no password: no login
+		CHECK_ERROR("the system user (base.user_root) never logs in", Base::Write(Root, Env.Vals({{"password", "x"}})));
+		CHECK_ERROR("never logs in", Base::Write(Root | Admin, Env.Vals({{"password", "x"}})));
+		CHECK(Root.Get("password").AsStr().empty());
+
+		// Logins are unique.
+		CHECK_ERROR("two users with the same login", Env.Atomic([&]
+		{ Base::Create(Env["res.users"], Env.Vals({{"name", "Other"}, {"login", "admin"}})); }));
+
+		if (!Postgres.empty())
+		{ // Odoo 19's tables and columns, for the importer
+			const FStrings Users = StoredColumns(Where, "res_users");
+			for (const char* Column : {"partner_id", "login", "password", "active", "company_id", "share", "must_change_password", "create_uid", "write_uid"})
+			{
+				CHECK(std::find(Users.begin(), Users.end(), Column) != Users.end());
+			}
+			CHECK_EQ(StoredColumns(Where, "res_groups_users_rel"), (FStrings{"gid", "uid"}));
+			CHECK_EQ(StoredColumns(Where, "res_groups_implied_rel"), (FStrings{"gid", "hid"}));
+			CHECK_EQ(StoredColumns(Where, "res_company_users_rel"), (FStrings{"cid", "user_id"}));
+			CHECK_EQ(StoredColumns(Where, "rule_group_rel"), (FStrings{"group_id", "rule_group_id"}));
+			CHECK_EQ(StoredColumns(Where, "rule_group_forbid_rel"), (FStrings{"group_id", "rule_group_id"}));
+			CHECK_EQ(StoredColumns(Where, "rule_group_remove_rel"), (FStrings{"group_id", "rule_group_id"}));
+			const FStrings Access = StoredColumns(Where, "ir_model_access");
+			CHECK(std::find(Access.begin(), Access.end(), "mode") != Access.end() && std::find(Access.begin(), Access.end(), "perm_unlink") != Access.end());
+			const FStrings Keys = StoredColumns(Where, "res_users_apikeys");
+			CHECK(std::find(Keys.begin(), Keys.end(), "index") != Keys.end() && std::find(Keys.begin(), Keys.end(), "key") != Keys.end());
+		}
+	});
+
+	Run("an upgrade keeps the administrator's password and puts base's roles back as its files say", [&]
+	{
+		CHECK(Start(Storage("usersup")));
+		std::string Changed;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", "a longer secret"}, {"must_change_password", false}}));
+			Changed = Env.Ref("base.user_admin").Get("password").AsStr();
+			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"name", "Renamed"}}));
+			Env.Commit();
+		}
+		std::string Err;
+		CHECK(Host::Upgrade({"base"}, Err));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(std::string(Env.Ref("base.user_admin").Get("password").AsStr()), Changed); // made in code: an upgrade leaves it alone
+		CHECK(!Env.Ref("base.user_admin").Get("must_change_password").AsBool());
+		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User")); // from base's file: follows it
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived()).Num(), 2u);                        // no second system user
+	});
+
+	Run("create_uid and write_uid name the user who did the work; what a caller gives for them is ignored", [&]
+	{
+		CHECK(Start(Storage("whodid")));
+		st_id PartnerId = 0, UserId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.Ref("base.USD").Get("create_uid").IsNull()); // made before there was any user
+			CHECK(Env.Ref("base.user_root").Get("create_uid").IsNull());
+			CHECK_EQ(Env.Ref("base.user_admin").Get("create_uid").AsInt(), int64_t(1));
+			const FRecordset Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"create_uid", FValue::Ref(2)}, {"write_uid", FValue::Ref(2)}}));
+			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1)); // the system environment's user
+			CHECK_EQ(Ada.Get("write_uid").AsInt(), int64_t(1));
+			UserId = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}})).Id();
+			PartnerId = Ada.Id();
+			Env.Commit();
+		}
+		{
+			auto Handle = EnvAs(static_cast<uint32_t>(UserId));
+			FEnv Env(Handle.get());
+			const FRecordset Ada = Env["res.partner"].Browse({PartnerId});
+			Base::Write(Ada, Env.Vals({{"email", "ada@example.com"}, {"write_uid", FValue::Ref(1)}, {"create_uid", FValue::Ref(UserId)}}));
+			const FRecordset Cy = Base::Create(Env["res.partner"], Env.Vals({{"name", "Cy"}, {"create_uid", FValue::Ref(1)}}));
+			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(UserId));
+			Env.Commit();
+		}
+		{
+			auto Handle = Host::NewEnv(); // read back from storage
+			FEnv Env(Handle.get());
+			const FRecordset Ada = Env["res.partner"].Browse({PartnerId});
+			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1));
+			CHECK_EQ(Ada.Get("write_uid").AsInt(), static_cast<int64_t>(UserId));
+			const FRecordset Cy = Base::Search(Env["res.partner"], FDomain{{"name", ST_EQ, "Cy"}});
+			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(UserId));
+			CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"create_uid.login", ST_EQ, "bea"}}).Num(), 1u);
+			CHECK(Base::Unlink(Env["res.users"].Browse({UserId}))); // the records Bea made stay, naming no one
+			CHECK(Env["res.partner"].Browse({Cy.Id()}).Get("create_uid").IsNull());
+			CHECK(Ada.Get("write_uid").IsNull());
+			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1));
+		}
+	});
+
+	// Roles made for the checks below, by the system: Base (forbids create on res.partner and the
+	// rule), Middle built on it, and an ir.rule to switch.
+	struct FRoles
+	{
+		st_id Base = 0, Middle = 0, Rule = 0, PartnerModel = 0;
+	};
+	const auto MakeRoles = [](FEnv& Env)
+	{
+		FRoles Made;
+		const FRecordset Groups = Env["res.groups"];
+		Made.PartnerModel = Env.Ref("base.model_res_partner").Id();
+		Made.Rule = Base::Create(Env["ir.rule"], Env.Vals({{"name", "Contacts of my company"}, {"model_id", FValue::Ref(Made.PartnerModel)}, {"domain_force", "[]"}})).Id();
+		Made.Base = Base::Create(Groups, Env.Vals({{"name", "Base"}, {"forbid_rule_ids", FValue::Ids({Made.Rule})}})).Id();
+		Base::Create(Env["ir.model.access"], Env.Vals({{"name", "no new contacts"}, {"model_id", FValue::Ref(Made.PartnerModel)}, {"group_id", FValue::Ref(Made.Base)}, {"perm_create", true}, {"mode", "forbid"}}));
+		Made.Middle = Base::Create(Groups, Env.Vals({{"name", "Middle"}, {"implied_ids", FValue::Ids({Made.Base})}})).Id();
+		return Made;
+	};
+
+	Run("a role is never built on itself, directly or through others", [&]
+	{
+		CHECK(Start(Storage("rolecycle")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRoles Roles = MakeRoles(Env);
+		const FRecordset Base = Env["res.groups"].Browse({Roles.Base}), Middle = Env["res.groups"].Browse({Roles.Middle});
+		CHECK_ERROR("role 'Base' cannot be built on itself: 'Base' <- 'Base'", Env.Atomic([&]
+		{ Base::Write(Base, Env.Vals({{"implied_ids", FValue::Link(Base)}})); }));
+		CHECK_ERROR("cannot be built on itself: 'Base' <- 'Middle' <- 'Base'", Env.Atomic([&]
+		{ Base::Write(Base, Env.Vals({{"implied_ids", FValue::Link(Middle)}})); }));
+		const FRecordset Top = Base::Create(Env["res.groups"], Env.Vals({{"name", "Top"}, {"implied_ids", FValue::Link(Middle)}}));
+		CHECK_ERROR("cannot be built on itself: 'Base' <- 'Middle' <- 'Top' <- 'Base'", Env.Atomic([&]
+		{ Base::Write(Base, Env.Vals({{"implied_ids", FValue::Link(Top)}})); }));
+		// The same, written from the other side: Top would be built on Base built on Top.
+		CHECK_ERROR("cannot be built on itself", Env.Atomic([&]
+		{ Base::Write(Top, Env.Vals({{"implied_by_ids", FValue::Link(Base)}})); }));
+		CHECK(Base.Related("implied_ids").IsEmpty()); // nothing refused was kept
+		CHECK(Top.Related("implied_by_ids").IsEmpty());
+		// A role may be built on several, and two roles on one: no circle there.
+		Base::Write(Top, Env.Vals({{"implied_ids", FValue::Link(Base)}}));
+		CHECK_EQ(Top.Related("implied_ids").Num(), 2u);
+	});
+
+	Run("a role does not both allow and remove one thing", [&]
+	{
+		CHECK(Start(Storage("roleboth")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRoles Roles = MakeRoles(Env);
+		const FRecordset Access = Env["ir.model.access"];
+		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}}));
+		const FValue Partners = FValue::Ref(Roles.PartnerModel), MineRef = FValue::Ref(Mine.Id());
+		Base::Create(Access, Env.Vals({{"name", "read contacts"}, {"model_id", Partners}, {"group_id", MineRef}, {"perm_read", true}, {"perm_write", true}}));
+		CHECK_ERROR("role 'Mine' both allows and removes write on res.partner", Env.Atomic([&]
+		{ Base::Create(Access, Env.Vals({{"name", "x"}, {"model_id", Partners}, {"group_id", MineRef}, {"perm_write", true}, {"mode", "remove"}})); }));
+		const FRecordset Unlinks = Base::Create(Access, Env.Vals({{"name", "no delete"}, {"model_id", Partners}, {"group_id", MineRef}, {"perm_unlink", true}, {"mode", "remove"}}));
+		CHECK_ERROR("both allows and removes read on res.partner", Env.Atomic([&]
+		{ Base::Write(Unlinks, Env.Vals({{"perm_read", true}})); }));
+		CHECK_ERROR("both allows and removes unlink on res.partner", Env.Atomic([&]
+		{ Base::Create(Access, Env.Vals({{"name", "y"}, {"model_id", Partners}, {"group_id", MineRef}, {"perm_unlink", true}})); }));
+		CHECK_EQ(Base::Search(Access, FDomain{{"group_id", ST_EQ, MineRef}}).Num(), 2u);
+		CHECK(!Unlinks.Get("perm_read").AsBool());
+		// An archived row says nothing: the same pair is let be while one of them is off.
+		Base::Write(Unlinks, Env.Vals({{"active", false}}));
+		Base::Create(Access, Env.Vals({{"name", "delete after all"}, {"model_id", Partners}, {"group_id", MineRef}, {"perm_unlink", true}}));
+		CHECK_ERROR("both allows and removes unlink", Env.Atomic([&]
+		{ Base::Write(Unlinks, Env.Vals({{"active", true}})); }));
+		// The rule switches the same way.
+		Base::Write(Mine, Env.Vals({{"rule_groups", FValue::Ids({Roles.Rule})}}));
+		CHECK_ERROR("both allows and removes the rule 'Contacts of my company'", Env.Atomic([&]
+		{ Base::Write(Mine, Env.Vals({{"remove_rule_ids", FValue::Ids({Roles.Rule})}})); }));
+		CHECK(Mine.Related("remove_rule_ids").IsEmpty());
+		// A row for every user can only allow.
+		CHECK_ERROR("for every user (no group) can only allow", Env.Atomic([&]
+		{ Base::Create(Access, Env.Vals({{"name", "z"}, {"model_id", Partners}, {"perm_read", true}, {"mode", "forbid"}})); }));
+		Base::Create(Access, Env.Vals({{"name", "everyone reads"}, {"model_id", Partners}, {"perm_read", true}}));
+	});
+
+	Run("a role cannot allow or remove what a role it is built on forbids", [&]
+	{
+		CHECK(Start(Storage("roleforbid")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRoles Roles = MakeRoles(Env);
+		const FRecordset Access = Env["ir.model.access"], Groups = Env["res.groups"];
+		const FValue Partners = FValue::Ref(Roles.PartnerModel);
+		// Two steps away from the forbid: Intern on Middle on Base.
+		const FRecordset Intern = Base::Create(Groups, Env.Vals({{"name", "Intern"}, {"implied_ids", FValue::Ids({Roles.Middle})}}));
+		const FValue InternRef = FValue::Ref(Intern.Id());
+		for (const char* Mode : {"allow", "remove"})
+		{
+			CHECK_ERROR(std::string("role 'Intern' cannot ") + Mode + " create on res.partner: it is forbidden by 'Base'; a forbid cannot be undone by a role built on it",
+			            Env.Atomic([&]
+			{ Base::Create(Access, Env.Vals({{"name", "x"}, {"model_id", Partners}, {"group_id", InternRef}, {"perm_create", true}, {"mode", Mode}})); }));
+		}
+		CHECK_ERROR("cannot allow the rule 'Contacts of my company': it is forbidden by 'Base'", Env.Atomic([&]
+		{ Base::Write(Intern, Env.Vals({{"rule_groups", FValue::Ids({Roles.Rule})}})); }));
+		CHECK_ERROR("cannot remove the rule 'Contacts of my company'", Env.Atomic([&]
+		{ Base::Write(Intern, Env.Vals({{"remove_rule_ids", FValue::Ids({Roles.Rule})}})); }));
+		// Switched on from the rule's side (only the system writes rules): the same check.
+		CHECK_ERROR("it is forbidden by 'Base'", Env.Atomic([&]
+		{ Base::Write(Env["ir.rule"].Browse({Roles.Rule}), Env.Vals({{"groups", FValue::Link(Intern)}})); }));
+		// What the base does not forbid is free: read on contacts, or create on another model.
+		Base::Create(Access, Env.Vals({{"name", "read"}, {"model_id", Partners}, {"group_id", InternRef}, {"perm_read", true}}));
+		const FRecordset Companies = Base::Create(Access, Env.Vals({{"name", "companies"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_company").Id())}, {"group_id", InternRef}, {"perm_create", true}}));
+		CHECK_ERROR("cannot allow create on res.partner", Env.Atomic([&]
+		{ Base::Write(Companies, Env.Vals({{"model_id", Partners}})); }));
+		CHECK_EQ(Base::Search(Access, FDomain{{"group_id", ST_EQ, InternRef}}).Num(), 2u);
+		// A role that allows it already cannot then be put on the forbidding role.
+		const FRecordset Free = Base::Create(Groups, Env.Vals({{"name", "Free"}}));
+		Base::Create(Access, Env.Vals({{"name", "creates"}, {"model_id", Partners}, {"group_id", FValue::Ref(Free.Id())}, {"perm_create", true}}));
+		CHECK_ERROR("role 'Free' cannot allow create on res.partner: it is forbidden by 'Base'", Env.Atomic([&]
+		{ Base::Write(Free, Env.Vals({{"implied_ids", FValue::Ids({Roles.Middle})}})); }));
+		CHECK_ERROR("role 'Free' cannot allow create", Env.Atomic([&]
+		{ Base::Write(Env["res.groups"].Browse({Roles.Middle}), Env.Vals({{"implied_by_ids", FValue::Link(Free)}})); }));
+		CHECK(Free.Related("implied_ids").IsEmpty());
+	});
+
+	Run("roles, access rows and rules an app ships are changed only by the system; its users by anyone", [&]
+	{
+		CHECK(Start(Storage("roleowned")));
+		st_id Mine = 0, MineRow = 0, Rule = 0, Bea = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRoles Roles = MakeRoles(Env);
+			Rule = Roles.Rule;
+			Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}})).Id();
+			Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}, {"implied_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}})).Id();
+			MineRow = Base::Create(Env["ir.model.access"], Env.Vals({{"name", "mine"}, {"model_id", FValue::Ref(Roles.PartnerModel)}, {"group_id", FValue::Ref(Mine)}, {"perm_read", true}})).Id();
+			// The system may change what an app ships: that is how data files load.
+			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"comment", "changed by the system"}}));
+			Env.Commit();
+		}
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		const FRecordset Users = Env.Ref("base.group_user"), Row = Env.Ref("base.access_res_users_group_user");
+		const FValue Partners = FValue::Ref(Env.Ref("base.model_res_partner").Id());
+		CHECK_ERROR("role 'Internal User' comes with the app 'base': only who holds it can be changed", Base::Write(Users, Env.Vals({{"name", "Staff"}})));
+		CHECK_ERROR("comes with the app 'base'", Base::Write(Users, Env.Vals({{"user_ids", FValue::Ids({Bea})}, {"comment", "both"}})));
+		CHECK_ERROR("comes with the app 'base'", Base::Write(Users, Env.Vals({{"rule_groups", FValue::Ids({Rule})}})));
+		CHECK_ERROR("comes with the app 'base'", Base::Unlink(Users));
+		Base::Write(Users, Env.Vals({{"user_ids", FValue::Ids({Bea})}})); // who holds it: anyone who may write roles
+		CHECK_EQ(Env["res.users"].Browse({Bea}).Related("group_ids").Ids(), (std::vector<st_id>{Users.Id()}));
+		CHECK_ERROR("access row 'res_users group_user' comes with the app 'base' and cannot be changed or deleted", Base::Write(Row, Env.Vals({{"perm_write", true}})));
+		CHECK_ERROR("cannot be changed or deleted", Base::Unlink(Row));
+		CHECK_ERROR("role 'Internal User' comes with the app 'base'", Base::Create(Env["ir.model.access"], Env.Vals({{"name", "x"}, {"model_id", Partners}, {"group_id", FValue::Ref(Users.Id())}, {"perm_read", true}})));
+		// A role an administrator made is theirs to change, but not into a way round the rule above.
+		const FRecordset MyRole = Env["res.groups"].Browse({Mine}), MyRow = Env["ir.model.access"].Browse({MineRow});
+		Base::Write(MyRole, Env.Vals({{"name", "Mine, renamed"}, {"rule_groups", FValue::Ids({Rule})}}));
+		Base::Write(MyRow, Env.Vals({{"perm_write", true}}));
+		CHECK_ERROR("role 'Internal User' comes with the app 'base'", Base::Write(MyRow, Env.Vals({{"group_id", FValue::Ref(Users.Id())}})));
+		CHECK_EQ(MyRow.Get("group_id").AsInt(), static_cast<int64_t>(Mine));
+		CHECK(Base::Unlink(MyRow));
+		// Record rules come from the apps' code: no one but the system writes them, the condition least of all.
+		const FRecordset TheRule = Env["ir.rule"].Browse({Rule});
+		CHECK_ERROR("record rules are declared by apps", Base::Write(TheRule, Env.Vals({{"domain_force", "[(1, '=', 1)]"}})));
+		CHECK_ERROR("record rules are declared by apps", Base::Write(TheRule, Env.Vals({{"groups", FValue::Link(MyRole)}})));
+		CHECK_ERROR("record rules are declared by apps", Base::Unlink(TheRule));
+		CHECK_ERROR("record rules are declared by apps", Base::Create(Env["ir.rule"], Env.Vals({{"name", "mine"}, {"model_id", Partners}})));
+		CHECK_EQ(std::string(TheRule.Get("domain_force").AsStr()), std::string("[]"));
+		CHECK(Base::Unlink(MyRole));
+	});
+}
+
 static void PostgresTests(const std::string& Conninfo)
 {
 	Run("a PostgreSQL database keeps its records and its installed apps", [&]
@@ -2778,12 +3101,12 @@ static void PostgresTests(const std::string& Conninfo)
 		FRecordset Order = Base::Search(Env["sale.order"], FDomain{{"name", ST_EQ, "S1"}});
 		CHECK_EQ(Order.Get(Sale::LineIds).Num(), 2u);
 		CHECK_EQ(Sale::Total(Order), 12.5);
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 4u); // and base.main_partner, the first company's contact
-		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_ILIKE, "AD"}}).Num(), 1u);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 5u); // and base.main_partner (the first company's contact) and base.partner_admin
+		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"name", ST_ILIKE, "AD"}}).Sorted("name")), (FStrings{"Ada", "Administrator"}));
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "AD"}}).Num(), 0u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_LT, 100.0}}).Get(Contacts::Name), std::string_view("Bob"));
-		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 3u); // base.main_partner has no kind: not 'reseller' either
+		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 4u); // base.main_partner and the administrator's have no kind: not 'reseller' either
 		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_EQ, "reseller"}, {"name", ST_EQ, "Ada"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{}.Limit(2)).Num(), 2u);
 		CHECK_EQ(Base::Search(Partners, FDomain{}).Sum(Sale::CreditLimit), 370.5);
@@ -2814,7 +3137,7 @@ static void PostgresTests(const std::string& Conninfo)
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, Odd}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "100%_"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "%"}}).Num(), 1u); // a literal percent sign, not "anything"
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 4u);                       // the table is still there
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 5u);                       // the table is still there
 	});
 }
 
@@ -4304,6 +4627,7 @@ int main(int argc, char** argv)
 	FieldTests(Postgres);
 	ModelTests(Postgres);
 	RelationColumnTests(Postgres);
+	UserTests(Postgres);
 	DataTests(Postgres);
 	ViewTests(Postgres);
 	ClientPagesTest();

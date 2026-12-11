@@ -1,6 +1,8 @@
-// The standard models that are part of the built-in "base" app, and the
-// methods of the base model that are written with the same tools apps use.
+// The standard models that are part of the built-in "base" app, the records base
+// ships (currencies, roles and their access rows, the system user and the first
+// administrator), and the methods of the base model that are written with the same tools apps use.
 #include "Core.h"
+#include "Crypto.h"
 
 #include "Strata/BaseModels.h"
 
@@ -8,10 +10,6 @@ namespace Strata::Core
 {
 	namespace
 	{
-		FEnv* HostEnv(const FRecordset& Records)
-		{
-			return reinterpret_cast<FEnv*>(Records.RawEnv());
-		}
 		FModelClass* ClassOf(const FRecordset& Records)
 		{
 			return reinterpret_cast<FCache*>(Records.Raw().cache)->Cls;
@@ -27,10 +25,6 @@ namespace Strata::Core
 			}
 			return false;
 		}
-		bool IsMagic(const FModelClass* Model, const FField& Field)
-		{
-			return static_cast<int>(Field.Slot) == Model->CreateDateSlot || static_cast<int>(Field.Slot) == Model->WriteDateSlot;
-		}
 
 		FRecordset CopyRecords(TCall<FRecordset(FVals)>& Self, FVals Overrides)
 		{
@@ -45,7 +39,7 @@ namespace Strata::Core
 				FVals Vals = Env.Vals();
 				for (const FField& Field : Model->Fields)
 				{
-					if (!Field.bCopy || Field.Computed() || IsMagic(Model, Field) || Field.Type == ST_F_ONE2MANY || IsDelegateLink(Model, Field))
+					if (!Field.bCopy || Field.Computed() || Model->IsLogField(static_cast<int>(Field.Slot)) || Field.Type == ST_F_ONE2MANY || IsDelegateLink(Model, Field))
 					{
 						continue;
 					}
@@ -92,7 +86,7 @@ namespace Strata::Core
 			const FRecordset None = Self.Browse(nullptr, 0);
 			for (const FField& Field : Model->Fields)
 			{
-				if (Field.Computed() || IsMagic(Model, Field))
+				if (Field.Computed() || Model->IsLogField(static_cast<int>(Field.Slot)))
 				{
 					continue;
 				}
@@ -196,7 +190,7 @@ namespace Strata::Core
 				}
 				for (const FField& Field : Model->Fields)
 				{
-					if (Field.Type == ST_F_ONE2MANY || IsMagic(Model, Field))
+					if (Field.Type == ST_F_ONE2MANY || Model->IsLogField(static_cast<int>(Field.Slot)))
 					{
 						continue;
 					}
@@ -241,6 +235,22 @@ namespace Strata::Core
 			}
 			return Out;
 		}
+		// A password given to a user is kept as its hash, never as itself (Odoo's _set_password):
+		// whoever writes `password`, from any app, writes the password. The system user is never
+		// given one, so it can never log in.
+		void KeepPasswordHashed(const FRecordset& Users, FVals& Vals)
+		{
+			if (!Vals.Has("password"))
+			{
+				return;
+			}
+			if (Users.Contains(1))
+			{
+				throw FError("the system user (base.user_root) never logs in: it cannot be given a password");
+			}
+			const std::string_view Given = Vals.Get("password").AsStr();
+			Vals.Set("password", Given.empty() ? FValue() : FValue(Crypto::HashPassword(Given)));
+		}
 	} // namespace
 
 	// The currencies a new database can pick from, with Odoo's ids (base.USD) and
@@ -270,27 +280,82 @@ namespace Strata::Core
 </odoo>
 )xml";
 
-	void DefineBaseModels(FAppDef& App)
+	// The roles base ships, with Odoo's ids. A role built on another has what that one has.
+	static constexpr std::string_view BaseGroups = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="group_user" model="res.groups">
+        <field name="name">Internal User</field>
+        <field name="comment">Someone who works in the database: the role most others are built on.</field>
+    </record>
+    <record id="group_erp_manager" model="res.groups">
+        <field name="name">Access Rights</field>
+        <field name="comment">Manages users and the roles they hold.</field>
+        <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
+    </record>
+    <record id="group_system" model="res.groups">
+        <field name="name">Settings</field>
+        <field name="comment">Administers the database: roles, what they may do, and every setting.</field>
+        <field name="implied_ids" eval="[Command.link(ref('group_erp_manager'))]"/>
+    </record>
+</odoo>
+)xml";
+
+	// What base's roles may do with base's own access models. API keys and sessions have no
+	// rows: they are reached through the session routes only.
+	static constexpr std::string_view BaseAccess = R"csv(id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_res_users_group_user,res_users group_user,model_res_users,group_user,1,0,0,0
+access_res_users_group_erp_manager,res_users group_erp_manager,model_res_users,group_erp_manager,1,1,1,1
+access_res_groups_group_user,res_groups group_user,model_res_groups,group_user,1,0,0,0
+access_res_groups_group_erp_manager,res_groups group_erp_manager,model_res_groups,group_erp_manager,1,1,1,1
+access_ir_model_access_group_user,ir_model_access group_user,model_ir_model_access,group_user,1,0,0,0
+access_ir_model_access_group_system,ir_model_access group_system,model_ir_model_access,group_system,1,1,1,1
+access_ir_rule_group_user,ir_rule group_user,model_ir_rule,group_user,1,0,0,0
+access_ir_rule_group_system,ir_rule group_system,model_ir_rule,group_system,1,1,1,1
+access_ir_model_group_user,ir_model group_user,model_ir_model,group_user,1,0,0,0
+access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1,1,1,1
+)csv";
+
+	st_modeldef* ModelDefOf(FAppDef& App, std::string_view Model)
 	{
 		for (FModelDef& ModelDef : App.Models)
 		{
-			if (ModelDef.Name == Intern("base"))
+			if (ModelDef.Name == Intern(Model))
 			{
-				FModelBuilder(reinterpret_cast<st_modeldef*>(&ModelDef))
-					.Method(Base::Copy, [](TCall<FRecordset(FVals)>& Self, FVals Overrides)
-				{ return CopyRecords(Self, Overrides); })
-					.Method(Base::DefaultGet, [](TCall<FVals()>& Self)
-				{ return DefaultValues(Self); })
-					.Method(Base::NameSearch, [](TCall<FRecordset(std::string_view, FDomain, int64_t)>& Self, std::string_view Name, FDomain Conditions, int64_t Limit)
-				{ return SearchByName(Self, Name, Conditions, Limit); })
-					.Method(Base::Onchange, [](TCall<FVals(FVals, std::string_view)>& Self, FVals Values, std::string_view Changed)
-				{ return FormChanged(Self, Values, Changed); });
+				return reinterpret_cast<st_modeldef*>(&ModelDef);
 			}
 		}
+		throw FError("app '" + App.Name + "' has no model '" + std::string(Model) + "'");
+	}
+
+	void DefineBaseModels(FAppDef& App)
+	{
+		FModelBuilder(ModelDefOf(App, "base"))
+			.Method(Base::Copy, [](TCall<FRecordset(FVals)>& Self, FVals Overrides)
+		{ return CopyRecords(Self, Overrides); })
+			.Method(Base::DefaultGet, [](TCall<FVals()>& Self)
+		{ return DefaultValues(Self); })
+			.Method(Base::NameSearch, [](TCall<FRecordset(std::string_view, FDomain, int64_t)>& Self, std::string_view Name, FDomain Conditions, int64_t Limit)
+		{ return SearchByName(Self, Name, Conditions, Limit); })
+			.Method(Base::Onchange, [](TCall<FVals(FVals, std::string_view)>& Self, FVals Values, std::string_view Changed)
+		{ return FormChanged(Self, Values, Changed); });
 		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
-		Sdk.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FIrModel, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		Sdk.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FResUsers, FResGroupsPrivilege, FResGroups, FIrModelAccess, FIrRule, FResUsersApikeys, FResUsersSession, FIrModel,
+		             FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		FModelBuilder(ModelDefOf(App, "res.users"))
+			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{
+			KeepPasswordHashed(Self, Vals);
+			return Self.Super(Vals);
+		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{
+			KeepPasswordHashed(Self, Vals);
+			return Self.Super(Vals);
+		});
 		DefineViewMethods(App);
+		DefineAccessMethods(App);
 		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
+		App.Data.push_back({"security/base_groups.xml", BaseGroups});
+		App.Data.push_back({"security/ir.model.access.csv", BaseAccess});
 	}
 
 	void BaseFirstInstall(const Strata::FEnv& Env)
@@ -309,6 +374,38 @@ namespace Strata::Core
 			const FRecordset Company = Base::Create(Env["res.company"], Env.Vals({{"name", "My Company"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}, {"partner_id", FValue::Ref(Partner.Id())}}));
 			FIrModelData::Assign(Env, "base.main_company", Company);
 		}
+	}
+
+	void BaseUsers(FEnv& Env)
+	{
+		const Strata::FEnv Sdk(&Env.Abi);
+		if (!Sdk.Ref("base.user_root", false).IsEmpty())
+		{
+			return;
+		}
+		const st_id Company = Sdk.Ref("base.main_company").Id();
+		// Made in code, not in a data file: data files follow their file at every upgrade, which
+		// would set the administrator's password back to "admin".
+		const auto Make = [&](std::string_view Id, st_id Want, FVals Partner, FVals User)
+		{
+			const FRecordset Contact = Base::Create(Sdk["res.partner"], Partner);
+			FIrModelData::Assign(Sdk, "base.partner_" + std::string(Id), Contact);
+			User.Set("partner_id", FValue::Ref(Contact.Id()));
+			User.Set("company_id", FValue::Ref(Company));
+			User.Set("company_ids", FValue::Ids({Company}));
+			const FRecordset Made = Base::Create(Sdk["res.users"], User);
+			if (Made.Id() != Want)
+			{ // uid 1 passes every check: it must be the system user and no one else
+				throw FError("the user base.user_" + std::string(Id) + " was given id " + std::to_string(Made.Id()) + " instead of " + std::to_string(Want) +
+				             "; res_users must be empty when base makes its users");
+			}
+			FIrModelData::Assign(Sdk, "base.user_" + std::string(Id), Made);
+		};
+		// The system itself: no password and archived, so it can never log in.
+		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}, {"company_id", FValue::Ref(Company)}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
+		Env.Abi.uid = 1; // from here on, what is made is made by the system user
+		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}, {"company_id", FValue::Ref(Company)}}),
+		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id()})}}));
 	}
 
 } // namespace Strata::Core

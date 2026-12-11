@@ -748,7 +748,12 @@ namespace Strata::Core
 			{
 				Store->EnsureReference(Owner->Table, Owner->Fields[Slot].Column, Model->Table, Owner->Fields[Slot].Ondelete);
 				// Finding the records that point at one (an order's lines, what a delete touches) must not read the whole table.
-				Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
+				// Not create_uid and write_uid, as in Odoo: every table has them, every insert would pay for two
+				// more indexes, and users are archived rather than deleted.
+				if (!Owner->IsLogField(static_cast<int>(Slot)))
+				{
+					Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
+				}
 			}
 		}
 		// Everything succeeded: swap. Environments already open keep the old registry.

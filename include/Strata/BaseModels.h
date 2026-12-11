@@ -1,7 +1,8 @@
 // Strata/BaseModels.h
 //
 // The models every database has besides its apps' own: contacts, currencies,
-// their rates and companies; the models themselves (ir.model), the ids data
+// their rates and companies; users, roles (res.groups), what roles may do
+// (ir.model.access, ir.rule), API keys and sessions; the models themselves (ir.model), the ids data
 // files give records (ir.model.data), the apps the database knows
 // (ir.module.module), sequences, system parameters, scheduled jobs, and what a
 // client draws: views, window actions and menus. They carry Odoo's names and
@@ -21,6 +22,7 @@ namespace Strata
 	struct FResCurrencyRate;
 	struct FResCompany;
 	struct FResPartner;
+	struct FIrModel;
 
 	namespace Detail
 	{
@@ -177,6 +179,7 @@ namespace Strata
 		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Index();
 		TMany2one<FResPartner> ParentId = Many2one("parent_id", "res.partner").String("Related Company").Index();
 		TOne2many<FResPartner> ChildIds = One2many("child_ids", "res.partner", "parent_id").String("Contact");
+		FOne2many UserIds = One2many("user_ids", "res.users", "partner_id").String("Users");
 
 		// Odoo's check_name: a contact has a name; an invoice, delivery or other address may go without.
 		FConstraint CheckName = Check("check_name", FDomain{{"type", ST_NE, "contact"}} || FDomain{{"name", ST_NE, FValue()}}, "Contacts require a name");
@@ -218,6 +221,185 @@ namespace Strata
 			});
 			return Made;
 		}
+	};
+
+	// class Users(models.Model):
+	//     _name = 'res.users'
+	//     _inherits = {'res.partner': 'partner_id'}
+	//
+	// Someone who logs in. A user is a contact: the name, email and the rest are
+	// kept on the linked res.partner. User 1 (base.user_root, "__system__") is the
+	// system itself and never logs in; base.user_admin is made with the password
+	// "admin", which must be changed at the first login.
+	struct FResUsers : TModel<FResUsers>
+	{
+		static constexpr auto _name = "res.users";
+		static constexpr auto _description = "User";
+		static constexpr auto _order = "login";
+		static constexpr auto _rec_name = "name";
+		static constexpr std::pair _inherits{"res.partner", "partner_id"};
+
+		TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner").String("Related Partner").Required().OnDelete(Restrict).Index();
+		FChar Login = Char("login").Required().Help("Used to log into the system");
+		// The kept text (Argon2id, or an imported Odoo hash), never the password itself.
+		FChar Password = Char("password").Copy(false).Help("Keep empty if you don't want the user to be able to connect on the system.");
+		FBoolean Active = Boolean("active").Default(true);
+		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company").Help("The default company for this user.");
+		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_company_users_rel", "user_id", "cid").String("Companies");
+		// The roles the user holds, as stored: roles they are built on count as held too.
+		FMany2many GroupIds = Many2many("group_ids", "res.groups").Relation("res_groups_users_rel", "uid", "gid").String("Groups");
+		FBoolean Share = Boolean("share").String("Share User").Default(false).Help("External user with limited access, created only for the purpose of sharing data.");
+		// Strata's own: set on base.user_admin, whose first password everyone knows.
+		FBoolean MustChangePassword = Boolean("must_change_password").Default(false).Help("The user is asked for a new password at the next login and can do nothing else until then.");
+
+		FConstraint LoginKey = Unique("login_key", {"login"}, "You can not have two users with the same login!");
+	};
+
+	// class GroupsPrivilege(models.Model):
+	//     _name = 'res.groups.privilege'
+	//
+	// A heading roles are shown under ("Sales", "Administration"). Kept so an Odoo
+	// database's roles keep theirs when they are brought over.
+	struct FResGroupsPrivilege : TModel<FResGroupsPrivilege>
+	{
+		static constexpr auto _name = "res.groups.privilege";
+		static constexpr auto _description = "Privileges";
+		static constexpr auto _order = "sequence, name, id";
+
+		FChar Name = Char("name").Required();
+		Strata::FText Description = Text("description");
+		FInteger Sequence = Integer("sequence").Default(100);
+		FOne2many GroupIds = One2many("group_ids", "res.groups", "privilege_id").String("Groups");
+	};
+
+	// class Groups(models.Model):
+	//     _name = 'res.groups'
+	//
+	// A role. It can be built on other roles (implied_ids): it then has what they
+	// have, and stays linked to them. What it changes on top is its own rows: in
+	// ir.model.access (mode allow, remove or forbid) and in the three rule
+	// switches. A remove takes back an allow of a role it is built on, for this
+	// role only; a forbid holds for every role built on this one and can never be
+	// undone by them. The checks that keep that true run when a role is saved.
+	struct FResGroups : TModel<FResGroups>
+	{
+		static constexpr auto _name = "res.groups";
+		static constexpr auto _description = "Access Groups";
+		static constexpr auto _order = "name";
+
+		FChar Name = Char("name").Required();
+		Strata::FText Comment = Text("comment");
+		FBoolean Share = Boolean("share").String("Share Group").Default(false).Help("Group created to set access rights for sharing data with some users.");
+		FInteger Sequence = Integer("sequence");
+		TMany2one<FResGroupsPrivilege> PrivilegeId = Many2one("privilege_id", "res.groups.privilege").String("Privilege").Index();
+		FMany2many UserIds = Many2many("user_ids", "res.users").Relation("res_groups_users_rel", "gid", "uid").String("Users");
+		FOne2many ModelAccess = One2many("model_access", "ir.model.access", "group_id").String("Access Controls");
+		// The roles this one is built on ("Inherits" in Odoo), and those built on it.
+		FMany2many ImpliedIds = Many2many("implied_ids", "res.groups").Relation("res_groups_implied_rel", "gid", "hid").String("Inherits").Help("Users of this group automatically inherit those groups");
+		FMany2many ImpliedByIds = Many2many("implied_by_ids", "res.groups").Relation("res_groups_implied_rel", "hid", "gid").String("Implying Groups");
+		// Record rules switched on for this role: allowing (Odoo's), forbidding, and not passing on an allow of a base role.
+		FMany2many RuleGroups = Many2many("rule_groups", "ir.rule").Relation("rule_group_rel", "group_id", "rule_group_id").String("Rules");
+		FMany2many ForbidRuleIds = Many2many("forbid_rule_ids", "ir.rule").Relation("rule_group_forbid_rel", "group_id", "rule_group_id").String("Forbidding Rules");
+		FMany2many RemoveRuleIds = Many2many("remove_rule_ids", "ir.rule").Relation("rule_group_remove_rel", "group_id", "rule_group_id").String("Removed Rules");
+	};
+
+	// class IrModelAccess(models.Model):
+	//     _name = 'ir.model.access'
+	//
+	// What a role may do with a model's records: read, write, create, unlink. With
+	// no role it holds for every user. `mode` is Strata's: an allow (Odoo's only
+	// kind), a remove (takes back what a base role allows, for this role only) or a
+	// forbid (holds for this role and every role built on it; it wins over any allow).
+	struct FIrModelAccess : TModel<FIrModelAccess>
+	{
+		static constexpr auto _name = "ir.model.access";
+		static constexpr auto _description = "Model Access";
+		// Odoo orders by model_id and group_id; ordering by a link is not supported yet, so by name.
+		static constexpr auto _order = "name, id";
+
+		FChar Name = Char("name").Required().Index();
+		FBoolean Active = Boolean("active").Default(true).Help("If you uncheck the active field, it will disable the ACL without deleting it (if you delete a native ACL, it will be re-created when you reload the module).");
+		TMany2one<FIrModel> ModelId = Many2one("model_id", "ir.model").String("Model").Required().Index().OnDelete(Cascade);
+		TMany2one<FResGroups> GroupId = Many2one("group_id", "res.groups").String("Group").Index().OnDelete(Restrict);
+		FBoolean PermRead = Boolean("perm_read").String("Read Access").Default(false);
+		FBoolean PermWrite = Boolean("perm_write").String("Write Access").Default(false);
+		FBoolean PermCreate = Boolean("perm_create").String("Create Access").Default(false);
+		FBoolean PermUnlink = Boolean("perm_unlink").String("Delete Access").Default(false);
+		FSelection Mode = Selection("mode", {{"allow", "Allow"}, {"remove", "Remove"}, {"forbid", "Forbid"}})
+		                      .Default("allow")
+		                      .Required()
+		                      .Help("Allow: the role may. Remove: what a role this one is built on allows, this role does not (roles built on this one are not touched). Forbid: no user holding this role may, whatever other roles allow; roles built on it cannot undo it.");
+
+		// A row for every user can only allow: there is no role to remove from, and a forbid for everyone is no access row at all.
+		FConstraint AllowOnlyForAll = Check("allow_only_for_all", FDomain{{"group_id", ST_NE, FValue()}} || FDomain{{"mode", ST_EQ, "allow"}}, "An access row for every user (no group) can only allow.");
+	};
+
+	// class IrRule(models.Model):
+	//     _name = 'ir.rule'
+	//
+	// A record rule: which records of a model an operation may touch. Rules are
+	// declared in C++ next to their model, each with a sentence an administrator
+	// reads (`name`); domain_force is the condition printed for people and
+	// imports, never read back. A global rule holds for everyone; any other is
+	// switched on per role (res.groups' rule_groups, forbid_rule_ids,
+	// remove_rule_ids). Rows are written by Strata only.
+	struct FIrRule : TModel<FIrRule>
+	{
+		static constexpr auto _name = "ir.rule";
+		static constexpr auto _description = "Record Rule";
+		// Odoo orders by model_id first; ordering by a link is not supported yet.
+		static constexpr auto _order = "id";
+
+		FChar Name = Char("name").Index();
+		FBoolean Active = Boolean("active").Default(true).Help("If you uncheck the active field, it will disable the record rule without deleting it (if you delete a native record rule, it may be re-created when you reload the module).");
+		TMany2one<FIrModel> ModelId = Many2one("model_id", "ir.model").String("Model").Required().Index().OnDelete(Cascade);
+		FMany2many Groups = Many2many("groups", "res.groups").Relation("rule_group_rel", "rule_group_id", "group_id");
+		Strata::FText DomainForce = Text("domain_force").String("Domain");
+		FBoolean PermRead = Boolean("perm_read").String("Read").Default(true);
+		FBoolean PermWrite = Boolean("perm_write").String("Write").Default(true);
+		FBoolean PermCreate = Boolean("perm_create").String("Create").Default(true);
+		FBoolean PermUnlink = Boolean("perm_unlink").String("Delete").Default(true);
+		// Declared, not worked out from `groups` as in Odoo: a rule switched on for no role is not global here.
+		FBoolean Global = Boolean("global").Default(false).Help("If no group is specified the rule is global and applied to everyone");
+	};
+
+	// class APIKeys(models.Model):
+	//     _name = 'res.users.apikeys'
+	//
+	// A key a script logs in with instead of a password. The key is shown once
+	// when it is made; only `index` (its first 8 characters, to find the row) and
+	// a hash of it are kept.
+	struct FResUsersApikeys : TModel<FResUsersApikeys>
+	{
+		static constexpr auto _name = "res.users.apikeys";
+		static constexpr auto _description = "Users API Keys";
+		static constexpr auto _order = "id";
+
+		FChar Name = Char("name").String("Description").Required();
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		FChar Scope = Char("scope");
+		FChar Index = Char("index").Size(8).Required().Index();
+		// "$sha256$<hex>" for keys made here; a key brought over from Odoo keeps its passlib text.
+		FChar Key = Char("key").Required().Copy(false);
+		FDatetime ExpirationDate = Datetime("expiration_date");
+	};
+
+	// The sessions people are logged in with (Strata's own: Odoo keeps them in
+	// files). Only the SHA-256 of a session's token is kept, so a copy of the
+	// table logs no one in. A "device" row marks a browser that logged in before.
+	struct FResUsersSession : TModel<FResUsersSession>
+	{
+		static constexpr auto _name = "res.users.session";
+		static constexpr auto _description = "User Session";
+		static constexpr auto _order = "id";
+
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		FChar TokenHash = Char("token_hash").Required().Copy(false);
+		FSelection Kind = Selection("kind", {{"session", "Session"}, {"device", "Device"}}).Default("session").Required();
+		FDatetime LastSeen = Datetime("last_seen");
+		FDatetime Expires = Datetime("expires").Index();
+
+		FConstraint TokenHashUnique = Unique("token_hash_uniq", {"token_hash"}, "A session token is given once.");
 	};
 
 	// class IrModel(models.Model):

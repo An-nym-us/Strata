@@ -23,6 +23,7 @@ namespace Strata::Core
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
+					CreateUid = Intern("create_uid"), WriteUid = Intern("write_uid"), ResUsers = Intern("res.users"),
 					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context");
 		};
 		const FKeys& K()
@@ -835,17 +836,19 @@ namespace Strata::Core
 			Model->Fields.push_back(std::move(Field));
 		}
 
-		// When each record was created and last changed is kept for every model, as in Odoo.
-		Model->CreateDateSlot = Model->WriteDateSlot = Model->ActiveSlot = -1;
+		// When each record was created and last changed, and by which user, is kept for every model, as in Odoo.
+		Model->CreateDateSlot = Model->WriteDateSlot = Model->CreateUidSlot = Model->WriteUidSlot = Model->ActiveSlot = -1;
 		if (!Model->bAbstract && Model->bLogAccess)
 		{
-			const auto Magic = [&](st_name Name, const char* Label)
+			const auto Magic = [&](st_name Name, uint32_t Type, st_name Comodel, const char* Label)
 			{
 				if (Model->Find(Name) < 0)
 				{
 					FField Field;
 					Field.Name = Name;
-					Field.Type = ST_F_DATETIME;
+					Field.Type = Type;
+					Field.Comodel = Comodel;
+					Field.Ondelete = Comodel ? ST_OD_SET_NULL : 0; // a user who goes leaves the records they made
 					Field.Column = NameOf(Name);
 					Field.Label = Label;
 					Field.Flags = ST_FF_STORED | ST_FF_READONLY;
@@ -856,10 +859,15 @@ namespace Strata::Core
 					Model->Fields.push_back(std::move(Field));
 				}
 				const FField& Found = Model->Fields[Model->Find(Name)];
-				return Found.Type == ST_F_DATETIME && Found.Stored() && !Found.Computed() ? static_cast<int>(Found.Slot) : -1;
+				return Found.Type == Type && Found.Comodel == Comodel && Found.Stored() && !Found.Computed() ? static_cast<int>(Found.Slot) : -1;
 			};
-			Model->CreateDateSlot = Magic(K().CreateDate, "Created on");
-			Model->WriteDateSlot = Magic(K().WriteDate, "Last Updated on");
+			Model->CreateDateSlot = Magic(K().CreateDate, ST_F_DATETIME, 0, "Created on");
+			Model->WriteDateSlot = Magic(K().WriteDate, ST_F_DATETIME, 0, "Last Updated on");
+			if (Get(K().ResUsers))
+			{ // base declares the users, and every registry has base; without them there would be no one to name
+				Model->CreateUidSlot = Magic(K().CreateUid, ST_F_MANY2ONE, K().ResUsers, "Created by");
+				Model->WriteUidSlot = Magic(K().WriteUid, ST_F_MANY2ONE, K().ResUsers, "Last Updated by");
+			}
 		}
 		if (const int Active = Model->Find(K().Active); Active >= 0 && Model->Fields[Active].Type == ST_F_BOOL && Model->Fields[Active].Stored())
 		{
