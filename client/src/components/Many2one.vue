@@ -1,4 +1,5 @@
 <script>
+// A many2one field: the record's name, and a box that finds another record by typing.
 import { computed } from 'vue'
 
 import { nameOf, rememberName } from '../store.js'

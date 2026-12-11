@@ -1,3 +1,5 @@
+// The loyalty app, whole in one file: a card model of its own, and a greeting that builds on
+// what contacts and sale already made of it. Shows an app adding to two others.
 #include <contacts/Contacts.h>
 
 using namespace Strata;

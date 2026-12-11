@@ -81,32 +81,6 @@ namespace Strata::Core
 			return Text;
 		}
 
-		std::vector<std::string> Split(const std::string& Text, char Sep)
-		{
-			std::vector<std::string> Out;
-			std::string Cur;
-			for (char Ch : Text)
-			{
-				if (Ch == Sep)
-				{
-					if (!Cur.empty())
-					{
-						Out.push_back(Cur);
-					}
-					Cur.clear();
-				}
-				else if (Ch != ' ')
-				{
-					Cur += Ch;
-				}
-			}
-			if (!Cur.empty())
-			{
-				Out.push_back(Cur);
-			}
-			return Out;
-		}
-
 		// "add" of an ordered set that moves an existing element to the end.
 		void AddLast(std::vector<FNode>& Other, const FNode& Node)
 		{

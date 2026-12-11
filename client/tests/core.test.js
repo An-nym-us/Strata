@@ -1,3 +1,5 @@
+// Unit tests of what the client works out by itself, without a browser or a server:
+// view XML, Python expressions, search conditions, how values read and are sent back.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 

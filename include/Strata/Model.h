@@ -961,10 +961,141 @@ namespace Strata
 	template <class M>
 	using TMany2many = TTypedMany<M, ST_F_MANY2MANY>;
 
+	// ---- the records, as objects of their own class -----------------------------------
+
+	namespace Detail
+	{
+		// What TModel and TExtend both give a model class: its records come back as that
+		// class from create, search, copy, filtered, sorted and the set operators, and
+		// for (FSaleOrder& Order : Orders) visits them one at a time.
+		template <class Self, class Parent>
+		class TTyped : public Parent
+		{
+		public:
+			using FIterator = Detail::TRowIterator<Self>;
+			FIterator begin() const
+			{
+				return FIterator(*this);
+			}
+			Detail::FRowEnd end() const
+			{
+				return {};
+			}
+			Self Create(std::initializer_list<std::pair<std::string_view, FValue>> Values) const
+			{
+				return Cast<Self>(Base::Create(*this, this->Env().Vals(Values)));
+			}
+			Self Search(const FDomain& Domain) const
+			{
+				return Cast<Self>(Base::Search(*this, Domain));
+			}
+			// Many records in one go; the rows are sent to the database together.
+			Self CreateMany(const std::vector<FVals>& Values) const
+			{
+				return Cast<Self>(FRecordset::CreateMany(Values));
+			}
+			// Works through everything a search finds, a batch at a time, with flat memory:
+			//   Orders.ForEachBatch(FDomain{{"state", ST_EQ, "draft"}}, 10000, [](FSaleOrder& Batch) { ... });
+			template <class F>
+			void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
+			{
+				FRecordset::ForEachBatch(Conditions, BatchSize, [&Body](const FRecordset& Batch)
+				{
+					Self Typed = Cast<Self>(Batch);
+					Body(Typed);
+				});
+			}
+			// A copy of every record: Order.Copy({{"name", "Again"}}).
+			Self Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
+			{
+				return Cast<Self>(Base::Copy(*this, this->Env().Vals(Values)));
+			}
+			Self Browse(std::initializer_list<st_id> Ids) const
+			{
+				return Cast<Self>(FRecordset::Browse(Ids));
+			}
+			Self Exists() const
+			{
+				return Cast<Self>(FRecordset::Exists());
+			}
+			Self NameSearch(std::string_view Name, const FDomain& Conditions = FDomain(), int64_t Limit = 100) const
+			{
+				return Cast<Self>(Base::NameSearch(*this, Name, Conditions, Limit));
+			}
+			// The records the function says yes to: Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; }).
+			template <class F>
+			Self Filtered(F&& Keep) const
+			{
+				std::vector<st_id> Kept;
+				for (auto Row = begin(); Row != end(); ++Row)
+				{
+					if (Keep(*Row))
+					{
+						Kept.push_back((*Row).Id());
+					}
+				}
+				return Cast<Self>(FRecordset::Browse(Kept.data(), static_cast<uint32_t>(Kept.size())));
+			}
+			// In the order of what the function gives: Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }).
+			template <class F>
+				requires std::is_invocable_v<F&, Self&>
+			Self Sorted(F&& Key, bool bDescending = false) const
+			{
+				using FKeyType = std::decay_t<std::invoke_result_t<F&, Self&>>;
+				std::vector<std::pair<FKeyType, st_id>> Keyed;
+				for (auto Row = begin(); Row != end(); ++Row)
+				{
+					Keyed.emplace_back(Key(*Row), (*Row).Id());
+				}
+				std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
+				{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
+				std::vector<st_id> Ordered;
+				for (const auto& Entry : Keyed)
+				{
+					Ordered.push_back(Entry.second);
+				}
+				return Cast<Self>(FRecordset::Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())));
+			}
+			Self Sorted(std::string_view Field, bool bDescending = false) const
+			{
+				return Cast<Self>(FRecordset::Sorted(Field, bDescending));
+			}
+			// What the function gives for each record, in order: Orders.Mapped([](FSaleOrder& Order) { return Order.Name.Get(); }).
+			template <class F>
+				requires std::is_invocable_v<F&, Self&>
+			auto Mapped(F&& Value) const
+			{
+				std::vector<std::decay_t<std::invoke_result_t<F&, Self&>>> Out;
+				for (auto Row = begin(); Row != end(); ++Row)
+				{
+					Out.push_back(Value(*Row));
+				}
+				return Out;
+			}
+			FRecordset Mapped(std::string_view Path) const
+			{
+				return FRecordset::Mapped(Path);
+			}
+			Self operator|(const FRecordset& Other) const
+			{
+				return Cast<Self>(FRecordset::operator|(Other));
+			}
+			Self operator&(const FRecordset& Other) const
+			{
+				return Cast<Self>(FRecordset::operator&(Other));
+			}
+			Self operator-(const FRecordset& Other) const
+			{
+				return Cast<Self>(FRecordset::operator-(Other));
+			}
+		};
+	} // namespace Detail
+
 	// ---- the base of every model class ----------------------------------------------
 
+	// What a model class declares with: its fields, its rules and its methods.
 	template <class T>
-	class TModel : public Detail::FModelCore
+	class TModelBase : public Detail::FModelCore
 	{
 		static inline Detail::FClassInfo SharedInfo;
 
@@ -977,7 +1108,7 @@ namespace Strata
 	public:
 		using ThisClass = T;
 
-		STRATA_INLINE TModel()
+		STRATA_INLINE TModelBase()
 		{
 			EnterLevel(&SharedInfo);
 			if (!SharedInfo.bReady.load(std::memory_order_acquire) && !bCollecting)
@@ -1141,26 +1272,8 @@ namespace Strata
 			}
 		}
 
-		// ---- the records, as objects of this class ----
+		// ---- what every model can do, whatever its class ----
 
-		using FIterator = Detail::TRowIterator<T>;
-		using FEnd = Detail::FRowEnd;
-		// for (FSaleOrder& Order : *this): one record at a time.
-		FIterator begin() const
-		{
-			return FIterator(*this);
-		}
-		FEnd end() const
-		{
-			return {};
-		}
-
-		// ---- what every model can do, as in Odoo ----
-
-		T Create(std::initializer_list<std::pair<std::string_view, FValue>> Values) const
-		{
-			return Cast<T>(Base::Create(*this, Env().Vals(Values)));
-		}
 		bool Write(std::initializer_list<std::pair<std::string_view, FValue>> Values) const
 		{
 			return Base::Write(*this, Env().Vals(Values));
@@ -1168,10 +1281,6 @@ namespace Strata
 		bool Unlink() const
 		{
 			return Base::Unlink(*this);
-		}
-		T Search(const FDomain& Domain) const
-		{
-			return Cast<T>(Base::Search(*this, Domain));
 		}
 		int64_t SearchCount(const FDomain& Domain) const
 		{
@@ -1181,105 +1290,12 @@ namespace Strata
 		{
 			return std::string(Base::DisplayName(*this));
 		}
-		// Many records in one go; the rows are sent to the database together.
-		ThisClass CreateMany(const std::vector<FVals>& Values) const
-		{
-			return Cast<ThisClass>(FRecordset::CreateMany(Values));
-		}
-		// Works through everything a search finds, a batch at a time, with flat memory:
-		//   Orders.ForEachBatch(FDomain{{"state", ST_EQ, "draft"}}, 10000, [](FSaleOrder& Batch) { ... });
-		template <class F>
-		void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
-		{
-			FRecordset::ForEachBatch(Conditions, BatchSize, [&Body](const FRecordset& Batch)
-			{
-				ThisClass Typed = Cast<ThisClass>(Batch);
-				Body(Typed);
-			});
-		}
-		// A copy of every record: Order.Copy({{"name", "Again"}}).
-		T Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
-		{
-			return Cast<T>(Base::Copy(*this, this->Env().Vals(Values)));
-		}
-		T Browse(std::initializer_list<st_id> Ids) const
-		{
-			return Cast<T>(FRecordset::Browse(Ids));
-		}
-		T Exists() const
-		{
-			return Cast<T>(FRecordset::Exists());
-		}
-		T NameSearch(std::string_view Name, const FDomain& Conditions = FDomain(), int64_t Limit = 100) const
-		{
-			return Cast<T>(Base::NameSearch(*this, Name, Conditions, Limit));
-		}
-		// The records the function says yes to: Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; }).
-		template <class F>
-		T Filtered(F&& Keep) const
-		{
-			std::vector<st_id> Kept;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				if (Keep(*Row))
-				{
-					Kept.push_back((*Row).Id());
-				}
-			}
-			return Cast<T>(FRecordset::Browse(Kept.data(), static_cast<uint32_t>(Kept.size())));
-		}
-		// In the order of what the function gives: Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }).
-		template <class F>
-			requires std::is_invocable_v<F&, T&>
-		T Sorted(F&& Key, bool bDescending = false) const
-		{
-			using FKeyType = std::decay_t<std::invoke_result_t<F&, T&>>;
-			std::vector<std::pair<FKeyType, st_id>> Keyed;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				Keyed.emplace_back(Key(*Row), (*Row).Id());
-			}
-			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
-			{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
-			std::vector<st_id> Ordered;
-			for (const auto& Entry : Keyed)
-			{
-				Ordered.push_back(Entry.second);
-			}
-			return Cast<T>(FRecordset::Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())));
-		}
-		T Sorted(std::string_view Field, bool bDescending = false) const
-		{
-			return Cast<T>(FRecordset::Sorted(Field, bDescending));
-		}
-		// What the function gives for each record, in order: Orders.Mapped([](FSaleOrder& Order) { return Order.Name.Get(); }).
-		template <class F>
-			requires std::is_invocable_v<F&, T&>
-		auto Mapped(F&& Value) const
-		{
-			std::vector<std::decay_t<std::invoke_result_t<F&, T&>>> Out;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				Out.push_back(Value(*Row));
-			}
-			return Out;
-		}
-		FRecordset Mapped(std::string_view Path) const
-		{
-			return FRecordset::Mapped(Path);
-		}
-		T operator|(const FRecordset& Other) const
-		{
-			return Cast<T>(FRecordset::operator|(Other));
-		}
-		T operator&(const FRecordset& Other) const
-		{
-			return Cast<T>(FRecordset::operator&(Other));
-		}
-		T operator-(const FRecordset& Other) const
-		{
-			return Cast<T>(FRecordset::operator-(Other));
-		}
+	};
+
+	// The base of a model class: struct FSaleOrder : TModel<FSaleOrder>.
+	template <class T>
+	class TModel : public Detail::TTyped<T, TModelBase<T>>
+	{
 	};
 
 	// Adds to a model whose class another app publishes in a header. It is
@@ -1297,7 +1313,7 @@ namespace Strata
 	//       }
 	//   };
 	template <class D, class B>
-	class TExtend : public B
+	class TExtend : public Detail::TTyped<D, B>
 	{
 		static inline Detail::FClassInfo SharedInfo;
 
@@ -1324,123 +1340,6 @@ namespace Strata
 				Detail::PrepareClass<D>(SharedInfo);
 			}
 			return *static_cast<const D*>(SharedInfo.Proto);
-		}
-
-		using FIterator = Detail::TRowIterator<D>;
-		FIterator begin() const
-		{
-			return FIterator(*this);
-		}
-		Detail::FRowEnd end() const
-		{
-			return {};
-		}
-		D Create(std::initializer_list<std::pair<std::string_view, FValue>> Values) const
-		{
-			return Cast<D>(Base::Create(*this, this->Env().Vals(Values)));
-		}
-		D Search(const FDomain& Domain) const
-		{
-			return Cast<D>(Base::Search(*this, Domain));
-		}
-		// Many records in one go; the rows are sent to the database together.
-		ThisClass CreateMany(const std::vector<FVals>& Values) const
-		{
-			return Cast<ThisClass>(FRecordset::CreateMany(Values));
-		}
-		// Works through everything a search finds, a batch at a time, with flat memory:
-		//   Orders.ForEachBatch(FDomain{{"state", ST_EQ, "draft"}}, 10000, [](FSaleOrder& Batch) { ... });
-		template <class F>
-		void ForEachBatch(const FDomain& Conditions, uint32_t BatchSize, F&& Body) const
-		{
-			FRecordset::ForEachBatch(Conditions, BatchSize, [&Body](const FRecordset& Batch)
-			{
-				ThisClass Typed = Cast<ThisClass>(Batch);
-				Body(Typed);
-			});
-		}
-		// A copy of every record: Order.Copy({{"name", "Again"}}).
-		D Copy(std::initializer_list<std::pair<std::string_view, FValue>> Values = {}) const
-		{
-			return Cast<D>(Base::Copy(*this, this->Env().Vals(Values)));
-		}
-		D Browse(std::initializer_list<st_id> Ids) const
-		{
-			return Cast<D>(FRecordset::Browse(Ids));
-		}
-		D Exists() const
-		{
-			return Cast<D>(FRecordset::Exists());
-		}
-		D NameSearch(std::string_view Name, const FDomain& Conditions = FDomain(), int64_t Limit = 100) const
-		{
-			return Cast<D>(Base::NameSearch(*this, Name, Conditions, Limit));
-		}
-		// The records the function says yes to: Orders.Filtered([](FSaleOrder& Order) { return Order.State == "draft"; }).
-		template <class F>
-		D Filtered(F&& Keep) const
-		{
-			std::vector<st_id> Kept;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				if (Keep(*Row))
-				{
-					Kept.push_back((*Row).Id());
-				}
-			}
-			return Cast<D>(FRecordset::Browse(Kept.data(), static_cast<uint32_t>(Kept.size())));
-		}
-		// In the order of what the function gives: Orders.Sorted([](FSaleOrder& Order) { return Order.AmountTotal.Get(); }).
-		template <class F>
-			requires std::is_invocable_v<F&, D&>
-		D Sorted(F&& Key, bool bDescending = false) const
-		{
-			using FKeyType = std::decay_t<std::invoke_result_t<F&, D&>>;
-			std::vector<std::pair<FKeyType, st_id>> Keyed;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				Keyed.emplace_back(Key(*Row), (*Row).Id());
-			}
-			std::stable_sort(Keyed.begin(), Keyed.end(), [bDescending](const auto& Left, const auto& Right)
-			{ return bDescending ? Right.first < Left.first : Left.first < Right.first; });
-			std::vector<st_id> Ordered;
-			for (const auto& Entry : Keyed)
-			{
-				Ordered.push_back(Entry.second);
-			}
-			return Cast<D>(FRecordset::Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())));
-		}
-		D Sorted(std::string_view Field, bool bDescending = false) const
-		{
-			return Cast<D>(FRecordset::Sorted(Field, bDescending));
-		}
-		// What the function gives for each record, in order: Orders.Mapped([](FSaleOrder& Order) { return Order.Name.Get(); }).
-		template <class F>
-			requires std::is_invocable_v<F&, D&>
-		auto Mapped(F&& Value) const
-		{
-			std::vector<std::decay_t<std::invoke_result_t<F&, D&>>> Out;
-			for (auto Row = begin(); Row != end(); ++Row)
-			{
-				Out.push_back(Value(*Row));
-			}
-			return Out;
-		}
-		FRecordset Mapped(std::string_view Path) const
-		{
-			return FRecordset::Mapped(Path);
-		}
-		D operator|(const FRecordset& Other) const
-		{
-			return Cast<D>(FRecordset::operator|(Other));
-		}
-		D operator&(const FRecordset& Other) const
-		{
-			return Cast<D>(FRecordset::operator&(Other));
-		}
-		D operator-(const FRecordset& Other) const
-		{
-			return Cast<D>(FRecordset::operator-(Other));
 		}
 	};
 

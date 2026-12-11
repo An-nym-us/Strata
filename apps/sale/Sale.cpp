@@ -1,3 +1,4 @@
+// The sale app as a library Strata mounts: registers the models declared in Sale.h.
 #include "Sale.h"
 
 using namespace Strata;

@@ -1,4 +1,5 @@
 <script>
+// A many2many field as tags: each record is a tag with a cross, and typing finds more to add.
 import { nameOf, rememberName } from '../store.js'
 import { useMatches } from './matches.js'
 

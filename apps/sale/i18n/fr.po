@@ -85,8 +85,8 @@ msgstr "Client"
 
 #: model sale.order
 msgctxt "sale.order,field.amount"
-msgid "Amount"
-msgstr "Montant"
+msgid "Extra Amount"
+msgstr "Montant supplémentaire"
 
 #: model sale.order
 msgctxt "sale.order,field.state"

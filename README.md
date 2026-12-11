@@ -7,22 +7,21 @@ has exactly one database, with one set of installed apps.
 
 ## Layout
 
-| Path | What it is |
-| --- | --- |
-| `include/Strata/Abi.h` | The whole binary contract between host and app, in plain C |
-| `include/Strata/Sdk.h` | Header-only C++ layer app authors write against |
-| `include/Strata/Model.h` | Models declared as classes, the way Odoo declares them |
-| `include/Strata/Base.h` | Methods every model has: create, write, unlink, search, search_count, display_name |
-| `include/Strata/Host.h` | What a program embedding the runtime uses |
-| `include/Strata/Server.h` | The remote interface: JSON over HTTP, and JSON-RPC 2.0 |
-| `src/` | The host runtime: registry, records, loader, storage, server |
-| `third_party/` | cpp-httplib 0.70.0 and nlohmann/json 3.12.0, one header each, used by the server only |
-| `apps/` | Sample apps: `contacts`, `sale`, `loyalty` |
-| `tests/`, `bench/` | Test suite and benchmark |
-| `cmake/StrataApp.cmake` | `strata_add_app()` for building an app |
-| `.clang-tidy`, `.clang-format` | The code style, as rules the tools check and apply |
+The map of the source is [INDEX.md](INDEX.md): every folder, file and model, and what each is for.
+[INDEX-symbols.md](INDEX-symbols.md) lists every function, type, method key and test with the comment
+above it. Both are written by `node tools/index.mjs` from the code, so they cannot drift from it.
+
+`third_party/` holds what was not written here: cpp-httplib 0.70.0 and nlohmann/json 3.12.0 (one header
+each, used by the server only) and pugixml 1.15 (views and data files).
 
 ## Build and test
+
+```
+node tools/check.mjs                   # the quick checks: index, documents, repeats, format, client tests
+node tools/check.mjs --all --cross     # also builds everything and runs every test (Windows)
+```
+
+By hand:
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -31,6 +30,9 @@ build/strata_tests
 build/strata_bench
 python bench/compare_python.py   # the same measurements in Python, for comparison
 ```
+
+[CLAUDE.md](CLAUDE.md) holds the working rules: look it up in the index before writing, comment what
+you write, run the check after.
 
 Needs CMake 3.20+ and a C++20 compiler. Targets are Windows and Linux; so far
 it has been built and tested on Windows only.

@@ -524,11 +524,9 @@ namespace Strata::Core
 				return Out;
 			}
 
-			st_id Insert(const std::string& Table, const FRow& Row) override
+			// Puts a row under an id that is free, checks the table's rules, and remembers how to take it out again.
+			void Place(const std::string& Table, FTable& TableData, st_id Id, const FRow& Row)
 			{
-				FLock Lock(Shared->Mu);
-				FTable& TableData = Shared->Tables[Table];
-				st_id Id = TableData.Next++; // like a database sequence, a number is not reused after a rollback
 				auto& Stored = TableData.Rows[Id];
 				for (const auto& [Key, Value] : Row)
 				{
@@ -545,6 +543,14 @@ namespace Strata::Core
 				}
 				Remember([Table, Id](FData& Data)
 				{ Data.Tables[Table].Rows.erase(Id); });
+			}
+
+			st_id Insert(const std::string& Table, const FRow& Row) override
+			{
+				FLock Lock(Shared->Mu);
+				FTable& TableData = Shared->Tables[Table];
+				st_id Id = TableData.Next++; // like a database sequence, a number is not reused after a rollback
+				Place(Table, TableData, Id, Row);
 				return Id;
 			}
 
@@ -556,22 +562,7 @@ namespace Strata::Core
 				{
 					throw FError("inserting a record: table " + Table + " already has a record with id " + std::to_string(Id));
 				}
-				auto& Stored = TableData.Rows[Id];
-				for (const auto& [Key, Value] : Row)
-				{
-					Stored[Key] = Value;
-				}
-				try
-				{
-					Shared->Verify(Table, TableData, Id, Stored, "inserting a record");
-				}
-				catch (...)
-				{
-					TableData.Rows.erase(Id);
-					throw;
-				}
-				Remember([Table, Id](FData& Data)
-				{ Data.Tables[Table].Rows.erase(Id); });
+				Place(Table, TableData, Id, Row);
 			}
 
 			void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) override

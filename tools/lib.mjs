@@ -1,0 +1,232 @@
+// What the tools share: where the project is, which files belong to it, and
+// how a source file is read into its purpose and its symbols.
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+export const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
+
+// The areas of the project, in the order a reader should meet them.
+export const AREAS = [
+  ['include/Strata', 'What apps and host programs include: the plain-C interface, the SDK, the model classes'],
+  ['src', "The framework's own code: registry, environment, storage, server, data files, views, command line"],
+  ['apps', 'The sample apps: contacts, sale (builds on contacts), loyalty (builds on both)'],
+  ['client', 'The web client (Vue): draws menus, lists and forms from what the server sends'],
+  ['tests', 'The C++ test program and its fixtures'],
+  ['bench', 'Speed measurements'],
+  ['cmake', 'What an app needs to build against Strata'],
+  ['tools', 'This index, the self-check, and the build and test scripts'],
+  ['.', 'Project files'],
+]
+
+// Every file git tracks (or would track), without what was downloaded or generated.
+export function projectFiles() {
+  const listed = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
+  return listed
+    .split('\n')
+    .filter((file) => file && !file.startsWith('third_party/') && !file.endsWith('package-lock.json') && !/^INDEX(-symbols)?\.md$/.test(file))
+    .sort((left, right) => left.localeCompare(right))
+}
+
+export function areaOf(file) {
+  const found = AREAS.find(([dir]) => dir !== '.' && file.startsWith(`${dir}/`))
+  return found ? found[0] : '.'
+}
+
+export const isCpp = (file) => /\.(h|cpp)$/.test(file)
+export const isScript = (file) => /\.(js|mjs|vue)$/.test(file)
+
+// The first sentence or two of a comment, on one line.
+export function brief(lines, most = 170) {
+  const text = lines.join(' ').replace(/\s+/g, ' ').trim().replace(/:$/, '.')
+  if (text.length <= most) {
+    return text
+  }
+  const cut = text.slice(0, most)
+  const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf(': '), cut.lastIndexOf('; '))
+  return stop > 60 ? cut.slice(0, stop + 1).replace(/[:;]$/, '.') : `${cut.slice(0, cut.lastIndexOf(' '))}...`
+}
+
+// What a file is for: the comment it opens with.
+export function purposeOf(file, text) {
+  const lines = text.split('\n')
+  if (file.endsWith('.md')) {
+    const title = lines.find((line) => line.startsWith('# '))
+    return title ? title.slice(2) : ''
+  }
+  if (file.endsWith('.json')) {
+    try {
+      return JSON.parse(text).summary || JSON.parse(text).description || ''
+    } catch {
+      return ''
+    }
+  }
+  let at = 0
+  if (file.endsWith('.py')) {
+    const doc = /^\s*"""([\s\S]*?)(\n\n|""")/.exec(text)
+    return doc ? brief([doc[1]]) : ''
+  }
+  const block = (file.endsWith('.css') ? /\/\*([\s\S]*?)\*\// : /^\s*\/\*([\s\S]*?)\*\//).exec(text)
+  if (block) {
+    const said = block[1].split('\n').map((line) => line.replace(/^\s*\*?\s?/, '').trim())
+    const from = said.findIndex((line) => line && !/^Strata\/\w+\.h$/.test(line))
+    const upTo = said.findIndex((line, index) => index > from && line === '')
+    return brief(said.slice(from, upTo < 0 ? said.length : upTo))
+  }
+  if (file.endsWith('.vue')) {
+    at = lines.findIndex((line) => line.startsWith('<script')) + 1
+  }
+  const mark = /\.(cmake|ps1|py|txt|po|pot)$/.test(file) ? '#' : file.endsWith('.xml') ? '<!--' : file.endsWith('.bat') ? 'rem ' : '//'
+  const taken = []
+  for (; at < lines.length; at += 1) {
+    const line = lines[at].trim()
+    if (mark === '<!--') {
+      const found = /<!--\s*([\s\S]*?)\s*-->/.exec(text)
+      return found ? brief([found[1]]) : ''
+    }
+    const preamble = line.startsWith('#pragma') || line.startsWith('<?xml') || line === '@echo off' || line === '' || (isScript(file) && /^import\b/.test(line))
+    if (taken.length === 0 && preamble) {
+      continue
+    }
+    if (!line.startsWith(mark)) {
+      break
+    }
+    const said = line.slice(mark.length).trim()
+    if (/^Strata\/\w+\.h$/.test(said) || said === '') {
+      if (taken.length && said === '') {
+        break
+      }
+      continue
+    }
+    taken.push(said)
+  }
+  return brief(taken)
+}
+
+const CONTROL = /^(if|for|while|switch|catch|else|do|return|throw|case|default|using|typedef|namespace|template|static_assert|delete|new)\b/
+
+// The name a C++ declaration line declares: the word before its first bracket.
+function declaredName(line) {
+  const open = line.indexOf('(')
+  if (open <= 0 || line.slice(0, open).includes('=') || line.slice(0, open).includes('[')) {
+    return ''
+  }
+  const found = /(~?[A-Za-z_]\w*|operator\s*[^\s(]+|operator\(\))\s*$/.exec(line.slice(0, open))
+  return found ? found[1].replace(/\s+/g, '') : ''
+}
+
+// The types, functions, model classes, method keys and tests of a C++ file.
+// The code is formatted by clang-format (tabs, a brace on its own line), which
+// is what lets this be read line by line instead of with a compiler.
+export function cppSymbols(text) {
+  const lines = text.split('\n')
+  const symbols = []
+  const scopes = [] // { name, indent, kind }
+  let comment = []
+  let odooName = ''
+  const inside = () => scopes.filter((scope) => scope.kind === 'type').map((scope) => scope.name)
+  const model = () => [...scopes].reverse().find((scope) => scope.kind === 'type' && scope.model)
+  for (let at = 0; at < lines.length; at += 1) {
+    const raw = lines[at]
+    const line = raw.trim()
+    const indent = raw.length - raw.replace(/^\t+/, '').length
+    if (line === '') {
+      comment = []
+      continue
+    }
+    while (scopes.length && indent <= scopes[scopes.length - 1].indent && line !== '{') {
+      scopes.pop()
+    }
+    if (line.startsWith('//')) {
+      comment.push(line.replace(/^\/\/\s?/, ''))
+      continue
+    }
+    if (/^(template\s*<|requires\b)/.test(line) && !line.endsWith(';') && !line.endsWith('{')) {
+      continue // belongs to the declaration on the next line, and so does the comment above it
+    }
+    const said = brief(comment.filter((part) => !/^\s*(class \w+\(|_name = |_inherit = )/.test(part)), 130)
+    const next = (lines[at + 1] || '').trim()
+    let found
+    if ((found = /^STRATA_(?:METHOD|CONSTRAINS|ONCHANGE)\("([^"]+)"/.exec(line))) {
+      odooName = found[1]
+      continue // the comment above belongs to the function that follows
+    }
+    if ((found = /^#define\s+([A-Z_][A-Z0-9_]*)(\(|\s|$)/.exec(line)) && !found[1].endsWith('_H')) {
+      symbols.push({ kind: 'macro', name: found[1], said })
+    } else if ((found = /^(?:template\s*<.*>\s*)?(struct|class|enum class|enum|union)\s+([A-Za-z_]\w*)\b([^;]*)$/.exec(line)) && next === '{') {
+      const type = { kind: 'type', name: found[2], indent, fields: [], methods: [], said, parents: inside() }
+      const extended = /TExtend<\s*\w+\s*,\s*(\w+)\s*>/.exec(line)
+      if (extended) {
+        type.extends = extended[1]
+        type.model = true
+      }
+      symbols.push(type)
+      scopes.push(type)
+    } else if ((found = /^namespace\s*([\w:]*)/.exec(line)) && (next === '{' || line.endsWith('{'))) {
+      scopes.push({ kind: 'namespace', name: found[1], indent })
+    } else if ((found = /static constexpr auto _name = "([^"]+)"/.exec(line)) && scopes.length) {
+      const owner = [...scopes].reverse().find((scope) => scope.kind === 'type')
+      if (owner && !found[1].includes('@')) {
+        owner.model = found[1] // a name with @ in it is a template the command line fills in, not a model
+      }
+    } else if ((found = /^(?:inline\s+)?(?:Strata::)?T(Method|Field)<(.*)>\s+(\w+)\{"([^"]+)"\}/.exec(line))) {
+      symbols.push({ kind: found[1] === 'Method' ? 'method key' : 'field key', name: found[3], sig: `${found[4]}: ${found[2]}`, said, parents: inside() })
+    } else if ((found = /^(?:Strata::)?[FT]\w*(?:<[\w:]+>)?\s+(\w+)\s*=\s*(?:Strata::)?(Char|Text|Integer|Float|Boolean|Selection|Date|Datetime|Monetary|Html|Binary|Json|Many2one|One2many|Many2many)\("([^"]+)"/.exec(line)) && model()) {
+      model().fields.push(found[3])
+    } else if ((found = /(?:^|\s)Run\("((?:[^"\\]|\\.)*)"/.exec(line))) {
+      symbols.push({ kind: 'test', name: found[1].replace(/\\"/g, '"') })
+    } else if (next === '{' && /\)\s*(const)?\s*(noexcept)?\s*(override|final)?\s*$/.test(line) && !CONTROL.test(line)) {
+      // A declaration may run over several lines: its start is the last line that opened it.
+      let whole = line
+      for (let back = at - 1; !declaredName(whole) && back >= 0 && at - back < 6; back -= 1) {
+        const before = lines[back].trim()
+        if (before === '' || before.endsWith(';') || before.endsWith('{') || before.endsWith('}') || before.startsWith('//')) {
+          break
+        }
+        whole = `${before} ${whole}`
+      }
+      const name = declaredName(whole)
+      if (name && !CONTROL.test(whole) && scopes.every((scope) => scope.kind !== 'function')) {
+        const sig = whole.replace(/\s+/g, ' ').replace(/^(static|inline|virtual|explicit|constexpr|\[\[\w+\]\])\s+/g, '')
+        const entry = { kind: 'function', name, sig, said, parents: inside(), odoo: odooName, line: at }
+        if (odooName && model()) {
+          model().methods.push(odooName)
+        }
+        symbols.push(entry)
+        scopes.push({ kind: 'function', name, indent })
+      }
+      odooName = ''
+    }
+    comment = []
+  }
+  return symbols
+}
+
+// The exports, functions, components and tests of a JavaScript or Vue file.
+export function scriptSymbols(file, text) {
+  const symbols = []
+  let comment = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd()
+    if (/^\s*\/\/ ?/.test(line)) {
+      comment.push(line.replace(/^\s*\/\/ ?/, ''))
+      continue
+    }
+    const said = brief(comment, 130)
+    comment = []
+    let found
+    if ((found = /^(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*(\([^)]*\))/.exec(line))) {
+      symbols.push({ kind: 'function', name: found[1], sig: `${found[1]}${found[2]}`, said, exported: line.startsWith('export') })
+    } else if ((found = /^export\s+(?:const|let|class)\s+(\w+)/.exec(line))) {
+      symbols.push({ kind: 'export', name: found[1], sig: found[1], said, exported: true })
+    } else if ((found = /^test\('((?:[^'\\]|\\.)*)'/.exec(line))) {
+      symbols.push({ kind: 'test', name: found[1] })
+    } else if (file.endsWith('.vue') && (found = /^\s{2}props:\s*(\{.*\}),?$/.exec(line))) {
+      symbols.push({ kind: 'props', name: 'props', sig: found[1], said: '' })
+    }
+  }
+  return symbols
+}

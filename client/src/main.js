@@ -1,3 +1,5 @@
+// Starts the client: the two routes (home, and an action with maybe one record), and the
+// components that are used by name inside each other.
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 

@@ -199,32 +199,6 @@ namespace Strata::Core
 		}
 #endif
 
-		std::vector<std::string> Split(const std::string& Text, char Sep)
-		{
-			std::vector<std::string> Out;
-			std::string Cur;
-			for (char Ch : Text)
-			{
-				if (Ch == Sep)
-				{
-					if (!Cur.empty())
-					{
-						Out.push_back(Cur);
-					}
-					Cur.clear();
-				}
-				else if (Ch != ' ')
-				{
-					Cur += Ch;
-				}
-			}
-			if (!Cur.empty())
-			{
-				Out.push_back(Cur);
-			}
-			return Out;
-		}
-
 		FAppDef* A(st_appdef* AppDef)
 		{
 			return reinterpret_cast<FAppDef*>(AppDef);

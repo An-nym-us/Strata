@@ -480,6 +480,14 @@ namespace Strata::Core
 				});
 			}
 
+			// How SQL writes the four comparisons that put values in order.
+			static const char* Ordering(uint32_t Op)
+			{
+				return Op == ST_LT ? " < " : Op == ST_LE ? " <= "
+				                         : Op == ST_GT   ? " > "
+				                                         : " >= ";
+			}
+
 			// A value written into the text of a statement, for the one place parameters
 			// cannot go: the definition of a rule.
 			std::string Literal(const FVal& Value)
@@ -551,16 +559,10 @@ namespace Strata::Core
 							Sql += Col + " <> " + Arg;
 							break;
 						case ST_LT:
-							Sql += Col + " < " + Arg;
-							break;
 						case ST_LE:
-							Sql += Col + " <= " + Arg;
-							break;
 						case ST_GT:
-							Sql += Col + " > " + Arg;
-							break;
 						case ST_GE:
-							Sql += Col + " >= " + Arg;
+							Sql += Col + Ordering(Term.Op) + Arg;
 							break;
 						case ST_LIKE:
 							Sql += "strpos(" + Col + ", " + Arg + ") > 0";
@@ -1108,16 +1110,10 @@ namespace Strata::Core
 							Sql += Col + " IS DISTINCT FROM " + Arg;
 							break;
 						case ST_LT:
-							Sql += Col + " < " + Arg;
-							break;
 						case ST_LE:
-							Sql += Col + " <= " + Arg;
-							break;
 						case ST_GT:
-							Sql += Col + " > " + Arg;
-							break;
 						case ST_GE:
-							Sql += Col + " >= " + Arg;
+							Sql += Col + Ordering(Term.Op) + Arg;
 							break;
 						case ST_LIKE:
 							Sql += "strpos(" + Col + ", " + Arg + "::text) > 0";

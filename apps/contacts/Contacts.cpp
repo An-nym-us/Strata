@@ -1,3 +1,4 @@
+// The contacts app as a library Strata mounts: registers the models declared in Contacts.h.
 #include "Contacts.h"
 
 using namespace Strata;

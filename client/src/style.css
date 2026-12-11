@@ -1,3 +1,5 @@
+/* The whole look of the client: colours for dark and light, the bar, the home grid,
+   the control panel, lists and forms. No component carries styles of its own. */
 :root {
   /* Dark is what the client starts in; the switch in the bar chooses light. */
   color-scheme: dark;
