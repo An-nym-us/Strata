@@ -53,6 +53,7 @@ const TEXTS = {
     'Change password': 'Changer le mot de passe',
     'Password changed': 'Mot de passe changé',
     Archive: 'Archiver',
+    Open: 'Ouvrir',
     Unarchive: 'Désarchiver',
     'Archive this record? It leaves the lists and can be brought back.': 'Archiver cet enregistrement ? Il quitte les listes et peut être rétabli.',
     'My account': 'Mon compte',

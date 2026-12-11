@@ -11,7 +11,7 @@ export const state = reactive({
   menus: [],
   message: null, // { kind: 'error' | 'ok', text }
   names: {}, // model -> { id: display name }
-  lists: {}, // action id -> what its list was showing (search, page), to come back to
+  pages: {}, // a form's address -> which page of each of its notebooks is open, to come back to
   slide: 'same', // the way the next screen comes in: 'forward', 'back' or 'same' (motion.js)
   saved: false, // a record was saved a moment ago: the form shows its tick
 })
@@ -50,7 +50,7 @@ function forget() {
   actions.clear()
   screens.clear()
   state.names = {}
-  state.lists = {}
+  state.pages = {}
   state.menus = []
   state.ready = false
 }

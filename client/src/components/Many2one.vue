@@ -1,6 +1,7 @@
 <script>
-// A many2one field: the record's name, and a box that finds another record by typing.
-import { computed } from 'vue'
+// A many2one field: the record's name, a box that finds another record by typing, and an
+// arrow that opens the record, where the server said the user may open such records.
+import { computed, inject } from 'vue'
 
 import { nameOf, rememberName } from '../store.js'
 import { useMatches } from './matches.js'
@@ -25,6 +26,11 @@ export default {
       matches.state.typed = ''
     }
     const clear = () => emit('update:modelValue', null)
+    // Only in a form's own fields (a line of a list has no trail to go deeper along).
+    const form = inject('form', null)
+    const idOf = (value) => (value && typeof value === 'object' ? value.id : value)
+    const opens = computed(() => Boolean(props.field.open && props.modelValue && form && form.openLink))
+    const open = () => form.openLink(props.field.model, idOf(props.modelValue))
     const typing = (event) => {
       matches.state.typed = event.target.value
       matches.state.open = true
@@ -39,16 +45,17 @@ export default {
         pick(matches.state.found[matches.state.at])
       }
     }
-    return { name, matches: matches.state, hide: matches.hide, move: matches.move, pick, clear, typing, focus, enter }
+    return { name, opens, open, matches: matches.state, hide: matches.hide, move: matches.move, pick, clear, typing, focus, enter }
   },
 }
 </script>
 
 <template>
-<span v-if="readonly" class="f-read">{{ name }}</span>
-<div v-else class="rel">
+<span v-if="readonly" class="f-read">{{ name }}<button v-if="opens" class="rel-open inline" type="button" :title="t('Open')" :aria-label="t('Open')" @click="open">→</button></span>
+<div v-else class="rel" :class="{ opens }">
   <input type="text" class="f-input" :value="matches.open ? matches.typed : name" :placeholder="matches.open && name ? name : placeholder"
     @focus="focus" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="enter" @keydown.esc="matches.open = false">
+  <button v-if="opens" class="rel-open" :class="{ alone: required }" type="button" :title="t('Open')" :aria-label="t('Open')" @click="open">→</button>
   <button v-if="modelValue && !required" class="rel-clear" type="button" aria-label="Clear" @click="clear">×</button>
   <div v-if="matches.open && matches.found.length" class="rel-list">
     <div v-for="(pair, at) in matches.found" :key="pair[0]" class="rel-item" :class="{ on: at === matches.at }" @mousedown.prevent="pick(pair)">{{ pair[1] }}</div>

@@ -430,10 +430,10 @@ left out of everything that lists.
 | a model | whoever is allowed none of read, write, create and delete on it | every request that names it gets the 404 of a model that does not exist; it is not in `GET /api/models` |
 | a menu entry | whoever holds none of the roles in its `groups=`; whoever may not read what its action opens; anyone, when it opens nothing and nothing is left under it | it is not in `GET /api/menus`, and neither is anything under it; the roles are not sent |
 | a window action | whoever may not read the model it opens | the 404 of an action that does not exist |
-| a field with `.Groups(...)` | whoever holds none of the roles | not described, not sent, not in a screen; a request that names it (to read, write, search, sort, group or total by) gets the answer of a field that does not exist |
+| a field with `.Groups(...)` | whoever's roles do not pass the list (below) | not described, not sent, not in a screen; a request that names it (to read, write, search, sort, group or total by) gets the answer of a field that does not exist |
 | a field that lists records (`order_ids`) | whoever may not read the model listed | the same |
 | a `Secret()` field | everyone outside | the same |
-| part of a screen with `groups=` | whoever holds none of the roles | taken out of the view, with any page or group it leaves empty; the attribute itself is never sent |
+| part of a screen with `groups=` | whoever's roles do not pass the list | taken out of the view, with any page or group it leaves empty; the attribute itself is never sent |
 | New, Save, Delete, and adding or removing lines | whoever's roles do not allow it on the model | the server says what the user may do (`may`, with a model's screens and its description); the web client leaves the other buttons out and shows the record read-only. A record rule may still refuse one record: that is said when it is tried |
 | the list of apps, and which app gave a field or a method | whoever does not administer the database (Settings) | `/api/apps` is answered as a path that leads nowhere; the names are left out of `GET /api` and of a model's description |
 
@@ -495,6 +495,17 @@ A user's access is worked out once from the tables and shared by their requests.
 committed change to a user's roles or companies, a role, an access row or a rule makes
 everyone's be worked out again, so it reaches requests already open; a change not yet
 committed counts for the transaction that made it only.
+
+A list of roles on a field or on part of a screen is read as Odoo reads it. Names are
+separated by commas; someone passes who holds one of them. A name with `!` before it
+keeps the thing from that role's holders: `base.group_user,!sale.group_sale_manager`
+is the staff but no sales administrator, and `!sale.group_sale_salesman` alone is
+everyone who does not sell. Holding a role counts with the roles built on it: a sales
+administrator holds the salesperson's role too, so `!sale.group_sale_salesman` keeps
+the thing from them as well. A role no
+installed app has is held by nobody: named plainly it lets nobody through, named with
+`!` it keeps the thing from nobody. A menu's `groups=` is a plain list of roles (as
+in Odoo, where `!` is not read there).
 
 A role can stand under a heading (`privilege_id`, Odoo 19's `res.groups.privilege`:
 "Sales", "Administration") and is then called by both, "Sales / Administrator"
@@ -944,6 +955,7 @@ flowchart LR
 | List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
 | Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
+| Breadcrumbs | above a record: the screens the person came through (the list, then each record a link was followed from), each a way back |
 | Settings | for whoever manages users (Access Rights): Users and Roles, below |
 | My account | from the user menu, for everyone: a new password, and the person's own API keys (made with the password given again, shown once, taken away) |
 
@@ -968,6 +980,28 @@ server decides what a user may do. `<widget name="..."/>` in a form places a par
 is no field; the client has `user_access` (a user's password and keys), and the field
 widgets `roles` (on a many2many of roles) and `role_rights` (on a role's
 `access_summary`).
+
+**The address is where the person is.** `#/a/6` is the list of window action 6,
+`#/a/6/12` record 12 in it, and `#/a/6/12/m/res.partner/7` the contact reached from that
+record through a link: the arrow beside a many2one opens the record it points at (the
+server says with the field, as `open`, whether the person may read such records; without
+it there is no arrow), after saving what was typed, as Odoo does. What the list shows
+(the search, the filters, the grouping, the order, the page) is in the address too, and
+stays there under the records opened from it. So the browser's back and forward buttons
+walk the screens one by one, a breadcrumb or the back button returns to the list exactly
+as it was left, and a copied address opens the same screen. Each search, filter,
+grouping, sort and page turned is a step of its own, so back leads through them in
+turn. The open page of
+a form's notebook is remembered while the client is open.
+
+```mermaid
+flowchart LR
+    L["list<br>#/a/6?q=ada&p=80"] -->|click a row| R["record<br>#/a/6/12"]
+    R -->|arrow beside a link| K["linked record<br>#/a/6/12/m/res.partner/7"]
+    K -->|breadcrumb or back| R
+    R -->|breadcrumb or back| L
+    K -->|breadcrumb of the list| L
+```
 
 It is dark by default; the button in the bar switches to light. The language
 box lists the languages the apps have texts for.
@@ -995,7 +1029,7 @@ counted by the database, so it stays usable on tables with millions of rows.
 
 Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
 out conditions such as `state != 'draft'`, `domain.js` joins search
-conditions, `motion.js` holds how the client moves, `roles.js` works out the lines a user's roles
+conditions, `motion.js` holds how the client moves, `trail.js` reads and writes the address, `roles.js` works out the lines a user's roles
 are chosen on, and `components/` holds the screens as `.vue` files. `npm test`
 runs their tests.
 

@@ -525,6 +525,31 @@ namespace Strata::Core
 		return Stored;
 	}
 
+	namespace
+	{
+		// Odoo's groups list read against the roles someone holds: "a,b,!c" lets through whoever
+		// holds a or b and does not hold c, and "!c" alone everyone but c's holders. A role no
+		// installed app has is held by nobody, and an empty list lets nobody through.
+		bool PassesRoles(const Strata::FEnv& Su, const std::set<st_id>& Held, const std::vector<std::string>& Named)
+		{
+			bool bAsksForOne = false;
+			bool bHoldsOne = false;
+			for (const std::string& Entry : Named)
+			{
+				const bool bNot = Entry.front() == '!';
+				const FRecordset Role = Su.Ref(Entry.substr(bNot ? 1 : 0), false);
+				const bool bHolds = !Role.IsEmpty() && Role.Model() == "res.groups" && Held.count(Role.Id()) > 0;
+				if (bNot && bHolds)
+				{
+					return false;
+				}
+				bAsksForOne = bAsksForOne || !bNot;
+				bHoldsOne = bHoldsOne || bHolds; // of one asked for: holding one named with "!" has answered already
+			}
+			return !Named.empty() && (bHoldsOne || !bAsksForOne);
+		}
+	} // namespace
+
 	bool HoldsAny(FEnv* Env, const std::vector<st_id>& Roles)
 	{
 		if (Env->bSu)
@@ -552,17 +577,7 @@ namespace Strata::Core
 		{
 			return true;
 		}
-		const Strata::FEnv Su(&Env->SudoAbi);
-		std::vector<st_id> Ids;
-		for (const std::string& Xmlid : Roles)
-		{
-			const FRecordset Role = Su.Ref(Xmlid, false);
-			if (!Role.IsEmpty() && Role.Model() == "res.groups")
-			{
-				Ids.push_back(Role.Id());
-			}
-		}
-		return HoldsAny(Env, Ids);
+		return PassesRoles(Strata::FEnv(&Env->SudoAbi), PlanOf(Env).Roles, Roles);
 	}
 
 	bool KnowsModel(FEnv* Env, const FModelClass* Model)
@@ -716,8 +731,7 @@ namespace Strata::Core
 				}
 			}
 
-			// The fields kept for some roles: hidden unless the user holds one of them. A role no
-			// installed app has is held by nobody.
+			// The fields kept for some roles: hidden unless the user's roles pass the field's list.
 			Plan->Roles = MemberOf(Su, Uid);
 			for (const auto& Model : Env->Reg->Models)
 			{
@@ -727,15 +741,9 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					bool bHeld = false;
-					for (const std::string& Xmlid : Field.Groups)
-					{
-						const FRecordset Role = Su.Ref(Xmlid, false);
-						bHeld = bHeld || (!Role.IsEmpty() && Role.Model() == "res.groups" && Plan->Roles.count(Role.Id()));
-					}
 					std::vector<uint8_t>& Hidden = Plan->Hidden[Model->Abi.index];
 					Hidden.resize(Model->Fields.size(), 0);
-					Hidden[Field.Slot] = bHeld ? 0 : 1;
+					Hidden[Field.Slot] = PassesRoles(Su, Plan->Roles, Field.Groups) ? 0 : 1;
 				}
 			}
 

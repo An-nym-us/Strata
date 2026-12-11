@@ -1013,7 +1013,9 @@ namespace Strata::Core
 	// Whether the environment's user may do `Perm` (one st_perm, or several: any of them) to records
 	// of the model, by their roles alone; the record rules are not asked. True under sudo.
 	bool Allowed(FEnv* Env, const FModelClass* Model, uint32_t Perm);
-	// Whether the user holds one of the roles named by external id ("sale.group_sale_manager"). A
+	// Whether the user's roles pass a list of roles named by external id, as Odoo's groups= reads
+	// it: they hold one of those named plainly ("sale.group_sale_manager") and none of those named
+	// with "!" before them; a list of "!" names only passes everyone who holds none of them. A
 	// name no installed app has is held by nobody. True under sudo.
 	bool HoldsNamed(FEnv* Env, const std::vector<std::string>& Roles);
 	// Whether the model is there at all for the environment's user: they are allowed at least one

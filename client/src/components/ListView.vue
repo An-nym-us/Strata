@@ -2,22 +2,23 @@
 // A model's records as a table, drawn from its list view: search, filters,
 // grouping, sorting, and one page at a time. However many records the table
 // holds, only the page on screen is asked for.
-import { computed, onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '../api.js'
 import { and, or, textSearch } from '../domain.js'
 import { digitsOf, formatValue, isMany, isNumber } from '../format.js'
 import { staggerOf } from '../motion.js'
-import { attempt, nameOf, state } from '../store.js'
+import { attempt, nameOf } from '../store.js'
 import { t } from '../texts.js'
+import { listQuery, listState, routeOf, sameQuery, trailOf, withRecord } from '../trail.js'
 import { listColumns, offered, searchParts } from '../views.js'
 
 const GROUP_PAGE = 80 // records shown when a group is opened
 
 export default {
   name: 'ListView',
-  props: { action: Object, screens: Object },
+  props: { action: Object, screens: Object, trail: Object },
   setup(props) {
     const route = useRoute()
     const router = useRouter()
@@ -30,9 +31,15 @@ export default {
     }
     const limit = props.action.limit > 0 ? props.action.limit : 80
 
-    // What the list is showing; kept per action so that coming back from a record finds it as it was.
-    const view = reactive(state.lists[props.action.id] || { text: '', filters: [], group: '', offset: 0, order: '' })
-    state.lists[props.action.id] = view
+    // What the list is showing. It lives in the address, so that the browser's back, a
+    // breadcrumb and a copied address all find the list as it was left.
+    const view = reactive(listState(route.query))
+    // Puts it there as a step of its own, so that back leads through each search, filter and
+    // page the person went through ('replace' when the address held something that is not there).
+    const keep = (how) => {
+      const query = listQuery(route.query, view)
+      return sameQuery(query, route.query) ? null : router[how](routeOf(withRecord(props.trail, ''), query))
+    }
     const data = reactive({ records: [], count: 0, groups: [], sums: {}, loading: true, typed: view.text, panel: false })
     const selected = reactive(new Set())
     const may = offered(props.screens.list, props.screens.may) // what the user may do here and the list offers: no button for the rest
@@ -44,7 +51,8 @@ export default {
     const summed = columns.filter((column) => column.sum && isNumber(column.field))
     const grouping = computed(() => parts.groups.find((group) => group.name === view.group) || null)
 
-    async function load() {
+    async function load(how = 'push') {
+      keep(how)
       data.loading = true
       selected.clear()
       await attempt(async () => {
@@ -78,7 +86,7 @@ export default {
           data.groups = []
           if (found.records.length === 0 && view.offset > 0) {
             view.offset = 0 // the page that was shown no longer exists
-            return load()
+            return load('replace')
           }
         }
         data.sums = {}
@@ -172,7 +180,20 @@ export default {
       load()
     }
     const activeFilters = computed(() => parts.filters.filter((filter) => view.filters.includes(filter.name)))
-    const open = (record) => router.push({ name: 'action', params: { action: props.action.id, record }, query: route.query })
+    const open = (record) => router.push(routeOf(withRecord(props.trail, record), listQuery(route.query, view)))
+    // The address changed under the list (the menu clicked again, back to an earlier search): show what it says now.
+    watch(
+      () => route.fullPath,
+      () => {
+        const now = trailOf(route)
+        const said = listState(route.query)
+        if (now && !now.record && now.action === props.trail.action && JSON.stringify(said) !== JSON.stringify(view)) {
+          Object.assign(view, said)
+          data.typed = view.text
+          load()
+        }
+      },
+    )
     const toggle = (id) => (selected.has(id) ? selected.delete(id) : selected.add(id))
     const toggleAll = () => {
       const all = data.records.length > 0 && data.records.every((record) => selected.has(record.id))
@@ -192,7 +213,7 @@ export default {
     }
     const number = (value, column) => (value === null || value === undefined ? '' : formatValue(value, column.field))
 
-    onMounted(load)
+    onMounted(() => load())
     return {
       columns, parts, view, data, selected, may, staggerOf, digitsOf, rows, grouping, limit, nameOf, isNumber,
       activeFilters, search, toggleFilter, sortable, sortBy, sortMark, turn, groupBy, open, toggle, toggleAll, removeSelected, toggleGroup, isTags, show, number,

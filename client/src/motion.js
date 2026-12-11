@@ -2,17 +2,21 @@
 // a list start, and how a number counts from one value to the next. The movements themselves
 // are in style.css ("motion"); a screen gets them by using its classes, with nothing of its own.
 
+import { depthOfTrail, trailOf } from './trail.js'
+
 // Whether the person asked their system for less motion: then nothing slides or counts.
 export function reducedMotion() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-// How deep a screen is: the home grid 0, an action's list or the person's account 1, one record 2.
+// How deep a screen is: the home grid 0, an action's list or the person's account 1, one
+// record 2, and each record reached from it through a link one more.
 export function depthOf(route) {
-  if (!route || route.name !== 'action') {
+  const trail = trailOf(route)
+  if (!trail) {
     return route && route.name === 'account' ? 1 : 0
   }
-  return route.params && route.params.record ? 2 : 1
+  return depthOfTrail(trail)
 }
 
 // The way the next screen comes in: from the right when going deeper, from the left when

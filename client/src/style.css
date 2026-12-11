@@ -432,7 +432,6 @@ button.bar-drop-item {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex-wrap: wrap;
 }
 
 .cp-left .title {
@@ -619,8 +618,34 @@ button.bar-drop-item {
 }
 
 .crumb-sep {
+  margin: 0 6px;
   color: var(--ink-soft);
   font-weight: 400;
+}
+
+/* The trail of screens above a record: it wraps when it is long, and the record's own name is the last of it. */
+.crumbs {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+}
+
+/* The buttons before the trail keep their size and place, however long the trail is: the
+   trail wraps inside its own space, and nothing else of the row moves to another line. */
+.cp-left > .btn,
+.cp-left > .unsaved,
+.cp-left > .saved-tick {
+  flex: none;
+  white-space: nowrap;
+}
+
+.crumbs .crumb {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .unsaved {
@@ -1028,6 +1053,38 @@ button.bar-drop-item {
   color: var(--ink-soft);
   font-size: 17px;
   cursor: pointer;
+}
+
+/* The arrow that opens the record a field points at. */
+.rel-open {
+  position: absolute;
+  top: 3px;
+  right: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font-size: 15px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.rel-open.alone {
+  right: 4px;
+}
+
+.rel-open.inline {
+  position: static;
+  margin-left: 6px;
+}
+
+.rel-open:hover {
+  transform: translateX(2px);
+}
+
+.rel.opens .f-input {
+  padding-right: 46px;
 }
 
 .rel-list {

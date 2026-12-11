@@ -1,5 +1,5 @@
-// Starts the client: the routes (home, an action with maybe one record, the person's own
-// account), and the components that are used by name inside each other.
+// Starts the client: the routes (home, an action with the trail of records opened in it, the
+// person's own account), and the components that are used by name inside each other.
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 
@@ -29,8 +29,8 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'home', component: Home },
-    // record: nothing for the list, "new", or a record's id
-    { path: '/a/:action(\\d+)/:record?', name: 'action', component: ActionPage },
+    // trail: nothing for the list, or a record and the records reached from it (trail.js)
+    { path: '/a/:action(\\d+)/:trail*', name: 'action', component: ActionPage },
     { path: '/account', name: 'account', component: Account },
     { path: '/:rest(.*)*', redirect: '/' },
   ],

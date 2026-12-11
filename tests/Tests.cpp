@@ -4057,10 +4057,14 @@ STRATA_STATIC_APP(AppTvault, "tvault", "1.0", "")
 }
 
 // What the tests of hidden things add to a contact: a remark with a default, kept for the sales
-// roles, and the parent's remark read through the link, which is kept with it.
+// roles, and the parent's remark read through the link, which is kept with it. Then three fields
+// kept from roles ("!"): from the sales roles, from the sales administrator among the sales
+// roles, and from a role nobody holds.
 STRATA_STATIC_APP(AppThide, "thide", "1.0", "sale")
 {
 	App.Extend("res.partner").Field("t_remark", Char().Default("in house").Groups("sale.group_sale_salesman")).Field("t_parent_remark", Related("parent_id.t_remark"));
+	App.Extend("res.partner").Field("t_house", Char().Groups("!sale.group_sale_salesman")).Field("t_floor", Char().Groups("sale.group_sale_salesman, ! sale.group_sale_manager")).Field("t_open", Char().Groups("!sale.group_no_such"));
+	App.Extend("res.partner").Field("t_job", Many2one("ir.cron")); // a link to records only an administrator may read
 }
 
 // The ids of the sales world the tests below start from: two companies, one customer, four
@@ -5509,6 +5513,50 @@ static void LoginTests(const std::string& Postgres)
 		// A field that reads a kept field through a link is kept for the same roles.
 		CHECK(FieldsOf(Sal).count("t_parent_remark") && FieldsOf(Sal).count("t_remark") && !FieldsOf(Eva).count("t_parent_remark") && !FieldsOf(Eva).count("t_remark"));
 		CHECK_EQ(SameAnswer(Eva, "POST", "/api/models/res.partner/read", R"({"ids": [#], "fields": ["@"]})", "t_parent_remark", "t_parent_remarx", {W.Partner}), 400);
+		// A role named with "!" keeps a field from its holders (Odoo's groups="a,!b"): everyone but the
+		// salespeople, the salespeople but no sales administrator; a role nobody holds keeps it from nobody.
+		CHECK(FieldsOf(Eva).count("t_house") && !FieldsOf(Sal).count("t_house") && !FieldsOf(Admin).count("t_house"));
+		CHECK(FieldsOf(Sal).count("t_floor") && !FieldsOf(Eva).count("t_floor") && !FieldsOf(Admin).count("t_floor"));
+		CHECK(FieldsOf(Eva).count("t_open") && FieldsOf(Sal).count("t_open") && FieldsOf(Admin).count("t_open"));
+		CHECK_EQ(SameAnswer(Sal, "POST", "/api/models/res.partner/read", R"({"ids": [#], "fields": ["@"]})", "t_house", "t_housx", {W.Partner}), 400);
+		{ // The same in a screen, and a part with an empty list is for nobody.
+			FJsonDoc Values = {{"name", "t.partner.roles"}, {"model", "res.partner"}, {"type", "form"}, {"priority", 99}};
+			Values["arch"] = R"(<form><field name="name"/><separator string="NotSales" groups="!sale.group_sale_salesman"/><separator string="SalesNotBoss" groups="sale.group_sale_salesman,!sale.group_sale_manager"/><separator string="NobodyAtAll" groups=""/><separator string="Everyone"/></form>)";
+			const FRemote Made = On(Admin, "ir.ui.view", "create", FJsonDoc{{"values", Values}});
+			CHECK_EQ(Made.Error(), std::string());
+			const st_id View = Made.Status == 200 ? Made.Body.value("id", st_id(0)) : 0;
+			const auto Parts = [&](const Server::FHeaders& Who)
+			{
+				const FRemote Got = On(Who, "res.partner", "get_views", JF(R"({"views": [[#, "form"]]})", {View}));
+				const std::string Arch = Got.Status == 200 ? Got.Body["views"]["form"]["arch"].get<std::string>() : std::string("(refused)");
+				std::string Seen;
+				for (const char* Part : {"NotSales", "SalesNotBoss", "NobodyAtAll", "Everyone", "groups"})
+				{
+					Seen += Has(Arch, Part) ? std::string(Part) + " " : std::string();
+				}
+				return Seen;
+			};
+			CHECK_EQ(Parts(Eva), std::string("NotSales Everyone "));
+			CHECK_EQ(Parts(Sal), std::string("SalesNotBoss Everyone "));
+			CHECK_EQ(Parts(Admin), std::string("Everyone "));
+			CHECK_EQ(On(Admin, "ir.ui.view", "unlink", JF(R"({"ids": [#]})", {View})).Error(), std::string());
+		}
+		// The server says which links the person may open: a salesperson a customer's company, nobody a model kept from them.
+		const auto Opens = [&](const Server::FHeaders& Who, const char* Model, const char* Field)
+		{
+			const FRemote Got = AskAs(Who, "GET", (std::string("/api/models/") + Model).c_str());
+			for (const FJsonDoc& One : Got.Status == 200 ? Got.Body["fields"] : FJsonDoc::array())
+			{
+				if (One.value("name", std::string()) == Field)
+				{
+					return One.value("open", false);
+				}
+			}
+			return false;
+		};
+		CHECK(Opens(Sal, "sale.order", "partner_id") && Opens(Admin, "sale.order", "partner_id") && Opens(Eva, "res.partner", "parent_id"));
+		CHECK(!Opens(Sal, "sale.order", "line_ids") && !Opens(Sal, "res.partner", "order_ids") && !Opens(Sal, "res.partner", "name"));
+		CHECK(FieldsOf(Sal).count("t_job") && !Opens(Sal, "res.partner", "t_job") && !Opens(Eva, "res.partner", "t_job") && Opens(Admin, "res.partner", "t_job"));
 		// The core holds the same line for code that searches as the user, and none for the system.
 		{
 			auto Handle = Host::NewEnvAs(W.Eva);

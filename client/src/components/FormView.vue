@@ -1,24 +1,27 @@
 <script>
 // One record, drawn from the model's form view. The form is always open for
-// typing; Save and Discard appear once something changed.
+// typing; Save and Discard appear once something changed. Above it, the breadcrumbs: the
+// screens the person came through, each a way back.
 import { computed, onMounted, provide, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import { api } from '../api.js'
 import { isMany, sameValue, toServer } from '../format.js'
-import { attempt, flashSaved, notify, state } from '../store.js'
+import { attempt, flashSaved, notify, rememberName, state } from '../store.js'
 import { t } from '../texts.js'
+import { cutTo, depthOfTrail, routeOf, withLink, withRecord } from '../trail.js'
 import { fieldNames, offered } from '../views.js'
 
 const copy = (value) => JSON.parse(JSON.stringify(value))
 
 export default {
   name: 'FormView',
-  props: { action: Object, screens: Object, recordId: Number },
+  // action: the window action the record was opened in, or nothing for a record reached through a link
+  props: { model: String, screens: Object, recordId: Number, action: Object, trail: Object, crumbs: Array },
   setup(props) {
     const route = useRoute()
     const router = useRouter()
-    const model = props.action.res_model
+    const model = props.model
     const fields = props.screens.fields
     const arch = props.screens.form
     const names = fieldNames(arch).filter((name) => fields[name])
@@ -45,13 +48,14 @@ export default {
       touched: 0,
       lines: {}, // one2many field -> [{ key, id, values, original, removed }]
       lineFields: {}, // one2many field -> the fields of its lines
-      tabs: {},
+      tabs: (state.pages[route.path] = state.pages[route.path] || {}),
       setValue(name, value) {
         form.values[name] = value
         form.touched += 1
       },
       commit: (name) => onchange(name),
       press: (node) => press(node),
+      openLink: (linked, id) => openLink(linked, id),
     })
     provide('form', form)
 
@@ -94,7 +98,7 @@ export default {
         original = copy(values)
         if (!form.id) {
           // What the action sets for new records: {'default_kind': 'company'}.
-          for (const [key, value] of Object.entries(props.action.context || {})) {
+          for (const [key, value] of Object.entries((props.action && props.action.context) || {})) {
             if (key.startsWith('default_') && fields[key.slice(8)]) {
               values[key.slice(8)] = value
             }
@@ -107,6 +111,9 @@ export default {
         form.lines = {}
         form.touched = 0
         version.value += 1
+        if (form.id) {
+          rememberName(model, form.id, title.value) // what a breadcrumb leading back here says
+        }
       })
       form.busy = false
     }
@@ -175,7 +182,7 @@ export default {
           const made = await api.model(model, 'create', { values })
           form.id = made.id
           leaving = true
-          await router.replace({ name: 'action', params: { action: props.action.id, record: made.id }, query: route.query })
+          await router.replace(routeOf(withRecord(props.trail, made.id), route.query))
         } else {
           if (Object.keys(values).length) {
             await api.model(model, 'write', { ids: [form.id], values })
@@ -269,8 +276,18 @@ export default {
       }
     }
 
-    const back = () => router.push({ name: 'action', params: { action: props.action.id }, query: route.query })
-    const another = () => router.push({ name: 'action', params: { action: props.action.id, record: 'new' }, query: route.query })
+    // One screen back along the trail: the list, or the record this one was reached from.
+    const back = () => router.push(routeOf(cutTo(props.trail, depthOfTrail(props.trail) - 1), route.query))
+    const another = () => router.push(routeOf(withRecord(props.trail, 'new'), route.query))
+    // One screen deeper: the record a link field points at. What was typed here is saved
+    // first, as in Odoo, so that nothing is lost and the way back finds the record as left.
+    async function openLink(linked, id) {
+      if ((dirty.value || !form.id) && !(await save())) {
+        return
+      }
+      const from = props.trail.record === 'new' ? withRecord(props.trail, form.id) : props.trail
+      await router.push(routeOf(withLink(from, linked, id), route.query))
+    }
     const guard = () => leaving || !dirty.value || window.confirm(t('Discard the changes?'))
     onBeforeRouteLeave(guard)
     onBeforeRouteUpdate(guard)
@@ -286,13 +303,14 @@ export default {
 <div class="form-page">
   <div class="cp">
     <div class="cp-left">
-    <button v-if="form.id && may.create" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
-    <h1 class="title"><a class="crumb" href="#" @click.prevent="back">{{ action.name }}</a> <span class="crumb-sep">/</span> {{ title }}</h1>
+    <!-- Save and Discard stand where New stands, before the breadcrumbs: a button never moves with the length of a name. -->
     <template v-if="(dirty || !form.id) && !form.locked">
-      <button class="btn" :class="{ primary: !form.id }" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
+      <button class="btn primary" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
       <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
-      <span v-if="dirty" class="muted unsaved">{{ t('Unsaved changes') }}</span>
     </template>
+    <button v-else-if="form.id && may.create && action" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
+    <h1 class="title crumbs"><template v-for="(crumb, at) in crumbs" :key="at"><router-link class="crumb" :to="crumb.to">{{ crumb.label }}</router-link><span class="crumb-sep">/</span></template><span class="crumb-here">{{ title }}</span></h1>
+    <span v-if="dirty && !form.locked" class="muted unsaved">{{ t('Unsaved changes') }}</span>
     <span v-if="state.saved && !dirty" class="saved-tick" role="status">✓ {{ t('Saved') }}</span>
     </div>
     <div class="cp-right">

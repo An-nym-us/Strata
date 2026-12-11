@@ -785,8 +785,8 @@ namespace Strata::Core
 			}
 		}
 
-		// Takes out of a view what is not there for the user: every element kept for roles they hold
-		// none of (Odoo's groups="sale.group_sale_manager,..."), and every <field> and <label for> of
+		// Takes out of a view what is not there for the user: every element whose roles they do not
+		// pass (Odoo's groups="sale.group_sale_manager,!base.group_system"), and every <field> and <label for> of
 		// a field that is not there for them (Core::FieldShown). The groups attribute itself never
 		// leaves the server: which roles exist is not a user's to read off a screen.
 		void Prune(FEnv* Env, pugi::xml_node Node, const FModelClass* Model)

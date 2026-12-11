@@ -855,6 +855,10 @@ namespace Strata::Server
 			if (Field.Comodel)
 			{
 				Json["model"] = NameOf(Field.Comodel);
+				if (Field.Type == ST_F_MANY2ONE && Field.Co && GAsking && Core::Allowed(GAsking, Field.Co, ST_PERM_READ))
+				{ // the person asking may read such records: a screen can offer to open the one linked
+					Json["open"] = true;
+				}
 			}
 			if (Field.Inverse)
 			{

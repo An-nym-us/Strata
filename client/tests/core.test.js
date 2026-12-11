@@ -131,14 +131,18 @@ test('motion: a deeper screen comes from the right, a shallower one from the lef
   const { depthOf, slideOf } = await import('../src/motion.js')
   const home = { name: 'home', params: {} }
   const list = { name: 'action', params: { action: '3' } }
-  const record = { name: 'action', params: { action: '3', record: '7' } }
-  assert.deepEqual([depthOf(home), depthOf(list), depthOf(record), depthOf(undefined)], [0, 1, 2, 0])
+  const record = { name: 'action', params: { action: '3', trail: ['7'] } }
+  const linked = { name: 'action', params: { action: '3', trail: ['7', 'm', 'res.partner', '4'] } }
+  assert.deepEqual([depthOf(home), depthOf(list), depthOf(record), depthOf(linked), depthOf(undefined)], [0, 1, 2, 3, 0])
+  assert.equal(slideOf(record, linked), 'forward')
+  assert.equal(slideOf(linked, record), 'back')
+  assert.equal(slideOf(linked, list), 'back')
   assert.equal(slideOf(home, list), 'forward')
   assert.equal(slideOf(list, record), 'forward')
   assert.equal(slideOf(record, list), 'back')
   assert.equal(slideOf(list, home), 'back')
   assert.equal(slideOf(list, { name: 'action', params: { action: '4' } }), 'same')
-  assert.equal(slideOf(record, { name: 'action', params: { action: '3', record: 'new' } }), 'same')
+  assert.equal(slideOf(record, { name: 'action', params: { action: '3', trail: ['new'] } }), 'same')
 })
 
 test('motion: items start a little apart, and a long list does not keep anyone waiting', async () => {
@@ -261,4 +265,65 @@ test('motion: the account page is one step in from the home screen', async () =>
   assert.equal(slideOf({ name: 'home', params: {} }, { name: 'account', params: {} }), 'forward')
   assert.equal(slideOf({ name: 'account', params: {} }, { name: 'home', params: {} }), 'back')
   assert.equal(slideOf({ name: 'account', params: {} }, { name: 'action', params: { action: '3' } }), 'same')
+})
+
+test('trail: the address holds the screens a person came through', async () => {
+  const { cutTo, depthOfTrail, routeOf, shownOf, trailOf, withLink, withRecord } = await import('../src/trail.js')
+  const at = (...trail) => ({ name: 'action', params: { action: '6', trail } })
+  assert.equal(trailOf({ name: 'home', params: {} }), null)
+  assert.equal(trailOf(undefined), null)
+  assert.deepEqual(trailOf(at()), { action: 6, record: '', links: [] })
+  assert.deepEqual(trailOf({ name: 'action', params: { action: '6' } }), { action: 6, record: '', links: [] })
+  assert.deepEqual(trailOf(at('new')), { action: 6, record: 'new', links: [] })
+  const deep = trailOf(at('12', 'm', 'res.partner', '7', 'm', 'res.company', '1'))
+  assert.deepEqual(deep, { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }, { model: 'res.company', id: 1 }] })
+  // What does not read as a trail is left off where it stops reading as one.
+  assert.deepEqual(trailOf(at('twelve')), { action: 6, record: '', links: [] })
+  assert.deepEqual(trailOf(at('12', 'm', 'res.partner')), { action: 6, record: 12, links: [] })
+  assert.deepEqual(trailOf(at('12', 'x', 'res.partner', '7')), { action: 6, record: 12, links: [] })
+  assert.deepEqual(trailOf(at('12', 'm', 'res.partner', '7', 'm', 'res.company', 'one')).links, [{ model: 'res.partner', id: 7 }])
+  assert.deepEqual(trailOf(at('new', 'm', 'res.partner', '7')).links, []) // nothing is reached from a record not made yet
+
+  assert.deepEqual([depthOfTrail(trailOf(at())), depthOfTrail(trailOf(at('new'))), depthOfTrail(deep)], [1, 2, 4])
+  assert.deepEqual(shownOf(trailOf(at())), null)
+  assert.deepEqual(shownOf(trailOf(at('new'))), { model: '', id: 0 })
+  assert.deepEqual(shownOf(trailOf(at('12'))), { model: '', id: 12 })
+  assert.deepEqual(shownOf(deep), { model: 'res.company', id: 1 })
+
+  // An address made from a trail reads back as the same trail, and carries the query as it is.
+  const made = routeOf(deep, { m: '9', q: 'ada' })
+  assert.deepEqual(made, { name: 'action', params: { action: '6', trail: ['12', 'm', 'res.partner', '7', 'm', 'res.company', '1'] }, query: { m: '9', q: 'ada' } })
+  assert.deepEqual(trailOf(made), deep)
+  assert.deepEqual(routeOf(trailOf(at())).params.trail, [])
+
+  // A breadcrumb leads to the first screens of the trail; a link adds one; another record starts over.
+  assert.deepEqual(cutTo(deep, 1), { action: 6, record: '', links: [] })
+  assert.deepEqual(cutTo(deep, 2), { action: 6, record: 12, links: [] })
+  assert.deepEqual(cutTo(deep, 3), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }] })
+  assert.deepEqual(cutTo(deep, 9), deep)
+  assert.deepEqual(withLink(trailOf(at('12')), 'res.partner', 7), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }] })
+  assert.deepEqual(withRecord(deep, 'new'), { action: 6, record: 'new', links: [] })
+  assert.equal(deep.links.length, 2) // none of them changed the trail it was given
+})
+
+test('trail: what a list shows is kept in the address beside the menu', async () => {
+  const { listQuery, listState, sameQuery } = await import('../src/trail.js')
+  const nothing = { text: '', filters: [], group: '', order: '', offset: 0 }
+  assert.deepEqual(listState({}), nothing)
+  assert.deepEqual(listState(undefined), nothing)
+  const shown = { text: 'ada', filters: ['people', 'mine'], group: 'kind', order: 'name desc', offset: 160 }
+  const query = listQuery({ m: '9', q: 'old', p: '80' }, shown)
+  assert.deepEqual(query, { m: '9', q: 'ada', f: 'people,mine', g: 'kind', o: 'name desc', p: '160' })
+  assert.deepEqual(listState(query), shown)
+  assert.deepEqual(listQuery(query, nothing), { m: '9' }) // nothing empty is written
+  // A page that is no page (typed by hand) is the first page; a part given twice is not read.
+  assert.equal(listState({ p: '-80' }).offset, 0)
+  assert.equal(listState({ p: 'x' }).offset, 0)
+  assert.equal(listState({ p: '1.5' }).offset, 0)
+  assert.deepEqual(listState({ q: ['a', 'b'] }), nothing)
+
+  assert.ok(sameQuery({ m: '9', q: 'ada' }, { q: 'ada', m: 9 }))
+  assert.ok(sameQuery({}, undefined))
+  assert.ok(!sameQuery({ m: '9' }, { m: '9', q: 'ada' }))
+  assert.ok(!sameQuery({ m: '9', q: 'ada' }, { m: '9', q: 'bob' }))
 })
