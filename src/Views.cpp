@@ -131,7 +131,14 @@ namespace Strata::Core
 		//   element from many (and pugixml checks the conditions once for each), with conditions
 		//   on attributes alone;
 		// - not following::, preceding:: (all that comes before or after) nor descendant::.
-		void CheckXPath(std::string_view Expression)
+		// What an XPath expression CheckXPath takes reads: how many conditions in [ ] it has, and
+		// whether one reads children, whose whole text it may compare ([field='x']).
+		struct FXPathReads
+		{
+			int Conditions = 0;
+			bool bText = false;
+		};
+		FXPathReads CheckXPath(std::string_view Expression)
 		{
 			const auto Refuse = [&](const std::string& Why)
 			{ throw FError(std::string("'") + std::string(Expression) + "' is an XPath expression this host does not run: " + Why); };
@@ -142,11 +149,13 @@ namespace Strata::Core
 			const auto Skip = [&](size_t From)
 			{ return std::min(Expression.size(), Expression.find_first_not_of(" \t\r\n", From)); };
 			int Conditions = 0, AllConditions = 0, Down = 0, Far = 0;
-			bool bManyReach = false;         // the last step reaches an element from many
-			bool bOnlyAttributes = false;    // in a condition on such a step
-			bool bAttribute = false;         // the name that comes next is an attribute's
-			int Reads[3] = {};               // the children each open condition reads
+			bool bManyReach = false;      // the last step reaches an element from many
+			bool bOnlyAttributes = false; // in a condition on such a step
+			bool bAttribute = false;      // the name that comes next is an attribute's
+			int Reads[3] = {};            // the children each open condition reads
+			bool bText = false;
 			const auto ReadsChildren = [&] { // two in one condition could be compared with each other: every pair, on every element
+				bText = true;
 				if (bOnlyAttributes)
 				{
 					Refuse("a condition on parent::, ancestor:: or the siblings reads attributes only");
@@ -254,7 +263,33 @@ namespace Strata::Core
 					At = End - 1;
 				}
 			}
+			return {AllConditions, bText};
 		}
+
+		// What applying the changes to one view may cost in all (when it is saved, and for get_view).
+		// Looking for the element a change names goes through the view once: its elements and the
+		// characters of their attributes and text. An XPath goes through it again for itself and
+		// each of its conditions, each time it or the path before a step is run, and a condition
+		// that reads children may copy each element's whole text (FXmlShape::DeepText). Each
+		// expression is bounded (CheckXPath, CheckReach), but many of them were not: 999 changes,
+		// each within every bound, held one request for minutes on a deep view with long text.
+		// An element costs as much as NodeCost characters (a condition tested on each element, against
+		// text copied). Measured in Release: the most it lets one save cost is about 1.7 s, get_view 0.9 s.
+		constexpr size_t NodeCost = 32;
+		constexpr size_t MostViewWork = 1000000000;
+		struct FViewWork
+		{
+			size_t Spent = 0;
+			void Spend(size_t Cost)
+			{
+				Spent += Cost;
+				if (Spent > MostViewWork)
+				{
+					throw FError("the changes made to the view, with those of every view that changes it, go through more than " + std::to_string(MostViewWork) +
+					             " elements' and characters' worth of it; write fewer changes, or ones with fewer conditions");
+				}
+			}
+		};
 
 		// What a step costs is its starting elements times what each reaches, and those can be the
 		// whole view (//*/following-sibling::* goes through every element's siblings). So before a
@@ -262,7 +297,8 @@ namespace Strata::Core
 		// the path so far is run, and it may have reached at most FewStarts elements. A path Odoo's
 		// views write starts from one named element (//field[@name='x']//...), so it does.
 		constexpr size_t FewStarts = 8;
-		void CheckReach(const pugi::xml_document& Doc, std::string_view Expression)
+		// `Work` is charged `Cost` for each path it runs.
+		void CheckReach(const pugi::xml_document& Doc, std::string_view Expression, FViewWork& Work, size_t Cost)
 		{
 			int Depth = 0;
 			size_t Branch = 0; // where the path that a | began starts
@@ -294,6 +330,7 @@ namespace Strata::Core
 				if (bDown || Starts("parent") || Starts("ancestor") || Starts("following-sibling") || Starts("preceding-sibling"))
 				{
 					const std::string Before(Expression.substr(Branch, At - Branch));
+					Work.Spend(Cost);
 					const size_t Reached = Doc.select_nodes(PlainXPath(Before).c_str()).size();
 					if (Reached > FewStarts)
 					{
@@ -307,14 +344,19 @@ namespace Strata::Core
 		// The element of the view that a change names: by XPath, or by writing the
 		// element itself (<field name="email" position="after">: the first <field>
 		// whose name is "email").
-		pugi::xml_node Locate(const pugi::xml_document& Doc, const pugi::xml_node& Spec)
+		pugi::xml_node Locate(const pugi::xml_document& Doc, const pugi::xml_node& Spec, FViewWork& Work)
 		{
+			const FXmlShape Shape = XmlShape(Doc);
+			const size_t Look = NodeCost * static_cast<size_t>(Shape.Nodes) + Shape.Characters;
+			Work.Spend(Look);
 			if (std::string_view(Spec.name()) == "xpath")
 			{
-				CheckXPath(Spec.attribute("expr").value());
+				const FXPathReads Reads = CheckXPath(Spec.attribute("expr").value());
+				const size_t Cost = static_cast<size_t>(1 + Reads.Conditions) * (Look + (Reads.bText ? Shape.DeepText : 0));
 				try
 				{
-					CheckReach(Doc, Spec.attribute("expr").value());
+					CheckReach(Doc, Spec.attribute("expr").value(), Work, Cost);
+					Work.Spend(Cost);
 					return Doc.select_node(PlainXPath(Spec.attribute("expr").value()).c_str()).node();
 				}
 				catch (const pugi::xpath_exception& Problem)
@@ -359,7 +401,7 @@ namespace Strata::Core
 		// Puts what a change holds at a place in the view. A child written
 		// <xpath expr="..." position="move"/> is not copied: the element it names
 		// is taken from where it is and put there.
-		void Place(pugi::xml_document& Doc, pugi::xml_node Target, const pugi::xml_node& Spec, EWhere Where)
+		void Place(pugi::xml_document& Doc, pugi::xml_node Target, const pugi::xml_node& Spec, EWhere Where, FViewWork& Work)
 		{
 			pugi::xml_node Last = Target;
 			for (const pugi::xml_node& Child : Spec.children())
@@ -367,7 +409,7 @@ namespace Strata::Core
 				pugi::xml_node Moved;
 				if (Child.type() == pugi::node_element && std::string_view(Child.attribute("position").value()) == "move")
 				{
-					Moved = Locate(Doc, Child);
+					Moved = Locate(Doc, Child, Work);
 					if (!Moved)
 					{
 						throw FError("the element to move, " + Describe(Child) + ", was not found");
@@ -388,8 +430,14 @@ namespace Strata::Core
 			}
 		}
 
+		// The words of a list like class="a b", parted by `Separator`, without the spaces around them.
+		// An empty separator parts nothing (Odoo's Python refuses it too), and would never move on.
 		std::vector<std::string> Pieces(std::string_view Text, std::string_view Separator)
 		{
+			if (Separator.empty())
+			{
+				throw FError("<attribute separator=\"\"> is empty; leave it out for ',' or write the one the words are parted by");
+			}
 			std::vector<std::string> Out;
 			for (size_t At = 0; At <= Text.size();)
 			{
@@ -412,9 +460,9 @@ namespace Strata::Core
 			return Out;
 		}
 
-		void ApplySpec(pugi::xml_document& Doc, const pugi::xml_node& Spec)
+		void ApplySpec(pugi::xml_document& Doc, const pugi::xml_node& Spec, FViewWork& Work)
 		{
-			pugi::xml_node Target = Locate(Doc, Spec);
+			pugi::xml_node Target = Locate(Doc, Spec, Work);
 			if (!Target)
 			{
 				throw FError("the element " + Describe(Spec) + " was not found in the view it changes");
@@ -422,19 +470,19 @@ namespace Strata::Core
 			const std::string_view Position = Spec.attribute("position").as_string("inside");
 			if (Position == "inside")
 			{
-				Place(Doc, Target, Spec, EWhere::Inside);
+				Place(Doc, Target, Spec, EWhere::Inside, Work);
 			}
 			else if (Position == "after")
 			{
-				Place(Doc, Target, Spec, EWhere::After);
+				Place(Doc, Target, Spec, EWhere::After, Work);
 			}
 			else if (Position == "before")
 			{
-				Place(Doc, Target, Spec, EWhere::Before);
+				Place(Doc, Target, Spec, EWhere::Before, Work);
 			}
 			else if (Position == "replace")
 			{
-				Place(Doc, Target, Spec, EWhere::Before);
+				Place(Doc, Target, Spec, EWhere::Before, Work);
 				Target.parent().remove_child(Target);
 			}
 			else if (Position == "attributes")
@@ -486,7 +534,7 @@ namespace Strata::Core
 		}
 
 		// Applies the changes one inheriting view holds.
-		void ApplySpecs(pugi::xml_document& Doc, const FRecordset& View)
+		void ApplySpecs(pugi::xml_document& Doc, const FRecordset& View, FViewWork& Work)
 		{
 			pugi::xml_document Specs;
 			Parse(View, Specs);
@@ -495,7 +543,7 @@ namespace Strata::Core
 			{
 				if (std::string_view(Root.name()) != "data")
 				{
-					ApplySpec(Doc, Root);
+					ApplySpec(Doc, Root, Work);
 				}
 				else
 				{
@@ -503,7 +551,7 @@ namespace Strata::Core
 					{
 						if (Spec.type() == pugi::node_element)
 						{
-							ApplySpec(Doc, Spec);
+							ApplySpec(Doc, Spec, Work);
 						}
 					}
 				}
@@ -516,7 +564,7 @@ namespace Strata::Core
 		}
 
 		// The views that change `View`, lowest priority number first, each followed by those that change it.
-		void Extend(const Strata::FEnv& Env, const FRecordset& View, pugi::xml_document& Doc, int Depth)
+		void Extend(const Strata::FEnv& Env, const FRecordset& View, pugi::xml_document& Doc, int Depth, FViewWork& Work)
 		{
 			if (Depth > 50)
 			{
@@ -528,14 +576,14 @@ namespace Strata::Core
 				const FRecordset Child = Children[Index];
 				if (IsExtension(Child) && !Child.Get("arch_db").IsNull() && !Child.Get("arch_db").AsStr().empty())
 				{
-					ApplySpecs(Doc, Child);
-					Extend(Env, Child, Doc, Depth + 1);
+					ApplySpecs(Doc, Child, Work);
+					Extend(Env, Child, Doc, Depth + 1, Work);
 				}
 			}
 		}
 
-		// The whole of a view that stands on its own.
-		void Combine(const Strata::FEnv& Env, const FRecordset& Primary, pugi::xml_document& Doc, int Depth)
+		// The whole of a view that stands on its own; `Work` is what the changes made to it cost so far.
+		void Combine(const Strata::FEnv& Env, const FRecordset& Primary, pugi::xml_document& Doc, int Depth, FViewWork& Work)
 		{
 			const FRecordset Parent = Primary.Related("inherit_id");
 			if (Parent.IsEmpty())
@@ -548,10 +596,10 @@ namespace Strata::Core
 				{
 					ViewFail(Primary, "views inherit from each other in a circle");
 				}
-				Combine(Env, RootOf(Parent), Doc, Depth + 1);
-				ApplySpecs(Doc, Primary);
+				Combine(Env, RootOf(Parent), Doc, Depth + 1, Work);
+				ApplySpecs(Doc, Primary, Work);
 			}
-			Extend(Env, Primary, Doc, Depth);
+			Extend(Env, Primary, Doc, Depth, Work);
 		}
 
 		bool IsSubview(std::string_view Tag)
@@ -607,7 +655,8 @@ namespace Strata::Core
 				}
 				const FRecordset Root = RootOf(View);
 				pugi::xml_document Doc;
-				Combine(Env, Root, Doc, 0);
+				FViewWork Work;
+				Combine(Env, Root, Doc, 0, Work);
 				const std::string ModelName = Root.Get("model").IsNull() ? std::string() : std::string(Root.Get("model").AsStr());
 				const std::string Type = Root.Get("type").IsNull() ? std::string() : std::string(Root.Get("type").AsStr());
 				const std::string_view Tag = Doc.document_element().name();
@@ -777,7 +826,8 @@ namespace Strata::Core
 			}
 			else
 			{
-				Combine(Env, View, Doc, 0);
+				FViewWork Work;
+				Combine(Env, View, Doc, 0, Work);
 			}
 			Finish(Doc.document_element(), Model);
 			return Env.Vals({{"arch", Print(Doc.document_element())}, {"id", static_cast<int64_t>(View.IsEmpty() ? 0 : View.Id())}, {"type", Type}, {"model", Model->NameS}});
@@ -794,7 +844,9 @@ namespace Strata::Core
 		{
 			Shape.Depth = std::max(Shape.Depth, Now + 1);
 			++Shape.Nodes;
-			Shape.Characters += std::strlen(At.value());
+			const size_t Text = std::strlen(At.value());
+			Shape.Characters += Text;
+			Shape.DeepText += At.type() == pugi::node_pcdata || At.type() == pugi::node_cdata ? Text * static_cast<size_t>(Now) : 0;
 			int Attributes = 0;
 			for (const pugi::xml_attribute& Attribute : At.attributes())
 			{

@@ -143,6 +143,10 @@ namespace Strata::Fuzz
 		{
 			Target.Fn(Input);
 		}
+		catch (const FFault& Fault)
+		{ // another exception, turned into an error on its way out of a model method: a bug all the same
+			Found(std::string("an exception that is not the reader's refusal, through a model method: ") + Fault.what());
+		}
 		catch (const FError&)
 		{ // the reader refused the input: that is allowed
 		}

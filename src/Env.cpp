@@ -702,7 +702,12 @@ namespace Strata::Core
 	void FEnv::SetError(std::string_view Msg)
 	{
 		Error.assign(Msg);
-		Abi.error = 1;
+		Abi.error = ST_ERROR_REFUSAL;
+	}
+
+	void FEnv::Fail(const std::exception& Problem)
+	{
+		Detail::Fail(&Abi, &Problem);
 	}
 
 	st_rs FEnv::Rows(FCache* Cache, const std::vector<uint32_t>& Rows)
@@ -764,7 +769,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 				return false;
 			}
 		}
@@ -787,7 +792,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 				return false;
 			}
 			return true;
@@ -824,7 +829,7 @@ namespace Strata::Core
 		}
 		catch (const std::exception& Exception)
 		{
-			Env->SetError(Exception.what());
+			Env->Fail(Exception);
 			return false;
 		}
 		return true;
@@ -1201,6 +1206,7 @@ namespace Strata::Core
 
 			Env->Computing.push_back(FEnv::FComputing{Cls, Field.Compute, Slot, {}});
 			std::string Failed;
+			bool bFault = false; // the method failed with a bug, not a refusal
 			try
 			{
 				if (!Field.Related.empty())
@@ -1215,8 +1221,7 @@ namespace Strata::Core
 							const FField& Other = At->Cls->Fields[At->Cls->Find(Field.Related[Index])];
 							if (!CellGet(Env, At, AtRow, Other.Slot, &Value))
 							{
-								Env->Abi.error = 0;
-								throw FError(Env->Error);
+								Detail::Raise(&Env->Abi);
 							}
 							if (Index + 1 == Field.Related.size() || Value.type == ST_NULL)
 							{
@@ -1234,8 +1239,7 @@ namespace Strata::Core
 					reinterpret_cast<Detail::TRawFn<void>>(Cls->ChainFns[Field.Compute][0])(&Call);
 					if (Env->Abi.error)
 					{
-						Env->Abi.error = 0;
-						throw FError(Env->Error);
+						Detail::Raise(&Env->Abi);
 					}
 				}
 				for (uint32_t Row : Rows)
@@ -1254,6 +1258,7 @@ namespace Strata::Core
 				{
 					Failed = "a compute method failed";
 				}
+				bFault = Detail::IsFault(&Exception);
 			}
 			const std::map<uint32_t, std::vector<st_id>> Assigned = std::move(Env->Computing.back().Assigned);
 			Env->Computing.pop_back();
@@ -1270,6 +1275,10 @@ namespace Strata::Core
 					{
 						Env->Todo[{Cls->Abi.index, Slot}].insert(Cache->Ids[Row]);
 					}
+				}
+				if (bFault)
+				{
+					throw FFault(Failed);
 				}
 				throw FError(Failed);
 			}
@@ -1419,7 +1428,7 @@ namespace Strata::Core
 				st_value Now{};
 				if (!CellGet(Env, Cache, Row, Field.Slot, &Now))
 				{
-					throw FError(Env->Error);
+					Detail::Raise(&Env->Abi);
 				}
 				std::vector<st_id> Current(Now.u.ids, Now.u.ids + (Now.type == ST_IDS ? Now.len : 0));
 				for (st_id Id : Current)
@@ -1517,7 +1526,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return st_value{};
 		}
@@ -1532,6 +1541,10 @@ namespace Strata::Core
 				{
 					throw FError(Rule.Message);
 				}
+			}
+			if (Detail::IsFault(&Problem))
+			{
+				throw FFault(What);
 			}
 			throw FError(What);
 		}
@@ -1559,8 +1572,7 @@ namespace Strata::Core
 				reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Check.Method][0])(&Call);
 				if (Env->Abi.error)
 				{
-					Env->Abi.error = 0;
-					throw FError(Env->Error);
+					Detail::Raise(&Env->Abi);
 				}
 			}
 		}
@@ -1672,8 +1684,7 @@ namespace Strata::Core
 						st_value Given{};
 						if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Given))
 						{
-							Env->Abi.error = 0;
-							throw FError(Env->Error);
+							Detail::Raise(&Env->Abi);
 						}
 						Value = Checked(Model, Field, Given);
 					}
@@ -1797,7 +1808,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return st_rs{};
 		}
@@ -2119,7 +2130,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return 0;
 		}
@@ -2256,7 +2267,6 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				const std::string Why = Exception.what();
 				if (Guard)
 				{
 					try
@@ -2267,7 +2277,7 @@ namespace Strata::Core
 					{ // the transaction itself is lost; the caller learns the first reason
 					}
 				}
-				Env->SetError(Why);
+				Env->Fail(Exception);
 				Ok = 0;
 			}
 			for (st_id Id : Ids)
@@ -2679,7 +2689,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return st_rs{};
 		}
@@ -2696,7 +2706,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return 0;
 		}
@@ -2729,7 +2739,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return st_str{"", 0};
 		}
@@ -2795,7 +2805,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				Env->SetError(Ex.what());
+				Env->Fail(Ex);
 			}
 			return 0;
 		}
@@ -2809,7 +2819,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				E(Env)->Fail(Ex);
 			}
 			return 0;
 		}
@@ -2822,7 +2832,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				E(Env)->Fail(Ex);
 			}
 			return 0;
 		}
@@ -2835,7 +2845,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				E(Env)->Fail(Ex);
 			}
 			return 0;
 		}
@@ -2847,7 +2857,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				E(Env)->Fail(Ex);
 			}
 			return 0;
 		}
@@ -2860,7 +2870,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				E(Env)->Fail(Ex);
 			}
 			return 0;
 		}
@@ -3038,7 +3048,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 				return 0;
 			}
 		}
@@ -3084,7 +3094,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return st_rs{};
 		}
@@ -3211,7 +3221,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return 0;
 		}
@@ -3300,8 +3310,7 @@ namespace Strata::Core
 					}
 					if (!Fn(&Child.Abi, Records, User))
 					{
-						Child.Abi.error = 0;
-						throw FError(Child.Error);
+						Detail::Raise(&Child.Abi);
 					}
 					Flush(&Child);
 					for (const FField& Field : Model->Fields)
@@ -3318,7 +3327,7 @@ namespace Strata::Core
 			}
 			catch (const std::exception& Exception)
 			{
-				Env->SetError(Exception.what());
+				Env->Fail(Exception);
 			}
 			return 0;
 		}
@@ -3386,7 +3395,7 @@ namespace Strata::Core
 		}
 		catch (const std::exception& Exception)
 		{
-			Env->SetError(Exception.what());
+			Env->Fail(Exception);
 			return false;
 		}
 		return Prefetch(Env, Cache, Slot); // up to date in storage
@@ -3421,7 +3430,7 @@ namespace Strata::Core
 		}
 		catch (const std::exception& Exception)
 		{
-			Env->SetError(Exception.what());
+			Env->Fail(Exception);
 			return false;
 		}
 		return Field.Stored() ? Prefetch(Env, Cache, Slot) : true;

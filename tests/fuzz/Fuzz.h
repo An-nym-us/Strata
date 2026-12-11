@@ -29,7 +29,8 @@ namespace Strata::Fuzz
 	bool Add(const char* Key, FTarget Fn);
 
 	// Runs one input through a target: Strata::FError is the reader's refusal and passes;
-	// anything else is a find. In a fuzz program a find aborts, so libFuzzer keeps the input.
+	// anything else is a find, an FFault too (another exception that came out of a model
+	// method as an error). In a fuzz program a find aborts, so libFuzzer keeps the input.
 	void RunOne(const FEntry& Target, std::string_view Input);
 
 	// What the reader did is wrong although nothing crashed: a find.

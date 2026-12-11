@@ -689,6 +689,8 @@ namespace Strata::Core
 		FCache* Cache(FModelClass* Cls);
 		const st_blob* Blob(std::string_view Text);
 		void SetError(std::string_view Msg);
+		// A caught exception made the pending error; one that is not an FError is kept as a fault (Detail::Fail).
+		void Fail(const std::exception& Problem);
 		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
 	};
 
@@ -750,6 +752,9 @@ namespace Strata::Core
 		int Nodes = 0;
 		int Widest = 0;
 		size_t Characters = 0;
+		// Each text's characters times the elements it is inside: what reading the text of every
+		// element (an XPath condition like [field='x'] does) copies.
+		size_t DeepText = 0;
 	};
 	FXmlShape XmlShape(const pugi::xml_document& Doc);
 	inline constexpr int DeepestXml = 100;

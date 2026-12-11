@@ -432,16 +432,21 @@ namespace Strata::Core
 					At = End;
 					Out.Kind = bFloat ? FPy::Float : FPy::Int;
 					bool bFits = true;
+					char* Read = nullptr; // where the number read ends: all of what was written, or it is not one ('1.2.3', a lone '-')
+					errno = 0;
 					if (bFloat)
 					{
-						Out.Real = std::strtod(Number.c_str(), nullptr);
+						Out.Real = std::strtod(Number.c_str(), &Read);
 						bFits = std::isfinite(Out.Real);
 					}
 					else
 					{
-						errno = 0;
-						Out.Number = std::strtoll(Number.c_str(), nullptr, 10);
+						Out.Number = std::strtoll(Number.c_str(), &Read, 10);
 						bFits = errno != ERANGE;
+					}
+					if (Read != Number.c_str() + Number.size() || Number.find_first_of("0123456789") == std::string::npos)
+					{
+						Bad("'" + Number + "' is not a number");
 					}
 					if (!bFits)
 					{ // a number held as "inf" or cut to the largest there is would not be the one written

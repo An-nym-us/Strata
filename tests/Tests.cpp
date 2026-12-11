@@ -23,6 +23,7 @@
 #include <functional>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -328,6 +329,7 @@ namespace RemoteKeys
 	inline TMethod<bool(FRecordset)> Merge{"t_merge"};
 	inline TMethod<bool()> Secret{"_t_secret"};
 	inline TMethod<bool()> Spoil{"t_spoil"};
+	inline TMethod<bool()> Break{"t_break"}; // fails with a bug, not a refusal
 } // namespace RemoteKeys
 STRATA_STATIC_APP(AppTorder, "torder", "1.0", "")
 {
@@ -742,7 +744,8 @@ STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 	{
 		Base::Write(Self, Self.Env().Vals({{"name", "spoiled"}}));
 		throw FError("spoiled on purpose");
-	});
+	}).Method(RemoteKeys::Break, [](TCall<bool()>&) -> bool
+	{ throw std::out_of_range("vector subscript out of range"); });
 }
 
 // ---- data files, upgrades, sequences, jobs and texts ----------------------------
@@ -2245,6 +2248,36 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
 		CHECK_EQ(Post(Notes + "/create", J(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
 		CHECK(AllIds() == IdList({Keep}));
+	});
+
+	Run("remote: a method that fails with a bug says so on its way through the plain-C interface", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		auto Handle = Host::NewEnv();
+		const FEnv Env(Handle.get());
+		const FRecordset Record = Base::Create(Env["t.note"], Env.Vals({{"name", "n"}}));
+		bool bFault = false, bRefusal = false;
+		try
+		{
+			RemoteKeys::Break(Record);
+		}
+		catch (const FFault& Fault)
+		{
+			bFault = Has(Fault.what(), "out of range");
+		}
+		try
+		{
+			RemoteKeys::Spoil(Record);
+		}
+		catch (const FFault&)
+		{
+		}
+		catch (const FError& Refusal)
+		{
+			bRefusal = Has(Refusal.what(), "spoiled on purpose");
+		}
+		CHECK(bFault && bRefusal);
+		Env.Rollback();
 	});
 
 	Run("remote: what a client sends is checked before it reaches a model", [&]
@@ -3797,6 +3830,9 @@ static void ViewTests(const std::string& Postgres)
 		// An attribute's name is written into what a client gets, so it is a name and nothing more.
 		CHECK_ERROR("is not a name an attribute can have", Env.Atomic([&]
 		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="x=&quot;1&quot; readonly">Who</attribute></field>)"}}); }));
+		// An empty separator parts nothing: it never moved on, and one request held a server thread for good.
+		CHECK_ERROR("<attribute separator=\"\"> is empty", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="class" add="wide" separator=""/></field>)"}}); }));
 		// pugixml runs any XPath, and some cost the cube of the view's size: one request held a server
 		// thread for minutes. What a change may write costs about the view's size, and the view is bounded.
 		const auto Change = [&](const std::string& Expression)
@@ -3854,6 +3890,51 @@ static void ViewTests(const std::string& Postgres)
 		{ Views.Create({{"name", "grown"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", (Grown + "</group>").c_str()}}); }));
 		CHECK_ERROR("more than 1000000 characters", Env.Atomic([&]
 		{ Views.Create({{"name", "long"}, {"model", "t.team"}, {"arch", ("<form><field name=\"name\" help=\"" + std::string(1000001, 'x') + "\"/></form>").c_str()}}); }));
+		// Each change within every bound, 999 of them still held one request for minutes (on a form 98
+		// deep around 900,000 characters, each condition copies every element's text): what all the
+		// changes made to a view cost together is bounded too, and refusing it is quick.
+		std::string Deep = "<form>";
+		for (int Level = 0; Level < 97; ++Level)
+		{
+			Deep += "<group>";
+		}
+		Deep += "<div>" + std::string(900000, 'x') + "</div><b>y</b>";
+		for (int Level = 0; Level < 97; ++Level)
+		{
+			Deep += "</group>";
+		}
+		const FIrUiView DeepForm = Views.Create({{"name", "deep"}, {"model", "t.team"}, {"priority", 99}, {"arch", (Deep + "</form>").c_str()}});
+		std::string Many = "<data>";
+		for (int Index = 0; Index < 999; ++Index)
+		{
+			Many += R"(<xpath expr="//*[not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][*='y']" position="attributes"><attribute name="class">k</attribute></xpath>)";
+		}
+		const auto Began = std::chrono::steady_clock::now();
+		CHECK_ERROR("go through more than", Env.Atomic([&]
+		{ Views.Create({{"name", "many"}, {"model", "t.team"}, {"inherit_id", FValue::Ref(DeepForm.Id())}, {"arch", (Many + "</data>").c_str()}}); }));
+		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() < 2);
+		// What Odoo's screens write is far inside it: 300 changes, a third of them XPath, on a form of 2,000 elements.
+		std::string Big = "<form><sheet>";
+		for (int Index = 0; Index < 100; ++Index)
+		{
+			Big += "<group name=\"g" + std::to_string(Index) + "\" string=\"Group " + std::to_string(Index) + "\">";
+			for (int Inner = 0; Inner < 9; ++Inner)
+			{
+				Big += "<field name=\"name\" string=\"A label of some length\" invisible=\"not code\"/>";
+			}
+			Big += "<div class=\"o_note\">Some text people read here</div><span>More of it</span></group>";
+		}
+		const FIrUiView BigForm = Views.Create({{"name", "big"}, {"model", "t.team"}, {"priority", 98}, {"arch", (Big + "</sheet></form>").c_str()}});
+		std::string Changes = "<data>";
+		for (int Index = 0; Index < 100; ++Index)
+		{
+			const std::string Group = "g" + std::to_string(Index);
+			Changes += "<group name=\"" + Group + "\" position=\"attributes\"><attribute name=\"class\">wide</attribute></group>";
+			Changes += "<xpath expr=\"//group[@name='" + Group + "']/field[@name='name'][1]\" position=\"after\"><field name=\"code\"/></xpath>";
+			Changes += "<xpath expr=\"//group[@name='" + Group + "']//span[text()='More of it']\" position=\"attributes\"><attribute name=\"invisible\">1</attribute></xpath>";
+		}
+		Views.Create({{"name", "changes"}, {"model", "t.team"}, {"inherit_id", FValue::Ref(BigForm.Id())}, {"arch", (Changes + "</data>").c_str()}});
+		CHECK(Has(std::string(Base::GetView(Env["t.team"], BigForm.Id(), "").Get("arch").AsStr()), "<field name=\"code\"/>"));
 		// Python values a client reads as JSON are JSON: UTF-8 text, numbers that are the ones written.
 		std::string Json;
 		CHECK(Core::PythonToJson("[('name', '=', 'caf\xC3\xA9')]", Json) && Json == "[[\"name\",\"=\",\"caf\xC3\xA9\"]]");
@@ -3863,6 +3944,12 @@ static void ViewTests(const std::string& Postgres)
 		CHECK(!Core::PythonToJson("[('count', '>', 99999999999999999999)]", Json)); // past what 64 bits hold
 		CHECK(!Core::PythonToJson("[('ratio', '>', 1" + std::string(400, '0') + ".5)]", Json));
 		CHECK(Core::PythonToJson("[('count', '>', -9223372036854775808)]", Json) && Json == "[[\"count\",\">\",-9223372036854775808]]");
+		// A number is all of what was written: '1.2.3' is not 1.2, and a sign or a point alone is no 0.
+		for (const char* NotNumber : {"[('amount', '>', 1.2.3)]", "[('amount', '>', -)]", "[('amount', '>', +)]", "[('amount', '>', .)]", "[('amount', '>', -.)]", "[1..5]"})
+		{
+			CHECK(!Core::PythonToJson(NotNumber, Json));
+		}
+		CHECK(Core::PythonToJson("[-.5, +5, 5., 0.25, -0]", Json) && Json == "[-0.5,5,5,0.25,0]");
 		// JSON is written out by calling a function once per level: deeper than a request may go is refused.
 		std::string Normal;
 		CHECK(Core::NormalizeJson(std::string(64, '[') + std::string(64, ']'), Normal) && !Core::NormalizeJson(std::string(65, '[') + std::string(65, ']'), Normal));
@@ -3992,6 +4079,20 @@ static void CryptoTests()
 	});
 }
 
+// A fuzz target's work that fails inside a callback the host runs (ForEachBatch): with a bug, or with a refusal.
+static void FuzzBatches(bool bBug)
+{
+	const Fuzz::FScope Scope;
+	Scope.Env()["fuzz.thing"].ForEachBatch(FDomain(), 10, [&](const FRecordset&)
+	{
+		if (bBug)
+		{
+			throw std::out_of_range("vector subscript out of range");
+		}
+		throw FError("refused");
+	});
+}
+
 // Every input a fuzz target starts from, and every one that found a bug, is read again on each
 // check: still only refused or taken, and in a few seconds. The fuzz programs are in tests/fuzz.
 static void FuzzTests()
@@ -4035,6 +4136,25 @@ static void FuzzTests()
 			}
 		}
 		CHECK(Fuzz::Targets().size() >= 8 && Replayed > Fuzz::Targets().size());
+	});
+
+	Run("fuzzing: an exception that is not a refusal is a find, also once a model method made it an error", [&]
+	{
+		const Fuzz::FEntry Buggy{"Buggy", [](std::string_view)
+		{ FuzzBatches(true); }};
+		const Fuzz::FEntry Refusing{"Refusing", [](std::string_view)
+		{ FuzzBatches(false); }};
+		std::string Found;
+		try
+		{
+			Fuzz::RunOne(Buggy, "");
+		}
+		catch (const Fuzz::FFound& Find)
+		{
+			Found = Find.What;
+		}
+		CHECK(Has(Found, "out of range"));
+		Fuzz::RunOne(Refusing, ""); // a refusal is allowed
 	});
 }
 
