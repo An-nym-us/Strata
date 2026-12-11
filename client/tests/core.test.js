@@ -125,3 +125,61 @@ test('what a list and a search panel take from their views', () => {
   assert.deepEqual(parts.filters, [{ name: 'draft', label: 'Draft', domain: [['state', '=', 'draft']] }])
   assert.deepEqual(parts.groups, [{ name: 'by_who', label: 'Customer', field: 'partner_id' }])
 })
+
+test('motion: a deeper screen comes from the right, a shallower one from the left', async () => {
+  const { depthOf, slideOf } = await import('../src/motion.js')
+  const home = { name: 'home', params: {} }
+  const list = { name: 'action', params: { action: '3' } }
+  const record = { name: 'action', params: { action: '3', record: '7' } }
+  assert.deepEqual([depthOf(home), depthOf(list), depthOf(record), depthOf(undefined)], [0, 1, 2, 0])
+  assert.equal(slideOf(home, list), 'forward')
+  assert.equal(slideOf(list, record), 'forward')
+  assert.equal(slideOf(record, list), 'back')
+  assert.equal(slideOf(list, home), 'back')
+  assert.equal(slideOf(list, { name: 'action', params: { action: '4' } }), 'same')
+  assert.equal(slideOf(record, { name: 'action', params: { action: '3', record: 'new' } }), 'same')
+})
+
+test('motion: items start a little apart, and a long list does not keep anyone waiting', async () => {
+  const { staggerOf } = await import('../src/motion.js')
+  assert.deepEqual([staggerOf(0), staggerOf(1), staggerOf(2)], [0, 28, 56])
+  assert.equal(staggerOf(500), staggerOf(12))
+  assert.ok(staggerOf(500) <= 400)
+  assert.equal(staggerOf(-3), 0)
+})
+
+test('motion: a count starts at the old number, ends exactly at the new one and never shows more decimals than the field', async () => {
+  const { countAt } = await import('../src/motion.js')
+  assert.equal(countAt(10, 250, 0), 10)
+  assert.equal(countAt(10, 250, 1), 250)
+  assert.equal(countAt(10, 250, 7), 250)
+  assert.equal(countAt(0, 0.1 + 0.2, 1, 2), 0.1 + 0.2) // the end is the value itself, not a rounding of it
+  let last = 10
+  for (let part = 0; part <= 1; part += 0.05) {
+    const now = countAt(10, 250, part)
+    assert.ok(Number.isInteger(now) && now >= last && now <= 250)
+    last = now
+  }
+  assert.ok(countAt(0, 100, 0.5) > 50) // quick at first, settling at the end
+  assert.equal(String(countAt(0, 9.99, 0.37, 2)).split('.')[1]?.length <= 2, true)
+  assert.equal(countAt(500, 20, 0.5) < 500 && countAt(500, 20, 0.5) > 20, true) // it counts down too
+})
+
+test('motion: a place counts on from the number last drawn there, and only the latest places are kept', async () => {
+  const { recall, remember } = await import('../src/motion.js')
+  assert.equal(recall('sale.order/5/total_amount'), 0)
+  remember('sale.order/5/total_amount', 1074)
+  assert.equal(recall('sale.order/5/total_amount'), 1074)
+  remember('', 9)
+  assert.equal(recall(''), 0) // no place, nothing remembered
+  for (let at = 0; at < 400; at += 1) {
+    remember(`p${at}`, at)
+  }
+  assert.equal(recall('sale.order/5/total_amount'), 0) // the oldest went
+  assert.equal(recall('p399'), 399)
+  remember('p150', 7) // drawn again: it is among the newest now
+  for (let at = 400; at < 650; at += 1) {
+    remember(`q${at}`, at)
+  }
+  assert.equal(recall('p150'), 7)
+})

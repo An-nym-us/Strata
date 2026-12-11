@@ -5,6 +5,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { staggerOf } from '../motion.js'
 import { menuRoute, state } from '../store.js'
 
 const COLORS = ['#0ea5a4', '#6366f1', '#f59e0b', '#ef4444', '#10b981', '#3b82f6', '#ec4899', '#8b5cf6', '#f97316', '#84cc16']
@@ -29,7 +30,7 @@ export default {
         router.push(apps.value[0].to)
       }
     }
-    return { all, apps, typed, openFirst }
+    return { all, apps, typed, openFirst, staggerOf }
   },
 }
 </script>
@@ -38,7 +39,7 @@ export default {
 <div v-if="all.length" class="home">
   <input class="home-search" type="search" v-model="typed" :placeholder="t('Search...')" :aria-label="t('Search...')" autofocus @keyup.enter="openFirst">
   <div class="home-grid">
-    <router-link v-for="app in apps" :key="app.menu.id" class="home-app" :to="app.to">
+    <router-link v-for="(app, at) in apps" :key="app.menu.id" class="home-app" :style="{ '--i': staggerOf(at, 45) }" :to="app.to">
       <span class="home-icon" :style="{ background: app.color }">{{ app.menu.name.slice(0, 1) }}</span>
       <span class="home-name">{{ app.menu.name }}</span>
     </router-link>

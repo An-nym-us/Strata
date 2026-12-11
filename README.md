@@ -929,7 +929,7 @@ flowchart LR
 | --- | --- |
 | Login | a login and a password; a wrong one says so, after the wait the server imposes. The session is a cookie the page's scripts cannot read; the client keeps nothing of it. When a session ends in the middle of work, this screen comes back and the work continues where it was |
 | New password | shown before anything else when the server asks for it (the first login, a password someone else gave), and from the user menu in the bar, which also logs out |
-| Home | every app that has a menu, as a grid of icons; type to narrow, Enter opens the first |
+| Home | every app the user has a menu of, as a grid of icons; type to narrow, Enter opens the first |
 | List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
 | Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
@@ -937,13 +937,30 @@ flowchart LR
 It is dark by default; the button in the bar switches to light. The language
 box lists the languages the apps have texts for.
 
+The client moves, and every movement is one of a small shared set, so a screen
+gets them by being built from the same pieces and never by rules of its own:
+
+| Movement | Where |
+| --- | --- |
+| a screen slides in from the right when going deeper (home, list, record), from the left when coming back | every screen |
+| items appear one after another | the home grid's icons, a list's rows and groups |
+| a number counts to its new value, on from what was last shown in the same place | a list's totals and count, a form's computed numbers |
+| a tick fades in and out beside Save | a form |
+| a button gives under the press; menus and the filter panel drop in; messages slide in | everywhere |
+| a thin line runs under the top edge while the server is asked, unless it answers at once | everywhere |
+
+`motion.js` says which way a screen comes in, how far apart items start and how
+a count runs; the keyframes and timings are the "motion" part of `style.css`;
+`CountUp.vue` is the counting number. Someone whose system asks for less motion
+gets none.
+
 A list never asks for more than the page on screen (80 records unless the
 action says otherwise), a look-up asks for eight matches, and groups are
 counted by the database, so it stays usable on tables with millions of rows.
 
 Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
 out conditions such as `state != 'draft'`, `domain.js` joins search
-conditions, and `components/` holds the screens as `.vue` files. `npm test`
+conditions, `motion.js` holds how the client moves, and `components/` holds the screens as `.vue` files. `npm test`
 runs their tests.
 
 The pages are served with a content policy: the browser runs only the scripts

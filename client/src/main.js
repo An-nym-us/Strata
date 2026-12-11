@@ -5,6 +5,7 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 
 import ActionPage from './components/ActionPage.vue'
 import App from './components/App.vue'
+import CountUp from './components/CountUp.vue'
 import FieldWidget from './components/FieldWidget.vue'
 import FormNode from './components/FormNode.vue'
 import FormView from './components/FormView.vue'
@@ -15,7 +16,8 @@ import Many2one from './components/Many2one.vue'
 import X2manyList from './components/X2manyList.vue'
 import X2manyRow from './components/X2manyRow.vue'
 import { session } from './api.js'
-import { setTheme } from './store.js'
+import { slideOf } from './motion.js'
+import { setTheme, state } from './store.js'
 import { t } from './texts.js'
 import './style.css'
 
@@ -29,11 +31,17 @@ const router = createRouter({
   ],
 })
 
+// Before the next screen is drawn, the way it comes in: deeper from the right, back from the left.
+router.beforeEach((to, from) => {
+  state.slide = slideOf(from, to)
+})
+
 setTheme(session.theme) // before anything is drawn
 
 const app = createApp(App)
 app.config.globalProperties.t = t
 // By name, as the screens are made of each other (a form holds lists, whose rows hold fields).
+app.component('CountUp', CountUp)
 app.component('FieldWidget', FieldWidget)
 app.component('FormNode', FormNode)
 app.component('FormView', FormView)

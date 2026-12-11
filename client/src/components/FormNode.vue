@@ -59,7 +59,7 @@ export default {
   <div class="tabs" role="tablist">
     <button v-for="candidate in pages" :key="pageKey(candidate)" class="tab" :class="{ on: candidate === page }" role="tab" @click="showPage(candidate)">{{ candidate.attrs.string || candidate.attrs.name }}</button>
   </div>
-  <div v-if="page" class="tab-page">
+  <div v-if="page" :key="pageKey(page)" class="tab-page">
     <form-node v-for="(child, at) in page.children" :key="pageKey(page) + at" :node="child"></form-node>
   </div>
 </div>

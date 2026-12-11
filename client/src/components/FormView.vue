@@ -6,7 +6,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 
 import { api } from '../api.js'
 import { isMany, sameValue, toServer } from '../format.js'
-import { attempt, notify } from '../store.js'
+import { attempt, flashSaved, notify, state } from '../store.js'
 import { t } from '../texts.js'
 import { fieldNames } from '../views.js'
 
@@ -177,7 +177,7 @@ export default {
           await load()
         }
         saved = true
-        notify(t('Saved'), 'ok')
+        flashSaved()
       })
       form.busy = false
       return saved
@@ -253,7 +253,7 @@ export default {
     // A new record asked for by its address, by someone who may not make one: back to the list.
     onMounted(() => (!form.id && !may.create ? back() : load()))
 
-    return { arch, form, version, missing, dirty, title, may, save, discard, remove, back, another }
+    return { arch, form, version, missing, dirty, title, may, state, save, discard, remove, back, another }
   },
 }
 </script>
@@ -269,6 +269,7 @@ export default {
       <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
       <span v-if="dirty" class="muted unsaved">{{ t('Unsaved changes') }}</span>
     </template>
+    <span v-if="state.saved && !dirty" class="saved-tick" role="status">✓ {{ t('Saved') }}</span>
     </div>
     <div class="cp-right">
     <button v-if="form.id && !missing && may.unlink" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>

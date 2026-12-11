@@ -17,6 +17,7 @@ export default {
         fields: props.fields,
         values: props.line.values,
         locked: computed(() => !props.editable),
+        inLine: true, // a line's numbers do not count up from zero when it is drawn
         busy: computed(() => parent.busy),
         lines: {},
         lineFields: {},

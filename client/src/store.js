@@ -12,11 +12,22 @@ export const state = reactive({
   message: null, // { kind: 'error' | 'ok', text }
   names: {}, // model -> { id: display name }
   lists: {}, // action id -> what its list was showing (search, page), to come back to
+  slide: 'same', // the way the next screen comes in: 'forward', 'back' or 'same' (motion.js)
+  saved: false, // a record was saved a moment ago: the form shows its tick
 })
 
 const actions = new Map()
 const screens = new Map()
 let messageTimer = null
+
+// Shows the "Saved" tick for a moment. It is kept here, not in the form, because the form of
+// a record just made is drawn anew under its own address.
+let savedTimer = null
+export function flashSaved() {
+  state.saved = true
+  clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => (state.saved = false), 1600)
+}
 
 export function notify(text, kind = 'error') {
   state.message = { kind, text }

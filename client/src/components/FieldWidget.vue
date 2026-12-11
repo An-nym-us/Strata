@@ -3,7 +3,7 @@
 // with whatever form it is inside: the record's form, or a line of a list in it.
 import { computed, inject } from 'vue'
 
-import { formatValue, isNumber } from '../format.js'
+import { digitsOf, formatValue, isNumber } from '../format.js'
 import { holds } from '../pyexpr.js'
 import { t } from '../texts.js'
 
@@ -33,7 +33,8 @@ export default {
     // The server writes a moment as "2026-03-01 20:00:00"; the browser's control wants a T in it.
     const moment = computed(() => (value.value ? String(value.value).slice(0, 16).replace(' ', 'T') : ''))
     const setMoment = (event) => set(event.target.value ? `${event.target.value.replace('T', ' ')}:00`.slice(0, 19) : null)
-    return { form, attrs, field, value, readonly, required, shown, set, setNumber, setMoment, done, moment, isNumber }
+    const showNumber = (number) => formatValue(number, field.value)
+    return { form, attrs, field, value, readonly, required, shown, showNumber, set, setNumber, setMoment, done, moment, isNumber, digitsOf }
   },
 }
 </script>
@@ -47,6 +48,7 @@ export default {
 <many2many-tags v-else-if="field.type === 'many2many'" :field="field" :model-value="value || []" :readonly="readonly" @update:model-value="set"></many2many-tags>
 <many2one v-else-if="field.type === 'many2one'" :field="field" :model-value="value" :readonly="readonly" :required="required" :placeholder="attrs.placeholder" @update:model-value="set"></many2one>
 <input v-else-if="field.type === 'boolean'" type="checkbox" class="f-check" :checked="!!value" :disabled="readonly" @change="set($event.target.checked)">
+<count-up v-else-if="readonly && isNumber(field) && typeof value === 'number'" class="f-read num" :value="value" :show="showNumber" :digits="digitsOf(field)" :arrive="!form.inLine" :place="form.inLine ? '' : form.model + '/' + form.id + '/' + attrs.name"></count-up>
 <span v-else-if="readonly" class="f-read" :class="{ num: isNumber(field) }">{{ shown }}</span>
 <select v-else-if="field.type === 'selection'" class="f-input" :value="value == null ? '' : value" @change="set($event.target.value || null)">
   <option v-if="!required || value == null" value=""></option>

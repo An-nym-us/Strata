@@ -9,6 +9,11 @@ export function isNumber(field) {
   return field.type === 'integer' || field.type === 'float' || field.type === 'monetary'
 }
 
+// How many decimals a number field is shown with.
+export function digitsOf(field) {
+  return field.type === 'integer' ? 0 : Number.isInteger(field.digits) ? field.digits : 2
+}
+
 export function formatValue(value, field) {
   if (value === null || value === undefined || value === false) {
     return field && field.type === 'boolean' ? 'No' : ''
@@ -18,7 +23,7 @@ export function formatValue(value, field) {
       return value ? 'Yes' : 'No'
     case 'float':
     case 'monetary': {
-      const digits = Number.isInteger(field.digits) ? field.digits : 2
+      const digits = digitsOf(field)
       return Number(value).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
     }
     case 'integer':

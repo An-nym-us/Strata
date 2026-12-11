@@ -7,7 +7,8 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '../api.js'
 import { and, or, textSearch } from '../domain.js'
-import { formatValue, isMany, isNumber } from '../format.js'
+import { digitsOf, formatValue, isMany, isNumber } from '../format.js'
+import { staggerOf } from '../motion.js'
 import { attempt, nameOf, state } from '../store.js'
 import { t } from '../texts.js'
 import { listColumns, searchParts } from '../views.js'
@@ -193,7 +194,7 @@ export default {
 
     onMounted(load)
     return {
-      columns, parts, view, data, selected, may, rows, grouping, limit, nameOf, isNumber,
+      columns, parts, view, data, selected, may, staggerOf, digitsOf, rows, grouping, limit, nameOf, isNumber,
       activeFilters, search, toggleFilter, sortable, sortBy, sortMark, turn, groupBy, open, toggle, toggleAll, removeSelected, toggleGroup, isTags, show, number,
     }
   },
@@ -238,11 +239,11 @@ export default {
     </div>
     <div class="cp-right">
       <span v-if="!grouping" class="pager">
-        <span class="pager-text">{{ data.count ? view.offset + 1 : 0 }}-{{ view.offset + data.records.length }} / {{ data.count.toLocaleString() }}</span>
+        <span class="pager-text">{{ data.count ? view.offset + 1 : 0 }}-{{ view.offset + data.records.length }} / <count-up :value="data.count" :show="(n) => n.toLocaleString()" arrive :place="'count/' + action.id"></count-up></span>
         <button class="btn icon" :disabled="view.offset === 0" @click="turn(-1)" aria-label="Previous page">‹</button>
         <button class="btn icon" :disabled="view.offset + data.records.length >= data.count" @click="turn(1)" aria-label="Next page">›</button>
       </span>
-      <span v-else class="pager"><span class="pager-text">{{ data.count.toLocaleString() }}</span></span>
+      <span v-else class="pager"><span class="pager-text"><count-up :value="data.count" :show="(n) => n.toLocaleString()" arrive :place="'count/' + action.id"></count-up></span></span>
     </div>
   </div>
   <div class="sheet-table">
@@ -254,8 +255,8 @@ export default {
         </tr>
       </thead>
       <tbody>
-        <template v-for="row in rows" :key="row.key">
-          <tr v-if="row.kind === 'group'" class="group-row" @click="toggleGroup(row.group)">
+        <template v-for="(row, at) in rows" :key="row.key">
+          <tr v-if="row.kind === 'group'" class="group-row" :style="{ '--i': staggerOf(at) }" @click="toggleGroup(row.group)">
             <td class="check">{{ row.group.open ? '▾' : '▸' }}</td>
             <td v-for="(column, at) in columns" :key="column.name" :class="{ num: isNumber(column.field) && at > 0 }">
               <template v-if="at === 0">{{ row.group.label }} <span class="muted">({{ row.group.count.toLocaleString() }})</span></template>
@@ -265,7 +266,7 @@ export default {
           <tr v-else-if="row.kind === 'more'" class="more-row">
             <td></td><td :colspan="columns.length" class="muted">{{ t('the first {0} of {1}', row.group.records.length, row.group.count.toLocaleString()) }}</td>
           </tr>
-          <tr v-else class="record-row" :class="{ picked: selected.has(row.record.id) }" @click="open(row.record.id)">
+          <tr v-else class="record-row" :class="{ picked: selected.has(row.record.id) }" :style="{ '--i': staggerOf(at) }" @click="open(row.record.id)">
             <td class="check" @click.stop><input v-if="may.unlink" type="checkbox" :checked="selected.has(row.record.id)" @change="toggle(row.record.id)" aria-label="Select"></td>
             <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }">
               <template v-if="isTags(column)"><span v-for="id in row.record[column.name] || []" :key="id" class="tag">{{ nameOf(column.field.model, id) }}</span></template>
@@ -277,7 +278,7 @@ export default {
       <tfoot v-if="Object.keys(data.sums).length && data.count">
         <tr>
           <td></td>
-          <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }" :title="column.sum">{{ column.name in data.sums ? number(data.sums[column.name], column) : '' }}</td>
+          <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }" :title="column.sum"><count-up v-if="typeof data.sums[column.name] === 'number'" :value="data.sums[column.name]" :show="(n) => number(n, column)" :digits="digitsOf(column.field)" arrive :place="'sum/' + action.id + '/' + column.name"></count-up></td>
         </tr>
       </tfoot>
     </table>

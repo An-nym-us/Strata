@@ -10,6 +10,7 @@ export const session = reactive({
   user: null, // what GET /api/session answered; null when no one is logged in
   asked: false, // whether the server has said who is logged in yet
   changing: false, // the user asked for the "new password" screen
+  pending: 0, // requests the server has not answered yet: the bar shows a line while there are any
 })
 
 // `code` is the server's word for the refusal ('login_required', 'wrong_login', 'busy', ...), or ''.
@@ -33,20 +34,25 @@ function noteRefusal(status, code) {
 
 async function send(method, path, body) {
   let response
-  try {
-    response = await fetch(`/api${path}`, {
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch {
-    throw new ApiError('The server cannot be reached. Is "strata serve" running?', 0)
-  }
   let data = null
+  session.pending += 1
   try {
-    data = await response.json()
-  } catch {
-    // an answer without JSON: the status says what happened
+    try {
+      response = await fetch(`/api${path}`, {
+        method,
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+    } catch {
+      throw new ApiError('The server cannot be reached. Is "strata serve" running?', 0)
+    }
+    try {
+      data = await response.json()
+    } catch {
+      // an answer without JSON: the status says what happened
+    }
+  } finally {
+    session.pending -= 1
   }
   if (!response.ok) {
     const code = (data && data.error && data.error.code) || ''

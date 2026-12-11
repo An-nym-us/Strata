@@ -61,6 +61,7 @@ export default {
   <Password v-else />
 </div>
 <div v-else class="shell" :class="{ 'on-home': onHome }">
+  <div v-if="session.pending" class="bar-progress" aria-hidden="true"></div>
   <header class="bar">
     <router-link class="bar-apps" :to="{ name: 'home' }" :title="t('Apps')" :aria-label="t('Apps')">
       <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><g fill="currentColor">
@@ -102,7 +103,7 @@ export default {
     </div>
   </header>
   <div v-if="state.message" class="message" :class="state.message.kind" role="status" @click="state.message = null">{{ state.message.text }}</div>
-  <main class="page">
+  <main class="page" :data-slide="state.slide">
     <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
     <div v-else-if="!state.ready" class="empty">{{ t('Loading...') }}</div>
     <router-view v-else></router-view>
