@@ -1019,8 +1019,8 @@ namespace Strata::Host
 			RunHooks(Database, {Runtime.ByName[App]}, ST_HOOK_UNINSTALL, Err);
 			std::set<std::string> Want = Database.Installed;
 			Want.erase(App);
-			Database.Rebuild(Want);     // stored data is kept; only the models and behaviour go away
-			DropAppData(Database, App); // but what its data files put in models that stay goes with it
+			Database.Rebuild(Want);                      // stored data is kept; only the models and behaviour go away
+			DropAppData(Database, *Runtime.ByName[App]); // but what its data files put in models that stay goes with it
 			return Err.empty();
 		}
 		catch (const std::exception& Exception)

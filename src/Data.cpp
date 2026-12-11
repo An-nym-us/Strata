@@ -746,6 +746,10 @@ namespace Strata::Core
 			{
 				Load.Fail(Where + ": there is no model '" + Name + "' (is the app that has it in \"depends\"?)");
 			}
+			if (Name == "ir.rule")
+			{
+				Load.Fail(Where + ": record rules are declared in C++ next to the model's fields (Rule, switched on with RuleOn), not in data files");
+			}
 			return Model;
 		}
 
@@ -1223,24 +1227,46 @@ namespace Strata::Core
 			}
 		}
 
+		// A rule switch an app's code gives (RuleOn): the rule's external id (a key of the app's
+		// own rules made "<app>.<key>"), the role's, and the mode (st_rule_mode).
+		struct FSwitch
+		{
+			std::string Rule, Role;
+			uint32_t Mode = 0;
+			auto operator<=>(const FSwitch&) const = default;
+		};
+		std::vector<FSwitch> SwitchesOf(const FAppDef& App)
+		{
+			std::vector<FSwitch> Out;
+			for (const FModelDef& Def : App.Models)
+			{
+				for (const FRuleSwitchDef& Switch : Def.RuleSwitches)
+				{
+					Out.push_back({Switch.Rule.find('.') == std::string::npos ? App.Name + "." + Switch.Rule : Switch.Rule, Switch.Role, Switch.Mode});
+				}
+			}
+			return Out;
+		}
+		const char* SwitchField(uint32_t Mode)
+		{
+			return Mode == ST_RULE_ALLOW ? "rule_groups" : "forbid_rule_ids";
+		}
+
 		// The record rules the app's code declares, as ir.rule rows under their external ids
 		// "<app>.<key>", given as code gives one and in line with the code on every install and
-		// upgrade; a rule the code no longer declares goes. Then the switches its code gives: a
-		// rule switched on for a role as allow (rule_groups) or forbid (forbid_rule_ids). Run
-		// after the app's data files, which make its roles. Without `App` (it is leaving), every
-		// rule it declared goes.
-		void ReflectRules(FLoad& Load, const FAppDef* App)
+		// upgrade. Then the switches its code gives: a rule switched on for a role as allow
+		// (rule_groups) or forbid (forbid_rule_ids). Run after the app's data files, which make
+		// its roles. A rule under the app's name that its code does not declare (one an Odoo
+		// database brought) is left as it is: an undeclared rule fails closed, and removing one
+		// could widen access.
+		void ReflectRules(FLoad& Load, const FAppDef& App)
 		{
-			static const std::deque<FModelDef> None;
-			const std::deque<FModelDef>& Models = App ? App->Models : None;
 			const FRecordset Rules = Load.Sdk["ir.rule"];
-			std::set<std::string> Declared;
-			for (const FModelDef& Def : Models)
+			for (const FModelDef& Def : App.Models)
 			{
 				for (const FRecordRuleDef& Rule : Def.RecordRules)
 				{
-					const std::string Key = NameOf(Rule.Key), Id = Load.App + "." + Key;
-					Declared.insert(Key);
+					const std::string Id = Load.App + "." + NameOf(Rule.Key);
 					const FRecordset Model = Base::Search(Load.Sdk["ir.model"], FDomain{{"model", ST_EQ, NameOf(Def.Name)}});
 					const std::string Domain = DomainText(Rule.Domain);
 					const FVals Values = Load.Sdk.Vals({{"name", Rule.Sentence},
@@ -1262,36 +1288,56 @@ namespace Strata::Core
 					}
 				}
 			}
+			for (const FSwitch& Switch : SwitchesOf(App))
+			{
+				const std::string Where = "the record rule '" + Switch.Rule + "' is switched on for the role '" + Switch.Role + "'";
+				const FRecordset Rule = Load.Sdk.Ref(Switch.Rule, false);
+				if (Rule.IsEmpty() || Rule.Model() != "ir.rule")
+				{
+					Load.Fail(Where + ", but no installed app declares that rule");
+				}
+				const FRecordset Role = Load.Sdk.Ref(Switch.Role, false);
+				if (Role.IsEmpty() || Role.Model() != "res.groups")
+				{
+					Load.Fail(Where + ", which is not a role of an installed app");
+				}
+				if (Switch.Mode != ST_RULE_ALLOW && Switch.Mode != ST_RULE_FORBID)
+				{
+					Load.Fail(Where + " in an unknown way (allow or forbid)");
+				}
+				Base::Write(Role, Load.Sdk.Vals({{SwitchField(Switch.Mode), FValue::Link(Rule)}}));
+			}
+		}
+
+		// The app is leaving: every rule under its name goes, with the switches on them, and so do
+		// the switches its code gave on rules of apps that stay, unless an app that stays gives the
+		// same one. (An administrator's switch is the same link and goes with it.)
+		void DropRules(FLoad& Load, const FAppDef& App)
+		{
 			const FRecordset Ids = Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}, {"model", ST_EQ, "ir.rule"}});
 			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
 			{
-				if (!Declared.count(std::string(Ids[Index].Get("name").AsStr())))
+				Base::Unlink(Load.Sdk["ir.rule"].Browse({static_cast<st_id>(Ids[Index].Get("res_id").AsInt())}).Exists());
+				Base::Unlink(Ids[Index]);
+			}
+			std::set<FSwitch> Staying;
+			for (const FAppDef* Other : Load.Env->Reg->Apps)
+			{
+				if (Other != &App)
 				{
-					Base::Unlink(Rules.Browse({static_cast<st_id>(Ids[Index].Get("res_id").AsInt())}).Exists());
-					Base::Unlink(Ids[Index]);
+					for (FSwitch& Switch : SwitchesOf(*Other))
+					{
+						Staying.insert(std::move(Switch));
+					}
 				}
 			}
-			for (const FModelDef& Def : Models)
+			for (const FSwitch& Switch : SwitchesOf(App))
 			{
-				for (const FRuleSwitchDef& Switch : Def.RuleSwitches)
+				const FRecordset Rule = Load.Sdk.Ref(Switch.Rule, false), Role = Load.Sdk.Ref(Switch.Role, false);
+				if (!Staying.count(Switch) && !Rule.IsEmpty() && Rule.Model() == "ir.rule" && !Role.IsEmpty() && Role.Model() == "res.groups" &&
+				    (Switch.Mode == ST_RULE_ALLOW || Switch.Mode == ST_RULE_FORBID))
 				{
-					const std::string RuleId = Switch.Rule.find('.') == std::string::npos ? Load.App + "." + Switch.Rule : Switch.Rule;
-					const std::string Where = "the record rule '" + RuleId + "' is switched on for the role '" + Switch.Role + "'";
-					const FRecordset Rule = Load.Sdk.Ref(RuleId, false);
-					if (Rule.IsEmpty() || Rule.Model() != "ir.rule")
-					{
-						Load.Fail(Where + ", but no installed app declares that rule");
-					}
-					const FRecordset Role = Load.Sdk.Ref(Switch.Role, false);
-					if (Role.IsEmpty() || Role.Model() != "res.groups")
-					{
-						Load.Fail(Where + ", which is not a role of an installed app");
-					}
-					if (Switch.Mode != ST_RULE_ALLOW && Switch.Mode != ST_RULE_FORBID)
-					{
-						Load.Fail(Where + " in an unknown way (allow or forbid)");
-					}
-					Base::Write(Role, Load.Sdk.Vals({{Switch.Mode == ST_RULE_ALLOW ? "rule_groups" : "forbid_rule_ids", FValue::Link(Rule)}}));
+					Base::Write(Role, Load.Sdk.Vals({{SwitchField(Switch.Mode), FValue::Unlink(Rule)}}));
 				}
 			}
 		}
@@ -1435,7 +1481,7 @@ namespace Strata::Core
 				FLoad Load{&Env, Sdk, App->Name, std::string(), {}, {}};
 				ReflectModels(Load);
 				LoadAppData(Load, *App);
-				ReflectRules(Load, App);
+				ReflectRules(Load, *App);
 				if (!bNew)
 				{
 					DropUnseen(Load, false);
@@ -1490,16 +1536,16 @@ namespace Strata::Core
 		}
 	}
 
-	void DropAppData(FDatabase& Database, const std::string& App)
+	void DropAppData(FDatabase& Database, const FAppDef& App)
 	{
 		FEnv Env(&Database);
 		const Strata::FEnv Sdk(&Env.Abi);
 		try
 		{
-			FLoad Load{&Env, Sdk, App, std::string(), {}, {}};
-			ReflectRules(Load, nullptr);
+			FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}};
+			DropRules(Load, App);
 			DropUnseen(Load, true);
-			const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App}});
+			const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
 			if (!Row.IsEmpty())
 			{
 				Base::Write(Row, Sdk.Vals({{"state", "uninstalled"}}));

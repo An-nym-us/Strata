@@ -132,6 +132,12 @@ namespace Strata
 		{
 		}
 	};
+	// Odoo's AccessError: the user may not do this (CheckAccess, the rights of their roles). It keeps
+	// its kind across the host and back, through any number of methods.
+	struct FAccessError : FError
+	{
+		using FError::FError;
+	};
 
 	class FRecordset;
 	class FVals;
@@ -194,9 +200,14 @@ namespace Strata
 			st_str Text = GApi->name_str(Name);
 			return std::string(Text.ptr, static_cast<size_t>(Text.len));
 		}
-		inline void SetError(st_env* Env, std::string_view Message)
+		inline void SetError(st_env* Env, std::string_view Message, uint32_t Kind = ST_ERROR)
 		{
-			GApi->set_error(Env, Message.data(), Message.size());
+			GApi->set_error(Env, Kind, Message.data(), Message.size());
+		}
+		// An exception caught in app code, handed to the host with its kind.
+		inline void SetError(st_env* Env, const std::exception& Exception)
+		{
+			SetError(Env, Exception.what(), dynamic_cast<const FAccessError*>(&Exception) ? ST_ERROR_ACCESS : ST_ERROR);
 		}
 		// Whether the work in this environment has an error waiting. It is kept on the plain
 		// environment, which a sudo twin points to, so either one can be asked.
@@ -208,7 +219,12 @@ namespace Strata
 		{
 			st_str Message = GApi->get_error(Env);
 			std::string Msg(Message.ptr, static_cast<size_t>(Message.len));
+			const uint32_t Kind = Env->main->error;
 			GApi->clear_error(Env);
+			if (Kind == ST_ERROR_ACCESS)
+			{
+				throw FAccessError(Msg);
+			}
 			throw FError(Msg);
 		}
 
@@ -1857,12 +1873,12 @@ namespace Strata
 		// it, as Odoo's has_group("sale.group_sale_manager"). False for a role that does not exist.
 		bool HasGroup(std::string_view Xmlid) const
 		{
-			const int bHolds = GApi->has_group(Ptr, Detail::Intern(Xmlid));
+			const int Holds = GApi->has_group(Ptr, Detail::Intern(Xmlid));
 			if (Detail::Failed(Ptr))
 			{
 				Detail::Raise(Ptr);
 			}
-			return bHolds != 0;
+			return Holds != 0;
 		}
 		// This environment with checks skipped (On) or applied (Off): see FRecordset::Sudo.
 		FEnv Sudo(bool bOn = true) const
@@ -2239,7 +2255,7 @@ namespace Strata
 				}
 				catch (const std::exception& Exception)
 				{
-					SetError(Call->env, Exception.what());
+					SetError(Call->env, Exception);
 				}
 				catch (...)
 				{
@@ -2315,7 +2331,7 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex.what());
+					SetError(Env, Ex);
 				}
 				catch (...)
 				{
@@ -2335,7 +2351,7 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex.what());
+					SetError(Env, Ex);
 				}
 				catch (...)
 				{

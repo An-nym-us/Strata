@@ -754,7 +754,12 @@ namespace Strata::Core
 		void Forget(); // drops every cached value, so the next read asks storage again
 		FCache* Cache(FModelClass* Cls);
 		const st_blob* Blob(std::string_view Text);
-		void SetError(std::string_view Msg);
+		// An error is left pending for the caller: its text, and its kind (st_error_kind).
+		void SetError(std::string_view Msg, uint32_t Kind = ST_ERROR);
+		// The same from an exception caught in host code; an FAccessError keeps its kind.
+		void SetError(const std::exception& Exception);
+		// The pending error is taken off and thrown, as the kind it was left as.
+		[[noreturn]] void Rethrow();
 		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
 	};
 
@@ -845,8 +850,9 @@ namespace Strata::Core
 	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values);
 	// get_view on every model, and the check a view goes through when it is saved.
 	void DefineViewMethods(FAppDef& App);
-	// After an app left: its data records in the models that stay go with it.
-	void DropAppData(FDatabase& Database, const std::string& App);
+	// After an app left: its data records in the models that stay go with it, and its record
+	// rules, with the switches its code gave.
+	void DropAppData(FDatabase& Database, const FAppDef& App);
 	void DefineBaseApp(FAppDef& App);
 	void DefineBaseModels(FAppDef& App); // currencies, companies, users, roles, external ids, sequences and the rest
 	// The definition of one of an app's own models, for the host to add methods to; throws when the app has none.
@@ -856,6 +862,10 @@ namespace Strata::Core
 	// Whether the environment's user holds the role `Xmlid`, directly or through roles it is built on
 	// (Odoo's has_group). Read under sudo. False for no such role, and for no user (uid 0).
 	bool HasGroup(FEnv* Env, std::string_view Xmlid);
+	// The sentence of the record rule with this ir.rule id, in the language of the request (GLang):
+	// the text kept under the key the app declared it with ("Namespace,Key"), else the sentence as
+	// written. A rule no installed app declares is given by its stored name.
+	std::string RuleSentence(FEnv* Env, st_id Rule);
 	// Throws unless the environment may do `Perm` (one st_perm) to records of `Model`, as the roles its
 	// user holds say (Odoo's check_access_rights, with Strata's remove and forbid; see src/Access.cpp).
 	// Passes at once while checks are skipped (sudo, the system).

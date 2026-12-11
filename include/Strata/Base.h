@@ -136,7 +136,7 @@ namespace Strata
 				}
 				catch (const std::exception& Exception)
 				{
-					Detail::SetError(Env, Exception.what());
+					Detail::SetError(Env, Exception);
 				}
 				catch (...)
 				{

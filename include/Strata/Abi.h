@@ -257,6 +257,13 @@ extern "C"
 		uint32_t reserved;
 	} st_cache;
 
+	/* The kind of an error pending on an environment (st_env.error), as Odoo's exception classes. */
+	enum st_error_kind
+	{
+		ST_ERROR = 1,       /* any other refusal: a missing value, a delete rule, an app's own check */
+		ST_ERROR_ACCESS = 2 /* AccessError: the user may not do this (rights of their roles) */
+	};
+
 	enum st_env_flags
 	{
 		ST_ENV_SU = 1 /* checks of rights and record rules are skipped: a sudo twin, or the system's environment */
@@ -269,7 +276,7 @@ extern "C"
 	 * from these fields; they are here for apps to read. */
 	typedef struct st_env
 	{
-		uint32_t error;          /* non-zero while an error is pending; only meaningful on `main` */
+		uint32_t error;          /* the st_error_kind of the pending error, 0 when none; only meaningful on `main` */
 		uint32_t flags;          /* st_env_flags */
 		st_id uid;               /* the user the work is done for (res.users id) */
 		st_cache* const* caches; /* by model index, null until first used */
@@ -445,7 +452,7 @@ extern "C"
 		void(STRATA_CALL* vals_at)(const st_vals* v, uint32_t i, st_name* field, st_value* value);
 
 		/* errors */
-		void(STRATA_CALL* set_error)(st_env* env, const char* msg, uint64_t len);
+		void(STRATA_CALL* set_error)(st_env* env, uint32_t kind, const char* msg, uint64_t len); /* kind: st_error_kind */
 		st_str(STRATA_CALL* get_error)(st_env* env);
 		void(STRATA_CALL* clear_error)(st_env* env);
 
@@ -516,7 +523,8 @@ extern "C"
 		/* 1 when the environment's user holds the role with this external id ("base.group_system"),
 		   directly or through roles built on it; 0 when not, or when there is no such role. */
 		int(STRATA_CALL* has_group)(st_env* env, st_name xmlid);
-		/* 1 when the environment may do `perm` (one st_perm) to these records; 0 with the error set when not. */
+		/* 1 when the environment may do `perm` (one st_perm) to these records; 0 with the error set when not
+		   (ST_ERROR_ACCESS when the user may not). */
 		int(STRATA_CALL* check_access)(st_env* env, st_rs records, uint32_t perm);
 		/* A record rule of the model, kept as the ir.rule "<app>.<key>": `sentence` is what
 		   administrators read (translated under `text_key`, "Namespace,Key"), `domain` the records

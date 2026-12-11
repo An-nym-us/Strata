@@ -3355,10 +3355,64 @@ struct FTRuled : TModel<FTRuled>
 	                         .ForbidFor({"base.group_erp_manager"});
 	FRecordRule Nowhere = Rule("t_ruled_nowhere", NSLOCTEXT("TRuled", "RuleNowhere", "Done ones of the current company"),
 	                           FDomain{{"state", ST_EQ, "done"}, {"company_id", ST_EQ, Strata::UserCompany}});
+
+	// Checks whether the user may write these records, from inside a method, so the refusal crosses the host twice.
+	STRATA_METHOD("check_writable", CheckWritable)
+	void CheckWritable_Implementation()
+	{
+		CheckAccess(EPerm::Write);
+	}
 };
+static constexpr std::string_view TRuledFrench = R"po(msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "TRuled,RulePersonal"
+msgid "The user's own records"
+msgstr "Les enregistrements de l'utilisateur"
+)po";
 STRATA_STATIC_APP(AppTruled, "truled", "1.0", "")
 {
 	App.Register<FTRuled>();
+	App.Texts("fr", TRuledFrench);
+}
+// Odoo's "own record" rules: the record's id compared with the user, or with the user's contact.
+STRATA_STATIC_APP(AppTruleid, "truleid", "1.0", "")
+{
+	App.Model("t.truleid")
+		.Field("name", Char())
+		.Rule("own_user", NSLOCTEXT("TRuleId", "OwnUser", "The user's own record"), FDomain{{"id", ST_EQ, Strata::UserId}})
+		.Rule("own_contact", NSLOCTEXT("TRuleId", "OwnContact", "The user's own contact"), FDomain{{"id", ST_EQ, Strata::UserPartner}});
+}
+// A data file that makes a record rule (as Odoo's security files do), and a role switching it on.
+STRATA_STATIC_APP(AppTrulefile, "trulefile", "1.0", "")
+{
+	App.Model("t.trulefile").Field("name", Char());
+	App.Data("security/rules.xml", R"(<odoo>
+	<record id="rule_from_file" model="ir.rule">
+		<field name="name">Nothing for anyone</field>
+		<field name="model_id" ref="model_t_trulefile"/>
+		<field name="global" eval="True"/>
+		<field name="domain_force">[(0, '=', 1)]</field>
+	</record>
+	<record id="group_file" model="res.groups">
+		<field name="name">Switches the file's rule on</field>
+		<field name="rule_groups" eval="[(4, ref('rule_from_file'))]"/>
+	</record>
+</odoo>)");
+}
+// Apps that switch truled's rule on for base's roles from their own code; both give one of the switches.
+// (The forbid sits on the role built on the other: a role built on a forbidding one could not allow it.)
+STRATA_STATIC_APP(AppTrulesw1, "trulesw1", "1.0", "truled")
+{
+	App.Model("t.trulesw1")
+		.Field("name", Char())
+		.RuleOn("truled.t_ruled_nowhere", "base.group_system", ST_RULE_FORBID)
+		.RuleOn("truled.t_ruled_nowhere", "base.group_user", ST_RULE_ALLOW);
+}
+STRATA_STATIC_APP(AppTrulesw2, "trulesw2", "1.0", "truled")
+{
+	App.Model("t.trulesw2").Field("name", Char()).RuleOn("truled.t_ruled_nowhere", "base.group_user", ST_RULE_ALLOW);
 }
 // Rules an install must refuse, each naming what is wrong.
 #define STRATA_BAD_RULE_APP(Ident, Name, ...)                                                                                                        \
@@ -3382,7 +3436,8 @@ static void SudoTests(const std::string& Postgres)
 	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
 	static const bool bRegistered = []
 	{
-		for (st_entry_fn Entry : {&AppTruled, &AppTrulebad1, &AppTrulebad2, &AppTrulebad3, &AppTrulebad4, &AppTrulebad5, &AppTrulebad6, &AppTrulebad7, &AppTrulebad8})
+		for (st_entry_fn Entry : {&AppTruled, &AppTruleid, &AppTrulefile, &AppTrulesw1, &AppTrulesw2, &AppTrulebad1, &AppTrulebad2, &AppTrulebad3, &AppTrulebad4, &AppTrulebad5,
+		                          &AppTrulebad6, &AppTrulebad7, &AppTrulebad8})
 		{
 			std::string Err;
 			if (!Host::RegisterStatic(Entry, Err))
@@ -3540,7 +3595,8 @@ static void SudoTests(const std::string& Postgres)
 	Run("check_access: the rights a user's roles give; a forbid wins over every allow; a remove stays with its role", [&]
 	{
 		CHECK(Start(Storage("rights")));
-		st_id NoUsers = 0, Trimmed = 0;
+		CHECK(Install({"truled"}));
+		st_id NoUsers = 0, Trimmed = 0, Retired = 0;
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -3551,12 +3607,20 @@ static void SudoTests(const std::string& Postgres)
 			Base::Create(Groups, Env.Vals({{"name", "Under"}, {"implied_ids", FValue::Ids({NoUsers})}}));
 			Trimmed = Base::Create(Groups, Env.Vals({{"name", "Trimmed"}, {"implied_ids", FValue::Ids({Env.Ref("base.group_erp_manager").Id()})}})).Id();
 			Base::Create(Access, Env.Vals({{"name", "no writing users"}, {"model_id", UsersModel}, {"group_id", FValue::Ref(Trimmed)}, {"perm_write", true}, {"mode", "remove"}}));
-			Base::Create(Access, Env.Vals({{"name", "everyone reads rates"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_currency_rate").Id())}, {"perm_read", true}}));
+			const FValue RatesModel = FValue::Ref(Env.Ref("base.model_res_currency_rate").Id());
+			Base::Create(Access, Env.Vals({{"name", "everyone reads rates"}, {"model_id", RatesModel}, {"perm_read", true}}));
 			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"group_ids", FValue::Link(Groups.Browse({NoUsers}))}}));
+			// Rows an administrator switched off (Odoo: "uncheck active to disable the ACL"): one on a role, one
+			// for every user, and the only row of res.partner. None of them counts, whatever the context says.
+			Retired = Base::Create(Groups, Env.Vals({{"name", "Formerly writers"}})).Id();
+			Base::Write(Base::Create(Access, Env.Vals({{"name", "write users (retired)"}, {"model_id", UsersModel}, {"group_id", FValue::Ref(Retired)}, {"perm_read", true}, {"perm_write", true}})) |
+			                Base::Create(Access, Env.Vals({{"name", "everyone writes rates (retired)"}, {"model_id", RatesModel}, {"perm_read", true}, {"perm_write", true}})) |
+			                Base::Create(Access, Env.Vals({{"name", "users read contacts (retired)"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_partner").Id())}, {"group_id", FValue::Ref(Env.Ref("base.group_user").Id())}, {"perm_read", true}})),
+			            Env.Vals({{"active", false}}));
 			Env.Commit();
 		}
 		const st_id Bea = MakeUser("bea", {}), Cy = MakeUser("cy", {"base.group_user"}), Dee = MakeUser("dee", {"base.group_erp_manager"});
-		const st_id Eve = MakeUser("eve", {}), Fay = MakeUser("fay", {}), Gus = MakeUser("gus", {});
+		const st_id Eve = MakeUser("eve", {}), Fay = MakeUser("fay", {}), Gus = MakeUser("gus", {}), Hal = MakeUser("hal", {});
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -3564,17 +3628,21 @@ static void SudoTests(const std::string& Postgres)
 			Base::Write(Users.Browse({Eve}), Env.Vals({{"group_ids", FValue::Ids({Trimmed})}}));
 			Base::Write(Users.Browse({Fay}), Env.Vals({{"group_ids", FValue::Ids({Trimmed, Env.Ref("base.group_erp_manager").Id()})}}));
 			Base::Write(Users.Browse({Gus}), Env.Vals({{"group_ids", FValue::Ids({Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Under"}}).Id(), Env.Ref("base.group_system").Id()})}}));
+			Base::Write(Users.Browse({Hal}), Env.Vals({{"group_ids", FValue::Ids({Retired})}}));
 			Env.Commit();
 		}
-		const auto May = [](st_id Uid, const char* Model, EPerm Perm)
+		// Whether the user may; with bArchivedToo the context asks searches for archived records too.
+		const auto May = [](st_id Uid, const char* Model, EPerm Perm, bool bArchivedToo = false)
 		{
 			auto Handle = Host::NewEnvAs(Uid);
+			FEnv Env(Handle.get());
 			try
 			{
-				FEnv(Handle.get())[Model].CheckAccess(Perm);
+				const FContextScope Scope = Env.WithContext({{"active_test", !bArchivedToo}});
+				Env[Model].CheckAccess(Perm);
 				return true;
 			}
-			catch (const FError&)
+			catch (const FAccessError&)
 			{
 				return false;
 			}
@@ -3585,6 +3653,35 @@ static void SudoTests(const std::string& Postgres)
 			CHECK_ERROR("you may not read User records (res.users)", Env["res.users"].CheckAccess(EPerm::Read));
 			CHECK_ERROR("one operation", Env["res.users"].CheckAccess(EPerm::Read | EPerm::Write));
 			Env["res.users"].Sudo().CheckAccess(EPerm::Unlink); // sudo: nothing is checked
+			// The refusal is Odoo's AccessError, also when it comes back through an app's method; other errors are not.
+			bool bAccess = false, bOther = false;
+			try
+			{
+				Cast<FTRuled>(Env["t.ruled"]).CheckWritable();
+			}
+			catch (const FAccessError& Why)
+			{
+				bAccess = std::string(Why.what()).find("you may not write Ruled records (t.ruled)") != std::string::npos;
+			}
+			try
+			{
+				Env["res.users"].CheckAccess(EPerm::Read | EPerm::Write);
+			}
+			catch (const FAccessError&)
+			{
+			}
+			catch (const FError&)
+			{
+				bOther = true;
+			}
+			CHECK(bAccess && bOther);
+		}
+		// Rows switched off give nothing, also when the context asks for archived records.
+		for (const bool bArchivedToo : {false, true})
+		{
+			CHECK(!May(Hal, "res.users", EPerm::Write, bArchivedToo) && !May(Hal, "res.users", EPerm::Read, bArchivedToo));
+			CHECK(!May(Bea, "res.currency.rate", EPerm::Write, bArchivedToo) && May(Bea, "res.currency.rate", EPerm::Read, bArchivedToo));
+			CHECK(!May(Cy, "res.partner", EPerm::Read, bArchivedToo) && May(Gus, "res.partner", EPerm::Read, bArchivedToo)); // still nobody's: administrators only
 		}
 		CHECK(May(Cy, "res.users", EPerm::Read) && !May(Cy, "res.users", EPerm::Write));    // Internal User reads users
 		CHECK(May(Dee, "res.users", EPerm::Write) && May(Dee, "res.users", EPerm::Unlink)); // Access Rights changes them
@@ -3695,6 +3792,109 @@ static void SudoTests(const std::string& Postgres)
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK(Base::Search(Env["ir.rule"], FDomain()).IsEmpty()); // nothing of theirs was kept
+	});
+
+	Run("a record rule may compare a record's id with the user or the user's contact (Odoo's own-record rules)", [&]
+	{
+		CHECK(Start(Storage("ruleid")));
+		std::string Why;
+		CHECK(Install({"truleid"}, &Why));
+		CHECK_EQ(Why, std::string());
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(std::string(Env.Ref("truleid.own_user").Get("domain_force").AsStr()), std::string("[('id', '=', user.id)]"));
+		CHECK_EQ(std::string(Env.Ref("truleid.own_contact").Get("domain_force").AsStr()), std::string("[('id', '=', user.partner_id.id)]"));
+	});
+
+	Run("record rules come from C++ only: a data file that makes one fails the install, and nothing of it is kept", [&]
+	{
+		CHECK(Start(Storage("rulefile")));
+		std::string Why;
+		CHECK(!Install({"trulefile"}, &Why));
+		const std::string Expected = "<record id=\"rule_from_file\">: record rules are declared in C++ next to the model's fields";
+		CHECK_EQ(Why.find(Expected) != std::string::npos ? Expected : Why, Expected);
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).IsEmpty());
+		CHECK(Env.Ref("trulefile.group_file", false).IsEmpty());
+	});
+
+	Run("a rule under an app's name that its code does not declare (an imported one) stays at an upgrade, and goes with the app", [&]
+	{
+		CHECK(Start(Storage("ruleundeclared")));
+		CHECK(Install({"truled"}));
+		st_id Imported = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Imported = Base::Create(Env["ir.rule"], Env.Vals({{"name", "Imported from Odoo"}, {"model_id", FValue::Ref(Env.Ref("truled.model_t_ruled").Id())}, {"domain_force", "[('state', '=', 'x')]"}}))
+			               .Id();
+			Base::Create(Env["ir.model.data"], Env.Vals({{"module", "truled"}, {"name", "imported_rule"}, {"model", "ir.rule"}, {"res_id", static_cast<int64_t>(Imported)}, {"noupdate", true}}));
+			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"rule_groups", FValue::Link(Env["ir.rule"].Browse({Imported}))}}));
+			Env.Commit();
+		}
+		std::string Err;
+		CHECK(Host::Upgrade({"truled"}, Err));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Env.Ref("truled.imported_rule", false).Id(), Imported);
+			CHECK_EQ(std::string(Env.Ref("truled.imported_rule").Get("domain_force").AsStr()), std::string("[('state', '=', 'x')]"));
+			const std::vector<st_id> On = Env.Ref("base.group_user").Related("rule_groups").Ids();
+			CHECK(std::find(On.begin(), On.end(), Imported) != On.end());
+			CHECK_EQ(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).Num(), 5u);
+		}
+		CHECK(Host::Uninstall("truled", Err));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
+	});
+
+	Run("a rule switch an app's code gives goes when the app leaves, unless another installed app gives it too", [&]
+	{
+		CHECK(Start(Storage("ruleswitches")));
+		CHECK(Install({"truled", "trulesw1", "trulesw2"}));
+		const auto Switched = [](const char* Role, const char* Field, const char* Rule)
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const std::vector<st_id> On = Env.Ref(Role).Related(Field).Ids();
+			return std::find(On.begin(), On.end(), Env.Ref(Rule).Id()) != On.end();
+		};
+		const char* const Nowhere = "truled.t_ruled_nowhere";
+		CHECK(Switched("base.group_system", "forbid_rule_ids", Nowhere) && Switched("base.group_user", "rule_groups", Nowhere));
+		std::string Err;
+		CHECK(Host::Uninstall("trulesw1", Err));
+		CHECK_EQ(Err, std::string());
+		CHECK(!Switched("base.group_system", "forbid_rule_ids", Nowhere));
+		CHECK(Switched("base.group_user", "rule_groups", Nowhere)); // trulesw2 still gives it
+		CHECK(Host::Uninstall("trulesw2", Err));
+		CHECK(!Switched("base.group_user", "rule_groups", Nowhere));
+		// truled's own switches stay with truled.
+		CHECK(Switched("base.group_user", "rule_groups", "truled.t_ruled_personal") && Switched("base.group_erp_manager", "forbid_rule_ids", "truled.t_ruled_quoted"));
+	});
+
+	Run("a record rule's sentence is read in the reader's language, under the key its app declared it with", [&]
+	{
+		CHECK(Start(Storage("rulesentence")));
+		CHECK(Install({"truled"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Personal = Env.Ref("truled.t_ruled_personal"), Company = Env.Ref("truled.t_ruled_comp");
+		const auto Clash = [&](const FRecordset& Rule)
+		{
+			Env.Atomic([&]
+			{ Base::Create(Env["res.groups"], Env.Vals({{"name", "Both"}, {"rule_groups", FValue::Link(Rule)}, {"remove_rule_ids", FValue::Link(Rule)}})); });
+		};
+		CHECK_ERROR("both allows and removes the rule 'The user's own records'", Clash(Personal));
+		{
+			const FContextScope French = Env.WithContext({{"lang", "fr"}});
+			CHECK_ERROR("both allows and removes the rule 'Les enregistrements de l'utilisateur'", Clash(Personal));
+			// A sentence with no French text is given as it was written.
+			CHECK_ERROR("the rule 'Records of the user's companies, or of none'", Clash(Company));
+		}
+		CHECK_ERROR("the rule 'The user's own records'", Clash(Personal));
 	});
 
 	Run("the stand-ins for the user are refused anywhere but a record rule", [&]

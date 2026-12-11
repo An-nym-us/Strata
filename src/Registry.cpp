@@ -1267,10 +1267,14 @@ namespace Strata::Core
 						{
 							throw FError(Where + " compares '" + NameOf(Condition.Field) + "' with a stand-in for the user it cannot take: UserCompanies goes with in and not in, the others with the rest");
 						}
+						// A list stand-in becomes a list of one id; the others one id, as `id = 1` takes it.
 						Condition.Value = FVal{};
 						Condition.Value.Type = ST_REF;
 						Condition.Value.IntValue = 1;
-						Condition.Ids = {1};
+						if (bList)
+						{
+							Condition.Ids = {1};
+						}
 					}
 					try
 					{

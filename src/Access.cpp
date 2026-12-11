@@ -1,8 +1,11 @@
-// Roles and what they may do. Here so far: the checks a role goes through when it
-// is saved (it is not built on itself, it does not allow and remove the same thing,
-// it does not undo a forbid of a role it is built on), and who may change the roles,
-// access rows, record rules and external ids that apps ship, the rows Strata keeps of
-// models and apps, and the roles the system user holds.
+// Roles and what they may do. The checks a role goes through when it is saved (it is
+// not built on itself, it does not allow and remove the same thing, it does not undo a
+// forbid of a role it is built on); who may change the roles, access rows, record rules
+// and external ids that apps ship, the rows Strata keeps of models and apps, and the
+// roles the system user holds. Then what a user may do: the roles they hold (has_group),
+// the rights those give on a model with allow, remove and forbid (check_access), the
+// sentence of a record rule in the reader's language, and a rule's conditions written as
+// Odoo's domain_force text.
 #include "Core.h"
 
 #include <Strata/BaseModels.h>
@@ -34,11 +37,19 @@ namespace Strata::Core
 
 		constexpr std::pair<const char*, const char*> Operations[] = {{"perm_read", "read"}, {"perm_write", "write"}, {"perm_create", "create"}, {"perm_unlink", "unlink"}};
 
+		// The access rows in force: an archived row gives and takes nothing (Odoo reads only active
+		// ones), also when the context asks searches for archived records (active_test false).
+		const FDomain& InForce()
+		{
+			static const FDomain Active{{"active", ST_EQ, true}};
+			return Active;
+		}
+
 		// What one role says itself, by mode ("allow", "remove", "forbid").
 		std::map<std::string, std::set<FItem>> OwnItems(const Strata::FEnv& Env, st_id Role)
 		{
 			std::map<std::string, std::set<FItem>> Out;
-			const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(Role)}});
+			const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain::All({InForce(), FDomain{{"group_id", ST_EQ, FValue::Ref(Role)}}}));
 			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 			{
 				const FRecordset Row = Rows[Index];
@@ -72,7 +83,7 @@ namespace Strata::Core
 		{
 			if (!Item.Operation)
 			{
-				return "the rule '" + std::string(Env["ir.rule"].Browse({Item.Target}).Get("name").AsStr()) + "'";
+				return "the rule '" + RuleSentence(Owner(Env.Raw()), Item.Target) + "'";
 			}
 			return std::string(Item.Operation) + " on " + std::string(Env["ir.model"].Browse({Item.Target}).Get("model").AsStr());
 		}
@@ -475,6 +486,40 @@ namespace Strata::Core
 		}
 	} // namespace
 
+	std::string RuleSentence(FEnv* Env, st_id Rule)
+	{
+		const Strata::FEnv Su(&Env->SudoAbi);
+		const FRecordset Row = Su["ir.rule"].Browse({Rule}).Exists();
+		const std::string Stored = Row.IsEmpty() ? std::string() : std::string(Row.Get("name").AsStr());
+		const FRecordset Id = Base::Search(Su["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"res_id", ST_EQ, static_cast<int64_t>(Rule)}});
+		if (Id.IsEmpty() || GLang.empty())
+		{
+			return Stored;
+		}
+		const std::string App(Id[0].Get("module").AsStr()), Key(Id[0].Get("name").AsStr());
+		for (const FAppDef* Def : Env->Reg->Apps)
+		{
+			if (Def->Name != App)
+			{
+				continue;
+			}
+			for (const FModelDef& Model : Def->Models)
+			{
+				for (const FRecordRuleDef& Declared : Model.RecordRules)
+				{
+					const size_t Comma = Declared.TextKey.find(',');
+					if (NameOf(Declared.Key) != Key || Comma == std::string::npos)
+					{
+						continue;
+					}
+					const std::string* Text = TextFor(GLang, Declared.TextKey.substr(0, Comma), Declared.TextKey.substr(Comma + 1), Declared.Sentence);
+					return Text ? *Text : Stored;
+				}
+			}
+		}
+		return Stored;
+	}
+
 	bool HasGroup(FEnv* Env, std::string_view Xmlid)
 	{
 		const Strata::FEnv Su(&Env->SudoAbi);
@@ -513,13 +558,13 @@ namespace Strata::Core
 		if (!bAllowed)
 		{
 			const FRecordset Rows = Su["ir.model.access"];
-			const FDomain ForModel{{"model_id", ST_EQ, FValue::Ref(Row.IsEmpty() ? 0 : Row.Id())}};
+			const FDomain ForModel = FDomain::All({InForce(), FDomain{{"model_id", ST_EQ, FValue::Ref(Row.IsEmpty() ? 0 : Row.Id())}}});
 			bAllowed = !Base::Search(Rows, FDomain::All({ForModel, FDomain{{"group_id", ST_EQ, FValue()}, {"mode", ST_EQ, "allow"}, {Field, ST_EQ, true}}})).IsEmpty() ||
 			           (Base::SearchCount(Rows, ForModel) == 0 && HasGroup(Env, "base.group_system"));
 		}
 		if (!bAllowed || bForbidden)
 		{
-			throw FError("you may not " + std::string(Operation) + " " + Model->Description + " records (" + Model->NameS + ")");
+			throw FAccessError("you may not " + std::string(Operation) + " " + Model->Description + " records (" + Model->NameS + ")");
 		}
 	}
 

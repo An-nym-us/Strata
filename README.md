@@ -297,9 +297,15 @@ nothing, and `create_uid` and `write_uid` always name the real user. A record ru
 declared next to the fields, `.Global()` for everyone, `.Perms(...)` for some
 operations, `.OnFor({...})` or `.ForbidFor({...})` for roles; it becomes an `ir.rule`
 row `<app>.<key>` with Odoo's `domain_force` text, put back at each upgrade and
-removed with the app. An install fails if a rule names an unknown field or role or
-uses a stand-in where it cannot. The stand-ins are refused everywhere but a rule.
-`CheckAccess` checks the rights of the user's roles on the model (rules come next);
+removed with the app, together with the switches the app's code gave on other apps'
+rules. Rules come from C++ only: a data file that makes an `ir.rule` fails the install.
+A rule under an app's name that its code does not declare (one an Odoo database
+brought) is left alone at an upgrade. An install fails if a rule names an unknown
+field or role or uses a stand-in where it cannot. The stand-ins are refused everywhere
+but a rule. A rule's sentence is translated under its `LOCTEXT` key.
+`CheckAccess` checks the rights of the user's roles on the model (rules come next)
+and throws `FAccessError` (Odoo's AccessError, answered with status 403); archived
+access rows never count, whatever the context says;
 a `Secret()` field (the password, API keys, session tokens, and what reads one
 through a link) is flagged for the server to keep from clients.
 

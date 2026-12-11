@@ -86,9 +86,11 @@ namespace Strata::Server
 
 		[[noreturn]] void Raise(Core::FEnv* Env)
 		{
-			std::string Message = Env->Error;
-			Env->Abi.error = 0;
-			throw FError(Message.empty() ? "the request failed" : Message);
+			if (Env->Error.empty())
+			{
+				Env->Error = "the request failed";
+			}
+			Env->Rethrow();
 		}
 
 		FModelClass* FindModel(FRequest& Rq, const std::string& Name)
@@ -2211,6 +2213,10 @@ namespace Strata::Server
 		catch (const FProblem& Refusal)
 		{
 			return Problem(Refusal.Status, Refusal.Message);
+		}
+		catch (const FAccessError& Exception)
+		{ // Odoo's AccessError: the user may not do this
+			return Problem(403, Exception.what());
 		}
 		catch (const FError& Exception)
 		{ // a model refused: a missing value, a delete rule, an app's own check
