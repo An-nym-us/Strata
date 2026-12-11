@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
@@ -181,7 +182,7 @@ namespace Strata::Core
 
 		const FField& FieldOf(const FLoad& Load, const FModelClass* Model, std::string_view Name)
 		{
-			const int Slot = Model->Find(Intern(Name));
+			const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
 			if (Slot < 0)
 			{
 				Load.Fail("model '" + Model->NameS + "' has no field '" + std::string(Name) + "'");
@@ -430,8 +431,22 @@ namespace Strata::Core
 					const std::string Number(Src.substr(At, End - At));
 					At = End;
 					Out.Kind = bFloat ? FPy::Float : FPy::Int;
-					Out.Real = std::strtod(Number.c_str(), nullptr);
-					Out.Number = std::strtoll(Number.c_str(), nullptr, 10);
+					bool bFits = true;
+					if (bFloat)
+					{
+						Out.Real = std::strtod(Number.c_str(), nullptr);
+						bFits = std::isfinite(Out.Real);
+					}
+					else
+					{
+						errno = 0;
+						Out.Number = std::strtoll(Number.c_str(), nullptr, 10);
+						bFits = errno != ERANGE;
+					}
+					if (!bFits)
+					{ // a number held as "inf" or cut to the largest there is would not be the one written
+						Bad("the number " + Number + " is too big");
+					}
 					return Out;
 				}
 				if (std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_')
@@ -741,7 +756,7 @@ namespace Strata::Core
 
 		const FModelClass* ModelOf(const FLoad& Load, const std::string& Name, const std::string& Where)
 		{
-			const FModelClass* Model = Load.Env->Reg->Get(Intern(Name));
+			const FModelClass* Model = Load.Env->Reg->Get(FindName(Name));
 			if (!Model || Model->bAbstract)
 			{
 				Load.Fail(Where + ": there is no model '" + Name + "' (is the app that has it in \"depends\"?)");
@@ -910,6 +925,10 @@ namespace Strata::Core
 			{
 				Load.Fail("a data file starts with <odoo>, not <" + std::string(Tag) + ">");
 			}
+			if (XmlDepth(Document) > DeepestXml)
+			{ // <data> and <menuitem> are read by calling the reader again per level
+				Load.Fail("its elements are nested more than " + std::to_string(DeepestXml) + " deep");
+			}
 			LoadNodes(Load, Root);
 		}
 
@@ -1051,34 +1070,75 @@ namespace Strata::Core
 			Load.File = FileName;
 		}
 
+		// One file: CSV when its name ends in .csv, XML otherwise.
+		void LoadFile(FLoad& Load, const FAppDef::FFile& File)
+		{
+			Load.File = File.Name;
+			const bool bCsv = File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
+			try
+			{
+				if (bCsv)
+				{
+					LoadCsv(Load, File.Bytes);
+				}
+				else
+				{
+					LoadXml(Load, File.Bytes);
+				}
+			}
+			catch (const FError& Problem)
+			{ // what a model refused (a required field, a rule, a view that does not fit) is said with the file it came from
+				const std::string Why = Problem.what();
+				if (Why.rfind("app '", 0) == 0)
+				{
+					throw;
+				}
+				Load.Fail(Why);
+			}
+			Load.File.clear();
+		}
+
 		void LoadAppData(FLoad& Load, const FAppDef& App)
 		{
 			for (const FAppDef::FFile& File : App.Data)
 			{
-				Load.File = File.Name;
-				const bool bCsv = File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
-				try
-				{
-					if (bCsv)
-					{
-						LoadCsv(Load, File.Bytes);
-					}
-					else
-					{
-						LoadXml(Load, File.Bytes);
-					}
-				}
-				catch (const FError& Problem)
-				{ // what a model refused (a required field, a rule, a view that does not fit) is said with the file it came from
-					const std::string Why = Problem.what();
-					if (Why.rfind("app '", 0) == 0)
-					{
-						throw;
-					}
-					Load.Fail(Why);
-				}
+				LoadFile(Load, File);
 			}
-			Load.File.clear();
+		}
+
+		// Whether a text is UTF-8 as JSON readers take it: no stray or overlong bytes, no
+		// surrogates, nothing past U+10FFFF. XML and Python texts arrive here unchecked.
+		bool IsUtf8(std::string_view Text)
+		{
+			static constexpr uint32_t Least[] = {0, 0, 0x80, 0x800, 0x10000}; // the smallest code each length may hold
+			for (size_t At = 0; At < Text.size();)
+			{
+				const unsigned char Lead = static_cast<unsigned char>(Text[At]);
+				const size_t Size = Lead < 0x80 ? 1 : (Lead >> 5) == 0x6 ? 2
+				                                  : (Lead >> 4) == 0xE   ? 3
+				                                  : (Lead >> 3) == 0x1E  ? 4
+				                                                         : 0;
+				if (Size == 0 || At + Size > Text.size())
+				{
+					return false;
+				}
+				uint32_t Code = Size == 1 ? Lead : Lead & (0x7Fu >> Size);
+				for (size_t Index = 1; Index < Size; ++Index)
+				{
+					const unsigned char Next = static_cast<unsigned char>(Text[At + Index]);
+					if ((Next & 0xC0) != 0x80)
+					{
+						return false;
+					}
+					Code = (Code << 6) | (Next & 0x3Fu);
+				}
+				if (Code < Least[Size] || Code > 0x10FFFF || (Code >= 0xD800 && Code <= 0xDFFF))
+				{
+					return false;
+				}
+				At += Size;
+			}
+			return true;
 		}
 
 		std::string JsonText(const std::string& Text)
@@ -1227,12 +1287,18 @@ namespace Strata::Core
 		try
 		{
 			Json = PyJson(FPyReader(Nobody, Source).Whole());
-			return true;
+			return IsUtf8(Json); // JSON is UTF-8: a text in another encoding is not a plain value a client could read
 		}
 		catch (const FError&)
 		{
 			return false; // it names things only a client knows (uid, today), or is not Python
 		}
+	}
+
+	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes)
+	{
+		FLoad Load{&Env, Strata::FEnv(&Env.Abi), App, std::string(), {}, {}};
+		LoadFile(Load, {File, Bytes});
 	}
 
 	void AddTexts(FRuntime& Runtime, const std::string& Lang, std::string_view Po)

@@ -5,3 +5,5 @@ node_modules/
 dist/
 *.user
 .vs/
+# What fuzzing grows (tools/fuzz.ps1); the inputs worth keeping are in tests/fuzz/seeds and finds.
+tests/fuzz/corpus/

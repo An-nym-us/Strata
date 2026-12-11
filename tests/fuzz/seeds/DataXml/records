@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+	<data noupdate="1">
+		<record id="partner_bob" model="res.partner"><field name="name">Bob</field><field name="email">bob@example.com</field></record>
+	</data>
+	<!-- a comment -->
+	<record id="thing_two" model="fuzz.thing">
+		<field name="name">Two</field>
+		<field name="code">  TW </field>
+		<field name="count">7</field>
+		<field name="ratio" eval="2.5"/>
+		<field name="price">1250.5</field>
+		<field name="done" eval="True"/>
+		<field name="day">2020-02-29</field>
+		<field name="moment">2026-12-31 18:30:00</field>
+		<field name="kind">two</field>
+		<field name="extra">{"a": [1, 2]}</field>
+		<field name="body"><p>Keeps <b>everything</b> running</p></field>
+		<field name="note" type="xml"><i>kept as written</i></field>
+		<field name="currency_id" ref="base.EUR"/>
+		<field name="partner_id" ref="partner_bob"/>
+		<field name="parent_id" ref="fuzz.thing_one"/>
+		<field name="tag_ids" eval="[(6, 0, [ref('contacts.tag_customer')]), Command.link(ref('contacts.tag_supplier'))]"/>
+		<field name="line_ids" eval="[(5,), (0, 0, {'name': 'Ada', 'qty': 1}), Command.create({'name': 'Linus'}), (1, ref('fuzz.thing_one'), {'qty': 3})]"/>
+	</record>
+	<record id="seq_thing" model="ir.sequence">
+		<field name="name">Things</field>
+		<field name="code">fuzz.thing</field>
+		<field name="prefix">T/%(year)s/</field>
+		<field name="padding">4</field>
+		<field name="company_id" eval="False"/>
+	</record>
+	<record id="base.main_company" model="res.company"><field name="name">Fuzz Ltd</field></record>
+	<menuitem id="menu_root" name="Fuzz" sequence="5" web_icon="fuzz,static/icon.png">
+		<menuitem id="menu_things2" action="action_things" sequence="1" active="True"/>
+		<menuitem id="menu_config" name="Configuration" parent="menu_things" sequence="90"/>
+	</menuitem>
+	<function model="fuzz.thing" name="read"/>
+	<delete id="partner_bob" model="res.partner"/>
+	<delete id="nothing_here" model="res.partner"/>
+</odoo>

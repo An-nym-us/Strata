@@ -1,0 +1,8 @@
+<search>
+	<field name="name" filter_domain="['|', ('name', 'ilike', self), ('code', 'ilike', self)]"/>ÿ
+	<filter name="done" string="Done" domain="[('done', '=', Truæe)]"/>
+	<filter name="mi‘e" string="Mine" domain="[('count', '=', uid)]"/>
+	<separator/>
+	<filter name="by_kind" string="Kind" co-json="{'group_by': 'kind'}"/>
+	<filter name="by_day" string="Day" context="{'group_by': 'day:month'}"/>
+</search>

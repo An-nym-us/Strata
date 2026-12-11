@@ -18,6 +18,8 @@
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
 //              when STRATA_TEST_POSTGRES and STRATA_PG_ROOT are set, on PostgreSQL
 //   texts      the translation files hold exactly the texts the code has now
+//   fuzz       every reader of outside text gets random inputs for 30 seconds under AddressSanitizer
+//              (tools/fuzz.ps1), starting from every input kept for it; a find fails the check
 //
 // It also prints the biggest files and longest functions: nothing fails on size,
 // but that is where bloat shows first.
@@ -25,7 +27,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { cppSymbols, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
+import { cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
 
 const all = process.argv.includes('--all')
 const files = projectFiles()
@@ -92,7 +94,7 @@ const report = (name, problems, note = '') => {
 
 // ---- comments ---------------------------------------------------------------------------
 {
-  const described = files.filter((file) => /\.(h|cpp|js|mjs|vue|css|py|ps1|bat|xml)$/.test(file))
+  const described = files.filter((file) => /\.(h|cpp|js|mjs|vue|css|py|ps1|bat|xml)$/.test(file) && !fuzzInput(file))
   report(
     'comments',
     described.filter((file) => !purposeOf(file, read(file))).map((file) => `${file} does not open with a comment saying what it is for`),
@@ -271,6 +273,15 @@ if (all) {
     }
   }
   report('texts', behind, existsSync(strata) ? `${gathered} apps gathered` : 'skipped: nothing is built')
+
+  // Each fuzz target starts from every input kept for it, so this also replays them under the sanitizer.
+  if (process.platform === 'win32') {
+    const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'fuzz.ps1'), '-Seconds', '30'], { cwd: root, encoding: 'utf8' })
+    const lines = (run.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean)
+    report('fuzz', run.status === 0 ? [] : [...lines.filter((line) => /FIND|error|saved:|log:/.test(line)).slice(0, 20), 'tools/fuzz.ps1 found something'], lines.filter((line) => /^fuzz: /.test(line)).join('; '))
+  } else {
+    report('fuzz', [], 'skipped: the fuzz programs are built with cl so far')
+  }
 }
 
 // ---- sizes: nothing fails here, it is where to look ---------------------------------------

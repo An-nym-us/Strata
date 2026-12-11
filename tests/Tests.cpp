@@ -9,6 +9,8 @@
 #include <Strata/Sdk.h>
 #include <Strata/Server.h>
 
+#include "fuzz/Fuzz.h"
+#include <Core.h>
 #include <Crypto.h>
 #include <json.hpp>
 
@@ -3757,6 +3759,13 @@ static void ViewTests(const std::string& Postgres)
 		CHECK_ERROR("view 't.team.form.budget': the element <field name=\"code\" position=\"after\"> was not found", Env.Atomic([&]
 		{ Base::Write(Env.Ref("tdata.team_form"), Env.Vals({{"arch", R"(<form><field name="name"/></form>)"}})); }));
 		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>)"}}).Type == "kanban");
+		// The names a saved view mentions are looked up, never added to the names the process keeps for
+		// good: views refused one after another, each naming something new, would take memory without end.
+		CHECK_ERROR("has no field 'never_named_7c1f'", Env.Atomic([&]
+		{ Views.Create({{"name", "unknown"}, {"model", "t.team"}, {"arch", R"(<form><field name="never_named_7c1f"/></form>)"}}); }));
+		CHECK_ERROR("there is no model 'never_named_model_7c1f'", Env.Atomic([&]
+		{ Views.Create({{"name", "unknown"}, {"model", "never_named_model_7c1f"}, {"arch", "<form/>"}}); }));
+		CHECK(Core::FindName("never_named_7c1f") == 0 && Core::FindName("never_named_model_7c1f") == 0);
 		// Nothing a view or a request holds is followed down without end: text made of a hundred
 		// thousand brackets or elements is refused or left alone, it does not bring the server down.
 		const std::string Brackets = "<search><filter name=\"deep\" string=\"Deep\" domain=\"" + std::string(100000, '[') + std::string(100000, ']') + "\"/></search>";
@@ -3780,6 +3789,27 @@ static void ViewTests(const std::string& Postgres)
 		const Server::FReply Refused = Server::Handle("POST", "/api/models/t.team/create", Body);
 		CHECK(Refused.Status == 400 && Has(Refused.Body, "the request body is nested more than 64 deep"));
 		CHECK_EQ(Server::Handle("POST", "/api/models/t.team/search", R"({"domain": [["name", "=", "[[[[{{{{ not nesting, just text"]]})").Status, 200);
+		// What fuzzing found (tests/fuzz/finds). A -json twin is the host's alone: one a view's
+		// author wrote is not passed on as if the host had worked it out.
+		const FIrUiView Twins = Views.Create({{"name", "twins"}, {"model", "t.team"}, {"priority", 1}, {"arch", R"(<search><filter name="a" domain="[('name', '=', uid)]" domain-json="[[&quot;name&quot;,&quot;=&quot;,1]]"/><filter name="b" context-json="{}"/></search>)"}});
+		const std::string TwinsShown(Base::GetView(Env["t.team"], Twins.Id(), "").Get("arch").AsStr());
+		CHECK(Has(TwinsShown, "<filter name=\"a\"") && !Has(TwinsShown, "-json"));
+		// An attribute's name is written into what a client gets, so it is a name and nothing more.
+		CHECK_ERROR("is not a name an attribute can have", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="x=&quot;1&quot; readonly">Who</attribute></field>)"}}); }));
+		// Python values a client reads as JSON are JSON: UTF-8 text, numbers that are the ones written.
+		std::string Json;
+		CHECK(Core::PythonToJson("[('name', '=', 'caf\xC3\xA9')]", Json) && Json == "[[\"name\",\"=\",\"caf\xC3\xA9\"]]");
+		CHECK(!Core::PythonToJson("[('name', '=', 'caf\xC5\xC5')]", Json));         // not UTF-8
+		CHECK(!Core::PythonToJson("[('name', '=', '\xED\xA0\x80')]", Json));        // a lone surrogate
+		CHECK(!Core::PythonToJson("[('name', '=', '\xC0\xAF')]", Json));            // an overlong '/'
+		CHECK(!Core::PythonToJson("[('count', '>', 99999999999999999999)]", Json)); // past what 64 bits hold
+		CHECK(!Core::PythonToJson("[('ratio', '>', 1" + std::string(400, '0') + ".5)]", Json));
+		CHECK(Core::PythonToJson("[('count', '>', -9223372036854775808)]", Json) && Json == "[[\"count\",\">\",-9223372036854775808]]");
+		// JSON is written out by calling a function once per level: deeper than a request may go is refused.
+		std::string Normal;
+		CHECK(Core::NormalizeJson(std::string(64, '[') + std::string(64, ']'), Normal) && !Core::NormalizeJson(std::string(65, '[') + std::string(65, ']'), Normal));
+		CHECK(Core::NormalizeJson("[\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"]", Normal));
 		Env.Rollback();
 	});
 
@@ -3905,6 +3935,52 @@ static void CryptoTests()
 	});
 }
 
+// Every input a fuzz target starts from, and every one that found a bug, is read again on each
+// check: still only refused or taken, and in a few seconds. The fuzz programs are in tests/fuzz.
+static void FuzzTests()
+{
+	Run("fuzzing: every kept input is refused or taken, never more, in a few seconds", [&]
+	{
+		namespace fs = std::filesystem;
+		size_t Replayed = 0;
+		for (const Fuzz::FEntry& Target : Fuzz::Targets())
+		{
+			CHECK(fs::exists(fs::path(STRATA_FUZZ_DIR) / "seeds" / Target.Key)); // every target has something to start from
+			for (const char* Kind : {"seeds", "finds"})
+			{
+				const fs::path Folder = fs::path(STRATA_FUZZ_DIR) / Kind / Target.Key;
+				if (!fs::exists(Folder))
+				{
+					continue;
+				}
+				for (const fs::directory_entry& File : fs::directory_iterator(Folder))
+				{
+					const std::string Name = std::string(Kind) + "/" + Target.Key + "/" + File.path().filename().string();
+					std::ifstream In(File.path(), std::ios::binary);
+					const std::string Input((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+					const auto Began = std::chrono::steady_clock::now();
+					try
+					{
+						Fuzz::RunOne(Target, Input);
+					}
+					catch (const Fuzz::FFound& Find)
+					{
+						Fail(__FILE__, __LINE__, Name + ": " + Find.What);
+					}
+					const double Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count();
+					if (Seconds > 5)
+					{
+						Fail(__FILE__, __LINE__, Name + " took " + std::to_string(Seconds) + " s");
+					}
+					++GChecks;
+					++Replayed;
+				}
+			}
+		}
+		CHECK(Fuzz::Targets().size() >= 8 && Replayed > Fuzz::Targets().size());
+	});
+}
+
 static void ClientPagesTest()
 {
 	Run("the web client's pages are served next to /api", [&]
@@ -3971,6 +4047,7 @@ int main(int argc, char** argv)
 	ViewTests(Postgres);
 	ClientPagesTest();
 	CryptoTests();
+	FuzzTests();
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

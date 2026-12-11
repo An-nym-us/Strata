@@ -1,0 +1,22 @@
+<data>
+	<field name="code" position="after">
+		<field name="ratio"/>
+	</field>
+	<xpath expr="//page[@name='lines']" position="before">
+		<page string="More" name="more"><field name="price"/></page>
+	</xpath>
+	<xpath expr="//field[@name='partner_id']" position="attributes">
+		<attribute name="readonly">1</attribute>
+		<attribute name="class" add="wide tall" separator=" "/>
+		<attribute name="domain"/>
+	</xpath>
+	<xpath expr="//field[@name='line_ids']/list" position="inside">
+		<field name="thing_id"/>
+	</xpath>
+	<xpath expr="//group[@name='main']" position="inside">
+		<xpath expr="//field[@name='name']" position="move"/>
+	</xpath>
+	<xpath expr="//div[hasclass('nothing')]|//header" position="replace">
+		<header/>
+	</xpath>
+</data>

@@ -1,0 +1,1 @@
+<search><filter name="mine" string="Mine" domain="[('count', '=', uid)]" domain-json="[[&quot;count&quot;,&quot;=&quot;,1]]"/><filter name="plain" context-json="{}"/></search>

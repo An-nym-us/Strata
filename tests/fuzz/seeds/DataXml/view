@@ -1,0 +1,20 @@
+<odoo>
+	<record id="thing_list" model="ir.ui.view">
+		<field name="name">fuzz.thing.list</field>
+		<field name="model">fuzz.thing</field>
+		<field name="arch" type="xml"><tree><field name="name"/><field name="count"/></tree></field>
+	</record>
+	<record id="thing_form_more" model="ir.ui.view">
+		<field name="name">fuzz.thing.form.more</field>
+		<field name="model">fuzz.thing</field>
+		<field name="inherit_id" ref="thing_form"/>
+		<field name="arch" type="xml"><field name="code" position="after"><field name="ratio"/></field></field>
+	</record>
+	<record id="action_more" model="ir.actions.act_window">
+		<field name="name">More</field>
+		<field name="res_model">fuzz.thing</field>
+		<field name="view_mode">tree,form</field>
+		<field name="domain">[('count', '&gt;', 0)]</field>
+		<field name="context">{'default_kind': 'two'}</field>
+	</record>
+</odoo>

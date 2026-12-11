@@ -7,6 +7,7 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <sstream>
 
@@ -40,34 +41,6 @@ namespace Strata::Core
 			throw FError("view '" + std::string(View.Get("name").AsStr()) + "': " + Why);
 		}
 
-		// How many elements deep a document goes, found without one call per level.
-		int Deepest(const pugi::xml_document& Doc)
-		{
-			int Most = 0, Now = 0;
-			pugi::xml_node At = Doc.document_element();
-			while (At)
-			{
-				Most = std::max(Most, Now + 1);
-				if (At.first_child())
-				{
-					At = At.first_child();
-					++Now;
-					continue;
-				}
-				while (At && !At.next_sibling() && Now > 0)
-				{
-					At = At.parent();
-					--Now;
-				}
-				At = Now > 0 || At.next_sibling() ? At.next_sibling() : pugi::xml_node();
-			}
-			return Most;
-		}
-
-		// The functions that go through a view call themselves once per level, so a view
-		// nested without end would run the program out of stack. No screen needs this many.
-		constexpr int DeepestView = 100;
-
 		void Parse(const FRecordset& View, pugi::xml_document& Doc)
 		{
 			const std::string Xml(View.Get("arch_db").AsStr());
@@ -80,9 +53,9 @@ namespace Strata::Core
 			{
 				ViewFail(View, "it has no XML");
 			}
-			if (Deepest(Doc) > DeepestView)
+			if (XmlDepth(Doc) > DeepestXml)
 			{
-				ViewFail(View, "its elements are nested more than " + std::to_string(DeepestView) + " deep");
+				ViewFail(View, "its elements are nested more than " + std::to_string(DeepestXml) + " deep");
 			}
 		}
 
@@ -105,6 +78,16 @@ namespace Strata::Core
 				View = Parent;
 			}
 			return View;
+		}
+
+		// A name an element or attribute may have, kept to plain letters: a letter, _ or : first,
+		// then those, digits, - and . (XML allows more; no view needs them).
+		bool IsXmlName(std::string_view Name)
+		{
+			const auto Starts = [](char Ch)
+			{ return std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_' || Ch == ':'; };
+			return !Name.empty() && Starts(Name[0]) && std::all_of(Name.begin() + 1, Name.end(), [&](char Ch)
+			{ return Starts(Ch) || std::isdigit(static_cast<unsigned char>(Ch)) || Ch == '-' || Ch == '.'; });
 		}
 
 		// Odoo's hasclass('a') is not XPath; this is what it stands for.
@@ -260,6 +243,10 @@ namespace Strata::Core
 				for (const pugi::xml_node& Change : Spec.children("attribute"))
 				{
 					const char* Name = Change.attribute("name").value();
+					if (!IsXmlName(Name))
+					{ // written as it is given, a name like 'x="1" readonly' would add attributes of its own to what a client is sent
+						throw FError("<attribute name=\"" + std::string(Name) + "\"> is not a name an attribute can have");
+					}
 					std::string Value = Change.text().get();
 					pugi::xml_attribute Had = Target.attribute(Name);
 					if (Change.attribute("add") || Change.attribute("remove"))
@@ -385,7 +372,7 @@ namespace Strata::Core
 					continue;
 				}
 				const char* Name = Child.attribute("name").value();
-				const int Slot = Model->Find(Intern(Name));
+				const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
 				if (Slot < 0)
 				{
 					ViewFail(View, "model '" + Model->NameS + "' has no field '" + Name + "'");
@@ -430,7 +417,7 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				const FModelClass* Model = CoreEnv(Self)->Reg->Get(Intern(ModelName));
+				const FModelClass* Model = CoreEnv(Self)->Reg->Get(FindName(ModelName));
 				if (!Model)
 				{
 					ViewFail(View, "there is no model '" + ModelName + "' (is the app that has it in \"depends\"?)");
@@ -500,7 +487,8 @@ namespace Strata::Core
 
 		// What only the host can do for a client: conditions and contexts written
 		// as Python lists are also given as JSON (domain-json, context-json), and
-		// the texts people read come in the language of the request.
+		// the texts people read come in the language of the request. Those twins are
+		// the host's alone: one a view's author wrote is dropped, not passed on.
 		void Finish(pugi::xml_node Node, const FModelClass* Model)
 		{
 			if (Node.type() != pugi::node_element)
@@ -514,11 +502,15 @@ namespace Strata::Core
 			for (const char* Name : {"domain", "context", "filter_domain"})
 			{
 				const pugi::xml_attribute Written = Node.attribute(Name);
+				const std::string Twin = std::string(Name) + "-json";
 				std::string Json;
 				if (Written && PythonToJson(Written.value(), Json))
 				{
-					const std::string Twin = std::string(Name) + "-json";
 					(Node.attribute(Twin.c_str()) ? Node.attribute(Twin.c_str()) : Node.append_attribute(Twin.c_str())).set_value(Json.c_str());
+				}
+				else
+				{
+					Node.remove_attribute(Twin.c_str());
 				}
 			}
 			if (!GLang.empty())
@@ -591,6 +583,29 @@ namespace Strata::Core
 
 	} // namespace
 
+	int XmlDepth(const pugi::xml_document& Doc)
+	{
+		int Most = 0, Now = 0;
+		pugi::xml_node At = Doc.document_element();
+		while (At)
+		{
+			Most = std::max(Most, Now + 1);
+			if (At.first_child())
+			{
+				At = At.first_child();
+				++Now;
+				continue;
+			}
+			while (At && !At.next_sibling() && Now > 0)
+			{
+				At = At.parent();
+				--Now;
+			}
+			At = Now > 0 || At.next_sibling() ? At.next_sibling() : pugi::xml_node();
+		}
+		return Most;
+	}
+
 	void ScreenTexts(FDatabase& Database, const std::string& App, std::vector<std::array<std::string, 3>>& Out)
 	{
 		FEnv Core(&Database);
@@ -630,7 +645,7 @@ namespace Strata::Core
 			pugi::xml_document Doc;
 			const std::string Xml = Record.Get("arch_db").IsNull() ? std::string() : std::string(Record.Get("arch_db").AsStr());
 			const FRecordset Root = RootOf(Record);
-			if (Doc.load_buffer(Xml.data(), Xml.size()) && Deepest(Doc) <= DeepestView && !Root.Get("model").IsNull())
+			if (Doc.load_buffer(Xml.data(), Xml.size()) && XmlDepth(Doc) <= DeepestXml && !Root.Get("model").IsNull())
 			{
 				Walk(Doc.document_element(), std::string(Root.Get("model").AsStr()));
 			}
