@@ -39,7 +39,8 @@ function Start-Target([string]$Key, [int]$For) {
             if (-not (Test-Path $to)) { Copy-Item $file.FullName $to }
         }
     }
-    $folders = @($corpus, (Join-Path $fuzz "seeds\$Key"), $finds) | Where-Object { Test-Path $_ }
+    # A long run leaves the kept finds out: one not fixed yet would stop the target again as it starts (strata_tests replays them).
+    $folders = @($corpus, (Join-Path $fuzz "seeds\$Key")) + $(if ($deadline) { @() } else { @($finds) }) | Where-Object { Test-Path $_ }
     $arguments = @("-max_total_time=$For", "-timeout=10", "-rss_limit_mb=2048", "-malloc_limit_mb=1024", "-max_len=65536", "-print_final_stats=1",
         "`"-artifact_prefix=$($finds -replace '\\', '/')/`"") + ($folders | ForEach-Object { "`"$_`"" })
     $log = Join-Path $out "fuzz-$Key.log"
@@ -53,10 +54,14 @@ $queue = [System.Collections.Queue]::new()
 $targets | ForEach-Object { $queue.Enqueue($_) }
 $running = @()
 $found = @()
+$findCount = @{} # how many times each target found something in this run
+$ran = @{}       # the targets that had a turn
 while ($true) {
     while ($running.Count -lt $Jobs -and $queue.Count -gt 0) {
-        # A long run restarts each target at least every hour, so what it grew is merged and a find is looked at.
-        $for = if ($deadline) { [int][Math]::Min(3600, ($deadline - (Get-Date)).TotalSeconds) } else { $Seconds }
+        # A long run restarts each target at least every hour, so what it grew is merged and a find is looked at;
+        # every 10 minutes at most when there are fewer threads than targets, so they all get turns.
+        $turn = if ($Jobs -lt $targets.Count) { [Math]::Max(60, [Math]::Min(600, $Hours * 3600 * $Jobs / $targets.Count)) } else { 3600 }
+        $for = if ($deadline) { [int][Math]::Min($turn, ($deadline - (Get-Date)).TotalSeconds) } else { $Seconds }
         if ($for -lt 5) { $queue.Clear(); break }
         $running += Start-Target $queue.Dequeue() $for
     }
@@ -65,12 +70,14 @@ while ($true) {
     foreach ($run in @($running)) {
         if (-not $run.Process.HasExited) { continue }
         $running = @($running | Where-Object { $_.Key -ne $run.Key })
+        $ran[$run.Key] = $true
         $run.Process.WaitForExit()
         $text = Get-Content $run.Log -ErrorAction SilentlyContinue
         $units = ($text | Select-String -Pattern "stat::number_of_executed_units: (\d+)" | Select-Object -Last 1)
         $done = if ($units) { "$($units.Matches[0].Groups[1].Value) inputs" } else { "no count" }
         if ($run.Process.ExitCode -ne 0) {
             $found += $run.Key
+            $findCount[$run.Key] = 1 + [int]$findCount[$run.Key]
             $why = $text | Select-String -Pattern "strata fuzz: FOUND|ERROR: AddressSanitizer|ERROR: libFuzzer|SUMMARY:|deadly signal|uncaught" | Select-Object -First 3 | ForEach-Object { $_.Line.Trim() }
             $saved = $text | Select-String -Pattern "Test unit written to (.*)" | Select-Object -Last 1
             Write-Host "FIND in $($run.Key) ($done): $($why -join ' | ')"
@@ -79,11 +86,17 @@ while ($true) {
         } else {
             Write-Host "fuzz $($run.Key): $done, nothing found"
         }
-        if ($deadline -and (Get-Date) -lt $deadline) { $queue.Enqueue($run.Key) }
+        # It starts again after a find; one that keeps finding (the same bug, most likely) rests until it is fixed.
+        if ($deadline -and (Get-Date) -lt $deadline -and [int]$findCount[$run.Key] -lt 3) { $queue.Enqueue($run.Key) }
     }
 }
 if ($found.Count -gt 0) {
-    Write-Host "fuzz: $($found.Count) find(s): $($found -join ', ')"
+    Write-Host "fuzz: $($found.Count) find(s): $(($found | Sort-Object -Unique) -join ', ')"
     exit 1
+}
+$missed = @($targets | Where-Object { -not $ran[$_] })
+if ($missed.Count -gt 0) {
+    Write-Host "fuzz: nothing found, but no turn was left for $($missed -join ', ') (more time or threads)"
+    exit 0
 }
 Write-Host "fuzz: $($targets.Count) targets, nothing found"
