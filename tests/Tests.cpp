@@ -9,6 +9,7 @@
 #include <Strata/Sdk.h>
 #include <Strata/Server.h>
 
+#include "fuzz/Fuzz.h"
 #include <Core.h>
 #include <Crypto.h>
 #include <json.hpp>
@@ -22,6 +23,7 @@
 #include <functional>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -327,6 +329,7 @@ namespace RemoteKeys
 	inline TMethod<bool(FRecordset)> Merge{"t_merge"};
 	inline TMethod<bool()> Secret{"_t_secret"};
 	inline TMethod<bool()> Spoil{"t_spoil"};
+	inline TMethod<bool()> Break{"t_break"}; // fails with a bug, not a refusal
 } // namespace RemoteKeys
 STRATA_STATIC_APP(AppTorder, "torder", "1.0", "")
 {
@@ -741,7 +744,8 @@ STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 	{
 		Base::Write(Self, Self.Env().Vals({{"name", "spoiled"}}));
 		throw FError("spoiled on purpose");
-	});
+	}).Method(RemoteKeys::Break, [](TCall<bool()>&) -> bool
+	{ throw std::out_of_range("vector subscript out of range"); });
 }
 
 // ---- data files, upgrades, sequences, jobs and texts ----------------------------
@@ -2244,6 +2248,36 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
 		CHECK_EQ(Post(Notes + "/create", J(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
 		CHECK(AllIds() == IdList({Keep}));
+	});
+
+	Run("remote: a method that fails with a bug says so on its way through the plain-C interface", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		auto Handle = Host::NewEnv();
+		const FEnv Env(Handle.get());
+		const FRecordset Record = Base::Create(Env["t.note"], Env.Vals({{"name", "n"}}));
+		bool bFault = false, bRefusal = false;
+		try
+		{
+			RemoteKeys::Break(Record);
+		}
+		catch (const FFault& Fault)
+		{
+			bFault = Has(Fault.what(), "out of range");
+		}
+		try
+		{
+			RemoteKeys::Spoil(Record);
+		}
+		catch (const FFault&)
+		{
+		}
+		catch (const FError& Refusal)
+		{
+			bRefusal = Has(Refusal.what(), "spoiled on purpose");
+		}
+		CHECK(bFault && bRefusal);
+		Env.Rollback();
 	});
 
 	Run("remote: what a client sends is checked before it reaches a model", [&]
@@ -3758,6 +3792,13 @@ static void ViewTests(const std::string& Postgres)
 		CHECK_ERROR("view 't.team.form.budget': the element <field name=\"code\" position=\"after\"> was not found", Env.Atomic([&]
 		{ Base::Write(Env.Ref("tdata.team_form"), Env.Vals({{"arch", R"(<form><field name="name"/></form>)"}})); }));
 		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>)"}}).Type == "kanban");
+		// The names a saved view mentions are looked up, never added to the names the process keeps for
+		// good: views refused one after another, each naming something new, would take memory without end.
+		CHECK_ERROR("has no field 'never_named_7c1f'", Env.Atomic([&]
+		{ Views.Create({{"name", "unknown"}, {"model", "t.team"}, {"arch", R"(<form><field name="never_named_7c1f"/></form>)"}}); }));
+		CHECK_ERROR("there is no model 'never_named_model_7c1f'", Env.Atomic([&]
+		{ Views.Create({{"name", "unknown"}, {"model", "never_named_model_7c1f"}, {"arch", "<form/>"}}); }));
+		CHECK(Core::FindName("never_named_7c1f") == 0 && Core::FindName("never_named_model_7c1f") == 0);
 		// Nothing a view or a request holds is followed down without end: text made of a hundred
 		// thousand brackets or elements is refused or left alone, it does not bring the server down.
 		const std::string Brackets = "<search><filter name=\"deep\" string=\"Deep\" domain=\"" + std::string(100000, '[') + std::string(100000, ']') + "\"/></search>";
@@ -3781,6 +3822,138 @@ static void ViewTests(const std::string& Postgres)
 		const Server::FReply Refused = Server::Handle("POST", "/api/models/t.team/create", Body);
 		CHECK(Refused.Status == 400 && Has(Refused.Body, "the request body is nested more than 64 deep"));
 		CHECK_EQ(Server::Handle("POST", "/api/models/t.team/search", R"({"domain": [["name", "=", "[[[[{{{{ not nesting, just text"]]})").Status, 200);
+		// What fuzzing found (tests/fuzz/finds). A -json twin is the host's alone: one a view's
+		// author wrote is not passed on as if the host had worked it out.
+		const FIrUiView Twins = Views.Create({{"name", "twins"}, {"model", "t.team"}, {"priority", 1}, {"arch", R"(<search><filter name="a" domain="[('name', '=', uid)]" domain-json="[[&quot;name&quot;,&quot;=&quot;,1]]"/><filter name="b" context-json="{}"/></search>)"}});
+		const std::string TwinsShown(Base::GetView(Env["t.team"], Twins.Id(), "").Get("arch").AsStr());
+		CHECK(Has(TwinsShown, "<filter name=\"a\"") && !Has(TwinsShown, "-json"));
+		// An attribute's name is written into what a client gets, so it is a name and nothing more.
+		CHECK_ERROR("is not a name an attribute can have", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="x=&quot;1&quot; readonly">Who</attribute></field>)"}}); }));
+		// An empty separator parts nothing: it never moved on, and one request held a server thread for good.
+		CHECK_ERROR("<attribute separator=\"\"> is empty", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="name" position="attributes"><attribute name="class" add="wide" separator=""/></field>)"}}); }));
+		// pugixml runs any XPath, and some cost the cube of the view's size: one request held a server
+		// thread for minutes. What a change may write costs about the view's size, and the view is bounded.
+		const auto Change = [&](const std::string& Expression)
+		{ Views.Create({{"name", "where"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", ("<xpath expr=\"" + Expression + "\" position=\"attributes\"><attribute name=\"help\">Here</attribute></xpath>").c_str()}}); };
+		for (const char* Taken : {"//field[@name='member_ids']/list", "//group[@name='main']/field[@name='code']/following-sibling::field[1]", "//field[@name='kind']/ancestor::sheet[@name or not(@name)]",
+		                          "//notebook/page[field[@name='member_ids']]//list", "(//field)[last()]/..", "//page[@name='members'][not(hasclass('x'))]//field[text()='x' or @name='badge']"})
+		{
+			++GChecks;
+			try
+			{
+				Change(Taken);
+			}
+			catch (const FError& Problem)
+			{
+				Fail(__FILE__, __LINE__, Problem.what());
+			}
+		}
+		const std::pair<const char*, const char*> NotRun[] = {
+			{"//*[count(//*[count(//*) &gt; 0]) &gt; 0]", "a condition in [ ] holds a path"},
+			{"//*/following-sibling::*", "'//*' reaches"},
+			{"//*//field", "'//*' reaches"},
+			{"//field/preceding::*", "the axis 'preceding::' is not taken"},
+			{"//field[*=*]", "a condition in [ ] reads children once"},
+			{"//group/field/ancestor::*[field]", "a condition on parent::, ancestor:: or the siblings reads attributes only"},
+			{"//field[string-length() &gt; 0]", "string-length() is not taken without what it works on"},
+			{"//field[. = 'x']", "a condition in [ ] holds . or .."},
+			{"//a[b[c[d]]]", "its conditions in [ ] go more than two deep"},
+			{"//a//b//c//d//e", "it goes down (//) more than 3 times"},
+		};
+		for (const auto& [Expression, Why] : NotRun)
+		{
+			CHECK_ERROR(Why, Env.Atomic([&]
+			{ Change(Expression); }));
+		}
+		CHECK_ERROR("is longer than 500 characters", Env.Atomic([&]
+		{ Change("//field" + std::string(500, ' ')); }));
+		std::string Wide = "<form>";
+		for (int Index = 0; Index < 1001; ++Index)
+		{
+			Wide += "<field name=\"name\"/>";
+		}
+		CHECK_ERROR("more than 1000 children or attributes of one", Env.Atomic([&]
+		{ Views.Create({{"name", "wide"}, {"model", "t.team"}, {"arch", (Wide + "</form>").c_str()}}); }));
+		std::string Grown = "<group name=\"main\" position=\"inside\">"; // 9,991 nodes: within bounds alone, not with the form
+		for (int Index = 0; Index < 10; ++Index)
+		{
+			Grown += "<group>";
+			for (int Inner = 0; Inner < 998; ++Inner)
+			{
+				Grown += "<field name=\"name\"/>";
+			}
+			Grown += "</group>";
+		}
+		CHECK_ERROR("with its changes, the elements of the view it changes are more than 10000 nodes", Env.Atomic([&]
+		{ Views.Create({{"name", "grown"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", (Grown + "</group>").c_str()}}); }));
+		CHECK_ERROR("more than 1000000 characters", Env.Atomic([&]
+		{ Views.Create({{"name", "long"}, {"model", "t.team"}, {"arch", ("<form><field name=\"name\" help=\"" + std::string(1000001, 'x') + "\"/></form>").c_str()}}); }));
+		// Each change within every bound, 999 of them still held one request for minutes (on a form 98
+		// deep around 900,000 characters, each condition copies every element's text): what all the
+		// changes made to a view cost together is bounded too, and refusing it is quick.
+		std::string Deep = "<form>";
+		for (int Level = 0; Level < 97; ++Level)
+		{
+			Deep += "<group>";
+		}
+		Deep += "<div>" + std::string(900000, 'x') + "</div><b>y</b>";
+		for (int Level = 0; Level < 97; ++Level)
+		{
+			Deep += "</group>";
+		}
+		const FIrUiView DeepForm = Views.Create({{"name", "deep"}, {"model", "t.team"}, {"priority", 99}, {"arch", (Deep + "</form>").c_str()}});
+		std::string Many = "<data>";
+		for (int Index = 0; Index < 999; ++Index)
+		{
+			Many += R"(<xpath expr="//*[not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][not(*='q')][*='y']" position="attributes"><attribute name="class">k</attribute></xpath>)";
+		}
+		const auto Began = std::chrono::steady_clock::now();
+		CHECK_ERROR("go through more than", Env.Atomic([&]
+		{ Views.Create({{"name", "many"}, {"model", "t.team"}, {"inherit_id", FValue::Ref(DeepForm.Id())}, {"arch", (Many + "</data>").c_str()}}); }));
+		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() < 2);
+		// What Odoo's screens write is far inside it: 300 changes, a third of them XPath, on a form of 2,000 elements.
+		std::string Big = "<form><sheet>";
+		for (int Index = 0; Index < 100; ++Index)
+		{
+			Big += "<group name=\"g" + std::to_string(Index) + "\" string=\"Group " + std::to_string(Index) + "\">";
+			for (int Inner = 0; Inner < 9; ++Inner)
+			{
+				Big += "<field name=\"name\" string=\"A label of some length\" invisible=\"not code\"/>";
+			}
+			Big += "<div class=\"o_note\">Some text people read here</div><span>More of it</span></group>";
+		}
+		const FIrUiView BigForm = Views.Create({{"name", "big"}, {"model", "t.team"}, {"priority", 98}, {"arch", (Big + "</sheet></form>").c_str()}});
+		std::string Changes = "<data>";
+		for (int Index = 0; Index < 100; ++Index)
+		{
+			const std::string Group = "g" + std::to_string(Index);
+			Changes += "<group name=\"" + Group + "\" position=\"attributes\"><attribute name=\"class\">wide</attribute></group>";
+			Changes += "<xpath expr=\"//group[@name='" + Group + "']/field[@name='name'][1]\" position=\"after\"><field name=\"code\"/></xpath>";
+			Changes += "<xpath expr=\"//group[@name='" + Group + "']//span[text()='More of it']\" position=\"attributes\"><attribute name=\"invisible\">1</attribute></xpath>";
+		}
+		Views.Create({{"name", "changes"}, {"model", "t.team"}, {"inherit_id", FValue::Ref(BigForm.Id())}, {"arch", (Changes + "</data>").c_str()}});
+		CHECK(Has(std::string(Base::GetView(Env["t.team"], BigForm.Id(), "").Get("arch").AsStr()), "<field name=\"code\"/>"));
+		// Python values a client reads as JSON are JSON: UTF-8 text, numbers that are the ones written.
+		std::string Json;
+		CHECK(Core::PythonToJson("[('name', '=', 'caf\xC3\xA9')]", Json) && Json == "[[\"name\",\"=\",\"caf\xC3\xA9\"]]");
+		CHECK(!Core::PythonToJson("[('name', '=', 'caf\xC5\xC5')]", Json));         // not UTF-8
+		CHECK(!Core::PythonToJson("[('name', '=', '\xED\xA0\x80')]", Json));        // a lone surrogate
+		CHECK(!Core::PythonToJson("[('name', '=', '\xC0\xAF')]", Json));            // an overlong '/'
+		CHECK(!Core::PythonToJson("[('count', '>', 99999999999999999999)]", Json)); // past what 64 bits hold
+		CHECK(!Core::PythonToJson("[('ratio', '>', 1" + std::string(400, '0') + ".5)]", Json));
+		CHECK(Core::PythonToJson("[('count', '>', -9223372036854775808)]", Json) && Json == "[[\"count\",\">\",-9223372036854775808]]");
+		// A number is all of what was written: '1.2.3' is not 1.2, and a sign or a point alone is no 0.
+		for (const char* NotNumber : {"[('amount', '>', 1.2.3)]", "[('amount', '>', -)]", "[('amount', '>', +)]", "[('amount', '>', .)]", "[('amount', '>', -.)]", "[1..5]"})
+		{
+			CHECK(!Core::PythonToJson(NotNumber, Json));
+		}
+		CHECK(Core::PythonToJson("[-.5, +5, 5., 0.25, -0]", Json) && Json == "[-0.5,5,5,0.25,0]");
+		// JSON is written out by calling a function once per level: deeper than a request may go is refused.
+		std::string Normal;
+		CHECK(Core::NormalizeJson(std::string(64, '[') + std::string(64, ']'), Normal) && !Core::NormalizeJson(std::string(65, '[') + std::string(65, ']'), Normal));
+		CHECK(Core::NormalizeJson("[\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"]", Normal));
 		Env.Rollback();
 	});
 
@@ -3906,6 +4079,85 @@ static void CryptoTests()
 	});
 }
 
+// A fuzz target's work that fails inside a callback the host runs (ForEachBatch): with a bug, or with a refusal.
+static void FuzzBatches(bool bBug)
+{
+	const Fuzz::FScope Scope;
+	Scope.Env()["fuzz.thing"].ForEachBatch(FDomain(), 10, [&](const FRecordset&)
+	{
+		if (bBug)
+		{
+			throw std::out_of_range("vector subscript out of range");
+		}
+		throw FError("refused");
+	});
+}
+
+// Every input a fuzz target starts from, and every one that found a bug, is read again on each
+// check: still only refused or taken, and in a few seconds. The fuzz programs are in tests/fuzz.
+static void FuzzTests()
+{
+	Run("fuzzing: every kept input is refused or taken, never more, in a few seconds", [&]
+	{
+		namespace fs = std::filesystem;
+		size_t Replayed = 0;
+		for (const Fuzz::FEntry& Target : Fuzz::Targets())
+		{
+			CHECK(fs::exists(fs::path(STRATA_FUZZ_DIR) / "seeds" / Target.Key)); // every target has something to start from
+			for (const char* Kind : {"seeds", "finds"})
+			{
+				const fs::path Folder = fs::path(STRATA_FUZZ_DIR) / Kind / Target.Key;
+				if (!fs::exists(Folder))
+				{
+					continue;
+				}
+				for (const fs::directory_entry& File : fs::directory_iterator(Folder))
+				{
+					const std::string Name = std::string(Kind) + "/" + Target.Key + "/" + File.path().filename().string();
+					std::ifstream In(File.path(), std::ios::binary);
+					const std::string Input((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+					const auto Began = std::chrono::steady_clock::now();
+					try
+					{
+						Fuzz::RunOne(Target, Input);
+					}
+					catch (const Fuzz::FFound& Find)
+					{
+						Fail(__FILE__, __LINE__, Name + ": " + Find.What);
+					}
+					const double Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count();
+					if (Seconds > 5)
+					{
+						Fail(__FILE__, __LINE__, Name + " took " + std::to_string(Seconds) + " s");
+					}
+					++GChecks;
+					++Replayed;
+				}
+			}
+		}
+		CHECK(Fuzz::Targets().size() >= 8 && Replayed > Fuzz::Targets().size());
+	});
+
+	Run("fuzzing: an exception that is not a refusal is a find, also once a model method made it an error", [&]
+	{
+		const Fuzz::FEntry Buggy{"Buggy", [](std::string_view)
+		{ FuzzBatches(true); }};
+		const Fuzz::FEntry Refusing{"Refusing", [](std::string_view)
+		{ FuzzBatches(false); }};
+		std::string Found;
+		try
+		{
+			Fuzz::RunOne(Buggy, "");
+		}
+		catch (const Fuzz::FFound& Find)
+		{
+			Found = Find.What;
+		}
+		CHECK(Has(Found, "out of range"));
+		Fuzz::RunOne(Refusing, ""); // a refusal is allowed
+	});
+}
+
 static void ClientPagesTest()
 {
 	Run("the web client's pages are served next to /api", [&]
@@ -3969,6 +4221,7 @@ int main(int argc, char** argv)
 	ViewTests(Postgres);
 	ClientPagesTest();
 	CryptoTests();
+	FuzzTests();
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

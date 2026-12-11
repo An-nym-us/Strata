@@ -32,13 +32,16 @@ with the code and have not lost a section, every app's files are listed and tran
 is written twice, the C++ is formatted, the client's unit tests pass. `--all` adds the client build, the
 C++ build and tests (in memory, on PostgreSQL when `STRATA_PG_ROOT` and `STRATA_TEST_POSTGRES` are set),
 that the translation files hold the texts the code has now, the whole suite again under the address and
-undefined-behaviour sanitizers, and the protections read back from the built files. `--cross` adds the sample apps built by
-the other compilers found.
+undefined-behaviour sanitizers, the protections read back from the built files, and 30 seconds of fuzzing
+per reader of outside text (tools/fuzz.ps1, Windows). `--cross` adds the sample apps built by the other
+compilers found. An input that made a fuzzer find something is kept in tests/fuzz/finds/ and replayed by
+every test run.
 
 A check that fails is fixed at its cause. A repeat is merged, not reworded to get past the check.
 The index files are never edited by hand.
 
 ## What the checks do not prove
 
-They do not prove the code is safe. The sanitizers only see what the tests run, and see "Security" in
-[ROADMAP.md](ROADMAP.md): fuzzing and static analysis are still to do, and there are no logins or access rules yet.
+They do not prove the code is safe. The sanitizers only see what the tests run and the fuzzers only what
+their targets read, and see "Security" in [ROADMAP.md](ROADMAP.md): fuzzing of requests and static analysis
+are still to do, and there are no logins or access rules yet.

@@ -25,6 +25,8 @@
 //              (dumpbin), every object file records the compiler's switches, and strata_probe,
 //              which breaks each rule on purpose, is stopped; each proof is first shown to fail
 //              on strata_probe_bare, built with no protection
+//   fuzz       every reader of outside text gets random inputs for 30 seconds under AddressSanitizer
+//              (tools/fuzz.ps1), starting from every input kept for it; a find fails the check
 //
 // It also prints the biggest files and longest functions: nothing fails on size,
 // but that is where bloat shows first.
@@ -32,7 +34,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { cppSymbols, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
+import { cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
 
 const all = process.argv.includes('--all')
 const files = projectFiles()
@@ -99,7 +101,7 @@ const report = (name, problems, note = '') => {
 
 // ---- comments ---------------------------------------------------------------------------
 {
-  const described = files.filter((file) => /\.(h|cpp|js|mjs|vue|css|py|ps1|bat|xml)$/.test(file))
+  const described = files.filter((file) => /\.(h|cpp|js|mjs|vue|css|py|ps1|bat|xml)$/.test(file) && !fuzzInput(file))
   report(
     'comments',
     described.filter((file) => !purposeOf(file, read(file))).map((file) => `${file} does not open with a comment saying what it is for`),
@@ -419,6 +421,15 @@ if (all) {
       note = `${built.length} files, ${objects.length} object files; ${Object.keys(stops).length} rules broken on purpose${enforced ? '' : '; skipped return: this computer does not enforce the shadow stack'}`
     }
     report('protect', problems, note)
+  }
+
+  // Each fuzz target starts from every input kept for it, so this also replays them under the sanitizer.
+  if (process.platform === 'win32') {
+    const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'fuzz.ps1'), '-Seconds', '30'], { cwd: root, encoding: 'utf8' })
+    const lines = (run.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean)
+    report('fuzz', run.status === 0 ? [] : [...lines.filter((line) => /FIND|error|saved:|log:/.test(line)).slice(0, 20), 'tools/fuzz.ps1 found something'], lines.filter((line) => /^fuzz: /.test(line)).join('; '))
+  } else {
+    report('fuzz', [], 'skipped: the fuzz programs are built with cl so far')
   }
 }
 

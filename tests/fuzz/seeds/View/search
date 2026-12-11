@@ -1,0 +1,8 @@
+<search>
+	<field name="name" filter_domain="['|', ('name', 'ilike', self), ('code', 'ilike', self)]"/>
+	<filter name="done" string="Done" domain="[('done', '=', True)]"/>
+	<filter name="mine" string="Mine" domain="[('count', '=', uid)]"/>
+	<separator/>
+	<filter name="by_kind" string="Kind" context="{'group_by': 'kind'}"/>
+	<filter name="by_day" string="Day" context="{'group_by': 'day:month'}"/>
+</search>

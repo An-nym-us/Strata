@@ -66,9 +66,14 @@ function same(left, right) {
   return norm(left) === norm(right)
 }
 
+// Brackets inside brackets are read by the reader calling itself; past this many it refuses,
+// before a text made of a hundred thousand brackets runs the stack out. No view needs more.
+const DEEPEST = 100
+
 export function evaluate(source, values = {}) {
   const tokens = tokenize(String(source))
   let at = 0
+  let depth = 0
   const peek = (value) => at < tokens.length && tokens[at].kind === 'op' && tokens[at].value === value
   const take = (value) => {
     if (peek(value)) {
@@ -93,6 +98,9 @@ export function evaluate(source, values = {}) {
       return plain(value)
     }
     if (token.value === '(' || token.value === '[') {
+      if (++depth > DEEPEST) {
+        throw new Error(`"${String(source).slice(0, 40)}...": it is nested too deep`)
+      }
       const close = token.value === '(' ? ')' : ']'
       const items = []
       let bList = token.value === '['
@@ -104,6 +112,7 @@ export function evaluate(source, values = {}) {
           throw new Error(`"${source}": ${close} is missing`)
         }
       }
+      depth -= 1
       return bList || items.length !== 1 ? items : items[0]
     }
     throw new Error(`"${source}": ${token.value} is not expected there`)
@@ -135,7 +144,15 @@ export function evaluate(source, values = {}) {
       }
     }
   }
-  const not = () => (take('not') ? !truthy(not()) : comparison())
+  // "not not not x": counted, not read by calling itself once per word.
+  const not = () => {
+    let count = 0
+    while (take('not')) {
+      count += 1
+    }
+    const value = comparison()
+    return count === 0 ? value : count % 2 === 1 ? !truthy(value) : truthy(value)
+  }
   const and = () => {
     let left = not()
     while (take('and')) {

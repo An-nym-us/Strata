@@ -133,6 +133,15 @@ namespace Strata
 		}
 	};
 
+	// An exception that was not a refusal (std::out_of_range, a JSON library's own error, anything
+	// not an FError: a bug) on its way through the host's plain-C interface, which carries errors as
+	// text. It is an FError, so code that handles errors goes on as before; a test or a fuzz target
+	// catches it first to tell a bug from a refusal.
+	struct FFault : FError
+	{
+		using FError::FError;
+	};
+
 	class FRecordset;
 	class FVals;
 	class FDomain;
@@ -198,11 +207,31 @@ namespace Strata
 		{
 			GApi->set_error(Env, Message.data(), Message.size());
 		}
+		// A bug rather than a refusal: anything but an FError, or an FFault passed on (null: not even an std::exception).
+		inline bool IsFault(const std::exception* Problem)
+		{
+			return !Problem || !dynamic_cast<const FError*>(Problem) || dynamic_cast<const FFault*>(Problem);
+		}
+		// Turns a caught exception into the environment's pending error, and keeps whether it was a fault.
+		inline void Fail(st_env* Env, const std::exception* Problem)
+		{
+			SetError(Env, Problem ? Problem->what() : "unknown error");
+			if (IsFault(Problem))
+			{
+				Env->error = ST_ERROR_FAULT;
+			}
+		}
+		// Throws the pending error again, as an FFault when it was one, and clears it.
 		[[noreturn]] inline void Raise(st_env* Env)
 		{
 			st_str Message = GApi->get_error(Env);
 			std::string Msg(Message.ptr, static_cast<size_t>(Message.len));
+			const bool bFault = Env->error == ST_ERROR_FAULT;
 			GApi->clear_error(Env);
+			if (bFault)
+			{
+				throw FFault(Msg);
+			}
 			throw FError(Msg);
 		}
 
@@ -2150,11 +2179,11 @@ namespace Strata
 				}
 				catch (const std::exception& Exception)
 				{
-					SetError(Call->env, Exception.what());
+					Fail(Call->env, &Exception);
 				}
 				catch (...)
 				{
-					SetError(Call->env, "unknown error");
+					Fail(Call->env, nullptr);
 				}
 				if constexpr (!std::is_void_v<R>)
 				{
@@ -2226,11 +2255,11 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex.what());
+					Fail(Env, &Ex);
 				}
 				catch (...)
 				{
-					SetError(Env, "unknown error");
+					Fail(Env, nullptr);
 				}
 			}
 		};
@@ -2246,11 +2275,11 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex.what());
+					Fail(Env, &Ex);
 				}
 				catch (...)
 				{
-					SetError(Env, "unknown error");
+					Fail(Env, nullptr);
 				}
 			}
 		};

@@ -1,0 +1,7 @@
+<xpath expr="//notebook" position="inside"><page string="Extra" name="extra"><field name="extra"/></page></xpath>
+====
+<page name="extra" position="after"><page string="Day" name="day"><field name="day"/></page></page>
+====
+primary:<xpath expr="//notebook" position="replace"/>
+====
+<field name="name" position="attributes"><attribute name="placeholder">Who</attribute></field>

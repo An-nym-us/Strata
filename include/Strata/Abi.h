@@ -245,9 +245,16 @@ extern "C"
 		uint32_t reserved;
 	} st_cache;
 
+	/* What a pending error is: the input refused (an FError), or a bug, any other exception (an FFault). */
+	enum st_error_kind
+	{
+		ST_ERROR_REFUSAL = 1,
+		ST_ERROR_FAULT = 2
+	};
+
 	typedef struct st_env
 	{
-		uint32_t error; /* non-zero while an error is pending */
+		uint32_t error; /* non-zero while an error is pending: ST_ERROR_REFUSAL or ST_ERROR_FAULT */
 		uint32_t uid;
 		st_cache* const* caches; /* by model index, null until first used */
 		uint32_t ncaches;

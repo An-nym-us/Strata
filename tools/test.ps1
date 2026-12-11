@@ -5,35 +5,22 @@
 #   tools\test.ps1 -Sanitize  instead: host, apps and tests built with the address sanitizer (cl, into
 #                             <build>-asan) and with address + undefined behaviour (clang-cl, into
 #                             <build>-asan-clang), the whole suite run under each; a report's first lines are printed
+#   tools\test.ps1 -Fuzz 30   also: every fuzz target built and run for 30 seconds (see fuzz.ps1)
 #
 # All optional:
 #   STRATA_BUILD_DIR       the build folder (default: build, in the project)
 #   STRATA_PG_ROOT         a PostgreSQL installation; with STRATA_TEST_POSTGRES the tests also run on it
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
 #   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT)
-param([switch]$Cross, [switch]$Sanitize)
+param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0)
 
-$root = Split-Path -Parent $PSScriptRoot
-$build = if ($env:STRATA_BUILD_DIR) { $env:STRATA_BUILD_DIR } else { Join-Path $root "build" }
-$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-if (-not (Test-Path $vswhere)) { Write-Host "error: Visual Studio was not found"; exit 1 }
-$latest = & $vswhere -latest -prerelease -products * -property installationPath
-$others = @(& $vswhere -all -prerelease -products * -property installationPath | Where-Object { $_ -ne $latest })
+. (Join-Path $PSScriptRoot "studio.ps1")
 $clang = Join-Path $latest "VC\Tools\Llvm\x64\bin\clang-cl.exe"
 $failed = $false
-if (-not $env:OPENSSL_ROOT_DIR -and $env:STRATA_PG_ROOT) { $env:OPENSSL_ROOT_DIR = $env:STRATA_PG_ROOT }
 # The host built without PostgreSQL must not be pointed at one: the setting is put back
 # only for the run that is built with it.
 $database = $env:STRATA_TEST_POSTGRES
 $env:STRATA_TEST_POSTGRES = $null
-
-function Build([string]$Studio, [string]$Source, [string]$Out, [string]$Options) {
-    $env:STRATA_CMAKE_ARGS = $Options
-    $log = & (Join-Path $PSScriptRoot "build.bat") (Join-Path $Studio "VC\Auxiliary\Build\vcvars64.bat") $Source $Out 2>&1
-    if ($LASTEXITCODE -eq 0) { return $true }
-    $log | ForEach-Object { "$_" } | Select-String -Pattern "error|FAILED" | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line)" }
-    return $false
-}
 
 # The first lines of a sanitizer's report in a program's output: what it found and where.
 function Show-Report([string[]]$Out) {
@@ -151,6 +138,12 @@ if ($Cross) {
         }
         if (-not $ok -or -not (Test "apps from $($set.Name)" (Join-Path $build "strata_tests.exe") @("--apps", (Join-Path $base "apps")))) { $failed = $true }
     }
+}
+
+# ---- fuzzing: the readers of outside text, under AddressSanitizer ----
+if ($Fuzz -gt 0) {
+    & (Join-Path $PSScriptRoot "fuzz.ps1") -Seconds $Fuzz
+    if ($LASTEXITCODE -ne 0) { $failed = $true }
 }
 
 if ($failed) { exit 1 }

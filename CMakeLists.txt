@@ -10,6 +10,21 @@ set(STRATA_APPS_OUT "${CMAKE_BINARY_DIR}/apps" CACHE PATH "Output folder for app
 # Warnings, sanitizers and protections come from the same function the apps use (strata_target_flags).
 include(cmake/StrataApp.cmake)
 
+# -DSTRATA_FUZZ=ON builds the fuzz programs only (tests/fuzz): everything under AddressSanitizer through
+# strata_target_flags, with its warnings and protections, and the host's own code instrumented for
+# libFuzzer as well. With cl, configure it as RelWithDebInfo.
+option(STRATA_FUZZ "Build the fuzz programs, with AddressSanitizer and libFuzzer" OFF)
+if(STRATA_FUZZ)
+  if(NOT MSVC)
+    message(FATAL_ERROR "STRATA_FUZZ is set up for cl so far")
+  endif()
+  # A plain variable over the cache setting, for the host, its apps and the fuzz programs alike.
+  set(STRATA_SANITIZE address)
+  set(STRATA_FUZZ_FLAGS /fsanitize=fuzzer)
+endif()
+# The fuzz targets, one per reader of outside text. strata_tests replays their saved inputs.
+file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/Fuzz*.cpp")
+
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
 add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
   src/Data.cpp src/Views.cpp src/Crypto.cpp third_party/pugixml/pugixml.cpp)
@@ -59,10 +74,6 @@ if(MSVC)
   target_compile_options(strata_server PRIVATE /bigobj)
 endif()
 
-add_executable(strata src/Cli.cpp)
-target_link_libraries(strata PRIVATE strata_server)
-strata_copy_beside(strata ${STRATA_OPENSSL_DLLS})
-
 # Every folder under apps/ with a CMakeLists.txt is an app.
 file(GLOB app_dirs LIST_DIRECTORIES true "${CMAKE_SOURCE_DIR}/apps/*")
 foreach(dir ${app_dirs})
@@ -71,18 +82,32 @@ foreach(dir ${app_dirs})
     add_subdirectory("${dir}" "apps_build/${app_name}")
   endif()
 endforeach()
-add_subdirectory(tests/fixtures)
 get_property(app_targets GLOBAL PROPERTY STRATA_APP_TARGETS)
+if(STRATA_FUZZ)
+  foreach(target strata_core strata_server)
+    strata_target_flags(${target})
+    target_compile_options(${target} PRIVATE ${STRATA_FUZZ_FLAGS})
+  endforeach()
+  add_subdirectory(tests/fuzz)
+  return()
+endif()
+
+add_executable(strata src/Cli.cpp)
+target_link_libraries(strata PRIVATE strata_server)
+strata_copy_beside(strata ${STRATA_OPENSSL_DLLS})
+
+add_subdirectory(tests/fixtures)
 get_property(fixture_targets GLOBAL PROPERTY STRATA_FIXTURE_TARGETS)
 
 enable_testing()
-add_executable(strata_tests tests/Tests.cpp)
+add_executable(strata_tests tests/Tests.cpp tests/fuzz/Harness.cpp ${STRATA_FUZZ_SOURCES})
 target_link_libraries(strata_tests PRIVATE strata_server Threads::Threads)
-target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src" third_party/nlohmann)
+target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src" third_party/nlohmann third_party/pugixml)
 if(MSVC)
   target_compile_options(strata_tests PRIVATE /bigobj)
 endif()
-target_compile_definitions(strata_tests PRIVATE STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}")
+target_compile_definitions(strata_tests PRIVATE STRATA_APPS_DIR="${STRATA_APPS_OUT}" STRATA_FIXTURES_DIR="${CMAKE_BINARY_DIR}/fixtures" STRATA_LIB_EXT="${CMAKE_SHARED_LIBRARY_SUFFIX}"
+  STRATA_FUZZ_DIR="${CMAKE_SOURCE_DIR}/tests/fuzz")
 add_dependencies(strata_tests ${fixture_targets})
 if(app_targets)
   add_dependencies(strata_tests ${app_targets})

@@ -136,11 +136,11 @@ namespace Strata
 				}
 				catch (const std::exception& Exception)
 				{
-					Detail::SetError(Env, Exception.what());
+					Detail::Fail(Env, &Exception);
 				}
 				catch (...)
 				{
-					Detail::SetError(Env, "unknown error");
+					Detail::Fail(Env, nullptr);
 				}
 				return 0;
 			}

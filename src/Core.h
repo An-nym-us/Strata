@@ -21,6 +21,11 @@
 #include <unordered_set>
 #include <vector>
 
+namespace pugi
+{
+	class xml_document;
+}
+
 namespace Strata::Core
 {
 
@@ -65,8 +70,14 @@ namespace Strata::Core
 		std::string Text() const;
 	};
 	int Compare(const FVal& Left, const FVal& Right);
-	// Checks that `In` is JSON and gives it back in one fixed spelling; false if it is not JSON.
+	// Checks that `In` is JSON and gives it back in one fixed spelling; false if it is not JSON,
+	// or nested deeper than JSON from a request may be (DeepestJson).
 	bool NormalizeJson(const std::string& In, std::string& Out);
+	// Whether JSON text opens more than `Most` brackets inside each other, found in one pass
+	// without reading it. What reads JSON calls itself once per level, so a text of a million
+	// brackets would run the program out of stack: this is checked before anything reads it.
+	bool NestedDeeperThan(std::string_view Json, int Most);
+	inline constexpr int DeepestJson = 64;
 
 	// ---- names and methods (process-wide) ----------------------------------------
 
@@ -679,6 +690,8 @@ namespace Strata::Core
 		FCache* Cache(FModelClass* Cls);
 		const st_blob* Blob(std::string_view Text);
 		void SetError(std::string_view Msg);
+		// A caught exception made the pending error; one that is not an FError is kept as a fault (Detail::Fail).
+		void Fail(const std::exception& Problem);
 		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
 	};
 
@@ -709,6 +722,10 @@ namespace Strata::Core
 	// named in `Upgrade`) runs its migration steps and loads its data files again.
 	// One transaction: throws Strata::FError and changes nothing when a step fails.
 	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// One data file of `App`, loaded as installing the app loads it: XML (record, menuitem,
+	// function, delete), or CSV when `File` ends in .csv (named after its model). Throws
+	// Strata::FError naming the app and the file; what it wrote is in Env's transaction.
+	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes);
 	// A value written as Python in a view or an action ("[('state', '=', 'draft')]",
 	// "{'default_type': 'out'}") as JSON text; false when it is more than plain values.
 	bool PythonToJson(std::string_view Source, std::string& Json);
@@ -722,6 +739,29 @@ namespace Strata::Core
 	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values);
 	// get_view on every model, and the check a view goes through when it is saved.
 	void DefineViewMethods(FAppDef& App);
+	// How an XML document is built, found without one call per level: how deep it goes, how many
+	// nodes it has, the most children or attributes one node has, and the characters of its text
+	// and attributes. What goes through a view or a data file
+	// calls itself once per level, so one nested without end would run the program out of stack:
+	// no screen or data file needs more than DeepestXml. What an XPath expression costs grows
+	// with the nodes and their children, so a view, with every change made to it, is kept to
+	// LargestView nodes, WidestView children or attributes of one node and LongestView characters
+	// (no screen needs more either).
+	struct FXmlShape
+	{
+		int Depth = 0;
+		int Nodes = 0;
+		int Widest = 0;
+		size_t Characters = 0;
+		// Each text's characters times the elements it is inside: what reading the text of every
+		// element (an XPath condition like [field='x'] does) copies.
+		size_t DeepText = 0;
+	};
+	FXmlShape XmlShape(const pugi::xml_document& Doc);
+	inline constexpr int DeepestXml = 100;
+	inline constexpr int LargestView = 10000;
+	inline constexpr int WidestView = 1000;
+	inline constexpr size_t LongestView = 1000000;
 	// After an app left: its data records in the models that stay go with it.
 	void DropAppData(FDatabase& Database, const std::string& App);
 	void DefineBaseApp(FAppDef& App);
