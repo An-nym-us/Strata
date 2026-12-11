@@ -1,0 +1,166 @@
+// What the screens share: the menu, the language, what was already asked of
+// the server, and the message bar.
+import { reactive } from 'vue'
+
+import { api, session } from './api.js'
+import { parseXml } from './xml.js'
+
+export const state = reactive({
+  ready: false,
+  languages: [], // besides the one the apps are written in
+  menus: [],
+  message: null, // { kind: 'error' | 'ok', text }
+  names: {}, // model -> { id: display name }
+  lists: {}, // action id -> what its list was showing (search, page), to come back to
+})
+
+const actions = new Map()
+const screens = new Map()
+let messageTimer = null
+
+export function notify(text, kind = 'error') {
+  state.message = { kind, text }
+  clearTimeout(messageTimer)
+  messageTimer = setTimeout(() => (state.message = null), kind === 'error' ? 9000 : 2500)
+}
+
+// Runs something that asks the server; a refusal shows in the message bar.
+export async function attempt(work) {
+  try {
+    return await work()
+  } catch (problem) {
+    notify(problem.message || String(problem))
+    return undefined
+  }
+}
+
+export async function start() {
+  const info = await api.info()
+  state.languages = info.languages || []
+  if (session.lang && !state.languages.includes(session.lang)) {
+    session.lang = ''
+  }
+  state.menus = await api.menus()
+  state.ready = true
+}
+
+// Dark unless light was chosen; kept for the next visit.
+export function setTheme(theme) {
+  session.theme = theme === 'light' ? 'light' : 'dark'
+  localStorage.setItem('strata.theme', session.theme)
+  document.documentElement.dataset.theme = session.theme
+}
+
+export async function setLanguage(lang) {
+  session.lang = lang
+  localStorage.setItem('strata.lang', lang)
+  actions.clear()
+  screens.clear()
+  state.menus = await api.menus()
+}
+
+export function loadAction(id) {
+  if (!actions.has(id)) {
+    actions.set(id, api.action(id))
+    actions.get(id).catch(() => actions.delete(id))
+  }
+  return actions.get(id)
+}
+
+// A model's views, read into trees, and its fields by name.
+// `views` is what get_views takes: [[view id or false, 'list'], ...].
+export function loadViews(model, views) {
+  const key = `${model}|${JSON.stringify(views)}`
+  if (!screens.has(key)) {
+    const asked = api.model(model, 'get_views', { views }).then((got) => {
+      const out = { model, fields: {}, ids: {} }
+      for (const field of got.fields) {
+        out.fields[field.name] = field
+      }
+      for (const [type, view] of Object.entries(got.views)) {
+        out[type] = parseXml(view.arch)
+        out.ids[type] = view.id
+      }
+      return out
+    })
+    screens.set(key, asked)
+    asked.catch(() => screens.delete(key))
+  }
+  return screens.get(key)
+}
+
+// The views an action's screens need: its list and form, and the search panel.
+export function loadActionViews(action) {
+  const idOf = (type) => {
+    const pair = action.views.find((view) => view[1] === type)
+    return pair && pair[0] ? pair[0] : false
+  }
+  return loadViews(action.res_model, [
+    [idOf('list'), 'list'],
+    [idOf('form'), 'form'],
+    [action.search_view_id || false, 'search'],
+  ])
+}
+
+// ---- the names of records shown as tags: asked for together, kept ----------------------
+
+const wanted = new Map()
+
+async function fetchNames(model) {
+  const ids = [...wanted.get(model)]
+  wanted.delete(model)
+  let pairs = []
+  try {
+    pairs = (await api.model(model, 'name_search', { name: '', domain: [['id', 'in', ids]], limit: 0 })).result
+  } catch {
+    // shown by id below
+  }
+  const known = { ...(state.names[model] || {}) }
+  for (const [id, name] of pairs) {
+    known[id] = name
+  }
+  for (const id of ids) {
+    if (!(id in known)) {
+      known[id] = `#${id}`
+    }
+  }
+  state.names[model] = known
+}
+
+export function nameOf(model, id) {
+  const known = state.names[model]
+  if (known && id in known) {
+    return known[id]
+  }
+  if (!wanted.has(model)) {
+    wanted.set(model, new Set())
+    setTimeout(() => fetchNames(model), 0)
+  }
+  wanted.get(model).add(id)
+  return '...'
+}
+
+export function rememberName(model, id, name) {
+  state.names[model] = { ...(state.names[model] || {}), [id]: name }
+}
+
+// ---- the menu ---------------------------------------------------------------------------
+
+// The first entry at or below this one that opens something.
+export function firstAction(menu) {
+  if (menu.action && menu.action.model === 'ir.actions.act_window') {
+    return menu
+  }
+  for (const child of menu.children || []) {
+    const found = firstAction(child)
+    if (found) {
+      return found
+    }
+  }
+  return null
+}
+
+export function menuRoute(menu, rootId) {
+  const target = firstAction(menu)
+  return target ? { name: 'action', params: { action: target.action.id }, query: { m: rootId } } : null
+}

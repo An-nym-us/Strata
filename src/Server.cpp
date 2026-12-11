@@ -18,6 +18,7 @@
 #include <cctype>
 #include <iostream>
 #include <condition_variable>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -975,6 +976,7 @@ namespace Strata::Server
 			}
 			Json["installed"] = std::move(Apps);
 			Json["default_limit"] = DefaultLimit;
+			Json["languages"] = Host::Languages(); // those the apps have texts for, besides the one they are written in
 			return Json;
 		}
 
@@ -2276,6 +2278,7 @@ namespace Strata::Server
 		std::mutex JobsMu;
 		std::condition_variable JobsWake;
 		bool bJobsStop = false;
+		std::string Client; // the folder of pages ServeClient() was given
 	};
 
 	FServer::FServer() : Impl(std::make_unique<FImpl>())
@@ -2342,6 +2345,19 @@ namespace Strata::Server
 			}
 			return FResult::Unhandled;
 		});
+		if (!Impl->Client.empty())
+		{ // the web client's pages: files are looked for first, so /api stays what it is
+			Http.set_mount_point("/", Impl->Client);
+			Http.set_file_request_handler([](const httplib::Request& Req, httplib::Response& Res)
+			{
+				// The page names its scripts by their content, so they may be kept; the page itself is asked for each time,
+				// or a browser would go on showing the client as it was before it was built again.
+				if (Req.path.rfind("/assets/", 0) != 0)
+				{
+					Res.set_header("Cache-Control", "no-cache");
+				}
+			});
+		}
 		const auto Serve = [](const httplib::Request& Req, httplib::Response& Res)
 		{ Send(Res, Handle(Req.method, Req.path, Req.body)); };
 		Http.Get(".*", Serve);
@@ -2365,6 +2381,22 @@ namespace Strata::Server
 		Impl->Thread = std::thread([this]
 		{ Impl->Http.listen_after_bind(); });
 		Http.wait_until_ready();
+		return true;
+	}
+
+	bool FServer::ServeClient(const std::string& Folder, std::string& Err)
+	{
+		if (Impl->Thread.joinable())
+		{
+			Err = "the pages to serve are named before the server starts";
+			return false;
+		}
+		if (!std::ifstream(Folder + "/index.html").good())
+		{
+			Err = "there is no index.html in " + Folder + " (build the web client first: npm run build, in the client folder)";
+			return false;
+		}
+		Impl->Client = Folder;
 		return true;
 	}
 

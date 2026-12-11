@@ -51,7 +51,7 @@ msgstr ""
 
 #: model res.partner
 msgctxt "res.partner,field.tag_ids"
-msgid "Tag Ids"
+msgid "Tags"
 msgstr ""
 
 #: model res.partner

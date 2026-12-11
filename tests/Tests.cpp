@@ -11,6 +11,8 @@
 
 #include <json.hpp>
 
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -3766,7 +3768,8 @@ static void ViewTests(const std::string& Postgres)
 		CHECK(Post("/api/actions/" + std::to_string(ActionId), French).Body["name"] == "Les equipes");
 		FJsonDoc Asked = J(R"({"views": [[false, "search"]], "context": {"lang": "fr"}})");
 		CHECK(Has(Post("/api/models/t.team/get_views", Asked).Body["views"]["search"]["arch"].get<std::string>(), R"(<filter name="remote" string="A distance")"));
-		CHECK(Has(Get("/api/menus").Body.dump(), "\"Teams\"")); // and the next request is not French because that one was
+		CHECK(Has(Get("/api/menus").Body.dump(), "\"Teams\""));     // and the next request is not French because that one was
+		CHECK(Has(Get("/api").Body["languages"].dump(), "\"fr\"")); // what a client offers to switch to
 		// For translators: the texts of the app's screens.
 		bool bMenu = false, bView = false;
 		for (const Host::FTextInfo& Text : Host::ModelTexts("tdata"))
@@ -3786,6 +3789,38 @@ static void ViewTests(const std::string& Postgres)
 		CHECK_EQ(ArchOf(Env["t.team"], 0, "list"), std::string(R"(<list><field name="name"/><field name="size"/></list>)"));
 		CHECK(!Has(ArchOf(Env["t.team"], 0, "form"), "budget"));
 		CHECK_EQ(Base::SearchCount(Env["ir.ui.view"], FDomain{{"model", ST_EQ, "t.team"}}), int64_t(3));
+	});
+}
+
+static void ClientPagesTest()
+{
+	Run("the web client's pages are served next to /api", [&]
+	{
+		namespace fs = std::filesystem;
+		const fs::path Folder = fs::temp_directory_path() / "strata_client_pages_test";
+		fs::remove_all(Folder);
+		fs::create_directories(Folder / "assets");
+		std::string Err;
+		{
+			Server::FServer Empty;
+			CHECK(!Empty.ServeClient(Folder.string(), Err) && Has(Err, "there is no index.html in"));
+		}
+		std::ofstream(Folder / "index.html") << "<!doctype html><title>Strata</title><script src=\"/assets/app.js\"></script>";
+		std::ofstream(Folder / "assets" / "app.js") << "console.log('strata')";
+		Server::FServer Server;
+		CHECK(Server.ServeClient(Folder.string(), Err));
+		CHECK(Server.Start("127.0.0.1", 0, Err));
+		const Server::FReply Page = Server::Request("127.0.0.1", Server.Port(), "GET", "/");
+		CHECK(Page.Status == 200 && Has(Page.Body, "<title>Strata</title>") && Has(Page.Header("Content-Type"), "text/html"));
+		CHECK_EQ(Page.Header("Cache-Control"), std::string("no-cache")); // a client built again is seen at once
+		const Server::FReply Script = Server::Request("127.0.0.1", Server.Port(), "GET", "/assets/app.js");
+		CHECK(Script.Status == 200 && Script.Body == "console.log('strata')" && Script.Header("Cache-Control").empty());
+		const Server::FReply Info = Server::Request("127.0.0.1", Server.Port(), "GET", "/api");
+		CHECK(Info.Status == 200 && Has(Info.Body, "\"interface\""));
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/nothing.txt").Status, 404);
+		CHECK(!Server.ServeClient(Folder.string(), Err) && Has(Err, "before the server starts"));
+		Server.Stop();
+		fs::remove_all(Folder);
 	});
 }
 
@@ -3817,6 +3852,7 @@ int main(int argc, char** argv)
 	ModelTests(Postgres);
 	DataTests(Postgres);
 	ViewTests(Postgres);
+	ClientPagesTest();
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

@@ -33,6 +33,7 @@ namespace
 					 "      --install <app>[,<app>...]         install these apps first\n"
 					 "      --upgrade <app>[,<app>...]         load these apps' data files again\n"
 					 "      --port <number>                    listen on another port\n"
+					 "      --client <folder>                  also serve the web client built in that folder (client/dist)\n"
 					 "      --db <storage>                     where records are kept, for example postgres:dbname=mydb\n"
 					 "                                         (or set STRATA_DATABASE, which keeps it off the command line)\n";
 		return 2;
@@ -429,7 +430,7 @@ STRATA_APP()
 		{
 			return Usage();
 		}
-		std::string Storage, Err;
+		std::string Storage, Err, Client;
 		std::vector<std::string> InstallList, Upgrade;
 		int Port = 8700;
 		if (const char* FromEnv = std::getenv("STRATA_DATABASE"))
@@ -451,6 +452,10 @@ STRATA_APP()
 			else if (Args[Index] == "--db" && bMore)
 			{
 				Storage = Args[++Index];
+			}
+			else if (Args[Index] == "--client" && bMore)
+			{
+				Client = Args[++Index];
 			}
 			else if ((Args[Index] == "--install" || Args[Index] == "--upgrade") && bMore)
 			{
@@ -493,6 +498,11 @@ STRATA_APP()
 			return 1;
 		}
 		Server::FServer Server;
+		if (!Client.empty() && !Server.ServeClient(Client, Err))
+		{
+			std::cerr << Err << "\n";
+			return 1;
+		}
 		if (!Server.Start("127.0.0.1", Port, Err))
 		{
 			std::cerr << Err << "\n";
@@ -507,8 +517,13 @@ STRATA_APP()
 		{
 			std::cout << " " << App;
 		}
-		std::cout << "\n  http://127.0.0.1:" << Server.Port() << "/api\n"
-				  << "  only this computer can connect: there are no logins yet\n";
+		std::cout << "\n  http://127.0.0.1:" << Server.Port() << "/api\n";
+		if (!Client.empty())
+		{
+			std::cout << "  http://127.0.0.1:" << Server.Port() << "/      the web client\n";
+		}
+		std::cout
+			<< "  only this computer can connect: there are no logins yet\n";
 		if (Storage.empty())
 		{
 			std::cout << "  records are kept in memory and are gone when the server stops (use --db or STRATA_DATABASE to keep them)\n";

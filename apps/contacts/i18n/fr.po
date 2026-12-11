@@ -49,8 +49,9 @@ msgid "Company"
 msgstr "Société"
 
 #: model res.partner
+# the text changed; it was "Tag Ids" = "Étiquettes"
 msgctxt "res.partner,field.tag_ids"
-msgid "Tag Ids"
+msgid "Tags"
 msgstr "Étiquettes"
 
 #: model res.partner

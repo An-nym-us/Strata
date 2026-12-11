@@ -64,6 +64,8 @@ namespace Strata::Server
 		// `Port` 0 picks a free one.
 		bool Start(const std::string& Address, int Port, std::string& Err);
 		int Port() const;
+		// Before Start(): also serve the web client's built pages (client/dist) at "/".
+		bool ServeClient(const std::string& Folder, std::string& Err);
 		// Runs the scheduled jobs (ir.cron) that are due every so often, and once an
 		// hour clears out wizards' records. Stops with the server.
 		void StartJobs(int EverySeconds = 60);

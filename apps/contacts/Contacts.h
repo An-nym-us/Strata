@@ -34,7 +34,7 @@ struct FResPartner : Strata::TModel<FResPartner>
 	Strata::FChar Name = Char("name").Required().String("Name");
 	Strata::FChar Email = Char("email");
 	Strata::FSelection Kind = Selection("kind", {{"person", "Person"}, {"company", "Company"}}).Default("person");
-	Strata::TMany2many<FResPartnerTag> TagIds = Many2many("tag_ids", "res.partner.tag");
+	Strata::TMany2many<FResPartnerTag> TagIds = Many2many("tag_ids", "res.partner.tag").String("Tags");
 
 	STRATA_METHOD("greeting", Greeting)
 	std::string Greeting_Implementation()

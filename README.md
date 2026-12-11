@@ -564,6 +564,53 @@ texts in views in another language; `strata gather` collects all of them.
 Conditions written the Odoo way (`domain="[('state', '=', 'draft')]"`) are kept
 and, where they are plain values, also given as JSON in `domain-json`.
 
+## The web client
+
+`client/` is a Vue 3 application that draws the installed apps from what the
+server sends: the menu, the window actions and the views. An app gets its
+screens by shipping views; nothing is written in JavaScript per app.
+
+```
+cd client
+npm install
+npm run build
+cd ..
+build/strata serve build/apps --install sale --client client/dist
+```
+
+then open `http://127.0.0.1:8700/`. While working on the client itself, run
+`strata serve build/apps --install sale` and, in `client/`, `npm run dev`:
+the pages reload as you edit and `/api` goes to the server.
+
+```mermaid
+flowchart LR
+    Home["Home: the apps"] -->|/api/menus| Menu["an app's menu"]
+    Menu -->|/api/actions/id| Action["window action"]
+    Action -->|get_views| Screens["list, form and search views + fields"]
+    Screens --> List["List: search, filters, group by,<br>sort, one page at a time"]
+    Screens --> Form["Form: fields by type, lines,<br>buttons, onchange"]
+    List -->|search, count, read_group| Server[(Strata)]
+    Form -->|read, create, write, call, onchange| Server
+```
+
+| Screen | What it does |
+| --- | --- |
+| Home | every app that has a menu, as a grid of icons; type to narrow, Enter opens the first |
+| List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
+| Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
+| Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
+
+It is dark by default; the button in the bar switches to light. The language
+box lists the languages the apps have texts for.
+
+A list never asks for more than the page on screen (80 records unless the
+action says otherwise), a look-up asks for eight matches, and groups are
+counted by the database, so it stays usable on tables with millions of rows.
+
+Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
+out conditions such as `state != 'draft'`, `domain.js` joins search
+conditions, and `components/` holds the screens. `npm test` runs their tests.
+
 ## Use it from a host program
 
 ```cpp
@@ -818,7 +865,7 @@ both from the rule files in this folder.
 
 - Graph, pivot and calendar views; reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
-- The web client (Vue)
+- In the web client: kanban, calendar and chart screens; lists edited in place; app icons
 - Logins and access rules
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
