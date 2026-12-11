@@ -72,14 +72,26 @@ namespace Strata::Server
 
 		// A request's environment is its user's: there is no way to make one without saying who
 		// it is for, and none for the system (Host::NewEnvAs refuses user 1 and no one).
+		// The environment of the request this thread is answering: what tells whether a model or a
+		// field is there for the person asking (Core::KnowsModel, Core::FieldShown).
+		thread_local Core::FEnv* GAsking = nullptr;
+
 		struct FRequest
 		{
 			explicit FRequest(const Core::Auth::FWho& Who)
-				: Handle(Host::NewEnvAs(Who.Uid)), Env(Owner(Handle.get()))
+				: Handle(Host::NewEnvAs(Who.Uid)), Env(Owner(Handle.get())), Before(GAsking)
 			{
+				GAsking = Env;
 			}
+			~FRequest()
+			{
+				GAsking = Before;
+			}
+			FRequest(const FRequest&) = delete;
+			FRequest& operator=(const FRequest&) = delete;
 			Host::FEnvPtr Handle;
 			Core::FEnv* Env;
+			Core::FEnv* Before;                   // the request this one was made inside of, if any
 			std::deque<std::vector<st_id>> Lists; // id lists that values point at
 			std::deque<FDomain> Domains;
 			std::deque<st_domain> RawDomains;
@@ -104,11 +116,32 @@ namespace Strata::Server
 		{
 			const st_name NameId = FindName(Name);
 			FModelClass* Model = NameId ? Rq.Env->Reg->Get(NameId) : nullptr;
-			if (!Model)
-			{
+			if (!Model || !Core::KnowsModel(Rq.Env, Model))
+			{ // a model the user is allowed nothing on is answered as one that does not exist
 				Fail(404, "there is no model '" + Shown(Name) + "'");
 			}
 			return Model;
+		}
+
+		// Whether the field is there for the person asking: not a secret one, and not one kept for
+		// roles they hold none of.
+		bool Seen(const FModelClass* Model, const Core::FField& Field)
+		{
+			return GAsking && Core::FieldShown(GAsking, Model, Field);
+		}
+
+		// What a path under /api that leads nowhere is answered with. The list of apps is not named:
+		// it is the administrators', and for anyone else it is one of these paths.
+		std::string NoSuchPath(const std::string& Name)
+		{
+			return "there is no '" + Shown(Name) + "' under /api; there are /api/models, /api/menus and /api/actions/<id>";
+		}
+
+		// Whether the person asking administers the database (Settings). Only they are told which apps
+		// there are, and which app gave a field or a method.
+		bool Administers()
+		{
+			return GAsking && Core::HoldsNamed(GAsking, {"base.group_system"});
 		}
 
 		int FindField(const FModelClass* Model, std::string_view Name)
@@ -120,13 +153,10 @@ namespace Strata::Server
 		const Core::FField& FieldOf(const FModelClass* Model, std::string_view Name)
 		{
 			const int Fi = FindField(Model, Name);
-			if (Fi < 0)
-			{
-				Fail(400, "model '" + Model->NameS + "' has no field '" + Shown(Name) + "'");
-			}
-			if (Model->Fields[Fi].Flags & ST_FF_SECRET)
-			{ // a password, a key, a token's hash: every name a request gives comes through here
-				Fail(403, "'" + Model->NameS + "." + Shown(Name) + "' is kept secret: it is never sent, searched by or written from outside");
+			if (Fi < 0 || !Seen(Model, Model->Fields[Fi]))
+			{ // every name a request gives comes through here: a secret field (a password, a key, a
+				// token's hash) and one kept for other roles are answered as a field that does not exist
+				Fail(400, Core::NoSuchField(Model, Shown(Name)));
 			}
 			return Model->Fields[Fi];
 		}
@@ -655,10 +685,10 @@ namespace Strata::Server
 		{
 			std::vector<uint32_t> Slots;
 			if (!Fields || Fields->is_null())
-			{ // every field, but the secret ones
+			{ // every field that is there for the person asking
 				for (uint32_t Index = 0; Index < Model->Fields.size(); ++Index)
 				{
-					if (!(Model->Fields[Index].Flags & ST_FF_SECRET))
+					if (Seen(Model, Model->Fields[Index]))
 					{
 						Slots.push_back(Index);
 					}
@@ -886,7 +916,10 @@ namespace Strata::Server
 			{
 				Json["kept_on"] = NameOf(Field.ParentModel);
 			}
-			Json["apps"] = Field.Apps;
+			if (Administers())
+			{
+				Json["apps"] = Field.Apps;
+			}
 			return Json;
 		}
 
@@ -901,6 +934,20 @@ namespace Strata::Server
 			return Json;
 		}
 
+		// The models that are there for the person asking, each in a line.
+		FJson ModelsJson(FRequest& Rq)
+		{
+			FJson Out = FJson::array();
+			for (const auto& Model : Rq.Env->Reg->Models)
+			{
+				if (Core::KnowsModel(Rq.Env, Model.get()))
+				{
+					Out.push_back(ModelSummary(Model.get()));
+				}
+			}
+			return Out;
+		}
+
 		FJson ModelJson(const FModelClass* Model)
 		{
 			FJson Json = ModelSummary(Model);
@@ -911,8 +958,8 @@ namespace Strata::Server
 			FJson Fields = FJson::array();
 			for (const Core::FField& Field : Model->Fields)
 			{
-				if (!(Field.Flags & ST_FF_SECRET))
-				{ // a secret field is not described: nothing outside can use it
+				if (Seen(Model, Field))
+				{ // a field that is not there for the person asking is not described
 					Fields.push_back(FieldJson(Model, Field));
 				}
 			}
@@ -936,7 +983,10 @@ namespace Strata::Server
 				Method["args"] = std::move(Args);
 				Method["returns"] = SigName(Sig & 15);
 				Method["remote"] = Remote(Name, Sig);
-				Method["apps"] = Model->ChainOwner[Id]; // newest override first
+				if (Administers())
+				{
+					Method["apps"] = Model->ChainOwner[Id]; // newest override first
+				}
 				Methods.push_back(std::move(Method));
 			}
 			Json["methods"] = std::move(Methods);
@@ -948,12 +998,15 @@ namespace Strata::Server
 			FJson Json = FJson::object();
 			Json["name"] = "strata";
 			Json["interface"] = STRATA_ABI_VERSION;
-			FJson Apps = FJson::array();
-			for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
+			if (Administers())
 			{
-				Apps.push_back(AppDef->Name);
+				FJson Apps = FJson::array();
+				for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
+				{
+					Apps.push_back(AppDef->Name);
+				}
+				Json["installed"] = std::move(Apps);
 			}
-			Json["installed"] = std::move(Apps);
 			Json["default_limit"] = DefaultLimit;
 			Json["languages"] = Host::Languages(); // those the apps have texts for, besides the one they are written in
 			return Json;
@@ -1236,7 +1289,8 @@ namespace Strata::Server
 			return Out;
 		}
 
-		// Values a method gave for a record of `Model` (defaults, what an onchange sets), without the secret ones.
+		// Values a method gave for a record of `Model` (defaults, what an onchange sets), without the
+		// fields that are not there for the person asking.
 		FJson ValsJson(const FModelClass* Model, const FVals& Vals)
 		{
 			FJson Out = FJson::object();
@@ -1244,7 +1298,7 @@ namespace Strata::Server
 			{
 				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
 				{
-					if (const int Fi = Model->Find(Key); Fi >= 0 && (Model->Fields[Fi].Flags & ST_FF_SECRET))
+					if (const int Fi = Model->Find(Key); Fi >= 0 && !Seen(Model, Model->Fields[Fi]))
 					{
 						continue;
 					}
@@ -1349,6 +1403,7 @@ namespace Strata::Server
 					Fail(400, "\"field\" is the name of the field that was changed");
 				}
 				Field = In["field"].get<std::string>();
+				FieldOf(Model, Field); // a name the model does not have, or not for this user, is refused here
 			}
 			FJson Out = FJson::object();
 			Out["value"] = ValsJson(Model, Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
@@ -1488,12 +1543,31 @@ namespace Strata::Server
 			return Text ? *Text : Source;
 		}
 
+		// The model a window action opens, if the person asking may read it: only then is the action
+		// there for them. Null for an action that is gone, too.
+		const FModelClass* Opens(FRequest& Rq, const FRecordset& Action)
+		{
+			if (Action.IsEmpty())
+			{
+				return nullptr;
+			}
+			const st_name Name = FindName(TextOf(Action, "res_model"));
+			const FModelClass* Model = Name ? Rq.Env->Reg->Get(Name) : nullptr;
+			return Model && Core::Allowed(Rq.Env, Model, ST_PERM_READ) ? Model : nullptr;
+		}
+
 		// The menu, as a tree: [{"id", "name", "sequence", "action": {"model", "id"} or null, "children": [...]}].
+		// Only what is there for the person asking: an entry kept for roles they hold none of is left
+		// out with everything under it, so is one that opens records they may not read, and so is one
+		// that opens nothing and has nothing left under it. The menu itself is read as the system,
+		// as views are: what a user gets of it is decided here, not by rights on ir.ui.menu.
 		FJson MenusJson(FRequest& Rq)
 		{
-			const Strata::FEnv Env(Rq.Env->Raw());
+			const Strata::FEnv Env = Strata::FEnv(Rq.Env->Raw()).Sudo();
 			const std::map<st_id, std::string> Keys = ExternalIds(Env, "ir.ui.menu");
 			const FRecordset Menus = Base::Search(Env["ir.ui.menu"], FDomain().OrderBy("sequence, id"));
+			const FRecordset Actions = Env["ir.actions.act_window"];
+			std::set<st_id> Opening; // entries with an action the user may use
 			std::map<st_id, FJson> Nodes;
 			std::map<st_id, std::vector<st_id>> Children;
 			for (uint32_t Index = 0; Index < Menus.Num(); ++Index)
@@ -1510,9 +1584,19 @@ namespace Strata::Server
 				}
 				const size_t Comma = Action.find(',');
 				Node["action"] = nullptr;
+				if (!Core::HoldsAny(Rq.Env, Menu.Related("group_ids").Ids()) && !Menu.Related("group_ids").IsEmpty())
+				{
+					continue; // not for this user: nothing under it is reached either
+				}
 				if (Comma != std::string::npos)
 				{
-					Node["action"] = FJson{{"model", Action.substr(0, Comma)}, {"id", std::atoll(Action.c_str() + Comma + 1)}};
+					const st_id ActionId = std::atoll(Action.c_str() + Comma + 1);
+					if (Action.substr(0, Comma) != "ir.actions.act_window" || !Opens(Rq, Actions.Browse({ActionId}).Exists()))
+					{
+						continue;
+					}
+					Node["action"] = FJson{{"model", Action.substr(0, Comma)}, {"id", ActionId}};
+					Opening.insert(Menu.Id());
 				}
 				Nodes[Menu.Id()] = std::move(Node);
 				const FValue Parent = Menu.Get("parent_id");
@@ -1525,7 +1609,10 @@ namespace Strata::Server
 				{
 					FJson Node = Nodes[Id];
 					Node["children"] = Below(Id);
-					Out.push_back(std::move(Node));
+					if (Opening.count(Id) || !Node["children"].empty())
+					{ // an entry that opens nothing and holds nothing is not shown
+						Out.push_back(std::move(Node));
+					}
 				}
 				return Out;
 			};
@@ -1537,9 +1624,9 @@ namespace Strata::Server
 		{
 			const Strata::FEnv Env(Rq.Env->Raw());
 			const st_id Id = std::atoll(IdText.c_str());
-			const FRecordset Action = Env["ir.actions.act_window"].Browse({Id}).Exists();
-			if (Action.IsEmpty())
-			{
+			const FRecordset Action = Env.Sudo()["ir.actions.act_window"].Browse({Id}).Exists();
+			if (!Opens(Rq, Action))
+			{ // the same answer for an action that is gone and for one that opens what the user may not read
 				Fail(404, "there is no window action with id " + Shown(IdText));
 			}
 			FJson Out = FJson::object();
@@ -1726,7 +1813,7 @@ namespace Strata::Server
 					FJson All = FJson::array();
 					for (const FField& Field : Model->Fields)
 					{
-						if (!(Field.Flags & ST_FF_SECRET))
+						if (Seen(Model, Field))
 						{
 							All.push_back(NameOf(Field.Name));
 						}
@@ -1902,18 +1989,13 @@ namespace Strata::Server
 				{
 					return InfoJson(Rq);
 				}
-				if (Method == "apps")
+				if (Method == "apps" && Administers())
 				{
 					return AppsJson(Rq);
 				}
 				if (Method == "models")
 				{
-					FJson Out = FJson::array();
-					for (const auto& Model : Rq.Env->Reg->Models)
-					{
-						Out.push_back(ModelSummary(Model.get()));
-					}
-					return Out;
+					return ModelsJson(Rq);
 				}
 				if (Method == "model")
 				{
@@ -1923,7 +2005,7 @@ namespace Strata::Server
 					}
 					return ModelJson(FindModel(Rq, Params["model"].get_ref<const std::string&>()));
 				}
-				Fail(404, "there is no method '" + Shown(Method) + "'; call '<model>.<action>', or info, apps, models or model");
+				Fail(404, "there is no method '" + Shown(Method) + "'; call '<model>.<action>', or info, models or model");
 			}
 			FModelClass* Model = FindModel(Rq, Method.substr(0, Dot));
 			return Act(Rq, Model, Method.substr(Dot + 1), Params);
@@ -2110,17 +2192,13 @@ namespace Strata::Server
 				{
 					Out = InfoJson(Rq);
 				}
-				else if (Parts.size() == 2 && Parts[1] == "apps")
+				else if (Parts.size() == 2 && Parts[1] == "apps" && Administers())
 				{
 					Out = AppsJson(Rq);
 				}
 				else if (Parts.size() == 2 && Parts[1] == "models")
 				{
-					Out = FJson::array();
-					for (const auto& Model : Rq.Env->Reg->Models)
-					{
-						Out.push_back(ModelSummary(Model.get()));
-					}
+					Out = ModelsJson(Rq);
 				}
 				else if (Parts.size() == 3 && Parts[1] == "models")
 				{
@@ -2128,7 +2206,7 @@ namespace Strata::Server
 				}
 				else
 				{
-					Fail(404, "there is no '" + Shown(Parts[1]) + "' under /api; there are /api/apps, /api/models, /api/menus and /api/actions/<id>");
+					Fail(404, NoSuchPath(Parts[1]));
 				}
 				if (!bGet)
 				{
@@ -2139,7 +2217,7 @@ namespace Strata::Server
 
 			if (Parts[1] != "models")
 			{
-				Fail(404, "there is no '" + Shown(Parts[1]) + "' under /api; there are /api/apps, /api/models, /api/menus and /api/actions/<id>");
+				Fail(404, NoSuchPath(Parts[1]));
 			}
 			FModelClass* Model = FindModel(Rq, Parts[2]);
 			const std::string& Action = Parts[3];

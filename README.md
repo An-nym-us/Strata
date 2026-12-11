@@ -393,6 +393,9 @@ value given. What a user may do and see is enforced (below), and so is who a req
 | `<record model="ir.rule">` with `domain_force` | `FRecordRule Mine = Rule("order_personal_rule", LOCTEXT(...), FDomain{{"user_id", ST_EQ, Strata::UserId}}).OnFor({"sale.group_sale_salesman"});` |
 | `user.id`, `user.partner_id.id`, `company_id`, `company_ids` in a rule | `Strata::UserId`, `UserPartner`, `UserCompany`, `UserCompanies` |
 | `fields.Char(groups=...)` for a password | `FChar Password = Char("password").Secret();` |
+| `fields.Float(groups="sale.group_sale_salesman")` | `FFloat Revenue = Float("revenue").Groups("sale.group_sale_salesman");` |
+| `<page groups="...">`, `<field groups="...">` in a view | the same attribute |
+| `<menuitem groups="base.group_system">` | the same attribute; the menu's `group_ids` |
 
 `Sudo()` gives the same records, the same user and the same caches with rights and
 rules not checked; what is reached from them (links, method calls, batches) carries
@@ -415,6 +418,35 @@ a `Secret()` field (the password, API keys, session tokens, and what reads one
 through a link) is never sent, described, written, searched by, sorted by or grouped by
 from outside, for an administrator either; a user's own code may not search or sort by
 one unless it works under `Sudo()`.
+
+### What is not there for a user
+
+A user is not to learn of what they cannot see. So what is kept from someone is not
+refused in words that name it: it is answered exactly as what does not exist, and it is
+left out of everything that lists.
+
+| What | For whom it is not there | How it shows |
+| --- | --- | --- |
+| a model | whoever is allowed none of read, write, create and delete on it | every request that names it gets the 404 of a model that does not exist; it is not in `GET /api/models` |
+| a menu entry | whoever holds none of the roles in its `groups=`; whoever may not read what its action opens; anyone, when it opens nothing and nothing is left under it | it is not in `GET /api/menus`, and neither is anything under it; the roles are not sent |
+| a window action | whoever may not read the model it opens | the 404 of an action that does not exist |
+| a field with `.Groups(...)` | whoever holds none of the roles | not described, not sent, not in a screen; a request that names it (to read, write, search, sort, group or total by) gets the answer of a field that does not exist |
+| a field that lists records (`order_ids`) | whoever may not read the model listed | the same |
+| a `Secret()` field | everyone outside | the same |
+| part of a screen with `groups=` | whoever holds none of the roles | taken out of the view, with any page or group it leaves empty; the attribute itself is never sent |
+| the list of apps, and which app gave a field or a method | whoever does not administer the database (Settings) | `/api/apps` is answered as a path that leads nowhere; the names are left out of `GET /api` and of a model's description |
+
+Someone who is allowed something on a model is told plainly what they may not do with
+it ("you may not unlink Sales order records"): that gives nothing away. A test asks for
+each kept thing and for a thing that does not exist and compares the two answers word
+for word. All of it is decided on the server; a client is sent only what is the user's.
+
+Unlike Odoo, an ordinary user reads none of the tables that say what exists and who may
+use it (`ir.model`, `res.groups`, `ir.model.access`, `ir.rule`, `ir.ui.menu`,
+`ir.actions.act_window`): whoever manages users reads roles, access rows, rules and the
+list of models, and the server reads menus and actions for everyone and sends each their
+own. Roles on a field are positive only (Odoo's `!group` is not read), and a field kept
+from a user is still worked out and stored: code reads and writes every field.
 
 ### What a user may do and see
 
@@ -1122,7 +1154,7 @@ memory.
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /api`, `/api/apps`, `/api/models` | | the server, its apps, its models |
+| `GET /api`, `/api/apps`, `/api/models` | | the server, its apps (administrators only), the models that are the user's |
 | `GET /api/models/<model>` | | fields (type, label, choices, ...) and methods (arguments, result) |
 | `POST /api/models/<model>/search` | `{"domain": [["name", "like", "A%"]], "order": "name desc", "offset": 0, "limit": 100, "fields": ["name"]}` | `{"ids": [...], "more": false, "records": [...]}` |
 | `POST /api/models/<model>/count` | `{"domain": [...]}` | `{"count": 42}` |
@@ -1302,7 +1334,6 @@ both from the rule files in this folder.
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
 - Encrypted connections (HTTPS), without which the server answers this computer only
-- Field-level limits (`groups=` on a field); menus and actions filtered by role
 - In the web client: a Settings app for users and roles, with API keys and giving a user a password (the server has all of them; no screens yet)
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)

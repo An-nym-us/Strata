@@ -830,6 +830,8 @@ namespace Strata
 		FChar WebIcon = Char("web_icon").String("Web Icon File");
 		// What the entry opens, written as Odoo keeps it: "ir.actions.act_window,12".
 		FChar Action = Char("action");
+		// The roles the entry is for; none: everyone. Whoever holds none of them is not sent it.
+		FMany2many GroupIds = Many2many("group_ids", "res.groups").Relation("ir_ui_menu_group_rel", "menu_id", "gid").String("Groups");
 	};
 
 	inline double FResCurrency::RateOn(FDateValue Day, st_id Company) const

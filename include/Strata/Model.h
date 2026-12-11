@@ -81,7 +81,8 @@ namespace Strata
 		struct TMemberKey : FMemberKeyBase
 		{
 			TField<V> Field;
-			explicit TMemberKey(const char* Name) : Field(Name)
+			explicit TMemberKey(const char* Name)
+				: Field(Name)
 			{
 				Text = Name;
 				Field.Bind();
@@ -196,7 +197,8 @@ namespace Strata
 			uint32_t Index = 0;
 
 		public:
-			explicit TRowIterator(const FRecordset& Records) : All(Records)
+			explicit TRowIterator(const FRecordset& Records)
+				: All(Records)
 			{
 				if (All.Num() > 0)
 				{
@@ -228,7 +230,8 @@ namespace Strata
 			const char* Name;
 			FFieldSpec* Spec; // only while the class is being declared; the field member that takes this frees it
 
-			STRATA_INLINE TFieldDecl(FModelCore* Core, const char* Text, FFieldSpec* Made) : Owner(Core), Name(Text), Spec(Made)
+			STRATA_INLINE TFieldDecl(FModelCore* Core, const char* Text, FFieldSpec* Made)
+				: Owner(Core), Name(Text), Spec(Made)
 			{
 			}
 			TFieldDecl(const TFieldDecl&) = delete;
@@ -330,6 +333,15 @@ namespace Strata
 				if (Spec)
 				{
 					Spec->Secret(bOn);
+				}
+				return *this;
+			}
+			// The roles that see the field (Odoo's groups=); for everyone else it is not there.
+			STRATA_INLINE TFieldDecl& Groups(std::string_view Roles)
+			{
+				if (Spec)
+				{
+					Spec->Groups(Roles);
 				}
 				return *this;
 			}
@@ -608,7 +620,8 @@ namespace Strata
 		uint64_t Sig;
 
 	public:
-		FSuper(st_call* Call, uint64_t Code) : Frame(Call), Sig(Code)
+		FSuper(st_call* Call, uint64_t Code)
+			: Frame(Call), Sig(Code)
 		{
 		}
 		template <class... ArgTypes>
@@ -654,7 +667,8 @@ namespace Strata
 		{
 			FModelCore& Core;
 			FRecordset Saved;
-			STRATA_INLINE FCallScope(FModelCore& Object, st_call* Call) : Core(Object), Saved(Object)
+			STRATA_INLINE FCallScope(FModelCore& Object, st_call* Call)
+				: Core(Object), Saved(Object)
 			{
 				Core.Rebind(FRecordset(Call->env, Call->self));
 			}
@@ -799,10 +813,12 @@ namespace Strata
 	class TValueField : public Detail::TFieldMember<V>
 	{
 	public:
-		STRATA_INLINE TValueField(Detail::TFieldDecl<TValueField>& Decl) : Detail::TFieldMember<V>(Decl)
+		STRATA_INLINE TValueField(Detail::TFieldDecl<TValueField>& Decl)
+			: Detail::TFieldMember<V>(Decl)
 		{
 		}
-		STRATA_INLINE TValueField(Detail::TFieldDecl<TValueField>&& Decl) : Detail::TFieldMember<V>(Decl)
+		STRATA_INLINE TValueField(Detail::TFieldDecl<TValueField>&& Decl)
+			: Detail::TFieldMember<V>(Decl)
 		{
 		}
 		V Get() const
@@ -877,10 +893,12 @@ namespace Strata
 	class FMany2one : public Detail::TFieldMember<FRecordset>
 	{
 	public:
-		STRATA_INLINE FMany2one(Detail::TFieldDecl<FMany2one>& Decl) : Detail::TFieldMember<FRecordset>(Decl)
+		STRATA_INLINE FMany2one(Detail::TFieldDecl<FMany2one>& Decl)
+			: Detail::TFieldMember<FRecordset>(Decl)
 		{
 		}
-		STRATA_INLINE FMany2one(Detail::TFieldDecl<FMany2one>&& Decl) : Detail::TFieldMember<FRecordset>(Decl)
+		STRATA_INLINE FMany2one(Detail::TFieldDecl<FMany2one>&& Decl)
+			: Detail::TFieldMember<FRecordset>(Decl)
 		{
 		}
 		FRecordset Get() const
@@ -933,10 +951,12 @@ namespace Strata
 		};
 
 	public:
-		STRATA_INLINE TMany2one(Detail::TFieldDecl<FMany2one>& Decl) : FMany2one(Decl)
+		STRATA_INLINE TMany2one(Detail::TFieldDecl<FMany2one>& Decl)
+			: FMany2one(Decl)
 		{
 		}
-		STRATA_INLINE TMany2one(Detail::TFieldDecl<FMany2one>&& Decl) : FMany2one(Decl)
+		STRATA_INLINE TMany2one(Detail::TFieldDecl<FMany2one>&& Decl)
+			: FMany2one(Decl)
 		{
 		}
 		FHolder operator->() const
@@ -951,10 +971,12 @@ namespace Strata
 	class TManyField : public Detail::TFieldMember<FRecordset>
 	{
 	public:
-		STRATA_INLINE TManyField(Detail::TFieldDecl<TManyField>& Decl) : Detail::TFieldMember<FRecordset>(Decl)
+		STRATA_INLINE TManyField(Detail::TFieldDecl<TManyField>& Decl)
+			: Detail::TFieldMember<FRecordset>(Decl)
 		{
 		}
-		STRATA_INLINE TManyField(Detail::TFieldDecl<TManyField>&& Decl) : Detail::TFieldMember<FRecordset>(Decl)
+		STRATA_INLINE TManyField(Detail::TFieldDecl<TManyField>&& Decl)
+			: Detail::TFieldMember<FRecordset>(Decl)
 		{
 		}
 		FRecordset Get() const
@@ -1010,10 +1032,12 @@ namespace Strata
 	class TTypedMany : public TManyField<Kind>
 	{
 	public:
-		STRATA_INLINE TTypedMany(Detail::TFieldDecl<TManyField<Kind>>& Decl) : TManyField<Kind>(Decl)
+		STRATA_INLINE TTypedMany(Detail::TFieldDecl<TManyField<Kind>>& Decl)
+			: TManyField<Kind>(Decl)
 		{
 		}
-		STRATA_INLINE TTypedMany(Detail::TFieldDecl<TManyField<Kind>>&& Decl) : TManyField<Kind>(Decl)
+		STRATA_INLINE TTypedMany(Detail::TFieldDecl<TManyField<Kind>>&& Decl)
+			: TManyField<Kind>(Decl)
 		{
 		}
 		auto begin() const

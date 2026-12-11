@@ -1,6 +1,7 @@
 <script>
-// Where a session starts: every installed app that has a menu, as a grid of
-// icons over the whole screen. Typing narrows the grid; Enter opens the first.
+// Where a session starts: every app the server sent a menu of (those that are
+// this user's), as a grid of icons over the whole screen. Typing narrows the
+// grid; Enter opens the first.
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -45,8 +46,6 @@ export default {
   <p v-if="!apps.length" class="home-none">{{ t('No records match.') }}</p>
 </div>
 <div v-else class="empty">
-  <p class="empty-title">{{ t('No app with a menu is installed.') }}</p>
-  <p>{{ t('Install one when starting the server:') }}</p>
-  <pre>strata serve build/apps --install sale</pre>
+  <p class="empty-title">{{ t('There is nothing here for you yet.') }}</p>
 </div>
 </template>

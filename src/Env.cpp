@@ -955,11 +955,16 @@ namespace Strata::Core
 		}
 	}
 
-	void RequireNotSecret(const FEnv* Env, const FModelClass* Model, const FField& Field, const char* Use)
+	std::string NoSuchField(const FModelClass* Model, std::string_view Field)
 	{
-		if (!Env->bSu && (Field.Flags & ST_FF_SECRET))
+		return "model '" + Model->NameS + "' has no field '" + std::string(Field) + "'";
+	}
+
+	void RequireShown(FEnv* Env, const FModelClass* Model, const FField& Field, const char* Tail)
+	{
+		if (!FieldShown(Env, Model, Field))
 		{
-			throw FAccessError("'" + Model->NameS + "." + std::string(NameOf(Field.Name)) + "' is kept secret: records cannot be " + Use + " it");
+			throw FError(NoSuchField(Model, NameOf(Field.Name)) + Tail);
 		}
 	}
 
@@ -2843,12 +2848,12 @@ namespace Strata::Core
 			const int Fi = Model->Find(Intern(Head));
 			if (Fi < 0)
 			{
-				throw FError("model '" + Model->NameS + "' has no field '" + Head + "'");
+				throw FError(NoSuchField(Model, Head));
 			}
 			const FField& Field = Model->Fields[Fi];
 			if (GSearching)
-			{ // a search by a secret would tell what it is, a guess at a time
-				RequireNotSecret(GSearching, Model, Field, "searched by");
+			{ // a search by a field kept from the user would tell what it holds, a guess at a time
+				RequireShown(GSearching, Model, Field);
 			}
 
 			if (Field.bInherited)
@@ -3146,10 +3151,10 @@ namespace Strata::Core
 				FModelClass* Model = Cache->Cls;
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				for (uint32_t Index = 0; Index < Domain.norder; ++Index)
-				{ // the order of the answer would tell a secret too
+				{ // the order of the answer would tell it too
 					if (const int Fi = Model->Find(Domain.order[Index].field); Fi >= 0)
 					{
-						RequireNotSecret(Env, Model, Model->Fields[Fi], "sorted by");
+						RequireShown(Env, Model, Model->Fields[Fi], " to order by");
 					}
 				}
 				const FStorePage Page = SearchPage(Model, Domain);
@@ -3667,10 +3672,10 @@ namespace Strata::Core
 					const int Index = Model->Find(Intern(Name));
 					if (Index < 0)
 					{
-						throw FError("model '" + Model->NameS + "' has no field '" + Name + "'");
+						throw FError(NoSuchField(Model, Name));
 					}
 					const FField& Field = Model->Fields[Index];
-					RequireNotSecret(Env, Model, Field, "grouped or totalled by");
+					RequireShown(Env, Model, Field);
 					if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
 					{
 						throw FError("'" + Spec + "': totals and groups work on fields stored with the record itself");

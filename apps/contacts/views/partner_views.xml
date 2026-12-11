@@ -79,7 +79,7 @@
 
     <menuitem id="menu_contacts_root" name="Contacts" sequence="10">
         <menuitem id="menu_contacts" action="action_partners" sequence="1"/>
-        <menuitem id="menu_contacts_config" name="Configuration" sequence="90">
+        <menuitem id="menu_contacts_config" name="Configuration" sequence="90" groups="base.group_system">
             <menuitem id="menu_partner_tags" action="action_partner_tags" sequence="1"/>
         </menuitem>
     </menuitem>

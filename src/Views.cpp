@@ -785,6 +785,51 @@ namespace Strata::Core
 			}
 		}
 
+		// Takes out of a view what is not there for the user: every element kept for roles they hold
+		// none of (Odoo's groups="sale.group_sale_manager,..."), and every <field> and <label for> of
+		// a field that is not there for them (Core::FieldShown). The groups attribute itself never
+		// leaves the server: which roles exist is not a user's to read off a screen.
+		void Prune(FEnv* Env, pugi::xml_node Node, const FModelClass* Model)
+		{
+			for (pugi::xml_node Child = Node.first_child(); Child;)
+			{
+				const pugi::xml_node Next = Child.next_sibling();
+				if (Child.type() == pugi::node_element)
+				{
+					const std::string_view Tag = Child.name();
+					const pugi::xml_attribute Groups = Child.attribute("groups");
+					const char* Named = Tag == "field" ? Child.attribute("name").value() : (Tag == "label" ? Child.attribute("for").value() : "");
+					const int Slot = *Named ? Model->Find(FindName(Named)) : -1;
+					if ((Groups && !HoldsNamed(Env, Split(Groups.value(), ','))) || (Slot >= 0 && !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)])))
+					{
+						Node.remove_child(Child);
+					}
+					else
+					{
+						Child.remove_attribute("groups");
+						const FModelClass* Other = Tag == "field" && Slot >= 0 ? Model->Fields[static_cast<size_t>(Slot)].Co : nullptr;
+						for (pugi::xml_node Inner : Child.children())
+						{ // a list or form written inside a field is of the other model
+							if (Other && Inner.type() == pugi::node_element && IsSubview(Inner.name()))
+							{
+								Prune(Env, Inner, Other);
+							}
+						}
+						if (!Other)
+						{
+							const bool bHeld = !Child.first_child().empty();
+							Prune(Env, Child, Model);
+							if (bHeld && Child.first_child().empty() && (Tag == "page" || Tag == "group" || Tag == "notebook"))
+							{
+								Node.remove_child(Child); // a page or group everything was taken out of
+							}
+						}
+					}
+				}
+				Child = Next;
+			}
+		}
+
 		FVals ViewOf(TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view AskedType)
 		{
 			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
@@ -835,6 +880,8 @@ namespace Strata::Core
 				FViewWork Work;
 				Combine(Env, View, Doc, 0, Work);
 			}
+			Doc.document_element().remove_attribute("groups");
+			Prune(CoreEnv(Self), Doc.document_element(), Model);
 			Finish(Doc.document_element(), Model);
 			return Env.Vals({{"arch", Print(Doc.document_element())}, {"id", static_cast<int64_t>(View.IsEmpty() ? 0 : View.Id())}, {"type", Type}, {"model", Model->NameS}});
 		}

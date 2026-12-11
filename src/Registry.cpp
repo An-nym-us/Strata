@@ -24,7 +24,8 @@ namespace Strata::Core
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
 					CreateUid = Intern("create_uid"), WriteUid = Intern("write_uid"), ResUsers = Intern("res.users"),
-					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret");
+					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret"),
+					Groups = Intern("groups");
 		};
 		const FKeys& K()
 		{
@@ -664,6 +665,11 @@ namespace Strata::Core
 			{
 				Field.Flags |= ST_FF_SECRET;
 			}
+			Field.Groups.clear();
+			if (Has(K().Groups))
+			{ // "sale.group_sale_manager,base.group_system": the roles that see the field
+				Field.Groups = Split(Attrs[K().Groups].StringValue, ',');
+			}
 			Field.Label = Has(K().Label) ? Attrs[K().Label].StringValue : Title(FnameS);
 			if (Has(K().Help))
 			{
@@ -1015,6 +1021,10 @@ namespace Strata::Core
 					Field.Comodel = End->Comodel;
 					Field.Selection = End->Selection;
 					Field.Flags |= End->Flags & ST_FF_SECRET; // a secret read through a link is as secret
+					if (Field.Groups.empty())
+					{
+						Field.Groups = End->Groups; // and a field kept for some roles is kept for them here too
+					}
 					bProgress = true;
 				}
 			}
@@ -1521,7 +1531,7 @@ namespace Strata::Core
 		const int Index = Model->Find(Field);
 		if (Index < 0)
 		{
-			throw FError("model '" + Model->NameS + "' has no field '" + Name + "' to order by");
+			throw FError(NoSuchField(Model, Name) + " to order by");
 		}
 		const FField& Found = Model->Fields[Index];
 		const std::string Where = "'" + Model->NameS + "." + Name + "'";

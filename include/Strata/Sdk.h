@@ -2547,6 +2547,14 @@ namespace Strata
 		{
 			return Attr("secret", FValue(bOn));
 		}
+		// Odoo's groups=: the roles that see the field, by external id, separated by commas
+		// ("sale.group_sale_manager,base.group_system"). For everyone else the field is not there:
+		// not described, not in a view, not sent, and a request that names it is answered as for a
+		// field that does not exist. Code still reads and writes it.
+		FFieldSpec& Groups(std::string_view Roles)
+		{
+			return Attr("groups", FValue(Roles));
+		}
 		// Keeps a computed or related field in the database as well, so it can be
 		// searched. Without it the value is worked out when it is read.
 		FFieldSpec& Stored(bool bOn = true)

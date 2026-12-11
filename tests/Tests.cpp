@@ -2866,7 +2866,7 @@ static void UserTests(const std::string& Postgres)
 		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id()}));
 		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_erp_manager").Id(), Env.Ref("base.group_partner_manager").Id()}));
 		const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{});
-		CHECK_EQ(Rows.Num(), 26u);
+		CHECK_EQ(Rows.Num(), 23u);
 		CHECK_EQ(Base::Search(Env["ir.model.access"], FDomain{{"mode", ST_NE, "allow"}}).Num(), 0u);
 		const FRecordset Managers = Env.Ref("base.access_res_users_group_erp_manager");
 		CHECK(Managers.Get("perm_unlink").AsBool() && Managers.Get("group_id").AsInt() == static_cast<int64_t>(Env.Ref("base.group_erp_manager").Id()));
@@ -3321,7 +3321,7 @@ static void UserTests(const std::string& Postgres)
 		CHECK_ERROR(Refused, Base::Write(Keys, Env.Vals({{"model", "ir.model"}})));
 		CHECK_ERROR(Refused, Base::Unlink(Keys));
 		CHECK_ERROR(Refused, Base::Create(Env["ir.model"], Env.Vals({{"model", "x.made"}, {"name", "Made"}})));
-		const FRecordset Row = Env.Ref("base.access_ir_model_group_user");
+		const FRecordset Row = Env.Ref("base.access_ir_model_group_erp_manager");
 		CHECK_EQ(std::string(Env["ir.model"].Browse({static_cast<st_id>(Row.Get("model_id").AsInt())}).Get("model").AsStr()), std::string("ir.model"));
 		CHECK_EQ(std::string(Keys.Get("model").AsStr()), std::string("res.users.apikeys"));
 		// The apps' rows say which are installed, and at which version.
@@ -4056,6 +4056,13 @@ STRATA_STATIC_APP(AppTvault, "tvault", "1.0", "")
 	App.Register<FTNote, FTVault>();
 }
 
+// What the tests of hidden things add to a contact: a remark with a default, kept for the sales
+// roles, and the parent's remark read through the link, which is kept with it.
+STRATA_STATIC_APP(AppThide, "thide", "1.0", "sale")
+{
+	App.Extend("res.partner").Field("t_remark", Char().Default("in house").Groups("sale.group_sale_salesman")).Field("t_parent_remark", Related("parent_id.t_remark"));
+}
+
 // The ids of the sales world the tests below start from: two companies, one customer, four
 // orders (the salesperson's own, a colleague's, nobody's, and one of the other company), and a
 // user for each kind of reach.
@@ -4080,7 +4087,7 @@ static void EnforcementTests(const std::string& Postgres)
 	static const bool bRegistered = []
 	{
 		std::string Err;
-		if (!Host::RegisterStatic(&AppTvault, Err))
+		if (!Host::RegisterStatic(&AppTvault, Err) || !Host::RegisterStatic(&AppThide, Err))
 		{
 			std::cout << "  register: " << Err << "\n";
 		}
@@ -4278,7 +4285,7 @@ static void EnforcementTests(const std::string& Postgres)
 			CHECK_EQ(std::string(Cards.Browse({Mine}).Get("label").AsStr()), std::string("Lo (3)"));
 			CHECK_ACCESS(OutOfReach, Cards.Browse({Theirs}).Get("points"));
 			// A search on a model they may read (contacts) cannot look into one they may not (orders).
-			CHECK_ACCESS("you may not read Sales order records", Base::Search(Env["res.partner"], FDomain{{"order_ids.name", ST_EQ, "O-own"}}));
+			CHECK_ERROR("model 'res.partner' has no field 'order_ids'", Base::Search(Env["res.partner"], FDomain{{"order_ids.name", ST_EQ, "O-own"}}));
 			CHECK_ACCESS(OutOfReach, Base::Write(Cards.Browse({Theirs}), Env.Vals({{"points", 99}})));
 		});
 		As(2, [&](FEnv& Env)
@@ -4715,6 +4722,36 @@ static FJsonDoc JF(const char* Text, std::initializer_list<st_id> Ids)
 	return FJsonDoc::parse(Out);
 }
 
+// Asks the same thing twice, once naming `Real` and once naming `Made` where the path or the body
+// has '@' ('#' in the body takes the next of `Ids`), and checks that the two answers are one, word
+// for word, the name itself aside: what is kept from someone is answered as what does not exist.
+// Gives the status both answers had.
+static int SameAnswer(const Server::FHeaders& Who, const char* Method, const std::string& Path, const std::string& Body, const std::string& Real, const std::string& Made,
+                      std::initializer_list<st_id> Ids = {})
+{
+	const auto Told = [&](const std::string& Name)
+	{
+		const auto With = [&](std::string Text)
+		{
+			for (size_t At; (At = Text.find('@')) != std::string::npos;)
+			{
+				Text.replace(At, 1, Name);
+			}
+			return Text;
+		};
+		const FRemote Got = AskAs(Who, Method, With(Path), Body.empty() ? FJsonDoc(nullptr) : JF(With(Body).c_str(), Ids));
+		std::string Said = Got.Body.dump();
+		for (size_t At; (At = Said.find(Name)) != std::string::npos;)
+		{
+			Said.replace(At, Name.size(), "@");
+		}
+		return std::to_string(Got.Status) + " " + Said;
+	};
+	const std::string Kept = Told(Real), Missing = Told(Made);
+	CHECK_EQ(Kept, Missing);
+	return std::atoi(Kept.c_str());
+}
+
 struct FLoginWorld
 {
 	st_id Sal = 0, Sam = 0, Nia = 0, Eva = 0;             // a salesperson with a password, one without, no role, manages users
@@ -4758,7 +4795,7 @@ static void LoginTests(const std::string& Postgres)
 
 	Run("logins: without a session every route answers 401 but logging in (L1)", [&]
 	{
-		if (!Start(Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, "logins")) || !Install({"sale"}))
+		if (!Start(Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, "logins")) || !Install({"sale", "thide"}))
 		{
 			throw FError("the login world could not be set up");
 		}
@@ -4826,7 +4863,7 @@ static void LoginTests(const std::string& Postgres)
 		// A user with no role may log in and know who they are, and no more.
 		const Server::FHeaders Nia = LogIn("nia", NiaPw);
 		CHECK_EQ(AskAs(Nia, "GET", "/api/session").Status, 200);
-		CHECK_EQ(On(Nia, "sale.order", "search").Status, 403);
+		CHECK_EQ(On(Nia, "sale.order", "search").Status, 404); // allowed nothing on it: for her it is not there
 	});
 
 	Run("logins: admin starts as admin/admin, reaches nothing until the password is changed, and the change ends every other session (L8)", [&]
@@ -5181,15 +5218,16 @@ static void LoginTests(const std::string& Postgres)
 		{ System = Env.Ref("base.group_system").Id(); });
 
 		// A6: no way up.
-		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"group_ids": {"add": [#]}}})", {W.Sal, System})).Status, 403);
-		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "mine now, all of it"}})", {W.Sal})).Status, 403);
-		CHECK_EQ(On(Admin, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "admin says so"}})", {W.Sal})).Status, 403); // not by this road, for anyone
-		CHECK_EQ(On(Sal, "res.groups", "create", J(R"({"values": {"name": "Mine"}})")).Status, 403);
-		CHECK_EQ(On(Sal, "ir.model.access", "create", J(R"({"values": {"name": "mine"}})")).Status, 403);
-		CHECK(Has(On(Sal, "ir.rule", "write", J(R"({"ids": [1], "values": {"name": "mine"}})")).Error(), "declared by apps")); // nobody's to change
-		CHECK_EQ(On(Sal, "ir.config_parameter", "search").Status, 403);
-		CHECK_EQ(On(Sal, "res.users.session", "search").Status, 403);
-		CHECK_EQ(On(Sal, "res.users.apikeys", "create", JF(R"({"values": {"name": "k", "user_id": #, "index": "01234567"}})", {W.Sal})).Status, 403);
+		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"group_ids": {"add": [#]}}})", {W.Sal, System})).Status, 400); // roles are not his to read: for him the field is not there
+		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "mine now, all of it"}})", {W.Sal})).Status, 400);
+		CHECK_EQ(On(Admin, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "admin says so"}})", {W.Sal})).Status, 400); // not by this road, for anyone
+		CHECK_EQ(On(Sal, "res.groups", "create", J(R"({"values": {"name": "Mine"}})")).Status, 404);
+		CHECK_EQ(On(Sal, "ir.model.access", "create", J(R"({"values": {"name": "mine"}})")).Status, 404);
+		CHECK_EQ(On(Sal, "ir.rule", "write", J(R"({"ids": [1], "values": {"name": "mine"}})")).Status, 404);
+		CHECK(Has(On(Admin, "ir.rule", "write", J(R"({"ids": [1], "values": {"name": "mine"}})")).Error(), "declared by apps")); // nobody's to change
+		CHECK_EQ(On(Sal, "ir.config_parameter", "search").Status, 404);
+		CHECK_EQ(On(Sal, "res.users.session", "search").Status, 404);
+		CHECK_EQ(On(Sal, "res.users.apikeys", "create", JF(R"({"values": {"name": "k", "user_id": #, "index": "01234567"}})", {W.Sal})).Status, 404);
 		CHECK(!LogIn("sal", SalPw).empty()); // and the password is what it was
 
 		// A7: a request works for the user who is logged in, in a company of theirs.
@@ -5249,7 +5287,7 @@ static void LoginTests(const std::string& Postgres)
 		CHECK_EQ(On(Lok, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {Kept})).Status, 403);
 		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {W.Other})).Status, 403);
 		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {W.Own})).Status, 200);
-		CHECK_EQ(On(Nia, "sale.order", "onchange", J(R"({"values": {}})")).Status, 403);
+		CHECK_EQ(On(Nia, "sale.order", "onchange", J(R"({"values": {}})")).Status, 404);
 
 		// What the framework read with everything in reach is not handed on: in one transaction, a
 		// change that makes the customer's total be worked out again from every order, then sam's order.
@@ -5261,24 +5299,31 @@ static void LoginTests(const std::string& Postgres)
 		CHECK(Batch.Body.is_array() && Batch.Body.size() == 3 && Batch.Body[2].contains("error"));
 		CHECK(!Has(Batch.Body.dump(), "777.25"));
 
-		// B18: a secret field is never sent, searched by, sorted by, grouped by, or described. Not for the administrator either.
+		// B18: a secret field is never sent, searched by, sorted by, grouped by, or described. Not for the
+		// administrator either. Each request is answered exactly as for a field that does not exist.
 		for (const Server::FHeaders* Who : {&Sal, &Eva, &Admin})
 		{
-			CHECK_EQ(On(*Who, "res.users", "read", JF(R"({"ids": [#], "fields": ["password"]})", {W.Sal})).Status, 403);
-			CHECK_EQ(On(*Who, "res.users", "search", J(R"({"domain": [["password", "like", "$"]]})")).Status, 403);
-			CHECK_EQ(On(*Who, "res.users", "search", J(R"({"order": "password"})")).Status, 403);
-			CHECK_EQ(On(*Who, "res.users", "search_read", J(R"({"fields": ["login", "password"]})")).Status, 403);
-			CHECK_EQ(On(*Who, "res.users", "read_group", J(R"({"groupby": ["password"], "aggregates": ["__count"]})")).Status, 403);
-			CHECK_EQ(On(*Who, "sale.order", "search", J(R"({"domain": [["user_id.password", "like", "$"]]})")).Status, 403);
+			const auto Twin = [&](const char* Model, const char* Action, const char* Body)
+			{ return SameAnswer(*Who, "POST", std::string("/api/models/") + Model + "/" + Action, Body, "password", "passwerd", {W.Sal}); };
+			CHECK_EQ(Twin("res.users", "read", R"({"ids": [#], "fields": ["@"]})"), 400);
+			CHECK_EQ(Twin("res.users", "search", R"({"domain": [["@", "like", "$"]]})"), 400);
+			CHECK_EQ(Twin("res.users", "search", R"({"order": "@"})"), 422);
+			CHECK_EQ(Twin("res.users", "search_read", R"({"fields": ["login", "@"]})"), 400);
+			CHECK_EQ(Twin("res.users", "read_group", R"({"groupby": ["@"], "aggregates": ["__count"]})"), 422);
+			CHECK_EQ(Twin("res.users", "write", R"({"ids": [#], "values": {"@": "a new one, long enough"}})"), 400);
+			{
+				const int Through = Twin("sale.order", "search", R"({"domain": [["user_id.@", "like", "$"]]})");
+				CHECK(Through == 400 || Through == 404); // 404 for whoever has no right on orders at all
+			}
 		}
 		{ // the core refuses the same, whatever road a search takes
 			auto Handle = Host::NewEnvAs(W.Sal);
 			FEnv Env(Handle.get());
 			const FRecordset All = Env["res.users"];
-			CHECK_ACCESS("is kept secret", Base::Search(All, FDomain{{"password", ST_LIKE, "$"}}));
-			CHECK_ACCESS("is kept secret", Base::Search(Env["sale.order"], FDomain{{"user_id.password", ST_LIKE, "$"}}));
-			CHECK_ACCESS("is kept secret", Base::Search(All, FDomain().OrderBy("password")));
-			CHECK_ACCESS("is kept secret", All.ReadGroup(FDomain(), {"password"}, {"__count"}));
+			CHECK_ERROR("model 'res.users' has no field 'password'", Base::Search(All, FDomain{{"password", ST_LIKE, "$"}}));
+			CHECK_ERROR("model 'res.users' has no field 'password'", Base::Search(Env["sale.order"], FDomain{{"user_id.password", ST_LIKE, "$"}}));
+			CHECK_ERROR("model 'res.users' has no field 'password' to order by", Base::Search(All, FDomain().OrderBy("password")));
+			CHECK_ERROR("model 'res.users' has no field 'password'", All.ReadGroup(FDomain(), {"password"}, {"__count"}));
 			CHECK(!Base::Search(All.Sudo(), FDomain{{"password", ST_LIKE, "$argon2id$"}}).IsEmpty()); // the framework's own lookups go on
 		}
 		const FRemote Users = On(Admin, "res.users", "search_read");
@@ -5294,16 +5339,16 @@ static void LoginTests(const std::string& Postgres)
 		const FRemote Sessions = On(Admin, "res.users.session", "search_read");
 		CHECK_EQ(Sessions.Error(), std::string());
 		CHECK(Sessions.Status == 200 && Sessions.Body["records"].size() >= 4 && !Has(Sessions.Body.dump(), "token_hash"));
-		CHECK_EQ(On(Admin, "res.users.session", "search", J(R"({"domain": [["token_hash", "like", "a"]]})")).Status, 403);
-		CHECK_EQ(On(Admin, "res.users.apikeys", "search", J(R"({"domain": [["key", "like", "$"]]})")).Status, 403);
+		CHECK_EQ(On(Admin, "res.users.session", "search", J(R"({"domain": [["token_hash", "like", "a"]]})")).Status, 400);
+		CHECK_EQ(On(Admin, "res.users.apikeys", "search", J(R"({"domain": [["key", "like", "$"]]})")).Status, 400);
 		CHECK_EQ(On(Admin, "res.users", "default_get").Status, 200);
 
 		// Screens are for whoever may read the model.
 		const FRemote Views = On(Sal, "sale.order", "get_views");
 		CHECK(Views.Status == 200 && Views.Body["views"].contains("form"));
 		CHECK_EQ(AskAs(Sal, "GET", "/api/menus").Status, 200);
-		CHECK_EQ(On(Nia, "sale.order", "get_views").Status, 403);
-		CHECK_EQ(On(Sal, "ir.ui.view", "search").Status, 403);
+		CHECK_EQ(On(Nia, "sale.order", "get_views").Status, 404);
+		CHECK_EQ(On(Sal, "ir.ui.view", "search").Status, 404);
 
 		// A first password is given by someone who manages users, who gives their own again.
 		const char* Give = "/api/session/password/give";
@@ -5315,6 +5360,162 @@ static void LoginTests(const std::string& Postgres)
 		const Server::FReply Sam = In("sam", "sam's first password");
 		CHECK(Sam.Status == 200 && FJsonDoc::parse(Sam.Body)["must_change_password"] == true);
 		CHECK_EQ(AskAs(With(CookieSet(Sam, "session_id")), "GET", "/api").Status, 403);
+	});
+
+	Run("hidden: what is not there for a user is answered as what does not exist: models, menus, actions, fields and views (H1, H2, H3)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw), Admin = LogIn("admin", AdminPw);
+		const auto Names = [](const FJsonDoc& List, const char* Key = "name")
+		{
+			std::set<std::string> Out;
+			for (const FJsonDoc& One : List)
+			{
+				Out.insert(One.value(Key, std::string()));
+			}
+			return Out;
+		};
+		const auto ModelsOf = [&](const Server::FHeaders& Who)
+		{ return Names(AskAs(Who, "GET", "/api/models").Body, "model"); };
+		const auto On1 = [](const char* Action)
+		{ return std::string("/api/models/@/") + Action; };
+
+		// H2, models. Nia holds no role: orders are not there for her. Sal sells: settings are not there for him.
+		for (const char* Action : {"search", "read", "search_read", "get_views", "onchange", "create", "fields_get"})
+		{
+			CHECK_EQ(SameAnswer(Nia, "POST", On1(Action), "{}", "sale.order", "sale.ordex"), 404);
+			CHECK_EQ(SameAnswer(Sal, "POST", On1(Action), "{}", "ir.config_parameter", "ir.config_paramete"), 404);
+		}
+		CHECK_EQ(SameAnswer(Nia, "GET", "/api/models/@", "", "sale.order", "sale.ordex"), 404);
+		// The tables that say what exists and who may use it are not an ordinary user's to read.
+		for (const char* Table : {"ir.model", "ir.model.access", "ir.rule", "res.groups", "ir.ui.menu", "ir.actions.act_window", "ir.ui.view", "ir.model.data"})
+		{
+			CHECK_EQ(SameAnswer(Sal, "POST", On1("search_read"), "{}", Table, "no.such.table"), 404);
+		}
+		CHECK_EQ(On(Eva, "res.groups", "search").Status, 200); // whoever manages users reads roles
+		CHECK(ModelsOf(Sal).count("sale.order") && !ModelsOf(Sal).count("ir.config_parameter") && !ModelsOf(Sal).count("ir.model") && !ModelsOf(Sal).count("res.groups"));
+		CHECK(!ModelsOf(Nia).count("sale.order") && !ModelsOf(Eva).count("sale.order") && ModelsOf(Eva).count("res.groups"));
+		CHECK(ModelsOf(Admin).count("ir.config_parameter") && ModelsOf(Admin).count("sale.order"));
+		// Allowed something on a model, a user is told plainly what they may not do with it: nothing is given away.
+		const FRemote NoDelete = On(Sal, "sale.order", "unlink", JF(R"({"ids": [#]})", {W.Own}));
+		CHECK(NoDelete.Status == 403 && Has(NoDelete.Error(), "you may not unlink"));
+
+		// Which apps there are is the administrators' to know: the list, the names in the server's card, and which app gave a field or a method.
+		CHECK_EQ(SameAnswer(Sal, "GET", "/api/@", "", "apps", "appz"), 404);
+		CHECK_EQ(AskAs(Admin, "GET", "/api/apps").Status, 200);
+		CHECK(!AskAs(Sal, "GET", "/api").Body.contains("installed") && AskAs(Sal, "GET", "/api").Body.contains("languages") && AskAs(Admin, "GET", "/api").Body.contains("installed"));
+		CHECK(!Has(AskAs(Sal, "GET", "/api/models/res.partner").Body.dump(), "\"apps\"") && Has(AskAs(Admin, "GET", "/api/models/res.partner").Body.dump(), "\"apps\""));
+		CHECK(!Has(AskAs(Sal, "GET", "/api/nowhere").Error(), "apps"));
+
+		// H1, menus: only what a user's roles are given, and only what opens something they may read.
+		const auto MenusOf = [&](const Server::FHeaders& Who)
+		{ return AskAs(Who, "GET", "/api/menus").Body; };
+		const auto Under = [&](const FJsonDoc& Menus, const char* Root)
+		{
+			for (const FJsonDoc& One : Menus)
+			{
+				if (One["name"] == Root)
+				{
+					return Names(One["children"]);
+				}
+			}
+			return std::set<std::string>{"(no such menu)"};
+		};
+		CHECK(Names(MenusOf(Sal)) == (std::set<std::string>{"Contacts", "Sales"}));
+		CHECK(Under(MenusOf(Sal), "Contacts") == (std::set<std::string>{"Contacts"})); // Configuration is the administrators'
+		CHECK(Under(MenusOf(Sal), "Sales") == (std::set<std::string>{"Orders", "Customers"}));
+		CHECK(Names(MenusOf(Eva)) == (std::set<std::string>{"Contacts"})); // reads contacts, sells nothing
+		CHECK(MenusOf(Nia).is_array() && MenusOf(Nia).empty());
+		CHECK(Under(MenusOf(Admin), "Contacts") == (std::set<std::string>{"Contacts", "Configuration"}));
+		CHECK(!Has(MenusOf(Sal).dump(), "group")); // which roles a menu is for is not sent
+		// A window action that opens what a user may not read is answered as one that does not exist.
+		st_id Orders = 0, Customers = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Orders = Env.Ref("sale.action_orders").Id();
+			Customers = Env.Ref("contacts.action_partners").Id();
+		});
+		CHECK_EQ(SameAnswer(Eva, "GET", "/api/actions/@", "", std::to_string(Orders), "987654"), 404);
+		CHECK_EQ(SameAnswer(Nia, "GET", "/api/actions/@", "", std::to_string(Customers), "987654"), 404);
+		CHECK_EQ(AskAs(Sal, "GET", "/api/actions/" + std::to_string(Orders)).Status, 200);
+		CHECK_EQ(AskAs(Eva, "GET", "/api/actions/" + std::to_string(Customers)).Status, 200);
+
+		// H3, fields. A customer's revenue is for the sales roles; the list of a customer's orders is for whoever may read orders.
+		// Eva is let write contacts for this, so that nothing but the field stands between her and the answer.
+		const auto Holds = [&](const char* Role, uint32_t How)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				const st_id Id = Env.Ref(Role).Id();
+				Base::Write(Env["res.users"].Browse({W.Eva}), Env.Vals({{"group_ids", FValue::Ids(&Id, 1, How)}}));
+				Env.Commit();
+			});
+		};
+		Holds("base.group_partner_manager", ST_IDS_ADD);
+		const auto Kept = [&](const char* Action, const char* Body, int Status)
+		{ CHECK_EQ(SameAnswer(Eva, "POST", std::string("/api/models/res.partner/") + Action, Body, "revenue", "revenux", {W.Partner}), Status); };
+		Kept("read", R"({"ids": [#], "fields": ["name", "@"]})", 400);
+		Kept("search", R"({"domain": [["@", ">", 0]]})", 400);
+		Kept("search", R"({"order": "@ desc"})", 422);
+		Kept("search_read", R"({"fields": ["@"]})", 400);
+		Kept("read_group", R"({"groupby": ["@"], "aggregates": ["__count"]})", 422);
+		Kept("read_group", R"({"groupby": [], "aggregates": ["@:sum"]})", 422);
+		Kept("write", R"({"ids": [#], "values": {"@": 5}})", 400);
+		Kept("create", R"({"values": {"name": "New", "@": 5}})", 400);
+		Kept("onchange", R"({"values": {"name": "x"}, "field": "@"})", 400);
+		CHECK_EQ(SameAnswer(Eva, "POST", "/api/models/res.partner/search", R"({"domain": [["@.name", "=", "O-own"]]})", "order_ids", "order_idx"), 400);
+		const auto FieldsOf = [&](const Server::FHeaders& Who)
+		{ return Names(AskAs(Who, "GET", "/api/models/res.partner").Body["fields"]); };
+		CHECK(FieldsOf(Sal).count("revenue") && FieldsOf(Sal).count("order_ids") && FieldsOf(Admin).count("revenue"));
+		CHECK(!FieldsOf(Eva).count("revenue") && !FieldsOf(Eva).count("order_ids") && FieldsOf(Eva).count("name"));
+		const FRemote Hers = On(Eva, "res.partner", "search_read", JF(R"({"domain": [["id", "=", #]]})", {W.Partner}));
+		const FRemote His = On(Sal, "res.partner", "search_read", JF(R"({"domain": [["id", "=", #]]})", {W.Partner}));
+		CHECK(Hers.Status == 200 && Hers.Body["records"].size() == 1 && Hers.Body["records"][0].contains("name"));
+		CHECK(!Hers.Body["records"][0].contains("revenue") && !Hers.Body["records"][0].contains("order_ids"));
+		CHECK(His.Status == 200 && His.Body["records"].size() == 1 && His.Body["records"][0].contains("revenue") && His.Body["records"][0].contains("order_ids"));
+		// The screens: the field, its label and the page kept for the sales roles are gone, and nothing says they were there.
+		const auto Screen = [&](const Server::FHeaders& Who, const char* Type = "form")
+		{
+			const FRemote Got = On(Who, "res.partner", "get_views", J((std::string(R"({"views": [[null, ")") + Type + R"("]]})").c_str()));
+			CHECK_EQ(Got.Error(), std::string());
+			return Got.Status == 200 ? Got.Body.dump() : std::string();
+		};
+		const std::string HerScreen = Screen(Eva), HisScreen = Screen(Sal);
+		// The page of orders is marked for no role: it goes because the list in it is not there for her, and nothing is left in it.
+		CHECK(!Has(HerScreen, "revenue") && !Has(HerScreen, "order_ids") && !Has(HerScreen, "Orders") && !Has(HerScreen, "groups") && Has(HerScreen, "credit_limit"));
+		CHECK(Has(HisScreen, "revenue") && Has(HisScreen, "order_ids") && Has(HisScreen, "Orders") && !Has(HisScreen, "groups=") && !Has(HisScreen, "group_sale"));
+		// The list's credit limit is a field she has, in a column marked for the sales roles: the column goes, the field stays hers.
+		const auto ListArch = [&](const Server::FHeaders& Who)
+		{
+			const FRemote Got = On(Who, "res.partner", "get_views", J(R"({"views": [[null, "list"]]})"));
+			return Got.Status == 200 ? Got.Body["views"]["list"]["arch"].get<std::string>() : std::string("(refused)");
+		};
+		CHECK(!Has(ListArch(Eva), "credit_limit") && Has(ListArch(Eva), "name") && !Has(ListArch(Eva), "groups") && FieldsOf(Eva).count("credit_limit"));
+		CHECK(Has(ListArch(Sal), "credit_limit") && !Has(ListArch(Sal), "groups"));
+		// What a method gives back leaves the kept fields out too: the defaults of a new contact.
+		const FRemote HerNew = On(Eva, "res.partner", "default_get"), HisNew = On(Sal, "res.partner", "default_get");
+		CHECK(HerNew.Status == 200 && HerNew.Body["values"].contains("type") && !HerNew.Body["values"].contains("t_remark"));
+		CHECK(HisNew.Status == 200 && HisNew.Body["values"].value("t_remark", std::string()) == "in house");
+		// A field that reads a kept field through a link is kept for the same roles.
+		CHECK(FieldsOf(Sal).count("t_parent_remark") && FieldsOf(Sal).count("t_remark") && !FieldsOf(Eva).count("t_parent_remark") && !FieldsOf(Eva).count("t_remark"));
+		CHECK_EQ(SameAnswer(Eva, "POST", "/api/models/res.partner/read", R"({"ids": [#], "fields": ["@"]})", "t_parent_remark", "t_parent_remarx", {W.Partner}), 400);
+		// The core holds the same line for code that searches as the user, and none for the system.
+		{
+			auto Handle = Host::NewEnvAs(W.Eva);
+			FEnv Env(Handle.get());
+			const FRecordset Partners = Env["res.partner"];
+			CHECK_ERROR("model 'res.partner' has no field 'revenue'", Base::Search(Partners, FDomain{{"revenue", ST_GT, 0.0}}));
+			CHECK_ERROR("model 'res.partner' has no field 'revenue' to order by", Base::Search(Partners, FDomain().OrderBy("revenue")));
+			CHECK_ERROR("model 'res.partner' has no field 'revenue'", Partners.ReadGroup(FDomain(), {"revenue"}, {"__count"}));
+			CHECK(Base::Search(Partners.Sudo(), FDomain{{"revenue", ST_GE, 0.0}}).Num() >= 1);
+		}
+
+		// A role given or taken away shows at the very next request.
+		Holds("sale.group_sale_salesman", ST_IDS_ADD);
+		CHECK(FieldsOf(Eva).count("revenue") && Names(MenusOf(Eva)).count("Sales") && Has(Screen(Eva), "revenue"));
+		CHECK_EQ(AskAs(Eva, "GET", "/api/actions/" + std::to_string(Orders)).Status, 200);
+		Holds("sale.group_sale_salesman", ST_IDS_REMOVE);
+		CHECK(!FieldsOf(Eva).count("revenue") && !Names(MenusOf(Eva)).count("Sales") && !Has(Screen(Eva), "revenue"));
 	});
 
 	Run("logins: a password set from the console is held to the same rules, logs the user in and ends their open sessions", [&]
@@ -6830,7 +7031,7 @@ static void ViewTests(const std::string& Postgres)
 		const FRemote Menus = Get("/api/menus");
 		CHECK(Menus.Status == 200 && Menus.Body.size() == 1 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
 		const FJsonDoc Below = Menus.Body[0]["children"];
-		CHECK(Below.size() == 2 && Below[0]["name"] == "Teams" && Below[1]["name"] == "Configuration" && Below[1]["children"].empty());
+		CHECK(Below.size() == 1 && Below[0]["name"] == "Teams"); // "Configuration" opens nothing and holds nothing: not sent
 		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}}));
 		const FRemote Action = Get("/api/actions/" + std::to_string(ActionId));
 		CHECK(Action.Status == 200 && Action.Body["name"] == "Teams" && Action.Body["res_model"] == "t.team" && Action.Body["target"] == "current" && Action.Body["limit"] == 80);
@@ -6848,7 +7049,7 @@ static void ViewTests(const std::string& Postgres)
 		REFUSED("/api/models/t.team/get_views", R"({"views": [[false, "kanban"]]})", 422, "model 't.team' has no kanban view");
 		// In another language.
 		const FJsonDoc French = J(R"({"context": {"lang": "fr"}})");
-		CHECK(Post("/api/menus", French).Body[0]["name"] == "Equipes" && Post("/api/menus", French).Body[0]["children"][1]["name"] == "Configuration");
+		CHECK(Post("/api/menus", French).Body[0]["name"] == "Equipes" && Post("/api/menus", French).Body[0]["children"].size() == 1);
 		CHECK(Post("/api/actions/" + std::to_string(ActionId), French).Body["name"] == "Les equipes");
 		FJsonDoc Asked = J(R"({"views": [[false, "search"]], "context": {"lang": "fr"}})");
 		CHECK(Has(Post("/api/models/t.team/get_views", Asked).Body["views"]["search"]["arch"].get<std::string>(), R"(<filter name="remote" string="A distance")"));

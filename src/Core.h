@@ -470,14 +470,15 @@ namespace Strata::Core
 		FVal Def;
 		st_name Comodel = 0;
 		std::vector<std::pair<std::string, std::string>> Selection;
-		std::vector<std::string> Apps; // apps that contributed a definition
-		int Digits = -1;               // Float: decimals kept; -1: as many as the number has
-		uint32_t Size = 0;             // Char: the most characters kept; 0: no limit
-		bool bIndex = false;           // the database keeps an index on it
-		bool bCopy = true;             // carried over when a record is duplicated
-		std::string CurrencyField;     // Monetary: the many2one naming the currency
-		std::string Domain;            // links: which records a client offers, as declared
-		std::string DefaultMethod;     // the method that gives the default, if one does
+		std::vector<std::string> Apps;   // apps that contributed a definition
+		int Digits = -1;                 // Float: decimals kept; -1: as many as the number has
+		uint32_t Size = 0;               // Char: the most characters kept; 0: no limit
+		bool bIndex = false;             // the database keeps an index on it
+		bool bCopy = true;               // carried over when a record is duplicated
+		std::vector<std::string> Groups; // the roles (external ids) that see the field; none: everyone does
+		std::string CurrencyField;       // Monetary: the many2one naming the currency
+		std::string Domain;              // links: which records a client offers, as declared
+		std::string DefaultMethod;       // the method that gives the default, if one does
 		uint32_t DefaultMethodId = 0;
 		// Relational fields, resolved once every model's fields are known.
 		FModelClass* Co = nullptr;              // the model the field refers to
@@ -729,6 +730,10 @@ namespace Strata::Core
 			st_id Id = 0;                        // its ir.rule row
 		};
 		std::vector<std::vector<FRule>> Rules; // the rules that hold for this user
+		std::set<st_id> Roles;                 // the roles the user holds, with the ones those are built on
+		// By model, then by field: 1 where the field is kept for roles the user holds none of.
+		// A model with no such field has an empty list.
+		std::vector<std::vector<uint8_t>> Hidden;
 	};
 
 	struct FEnv
@@ -1002,10 +1007,31 @@ namespace Strata::Core
 	// every one of them, whatever loaded them into the cache (code under sudo may have, and
 	// what sudo loaded can be read again by the same request). Throws an FAccessError.
 	void RequireReadable(FEnv* Env, FCache* Cache, const st_rs& Records);
-	// Throws an FAccessError when a checked user searches, sorts, groups or totals by a secret
-	// field (a password, a key, a token's hash): the answer would tell it a guess at a time.
-	// `Use` ends the sentence "records cannot be ... it".
-	void RequireNotSecret(const FEnv* Env, const FModelClass* Model, const FField& Field, const char* Use);
+	// Whether the environment's user holds one of these roles (ids of res.groups), directly or
+	// through roles built on them. True under sudo.
+	bool HoldsAny(FEnv* Env, const std::vector<st_id>& Roles);
+	// Whether the environment's user may do `Perm` (one st_perm, or several: any of them) to records
+	// of the model, by their roles alone; the record rules are not asked. True under sudo.
+	bool Allowed(FEnv* Env, const FModelClass* Model, uint32_t Perm);
+	// Whether the user holds one of the roles named by external id ("sale.group_sale_manager"). A
+	// name no installed app has is held by nobody. True under sudo.
+	bool HoldsNamed(FEnv* Env, const std::vector<std::string>& Roles);
+	// Whether the model is there at all for the environment's user: they are allowed at least one
+	// of read, write, create and unlink on it. Whoever is allowed none is answered as for a model
+	// that does not exist. True under sudo.
+	bool KnowsModel(FEnv* Env, const FModelClass* Model);
+	// Whether the field is there for the environment's user. Not when it is secret (a password, a
+	// key, a token's hash: there for nobody outside), and not when it is kept for roles the user
+	// holds none of (FField::Groups). True under sudo: code reads and writes every field.
+	bool FieldShown(FEnv* Env, const FModelClass* Model, const FField& Field);
+	// What anyone is told about a field that is not there, and about one that is not there for
+	// them: the same words, so the answer does not say which.
+	std::string NoSuchField(const FModelClass* Model, std::string_view Field);
+	// Throws when a checked user searches, sorts, groups or totals by a field that is not there
+	// for them (FieldShown): the answer would tell what it holds, a guess at a time. The error is
+	// the one an unknown field gets.
+	// `Tail` is what the message for an unknown field ends with at that place, if anything.
+	void RequireShown(FEnv* Env, const FModelClass* Model, const FField& Field, const char* Tail = "");
 	// What a user is told about records the rules keep from them, and about ones that do not exist.
 	std::string OutOfReach(const FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is

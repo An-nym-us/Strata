@@ -65,7 +65,7 @@ struct FSalePartner : Strata::TExtend<FSalePartner, FContactsPartner>
 	Strata::FSelection Kind = Selection("kind").SelectionAdd({{"reseller", "Reseller"}}).Required();
 	Strata::FOne2many OrderIds = One2many("order_ids", "sale.order", "partner_id");
 	// Worked out from the orders' totals, which are themselves worked out from their lines.
-	Strata::FFloat Revenue = Float("revenue").Compute("sale_compute_revenue").Depends({"order_ids.total_amount"}).Store();
+	Strata::FFloat Revenue = Float("revenue").Compute("sale_compute_revenue").Depends({"order_ids.total_amount"}).Store().Groups("sale.group_sale_salesman");
 
 	STRATA_METHOD("sale_compute_revenue", ComputeRevenue)
 	void ComputeRevenue_Implementation()

@@ -399,19 +399,22 @@ namespace Strata::Core
 </odoo>
 )xml";
 
-	// What base's roles may do with base's own models, as Odoo's base gives it. A model with no
-	// row here is the administrators' alone (views, settings, scheduled jobs, external ids, the
-	// app list); API keys and sessions are reached through the session routes only.
+	// What base's roles may do with base's own models. A model with no row here is the
+	// administrators' alone (views, settings, scheduled jobs, external ids, the app list); API keys
+	// and sessions are reached through the session routes only. Unlike Odoo's base, an ordinary
+	// user reads none of the tables that say what exists and who may use it (models, roles, access
+	// rows, record rules, menus, window actions): a user is not to learn of what they cannot see.
+	// The server reads menus and actions for them and sends what is theirs; whoever manages users
+	// reads roles, access rows, rules and the list of models.
 	static constexpr std::string_view BaseAccess = R"csv(id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_res_users_group_user,res_users group_user,model_res_users,group_user,1,0,0,0
 access_res_users_group_erp_manager,res_users group_erp_manager,model_res_users,group_erp_manager,1,1,1,1
-access_res_groups_group_user,res_groups group_user,model_res_groups,group_user,1,0,0,0
 access_res_groups_group_erp_manager,res_groups group_erp_manager,model_res_groups,group_erp_manager,1,1,1,1
-access_ir_model_access_group_user,ir_model_access group_user,model_ir_model_access,group_user,1,0,0,0
+access_ir_model_access_group_erp_manager,ir_model_access group_erp_manager,model_ir_model_access,group_erp_manager,1,0,0,0
 access_ir_model_access_group_system,ir_model_access group_system,model_ir_model_access,group_system,1,1,1,1
-access_ir_rule_group_user,ir_rule group_user,model_ir_rule,group_user,1,0,0,0
+access_ir_rule_group_erp_manager,ir_rule group_erp_manager,model_ir_rule,group_erp_manager,1,0,0,0
 access_ir_rule_group_system,ir_rule group_system,model_ir_rule,group_system,1,1,1,1
-access_ir_model_group_user,ir_model group_user,model_ir_model,group_user,1,0,0,0
+access_ir_model_group_erp_manager,ir_model group_erp_manager,model_ir_model,group_erp_manager,1,0,0,0
 access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1,1,1,1
 access_res_partner_group_user,res_partner group_user,model_res_partner,group_user,1,0,0,0
 access_res_partner_group_partner_manager,res_partner group_partner_manager,model_res_partner,group_partner_manager,1,1,1,1
@@ -421,13 +424,11 @@ access_res_currency_group_user,res_currency group_user,model_res_currency,group_
 access_res_currency_group_system,res_currency group_system,model_res_currency,group_system,1,1,1,1
 access_res_currency_rate_group_user,res_currency_rate group_user,model_res_currency_rate,group_user,1,0,0,0
 access_res_currency_rate_group_system,res_currency_rate group_system,model_res_currency_rate,group_system,1,1,1,1
-access_res_groups_privilege_group_user,res_groups_privilege group_user,model_res_groups_privilege,group_user,1,0,0,0
+access_res_groups_privilege_group_erp_manager,res_groups_privilege group_erp_manager,model_res_groups_privilege,group_erp_manager,1,0,0,0
 access_res_groups_privilege_group_system,res_groups_privilege group_system,model_res_groups_privilege,group_system,1,1,1,1
 access_ir_sequence_group_user,ir_sequence group_user,model_ir_sequence,group_user,1,0,0,0
 access_ir_sequence_group_system,ir_sequence group_system,model_ir_sequence,group_system,1,1,1,1
-access_ir_ui_menu_group_user,ir_ui_menu group_user,model_ir_ui_menu,group_user,1,0,0,0
 access_ir_ui_menu_group_system,ir_ui_menu group_system,model_ir_ui_menu,group_system,1,1,1,1
-access_ir_actions_act_window_group_user,ir_actions_act_window group_user,model_ir_actions_act_window,group_user,1,0,0,0
 access_ir_actions_act_window_group_system,ir_actions_act_window group_system,model_ir_actions_act_window,group_system,1,1,1,1
 )csv";
 

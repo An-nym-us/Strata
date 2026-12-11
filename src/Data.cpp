@@ -862,6 +862,14 @@ namespace Strata::Core
 			{
 				Values.Set("active", TextValue(Load, Model, FieldOf(Load, Model, "active"), Active.value()));
 			}
+			// groups="base.group_system,sale.group_sale_manager": the roles the entry is for. Written
+			// each time, so an entry whose file no longer names any is for everyone again.
+			std::vector<st_id> Roles;
+			for (const std::string& Role : Split(Node.attribute("groups").value(), ','))
+			{
+				Roles.push_back(RefId(Load, Role));
+			}
+			Values.Set("group_ids", FValue::Ids(Roles));
 			Apply(Load, Model, Id, Values);
 			for (const pugi::xml_node& Child : Node.children("menuitem"))
 			{

@@ -521,6 +521,73 @@ namespace Strata::Core
 		return Stored;
 	}
 
+	bool HoldsAny(FEnv* Env, const std::vector<st_id>& Roles)
+	{
+		if (Env->bSu)
+		{
+			return true;
+		}
+		const std::set<st_id>& Held = PlanOf(Env).Roles;
+		return std::any_of(Roles.begin(), Roles.end(), [&](st_id Role)
+		{ return Held.count(Role) > 0; });
+	}
+
+	bool Allowed(FEnv* Env, const FModelClass* Model, uint32_t Perm)
+	{
+		if (Env->bSu)
+		{
+			return true;
+		}
+		const FAccessPlan& Plan = PlanOf(Env);
+		return (Plan.Allow[Model->Abi.index] & ~Plan.Forbid[Model->Abi.index] & Perm) != 0;
+	}
+
+	bool HoldsNamed(FEnv* Env, const std::vector<std::string>& Roles)
+	{
+		if (Env->bSu)
+		{
+			return true;
+		}
+		const Strata::FEnv Su(&Env->SudoAbi);
+		std::vector<st_id> Ids;
+		for (const std::string& Xmlid : Roles)
+		{
+			const FRecordset Role = Su.Ref(Xmlid, false);
+			if (!Role.IsEmpty() && Role.Model() == "res.groups")
+			{
+				Ids.push_back(Role.Id());
+			}
+		}
+		return HoldsAny(Env, Ids);
+	}
+
+	bool KnowsModel(FEnv* Env, const FModelClass* Model)
+	{
+		return Allowed(Env, Model, ST_PERM_ALL);
+	}
+
+	bool FieldShown(FEnv* Env, const FModelClass* Model, const FField& Field)
+	{
+		if (Env->bSu)
+		{
+			return true;
+		}
+		if (Field.Flags & ST_FF_SECRET)
+		{
+			return false;
+		}
+		if (IsMany(Field.Type) && Field.Co && !Allowed(Env, Field.Co, ST_PERM_READ))
+		{
+			return false; // a list of records the user may read none of: there is nothing in it for them
+		}
+		if (Field.Groups.empty())
+		{
+			return true;
+		}
+		const std::vector<uint8_t>& Hidden = PlanOf(Env).Hidden[Model->Abi.index];
+		return Field.Slot >= Hidden.size() || !Hidden[Field.Slot];
+	}
+
 	bool HasGroup(FEnv* Env, std::string_view Xmlid)
 	{
 		// speed: walks the user's roles through the cache at every call; the plan could hold the set.
@@ -546,6 +613,7 @@ namespace Strata::Core
 			Plan->Forbid.assign(Count, 0);
 			Plan->Ruled.assign(Count, 0);
 			Plan->Rules.resize(Count);
+			Plan->Hidden.resize(Count);
 			const st_id Uid = Env->Who.Uid;
 			const FRecordset User = Uid > 0 ? Su["res.users"].Browse({Uid}).Exists() : Su["res.users"];
 			if (User.IsEmpty() || !User.Get("active").AsBool())
@@ -641,6 +709,29 @@ namespace Strata::Core
 					{
 						Plan->Allow[Index] = ST_PERM_ALL;
 					}
+				}
+			}
+
+			// The fields kept for some roles: hidden unless the user holds one of them. A role no
+			// installed app has is held by nobody.
+			Plan->Roles = MemberOf(Su, Uid);
+			for (const auto& Model : Env->Reg->Models)
+			{
+				for (const FField& Field : Model->Fields)
+				{
+					if (Field.Groups.empty())
+					{
+						continue;
+					}
+					bool bHeld = false;
+					for (const std::string& Xmlid : Field.Groups)
+					{
+						const FRecordset Role = Su.Ref(Xmlid, false);
+						bHeld = bHeld || (!Role.IsEmpty() && Role.Model() == "res.groups" && Plan->Roles.count(Role.Id()));
+					}
+					std::vector<uint8_t>& Hidden = Plan->Hidden[Model->Abi.index];
+					Hidden.resize(Model->Fields.size(), 0);
+					Hidden[Field.Slot] = bHeld ? 0 : 1;
 				}
 			}
 
@@ -816,9 +907,7 @@ namespace Strata::Core
 		{
 			throw FError("an access check names one operation: read, write, create or unlink");
 		}
-		const FAccessPlan& Plan = PlanOf(Env);
-		const uint32_t Index = Model->Abi.index;
-		if (!(Plan.Allow[Index] & Perm) || (Plan.Forbid[Index] & Perm))
+		if (!Allowed(Env, Model, Perm))
 		{
 			throw FAccessError("you may not " + std::string(Operations[Which].second) + " " + Model->Description + " records (" + Model->NameS + ")");
 		}
