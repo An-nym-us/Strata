@@ -49,6 +49,28 @@ namespace Strata::Core::Crypto
 	// text should be made again with HashPassword (it is Odoo's, or older costs).
 	bool CheckPassword(std::string_view Password, std::string_view Kept, bool& bReplace);
 
+	// Holds this OpenSSL's Argon2id to RFC 9106's published test value. False, with the
+	// reason in Err, when there is no Argon2id or it gives another value: the server then
+	// refuses to start rather than keep passwords it could not check again.
+	bool SelfTest(std::string& Err);
+
+	// At most this many Argon2id runs go at once in the process; the others wait their
+	// turn. One run takes 64 MiB, so a crowd of logins takes 256 MiB at most.
+	constexpr int Argon2idAtOnce = 4;
+	// The most Argon2id runs seen going at the same time since the last call, which starts
+	// the count again. For tests.
+	int Argon2idMostAtOnce();
+
+	// A fault a test puts into Argon2id, to see that what depends on it stops: NoArgon2id
+	// acts as an OpenSSL without it, WrongArgon2id changes the first byte of every result.
+	enum class EFault
+	{
+		None,
+		NoArgon2id,
+		WrongArgon2id
+	};
+	void InjectFault(EFault Fault);
+
 	// The algorithms themselves, for tests that hold them to published values.
 	std::string Argon2id(std::string_view Password, std::string_view Salt, uint32_t Passes, uint32_t MemoryKiB, uint32_t Lanes,
 	                     std::string_view Secret, std::string_view Extra, size_t Length);

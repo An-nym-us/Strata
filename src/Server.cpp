@@ -2269,6 +2269,11 @@ namespace Strata::Server
 			Err = "Strata has no logins yet, so the server only listens on this computer: use 127.0.0.1";
 			return false;
 		}
+		if (!Core::Crypto::SelfTest(Err))
+		{
+			Err = "the server does not start: " + Err;
+			return false;
+		}
 		Host::Api(); // the runtime is up before the first request arrives
 		httplib::Server& Http = Impl->Http;
 		Http.set_payload_max_length(32 * 1024 * 1024); // room for a large batch

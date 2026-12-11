@@ -61,7 +61,8 @@ namespace Strata::Server
 		// Starts answering requests on background threads. Strata has no logins yet,
 		// so only addresses of this computer are accepted ("127.0.0.1", "localhost",
 		// "::1"), and requests that a web page on another site makes are refused.
-		// `Port` 0 picks a free one.
+		// `Port` 0 picks a free one. It refuses to start when the password hash (Argon2id)
+		// fails its self-test against RFC 9106's published value.
 		bool Start(const std::string& Address, int Port, std::string& Err);
 		int Port() const;
 		// Before Start(): also serve the web client's built pages (client/dist) at "/".

@@ -37,6 +37,13 @@ you write, run the check after.
 Needs CMake 3.20+ and a C++20 compiler. Targets are Windows and Linux; so far
 it has been built and tested on Windows only.
 
+Passwords and tokens need OpenSSL 3.2 or newer (its libcrypto only). CMake takes the first of:
+`-DOPENSSL_ROOT_DIR=<folder>` or the environment variable `OPENSSL_ROOT_DIR`; `-DPostgreSQL_ROOT=<folder>`
+(the PostgreSQL package for Windows carries one); the environment variable `STRATA_PG_ROOT`; the
+system's OpenSSL on Linux. With none of them it stops, saying so; `tools/test.ps1` prints the one each
+build used. The server checks its Argon2id against RFC 9106's published value at start and does not
+start when it differs, and at most four password checks run at once (64 MiB each).
+
 ## Write an app
 
 ```

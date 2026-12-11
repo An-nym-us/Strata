@@ -3850,9 +3850,54 @@ static void CryptoTests()
 	using namespace Strata::Core;
 	Run("passwords: Argon2id gives RFC 9106's published value", []
 	{
-		const std::string Tag = Crypto::Argon2id(std::string(32, '\x01'), std::string(16, '\x02'), 3, 32, 4, std::string(8, '\x03'), std::string(12, '\x04'), 32);
-		CHECK_EQ(Crypto::Hex(Tag), std::string("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"));
+		std::string Err;
+		CHECK(Crypto::SelfTest(Err) && Err.empty());
 		CHECK_EQ(Crypto::Sha256Hex("strata"), std::string("82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263"));
+	});
+	Run("startup: the server refuses to start when Argon2id fails its self-test (X5)", []
+	{
+		const std::pair<Crypto::EFault, const char*> Faults[] = {{Crypto::EFault::NoArgon2id, "this OpenSSL has no Argon2id"},
+		                                                         {Crypto::EFault::WrongArgon2id, "does not give RFC 9106's published value"}};
+		for (const auto& [Fault, Why] : Faults)
+		{
+			Crypto::InjectFault(Fault);
+			std::string Err;
+			Server::FServer Server;
+			const bool bStarted = Server.Start("127.0.0.1", 0, Err);
+			Crypto::InjectFault(Crypto::EFault::None); // before any CHECK, so a failure here cannot reach later tests
+			CHECK(!bStarted && Server.Port() == 0);
+			CHECK(Has(Err, "the server does not start: ") && Has(Err, Why));
+		}
+		std::string Err;
+		Server::FServer Server;
+		CHECK(Server.Start("127.0.0.1", 0, Err) && Server.Port() > 0);
+		Server.Stop();
+	});
+	Run("passwords: at most four Argon2id runs go at once, the others wait (ROADMAP problem 1)", []
+	{
+		Crypto::Argon2idMostAtOnce(); // the count starts again
+		std::atomic<int> Failed{0};
+		std::vector<std::thread> Logins;
+		for (int Index = 0; Index < 12; ++Index)
+		{
+			Logins.emplace_back([&Failed]
+			{
+				try
+				{
+					Crypto::HashPassword("correct horse");
+				}
+				catch (const std::exception&)
+				{
+					++Failed;
+				}
+			});
+		}
+		for (std::thread& Login : Logins)
+		{
+			Login.join();
+		}
+		CHECK_EQ(Failed.load(), 0);
+		CHECK_EQ(Crypto::Argon2idMostAtOnce(), Crypto::Argon2idAtOnce); // never more, and the four turns are used
 	});
 	Run("passwords: a kept password checks, a wrong one does not, and no two are kept alike", []
 	{

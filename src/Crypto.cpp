@@ -10,7 +10,9 @@
 #include <openssl/params.h>
 #include <openssl/rand.h>
 
+#include <atomic>
 #include <memory>
+#include <semaphore>
 #include <vector>
 
 namespace Strata::Core::Crypto
@@ -88,6 +90,33 @@ namespace Strata::Core::Crypto
 			{
 				EVP_KDF_CTX_free(Ctx);
 			}
+		};
+
+		std::counting_semaphore<Argon2idAtOnce> GArgon2idTurns(Argon2idAtOnce);
+		std::atomic<int> GArgon2idRunning{0};
+		std::atomic<int> GArgon2idMost{0};
+		std::atomic<EFault> GFault{EFault::None};
+
+		// One of the Argon2idAtOnce turns, held while it lives: an Argon2id run waits here
+		// for a free turn before it takes its memory.
+		struct FArgon2idTurn
+		{
+			FArgon2idTurn()
+			{
+				GArgon2idTurns.acquire();
+				const int Now = ++GArgon2idRunning;
+				int Most = GArgon2idMost.load();
+				while (Now > Most && !GArgon2idMost.compare_exchange_weak(Most, Now))
+				{
+				}
+			}
+			~FArgon2idTurn()
+			{
+				--GArgon2idRunning;
+				GArgon2idTurns.release();
+			}
+			FArgon2idTurn(const FArgon2idTurn&) = delete;
+			FArgon2idTurn& operator=(const FArgon2idTurn&) = delete;
 		};
 	} // namespace
 
@@ -225,7 +254,7 @@ namespace Strata::Core::Crypto
 	std::string Argon2id(std::string_view Password, std::string_view Salt, uint32_t Passes, uint32_t MemoryKiB, uint32_t Lanes,
 	                     std::string_view Secret, std::string_view Extra, size_t Length)
 	{
-		std::unique_ptr<EVP_KDF, FKdfFree> Kdf(EVP_KDF_fetch(nullptr, "ARGON2ID", nullptr));
+		std::unique_ptr<EVP_KDF, FKdfFree> Kdf(GFault == EFault::NoArgon2id ? nullptr : EVP_KDF_fetch(nullptr, "ARGON2ID", nullptr));
 		if (!Kdf)
 		{
 			Fail("this OpenSSL has no Argon2id (3.2 or newer is needed)");
@@ -255,11 +284,46 @@ namespace Strata::Core::Crypto
 		}
 		Params.push_back(OSSL_PARAM_construct_end());
 		std::string Out(Length, '\0');
-		if (EVP_KDF_derive(Ctx.get(), reinterpret_cast<unsigned char*>(Out.data()), Length, Params.data()) != 1)
 		{
-			Fail("Argon2id");
+			FArgon2idTurn Turn;
+			if (EVP_KDF_derive(Ctx.get(), reinterpret_cast<unsigned char*>(Out.data()), Length, Params.data()) != 1)
+			{
+				Fail("Argon2id");
+			}
+		}
+		if (GFault == EFault::WrongArgon2id && !Out.empty())
+		{
+			Out[0] = static_cast<char>(Out[0] ^ 1);
 		}
 		return Out;
+	}
+
+	bool SelfTest(std::string& Err)
+	{
+		try
+		{ // RFC 9106 section 5.3: Argon2id with every input set, and the tag it gives
+			const std::string Tag = Argon2id(std::string(32, '\x01'), std::string(16, '\x02'), 3, 32, 4, std::string(8, '\x03'), std::string(12, '\x04'), 32);
+			if (Hex(Tag) == "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+			{
+				return true;
+			}
+			Err = "Argon2id does not give RFC 9106's published value, so this OpenSSL cannot be trusted with passwords";
+		}
+		catch (const std::exception& Error)
+		{
+			Err = Error.what();
+		}
+		return false;
+	}
+
+	int Argon2idMostAtOnce()
+	{
+		return GArgon2idMost.exchange(GArgon2idRunning.load());
+	}
+
+	void InjectFault(EFault Fault)
+	{
+		GFault = Fault;
 	}
 
 	std::string Pbkdf2Sha512(std::string_view Password, std::string_view Salt, uint32_t Rounds, size_t Length)

@@ -31,19 +31,49 @@ else()
 endif()
 target_include_directories(strata_core PUBLIC include)
 
-# Passwords and tokens use OpenSSL 3.2 or newer (Argon2id). On Windows the PostgreSQL
-# package carries one: it is looked for there when PostgreSQL_ROOT is given, or name
-# the folder with -DOPENSSL_ROOT_DIR=<folder>. On Linux the system's OpenSSL is used.
-if(NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR} AND PostgreSQL_ROOT)
+# Passwords and tokens use OpenSSL 3.2 or newer (Argon2id); only its libcrypto is
+# linked. It is looked for in the first place of these that is given:
+#   1. -DOPENSSL_ROOT_DIR=<folder>, or the environment variable OPENSSL_ROOT_DIR
+#   2. -DPostgreSQL_ROOT=<folder>: the PostgreSQL package for Windows carries one
+#   3. the environment variable STRATA_PG_ROOT (the same folder, as tools/test.ps1 names it)
+#   4. the system's own OpenSSL (Linux)
+# None found stops the configure step: there is no build without it, so no password
+# test is ever skipped. tools/test.ps1 prints STRATA_OPENSSL, the one that was used.
+set(strata_openssl_ways "Name one in one of these ways (the first given is used):\n  1. -DOPENSSL_ROOT_DIR=<folder>, or the environment variable OPENSSL_ROOT_DIR\n  2. -DPostgreSQL_ROOT=<folder> (the PostgreSQL package for Windows carries one)\n  3. the environment variable STRATA_PG_ROOT\n  4. the system's OpenSSL (Linux only)")
+if(OPENSSL_ROOT_DIR)
+  set(strata_openssl_way "-DOPENSSL_ROOT_DIR")
+elseif(DEFINED ENV{OPENSSL_ROOT_DIR})
+  set(OPENSSL_ROOT_DIR "$ENV{OPENSSL_ROOT_DIR}")
+  set(strata_openssl_way "the environment variable OPENSSL_ROOT_DIR")
+elseif(PostgreSQL_ROOT)
   set(OPENSSL_ROOT_DIR "${PostgreSQL_ROOT}")
+  set(strata_openssl_way "-DPostgreSQL_ROOT")
+elseif(DEFINED ENV{STRATA_PG_ROOT})
+  file(TO_CMAKE_PATH "$ENV{STRATA_PG_ROOT}" OPENSSL_ROOT_DIR)
+  set(strata_openssl_way "the environment variable STRATA_PG_ROOT")
+elseif(NOT WIN32)
+  set(strata_openssl_way "the system's OpenSSL")
+else()
+  message(FATAL_ERROR "Strata: no OpenSSL was named, and Strata needs OpenSSL 3.2 or newer for passwords.\n${strata_openssl_ways}")
 endif()
-find_package(OpenSSL 3.2 REQUIRED COMPONENTS Crypto)
+if(OPENSSL_ROOT_DIR)
+  string(APPEND strata_openssl_way " (${OPENSSL_ROOT_DIR})")
+endif()
+find_package(OpenSSL 3.2 COMPONENTS Crypto)
+if(NOT OPENSSL_FOUND OR NOT OPENSSL_CRYPTO_LIBRARY)
+  set(strata_openssl_seen "")
+  if(OPENSSL_VERSION)
+    set(strata_openssl_seen ": the one there is ${OPENSSL_VERSION}")
+  endif()
+  message(FATAL_ERROR "Strata: no OpenSSL 3.2 or newer with libcrypto was found through ${strata_openssl_way}${strata_openssl_seen}.\n${strata_openssl_ways}")
+endif()
 target_link_libraries(strata_core PUBLIC OpenSSL::Crypto)
-message(STATUS "Strata: OpenSSL ${OPENSSL_VERSION} for passwords and tokens")
+get_filename_component(openssl_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
+set(STRATA_OPENSSL "OpenSSL ${OPENSSL_VERSION} in ${openssl_root}, found through ${strata_openssl_way}" CACHE INTERNAL "The OpenSSL this build uses")
+message(STATUS "Strata: ${STRATA_OPENSSL}")
 # Programs find OpenSSL's library next to them on Windows: it is copied there.
 set(STRATA_OPENSSL_DLLS "")
 if(WIN32)
-  get_filename_component(openssl_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
   file(GLOB STRATA_OPENSSL_DLLS "${openssl_root}/bin/libcrypto-3*.dll")
 endif()
 function(strata_copy_openssl target)
