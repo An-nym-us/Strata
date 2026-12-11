@@ -1597,7 +1597,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(Install({"sale", "loyalty"}));
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty", "sale"}));
 		CHECK_EQ(Host::Chain("res.partner", "greeting"), (FStrings{"sale", "loyalty", "contacts"}));
-		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "base"}));
+		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "base", "base"})); // base's res.partner (its guard of the system user's contact), then the base model
 		CHECK_EQ(Host::Field("res.partner", "kind").Selection, std::string("person,company,reseller"));
 	});
 
@@ -2738,6 +2738,11 @@ static void RelationColumnTests(const std::string& Postgres)
 
 // ---- users, roles and what roles may do -----------------------------------------
 
+// An app whose name is kept for external ids made outside apps (__export__, __import__): never mounted.
+STRATA_STATIC_APP(AppTunder, "__tunder", "1.0", "")
+{
+}
+
 // An environment working as user `Uid`, which is not the system's, so the checks that only the system
 // skips run. (Logins come later; this is what a logged-in request will get.)
 static Host::FEnvPtr EnvAs(uint32_t Uid)
@@ -3145,7 +3150,7 @@ static void UserTests(const std::string& Postgres)
 		const FRecordset Ids = Env["ir.model.data"], Users = Env.Ref("base.group_user");
 		const auto IdOf = [&](const char* Name)
 		{ return Base::Search(Ids, FDomain{{"module", ST_EQ, "base"}, {"name", ST_EQ, Name}}); };
-		const std::string Refused = "external ids of the app 'base' are written by the app only";
+		const std::string Refused = "outside the system, external ids go in a module starting with '__'";
 		CHECK_ERROR(Refused, Base::Unlink(IdOf("user_root")));
 		CHECK_ERROR(Refused, Base::Write(IdOf("group_user"), Env.Vals({{"module", "__custom__"}})));
 		CHECK_ERROR(Refused, Base::Write(IdOf("access_res_users_group_user"), Env.Vals({{"res_id", int64_t(999)}})));
@@ -3153,13 +3158,141 @@ static void UserTests(const std::string& Postgres)
 		// So base's role and access row are still base's.
 		CHECK_ERROR("role 'Internal User' comes with the app 'base'", Base::Write(Users, Env.Vals({{"name", "Staff"}})));
 		CHECK_ERROR("comes with the app 'base' and cannot be changed or deleted", Base::Write(Env.Ref("base.access_res_users_group_user"), Env.Vals({{"perm_write", true}})));
-		// An id of no installed app is anyone's, but it cannot be turned into an app's.
+		// An id in a module starting with "__" is anyone's, but it cannot be turned into an app's.
 		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}}));
 		const FRecordset Exported = Base::Create(Ids, Env.Vals({{"module", "__export__"}, {"name", "mine"}, {"model", "res.groups"}, {"res_id", static_cast<int64_t>(Mine.Id())}}));
 		Base::Write(Exported, Env.Vals({{"name", "my_role"}}));
 		CHECK_ERROR(Refused, Base::Write(Exported, Env.Vals({{"module", "base"}})));
 		Base::Write(Mine, Env.Vals({{"name", "Mine, renamed"}}));
 		CHECK(Base::Unlink(Exported));
+	});
+
+	Run("outside the system no external id is made under a name an app has or may have later", [&]
+	{
+		CHECK(Start(Storage("appidslater")));
+		std::string Err;
+		CHECK(!Host::RegisterStatic(&AppTunder, Err)); // so no app can own the ids made outside apps
+		CHECK(Has(Err, "app names starting with '__' are kept for external ids made outside apps"));
+		st_id Victim = 0;
+		{
+			auto Handle = EnvAs(2);
+			FEnv Env(Handle.get());
+			const FRecordset Ids = Env["ir.model.data"];
+			Victim = Base::Create(Env["res.groups"], Env.Vals({{"name", "Victim"}})).Id();
+			const std::string Refused = "outside the system, external ids go in a module starting with '__'";
+			const auto Plant = [&](const char* Module)
+			{ Base::Create(Ids, Env.Vals({{"module", Module}, {"name", "planted"}, {"model", "res.groups"}, {"res_id", static_cast<int64_t>(Victim)}})); };
+			CHECK_ERROR(Refused, Plant("ta1"));   // mounted, not installed: installing it would load its files onto the record, and an upgrade delete it
+			CHECK_ERROR(Refused, Plant("later")); // no such app yet: one mounted later under that name would do the same
+			const FRecordset Mine = Base::Create(Ids, Env.Vals({{"module", "__import__"}, {"name", "victim"}, {"model", "res.groups"}, {"res_id", static_cast<int64_t>(Victim)}}));
+			CHECK_ERROR(Refused, Base::Write(Mine, Env.Vals({{"module", "ta1"}})));
+			CHECK_EQ(Base::Search(Ids, FDomain{{"model", ST_EQ, "res.groups"}, {"res_id", ST_EQ, static_cast<int64_t>(Victim)}}).Ids(), (std::vector<st_id>{Mine.Id()}));
+			Env.Commit();
+		}
+		// What the guard keeps from happening: ta1 installed and upgraded leaves the role alone.
+		CHECK(Install({"ta1"}));
+		CHECK(Host::Upgrade({"ta1"}, Err));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(std::string(Env["res.groups"].Browse({Victim}).Get("name").AsStr()), std::string("Victim"));
+	});
+
+	Run("what the context gives as a default passes the same checks as a value given", [&]
+	{
+		CHECK(Start(Storage("ctxdefaults")));
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		// A password: kept as its hash.
+		FRecordset Dee;
+		{
+			const FContextScope Scope = Env.WithContext({{"default_password", "plain-secret"}});
+			Dee = Base::Create(Env["res.users"], Env.Vals({{"name", "Dee"}, {"login", "dee"}}));
+			CHECK_EQ(std::string(Base::DefaultGet(Env["res.users"]).Get("password").AsStr()), std::string("plain-secret")); // a form's default is what was given (Odoo)
+		}
+		const std::string Kept(Dee.Get("password").AsStr());
+		bool bReplace = false;
+		CHECK(Kept.rfind("$argon2id$", 0) == 0 && Core::Crypto::CheckPassword("plain-secret", Kept, bReplace));
+		// An access row: not on a role an app ships.
+		const FRecordset Users = Env.Ref("base.group_user"), Access = Env["ir.model.access"];
+		const FDomain OnUsers{{"group_id", ST_EQ, FValue::Ref(Users.Id())}};
+		const uint32_t Had = Base::Search(Access, OnUsers).Num();
+		{
+			const FContextScope Scope = Env.WithContext({{"default_group_id", static_cast<int64_t>(Users.Id())}});
+			CHECK_ERROR("role 'Internal User' comes with the app 'base'",
+			            Base::Create(Access, Env.Vals({{"name", "planted"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_users").Id())}, {"perm_write", true}, {"perm_create", true}})));
+		}
+		CHECK_EQ(Base::Search(Access, OnUsers).Num(), Had);
+		// An external id: not in an app's module.
+		const FRecordset Victim = Base::Create(Env["res.groups"], Env.Vals({{"name", "Victim"}}));
+		{
+			const FContextScope Scope = Env.WithContext({{"default_module", "base"}});
+			CHECK_ERROR("outside the system, external ids go in a module starting with '__'",
+			            Base::Create(Env["ir.model.data"], Env.Vals({{"name", "planted_victim"}, {"model", "res.groups"}, {"res_id", static_cast<int64_t>(Victim.Id())}})));
+		}
+		CHECK(Base::Search(Env["ir.model.data"], FDomain{{"name", ST_EQ, "planted_victim"}}).IsEmpty());
+	});
+
+	Run("the rows Strata keeps of models and apps are changed by the system only", [&]
+	{
+		CHECK(Start(Storage("keptrows")));
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		const FRecordset Models = Env.Ref("base.model_ir_model"), Keys = Env.Ref("base.model_res_users_apikeys");
+		const std::string Refused = "is kept by Strata";
+		// Renaming models would move base's access rows (which point at a model by id) onto API keys.
+		CHECK_ERROR(Refused, Base::Write(Models, Env.Vals({{"model", "tmp.swap"}})));
+		CHECK_ERROR(Refused, Base::Write(Keys, Env.Vals({{"model", "ir.model"}})));
+		CHECK_ERROR(Refused, Base::Unlink(Keys));
+		CHECK_ERROR(Refused, Base::Create(Env["ir.model"], Env.Vals({{"model", "x.made"}, {"name", "Made"}})));
+		const FRecordset Row = Env.Ref("base.access_ir_model_group_user");
+		CHECK_EQ(std::string(Env["ir.model"].Browse({static_cast<st_id>(Row.Get("model_id").AsInt())}).Get("model").AsStr()), std::string("ir.model"));
+		CHECK_EQ(std::string(Keys.Get("model").AsStr()), std::string("res.users.apikeys"));
+		// The apps' rows say which are installed, and at which version.
+		const FRecordset Apps = Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "base"}});
+		CHECK_EQ(Apps.Num(), 1u);
+		CHECK_ERROR(Refused, Base::Write(Apps, Env.Vals({{"latest_version", "0.1"}})));
+		CHECK_ERROR(Refused, Base::Unlink(Apps));
+		CHECK_ERROR(Refused, Base::Create(Env["ir.module.module"], Env.Vals({{"name", "later"}, {"state", "installed"}})));
+	});
+
+	Run("the system user's contact and roles are changed by the system only", [&]
+	{
+		CHECK(Start(Storage("rootsides")));
+		st_id Held = 0;
+		{ // the system may give the system user a role
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Held = Base::Create(Env["res.groups"], Env.Vals({{"name", "Held"}, {"user_ids", FValue::Ids({1})}})).Id();
+			Env.Commit();
+		}
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		const FRecordset Root = Env["res.users"].Browse({1}), Contact = Env.Ref("base.partner_root"), HeldRole = Env["res.groups"].Browse({Held});
+		const std::string Refused = "the system user (base.user_root) is changed by the system only";
+		// Its name, email and the rest are on its contact.
+		CHECK_ERROR(Refused, Base::Write(Contact, Env.Vals({{"name", "Mallory"}, {"email", "mallory@example.com"}, {"active", true}})));
+		CHECK_ERROR(Refused, Base::Create(Env["res.users"], Env.Vals({{"login", "mal"}, {"partner_id", FValue::Ref(Contact.Id())}, {"name", "Mallory"}})));
+		// Its roles, from the roles' side of the link.
+		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "MineForRoot"}}));
+		CHECK_ERROR(Refused, Base::Write(Mine, Env.Vals({{"user_ids", FValue::Link(Root)}})));
+		CHECK_ERROR(Refused, Base::Write(Env.Ref("base.group_user"), Env.Vals({{"user_ids", FValue::Link(Root)}})));
+		CHECK_ERROR(Refused, Base::Create(Env["res.groups"], Env.Vals({{"name", "Planted"}, {"user_ids", FValue::Ids({1})}})));
+		CHECK_ERROR(Refused, Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Ids({})}})));
+		CHECK_ERROR(Refused, Base::Copy(HeldRole, Env.Vals())); // the copy would hold the same users
+		CHECK_ERROR(Refused, Base::Unlink(HeldRole));
+		// Nothing refused was kept.
+		CHECK_EQ(Root.Related("group_ids").Ids(), (std::vector<st_id>{Held}));
+		CHECK_EQ(std::string(Contact.Get("name").AsStr()), std::string("System"));
+		CHECK(!Contact.Get("active").AsBool() && Contact.Get("email").IsNull());
+		CHECK(Base::Search(Env["res.users"], FDomain{{"login", ST_EQ, "mal"}}).IsEmpty());
+		CHECK(Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Planted"}}).IsEmpty());
+		// Who else holds a role stays anyone's business who may write roles.
+		const FRecordset Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}}));
+		Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Link(Bea)}}));
+		CHECK_EQ(HeldRole.Related("user_ids").Num(), 2u);
+		Base::Write(Mine, Env.Vals({{"user_ids", FValue::Link(Bea)}}));
+		Base::Write(Env.Ref("base.partner_admin"), Env.Vals({{"email", "admin@example.com"}}));
+		CHECK(Base::Unlink(Mine));
 	});
 
 	Run("base does not make its users again when the system user's external id is gone", [&]

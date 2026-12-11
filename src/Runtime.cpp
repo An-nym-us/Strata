@@ -556,6 +556,11 @@ namespace Strata::Core
 			Err = "it does not declare an app name";
 			return false;
 		}
+		if (IsOutsideApps(Info->name))
+		{
+			Err = "app names starting with '__' are kept for external ids made outside apps (__export__, __import__)";
+			return false;
+		}
 		if (ByName.count(Info->name))
 		{
 			Err = "an app named '" + std::string(Info->name) + "' is already mounted";

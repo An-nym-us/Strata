@@ -238,7 +238,8 @@ namespace Strata::Core
 		// The system user (id 1) stays as base made it: every record the system makes names it as its
 		// maker, and it passes every check. No one deletes it or makes it active (Odoo refuses both
 		// for SUPERUSER_ID), only the system changes it at all, and it is never given a password, so
-		// it can never log in.
+		// it can never log in. Its contact and the roles it holds are kept the same way (KeepSystemContact,
+		// and the roles' side in src/Access.cpp).
 		void KeepSystemUser(const FRecordset& Users, const FVals* Vals)
 		{
 			if (!Users.Contains(1))
@@ -249,10 +250,7 @@ namespace Strata::Core
 			{
 				throw FError("the system user (base.user_root) cannot be deleted: it is the maker of what the system makes");
 			}
-			if (!IsSuperuser(Users.RawEnv()))
-			{
-				throw FError("the system user (base.user_root) is changed by the system only");
-			}
+			RequireSystemForRoot(Users.RawEnv());
 			if (Vals->Has("password"))
 			{
 				throw FError("the system user (base.user_root) never logs in: it cannot be given a password");
@@ -260,6 +258,21 @@ namespace Strata::Core
 			if (Vals->Has("active") && Vals->Get("active").AsBool())
 			{
 				throw FError("the system user (base.user_root) never logs in: it stays archived");
+			}
+		}
+
+		// The system user's name, email and the rest are kept on its contact (base.partner_root), which
+		// every user written through to it writes too: refused outside the system, as for the user itself.
+		void KeepSystemContact(const FRecordset& Partners)
+		{
+			if (IsSuperuser(Partners.RawEnv()))
+			{
+				return;
+			}
+			const FValue Contact = Partners.Env()["res.users"].Browse({1}).Get("partner_id");
+			if (Contact.AsBool() && Partners.Contains(static_cast<st_id>(Contact.AsInt())))
+			{
+				RequireSystemForRoot(Partners.RawEnv());
 			}
 		}
 
@@ -272,6 +285,23 @@ namespace Strata::Core
 				const std::string Given(Vals.Get("password").AsStr());
 				Vals.Set("password", Given.empty() ? FValue() : FValue(Crypto::HashPassword(Given)));
 			}
+		}
+
+		// res.users' create. A password the defaults give (a default_password in the context, say)
+		// is a password given too: it is taken into the values first, so it is hashed like one (Odoo
+		// runs _set_password on defaults as well). default_get itself still gives it as it is, for a form.
+		FRecordset CreateUsers(TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{
+			if (Vals.Raw() && !Vals.Has("password"))
+			{
+				const FVals Defaults = Base::DefaultGet(Self.Browse(nullptr, 0));
+				if (Defaults.Has("password"))
+				{
+					Vals.Set("password", Defaults.Get("password"));
+				}
+			}
+			KeepPasswordHashed(Vals);
+			return Self.Super(Vals);
 		}
 
 		// res.users' write. A password written to several users is hashed for each of them (each
@@ -390,15 +420,18 @@ access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1
 		             FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
 		FModelBuilder(ModelDefOf(App, "res.users"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
-		{
-			KeepPasswordHashed(Vals);
-			return Self.Super(Vals);
-		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return CreateUsers(Self, Vals); })
+			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 		{ return WriteUsers(Self, Vals); })
 			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			KeepSystemUser(Self, nullptr);
 			return Self.Super();
+		});
+		FModelBuilder(ModelDefOf(App, "res.partner")).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{
+			KeepSystemContact(Self);
+			return Self.Super(Vals);
 		});
 		DefineViewMethods(App);
 		DefineAccessMethods(App);

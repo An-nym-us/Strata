@@ -1,7 +1,8 @@
 // Roles and what they may do. Here so far: the checks a role goes through when it
 // is saved (it is not built on itself, it does not allow and remove the same thing,
 // it does not undo a forbid of a role it is built on), and who may change the roles,
-// access rows, record rules and external ids that apps ship.
+// access rows, record rules and external ids that apps ship, the rows Strata keeps of
+// models and apps, and the roles the system user holds.
 #include "Core.h"
 
 #include <Strata/BaseModels.h>
@@ -198,31 +199,58 @@ namespace Strata::Core
 			return std::string();
 		}
 
-		// Refuses, unless the environment is the system's, to make, change or delete an external id
-		// of an installed app (`Vals`: what a create or write gives, if any). Which roles and access
-		// rows an app owns is read from these ids, and an app's upgrade deletes the records its ids
-		// name that its files no longer list: an id moved, removed or planted from outside would
-		// make an app's role editable, or have the app delete a record that is not its own.
-		void RequireNotAppIds(const FRecordset& Rows, const FVals* Vals)
+		// Runs `Save`, a create or write, and gives back what it returns. Outside the system it runs as
+		// one step that `Check` then looks at, as saved: a refusal (Check throws) undoes it. The saved
+		// records are checked, not the values given, so a value the save takes from elsewhere (a
+		// default_<field> in the context, a default method) is checked as well.
+		FRecordset SaveChecked(const FRecordset& Records, const std::function<FRecordset()>& Save, const std::function<void(const FRecordset&)>& Check)
 		{
-			if (IsSuperuser(Rows.RawEnv()))
+			if (IsSuperuser(Records.RawEnv()))
+			{
+				return Save();
+			}
+			FRecordset Saved;
+			Records.Env().Atomic([&]
+			{
+				Saved = Save();
+				Check(Saved);
+			});
+			return Saved;
+		}
+
+		// A write that `Check` looks at before (the records as they were) and after (as they are now).
+		bool WriteChecked(TCall<bool(FVals)>& Self, const FVals& Vals, void (*Check)(const FRecordset&))
+		{
+			Check(Self);
+			bool bDone = false;
+			SaveChecked(Self, [&]
+			{
+				bDone = Self.Super(Vals);
+				return FRecordset(Self);
+			}, Check);
+			return bDone;
+		}
+
+		// Refuses, unless the environment is the system's, any of these external ids whose module is
+		// not one no app can have (IsOutsideApps: "__export__", "__import__"). Which roles and access
+		// rows an app owns is read from its ids; its install loads its files onto the records they
+		// name, and its upgrades delete those its files no longer list. An id made, moved or deleted
+		// from outside under a name an app has, or may have once it is mounted, would make the app's
+		// role editable, or have the app overwrite or delete a record that is not its own.
+		void RequireNotAppIds(const FRecordset& Ids)
+		{
+			if (IsSuperuser(Ids.RawEnv()))
 			{
 				return;
 			}
-			std::vector<std::string> Modules;
-			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
+			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
 			{
-				Modules.emplace_back(Rows[Index].Get("module").AsStr());
-			}
-			if (Vals && Vals->Has("module"))
-			{
-				Modules.emplace_back(Vals->Get("module").AsStr());
-			}
-			for (const std::string& Module : Modules)
-			{
-				if (IsInstalledApp(Rows, Module))
+				const std::string Module(Ids[Index].Get("module").AsStr());
+				if (!IsOutsideApps(Module))
 				{
-					throw FError("external ids of the app '" + Module + "' are written by the app only: they say which records it owns");
+					throw FError("the external id '" + Module + "." + std::string(Ids[Index].Get("name").AsStr()) +
+					             "' is refused: outside the system, external ids go in a module starting with '__' (such as __export__), which no app can "
+					             "have; an app's ids say which records its install and upgrades write and delete");
 				}
 			}
 		}
@@ -302,15 +330,50 @@ namespace Strata::Core
 			return Links;
 		}
 
-		// Runs `Save`, a create or write of roles that gives implied_by_ids, as one step, and undoes
-		// and refuses it when it changed what a role an app ships is built on. `Before` is the roles
-		// written as they were (nothing for a create); `Save` returns them as they are after.
-		void SaveKeepingAppBases(const Strata::FEnv& Env, const FRecordset& Before, const std::function<FRecordset()>& Save)
+		// The roles the system user holds.
+		std::set<st_id> RootRoles(const FRecordset& Records)
 		{
-			const std::set<std::pair<st_id, st_id>> Was = BuiltOnLinks(Before);
-			Env.Atomic([&]
+			const std::vector<st_id> Held = Records.Env()["res.users"].Browse({1}).Related("group_ids").Ids();
+			return std::set<st_id>(Held.begin(), Held.end());
+		}
+
+		// Refuses, unless the environment is the system's, to delete a role the system user holds.
+		void KeepRootRoles(const FRecordset& Roles)
+		{
+			if (IsSuperuser(Roles.RawEnv()))
 			{
-				const std::set<std::pair<st_id, st_id>> Now = BuiltOnLinks(Save());
+				return;
+			}
+			for (const st_id Role : RootRoles(Roles))
+			{
+				if (Roles.Contains(Role))
+				{
+					RequireSystemForRoot(Roles.RawEnv());
+				}
+			}
+		}
+
+		// Runs `Save`, a create or write of roles with `Vals`, and outside the system refuses it,
+		// undone, when it changed what a role an app ships is built on (implied_by_ids) or which roles
+		// the system user holds (user_ids). Both are links written from the other side, where the
+		// guards of the app's role and of the system user do not see them. `Before` is the roles
+		// written as they were (nothing for a create); `Save` returns them as they are after.
+		FRecordset SaveRoles(const FRecordset& Before, const FVals& Vals, const std::function<FRecordset()>& Save)
+		{
+			const bool bBases = Vals.Has("implied_by_ids"), bUsers = Vals.Has("user_ids");
+			if (IsSuperuser(Before.RawEnv()) || (!bBases && !bUsers))
+			{
+				return Save();
+			}
+			const std::set<std::pair<st_id, st_id>> Was = BuiltOnLinks(Before);
+			const std::set<st_id> RootHad = RootRoles(Before);
+			return SaveChecked(Before, Save, [&](const FRecordset& Saved)
+			{
+				if (RootRoles(Saved) != RootHad)
+				{
+					RequireSystemForRoot(Saved.RawEnv());
+				}
+				const std::set<std::pair<st_id, st_id>> Now = BuiltOnLinks(Saved);
 				std::vector<std::pair<st_id, st_id>> Moved;
 				std::set_symmetric_difference(Was.begin(), Was.end(), Now.begin(), Now.end(), std::back_inserter(Moved));
 				std::vector<st_id> Roles;
@@ -318,17 +381,32 @@ namespace Strata::Core
 				{
 					Roles.push_back(Link.first);
 				}
-				RequireAppBasesKept(Env["res.groups"].Browse(Roles.data(), static_cast<uint32_t>(Roles.size())));
+				RequireAppBasesKept(Saved.Env()["res.groups"].Browse(Roles.data(), static_cast<uint32_t>(Roles.size())));
 			});
 		}
 
-		// Refuses, unless the environment is the system's, every create, write and delete of
-		// ir.rule: rules are declared in the apps' code, and only switched on or off per role.
-		void RefuseRuleChange(const FRecordset& Rules)
+		// The models whose rows only the system writes, and why: Strata itself fills them, or apps
+		// declare them in their code. A change from outside would make them say what is not so (an
+		// ir.model renamed moves every access row and rule that names it to another model).
+		constexpr std::pair<const char*, const char*> SystemKept[] = {
+			{"ir.rule", "record rules are declared by apps, next to their models, and cannot be changed here; switch them on or off for a role instead"},
+			{"ir.model", "ir.model is kept by Strata: a row per model, written as apps are installed and upgraded"},
+			{"ir.module.module", "ir.module.module is kept by Strata: a row per app, written as apps are installed, upgraded and removed"},
+		};
+
+		// Refuses, unless the environment is the system's, every create, write and delete of a SystemKept model.
+		void RequireSystemKept(const FRecordset& Records)
 		{
-			if (!IsSuperuser(Rules.RawEnv()))
+			if (IsSuperuser(Records.RawEnv()))
 			{
-				throw FError("record rules are declared by apps, next to their models, and cannot be changed here; switch them on or off for a role instead");
+				return;
+			}
+			for (const auto& [Model, Why] : SystemKept)
+			{
+				if (Records.Model() == Model)
+				{
+					throw FError(Why);
+				}
 			}
 		}
 
@@ -339,18 +417,19 @@ namespace Strata::Core
 			return Given && std::all_of(Given->Items.begin(), Given->Items.end(), [](const auto& Item)
 			{ return NameOf(Item.first) == "user_ids"; });
 		}
-
-		// The role a set of values points at, if it names one.
-		FRecordset GroupGiven(const FRecordset& Records, const FVals& Vals)
-		{
-			const FValue Group = Vals.Get("group_id");
-			return Group.AsBool() ? Records.Env()["res.groups"].Browse({Group.AsInt()}) : Records.Env()["res.groups"].Browse(nullptr, 0);
-		}
 	} // namespace
 
 	bool IsSuperuser(const st_env* Env)
 	{
 		return Env->uid <= 1;
+	}
+
+	void RequireSystemForRoot(const st_env* Env)
+	{
+		if (!IsSuperuser(Env))
+		{
+			throw FError("the system user (base.user_root) is changed by the system only");
+		}
 	}
 
 	void DefineAccessMethods(FAppDef& App)
@@ -368,24 +447,13 @@ namespace Strata::Core
 		{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids())); })
 			.Constrains("_check_implied_by_ids", {"implied_by_ids"})
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
-		{
-			if (!Vals.Has("implied_by_ids") || IsSuperuser(Self.RawEnv()))
-			{
-				return Self.Super(Vals);
-			}
-			FRecordset Made;
-			SaveKeepingAppBases(Self.Env(), Self.Browse(nullptr, 0), [&]
-			{ return Made = Self.Super(Vals); });
-			return Made;
-		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return SaveRoles(Self.Browse(nullptr, 0), Vals, [&]
+		  { return Self.Super(Vals); }); })
+			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			RequireOwnRoles(Self, OnlyUsers(Vals));
-			if (!Vals.Has("implied_by_ids") || IsSuperuser(Self.RawEnv()))
-			{
-				return Self.Super(Vals);
-			}
 			bool bDone = false;
-			SaveKeepingAppBases(Self.Env(), Self, [&]
+			SaveRoles(Self, Vals, [&]
 			{
 				bDone = Self.Super(Vals);
 				return FRecordset(Self);
@@ -395,21 +463,19 @@ namespace Strata::Core
 		{
 			RequireOwnRoles(Self, false);
 			RequireAppBasesKept(Self.Related("implied_by_ids"));
+			KeepRootRoles(Self);
 			return Self.Super();
 		});
 
 		FModelBuilder(ModelDefOf(App, "ir.model.data"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{ return SaveChecked(Self, [&]
+		  { return Self.Super(Vals); }, RequireNotAppIds); })
+			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return WriteChecked(Self, Vals, RequireNotAppIds); })
+			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
-			RequireNotAppIds(Self, &Vals);
-			return Self.Super(Vals);
-		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
-		{
-			RequireNotAppIds(Self, &Vals);
-			return Self.Super(Vals);
-		}).Method(Base::Unlink, [](TCall<bool()>& Self)
-		{
-			RequireNotAppIds(Self, nullptr);
+			RequireNotAppIds(Self);
 			return Self.Super();
 		});
 
@@ -418,15 +484,11 @@ namespace Strata::Core
 		{ CheckSaved(Self.Env(), LinkedIds(Self, "group_id")); })
 			.Constrains("_check_access_rows", {"group_id", "model_id", "mode", "perm_read", "perm_write", "perm_create", "perm_unlink", "active"})
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
-		{
-			RequireOwnRoles(GroupGiven(Self, Vals), false);
-			return Self.Super(Vals);
-		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
-		{
-			RequireOwnRows(Self);
-			RequireOwnRoles(GroupGiven(Self, Vals), false);
-			return Self.Super(Vals);
-		}).Method(Base::Unlink, [](TCall<bool()>& Self)
+		{ return SaveChecked(Self, [&]
+		  { return Self.Super(Vals); }, RequireOwnRows); })
+			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return WriteChecked(Self, Vals, RequireOwnRows); })
+			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			RequireOwnRows(Self);
 			return Self.Super();
@@ -444,20 +506,25 @@ namespace Strata::Core
 				}
 			}
 			CheckSaved(Self.Env(), Roles);
-		}).Constrains("_check_rule_roles", {"groups"})
-			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		}).Constrains("_check_rule_roles", {"groups"});
+
+		for (const auto& [Model, Why] : SystemKept)
 		{
-			RefuseRuleChange(Self);
-			return Self.Super(Vals);
-		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
-		{
-			RefuseRuleChange(Self);
-			return Self.Super(Vals);
-		}).Method(Base::Unlink, [](TCall<bool()>& Self)
-		{
-			RefuseRuleChange(Self);
-			return Self.Super();
-		});
+			FModelBuilder(ModelDefOf(App, Model))
+				.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+			{
+				RequireSystemKept(Self);
+				return Self.Super(Vals);
+			}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+			{
+				RequireSystemKept(Self);
+				return Self.Super(Vals);
+			}).Method(Base::Unlink, [](TCall<bool()>& Self)
+			{
+				RequireSystemKept(Self);
+				return Self.Super();
+			});
+		}
 	}
 
 } // namespace Strata::Core

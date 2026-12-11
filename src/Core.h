@@ -751,6 +751,15 @@ namespace Strata::Core
 	// Whether an environment is the system's, which every access check lets through: uid 1
 	// (base.user_root), or 0 while base makes its first records. To be replaced by the sudo flag.
 	bool IsSuperuser(const st_env* Env);
+	// Throws unless the environment is the system's: the system user (id 1) and everything that is
+	// part of it (its contact, the roles it holds) are changed by the system only.
+	void RequireSystemForRoot(const st_env* Env);
+	// Whether an external id's module, or an app's name, is one no app can have ("__export__",
+	// "__import__"): the only external ids made outside the system, as an app's ids say which records it owns.
+	inline bool IsOutsideApps(std::string_view Module)
+	{
+		return Module.substr(0, 2) == "__";
+	}
 	// What a new database gets that is not in a data file, because people change it: the first company, which currencies are in use.
 	void BaseFirstInstall(const Strata::FEnv& Env);
 	// Whether base still has to make its users: res_users is empty (a new database, or one made before

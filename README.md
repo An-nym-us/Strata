@@ -259,7 +259,8 @@ Env().Context("lang");                                // null when nothing set i
 `ir.model.access`, `ir.rule`, `res.users.apikeys` and `res.users.session` are base
 models with Odoo 19's tables. User 1 (`base.user_root`, login `__system__`) is the
 system itself: archived, without a password, it never logs in; it cannot be deleted or
-made active, and only the system changes it. `base.user_admin`
+made active, and only the system changes it, its contact (`base.partner_root`) and the
+roles it holds, from either side of the link. `base.user_admin`
 (id 2) starts with the password `admin` and `must_change_password` set. Base ships
 the roles Internal User, Access Rights (built on it) and Settings (built on that).
 
@@ -271,7 +272,12 @@ switched on per role the same three ways (`rule_groups`, `remove_rule_ids`,
 removes one thing, or allows or removes what a base forbids; when a role gets a new
 base, so is every role built on it. Roles, access rows, rules and external ids an app
 ships change with the app only: anyone else may change who holds such a role, nothing
-more, and cannot change what it is built on from the other side (`implied_by_ids`). Logins, and access rights actually being enforced, are not built yet.
+more, and cannot change what it is built on from the other side (`implied_by_ids`).
+Outside the system, external ids are made only in modules no app can have (starting
+with `__`, as Odoo's `__export__`; an app named so is not mounted), and `ir.model`,
+`ir.module.module` and `ir.rule` are not written at all. What the context gives as a
+default (`default_password`, `default_group_id`, `default_module`) is checked like a
+value given. Logins, and access rights actually being enforced, are not built yet.
 
 ## Rules, copies, forms and lists
 
