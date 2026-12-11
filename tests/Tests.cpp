@@ -5317,6 +5317,30 @@ static void LoginTests(const std::string& Postgres)
 		CHECK_EQ(AskAs(With(CookieSet(Sam, "session_id")), "GET", "/api").Status, 403);
 	});
 
+	Run("logins: a password set from the console is held to the same rules, logs the user in and ends their open sessions", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Before = LogIn("nia", NiaPw);
+		CHECK(!Before.empty());
+		std::string Err;
+		CHECK(!Core::Auth::SetPassword("nia", "short", Err) && Has(Err, "8 characters or more"));
+		CHECK(!Core::Auth::SetPassword("nia", "nia", Err) && !Err.empty());
+		CHECK(!Core::Auth::SetPassword("nobody-here", "long enough for anyone", Err) && Has(Err, "there is no user with the login 'nobody-here'"));
+		CHECK(!Core::Auth::SetPassword("__system__", "long enough for anyone", Err)); // the system never logs in
+		CHECK_EQ(AskAs(Before, "GET", "/api/session").Status, 200);                   // nothing changed so far
+		CHECK(Core::Auth::SetPassword("nia", "set from the console", Err));
+		CHECK_EQ(Err, std::string());
+		CHECK_EQ(AskAs(Before, "GET", "/api/session").Status, 401);
+		CHECK(LogIn("nia", NiaPw).empty());
+		OwnClock();
+		const Server::FReply Now = In("nia", "set from the console");
+		CHECK(Now.Status == 200 && FJsonDoc::parse(Now.Body)["must_change_password"] == false);
+		// It also gets an administrator past a password they were told to change and have lost.
+		CHECK(Core::Auth::SetPassword("sam", "sam's from the console", Err));
+		const Server::FReply Sam = In("sam", "sam's from the console");
+		CHECK(Sam.Status == 200 && FJsonDoc::parse(Sam.Body)["must_change_password"] == false);
+	});
+
 	Core::Auth::SetClock(nullptr, nullptr);
 }
 
