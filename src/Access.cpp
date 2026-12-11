@@ -1,7 +1,7 @@
 // Roles and what they may do. Here so far: the checks a role goes through when it
 // is saved (it is not built on itself, it does not allow and remove the same thing,
 // it does not undo a forbid of a role it is built on), and who may change the roles,
-// access rows and record rules that apps ship.
+// access rows, record rules and external ids that apps ship.
 #include "Core.h"
 
 #include <Strata/BaseModels.h>
@@ -16,7 +16,8 @@ namespace Strata::Core
 	namespace
 	{
 		// The checks, as methods run when the fields they watch are written (Odoo's @api.constrains).
-		TMethod<void()> CheckRoles{"_check_role"};                 // res.groups: its own rows and what it is built on
+		TMethod<void()> CheckRoles{"_check_role"};                 // res.groups: its own rule switches
+		TMethod<void()> CheckBases{"_check_implied_ids"};          // res.groups: what it is built on, for it and every role built on it
 		TMethod<void()> CheckBuiltOnThis{"_check_implied_by_ids"}; // res.groups: roles newly built on it
 		TMethod<void()> CheckAccessRows{"_check_access_rows"};     // ir.model.access: the roles of its rows
 		TMethod<void()> CheckRuleRoles{"_check_rule_roles"};       // ir.rule: the roles it is switched on for
@@ -139,6 +140,26 @@ namespace Strata::Core
 			}
 		}
 
+		// These roles and every role built on them, directly or through others: the roles whose
+		// bases change when one of these gets another base.
+		std::vector<st_id> WithBuiltOn(const Strata::FEnv& Env, const std::vector<st_id>& Roles)
+		{
+			std::vector<st_id> Found = Roles;
+			std::set<st_id> Seen(Roles.begin(), Roles.end());
+			for (size_t At = 0; At < Found.size(); ++At)
+			{
+				for (const st_id Above : Env["res.groups"].Browse({Found[At]}).Related("implied_by_ids").Ids())
+				{
+					if (Seen.insert(Above).second)
+					{
+						Found.push_back(Above);
+					}
+				}
+			}
+			return Found;
+		}
+
+		// The records one many2one field of these records points at, each once, in the order first met.
 		std::vector<st_id> LinkedIds(const FRecordset& Records, std::string_view Field)
 		{
 			std::vector<st_id> Out;
@@ -153,22 +174,57 @@ namespace Strata::Core
 			return Out;
 		}
 
+		// Whether `Module` is the name of an app installed in the database these records are in.
+		bool IsInstalledApp(const FRecordset& Records, std::string_view Module)
+		{
+			const std::vector<const FAppDef*>& Apps = HostEnv(Records)->Reg->Apps;
+			return std::any_of(Apps.begin(), Apps.end(), [&](const FAppDef* App)
+			{ return App->Name == Module; });
+		}
+
 		// The installed app whose files or code made this record (its external id's module), or "".
+		// Only the system writes those ids (RequireNotAppIds), so this cannot be faked from outside.
 		std::string OwnerApp(const FRecordset& Record)
 		{
 			const FRecordset Ids = Base::Search(Record.Env()["ir.model.data"], FDomain{{"model", ST_EQ, Record.Model()}, {"res_id", ST_EQ, static_cast<int64_t>(Record.Id())}});
 			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
 			{
-				const std::string_view Module = Ids[Index].Get("module").AsStr();
-				for (const FAppDef* App : HostEnv(Record)->Reg->Apps)
+				const std::string Module(Ids[Index].Get("module").AsStr());
+				if (IsInstalledApp(Record, Module))
 				{
-					if (App->Name == Module)
-					{
-						return App->Name;
-					}
+					return Module;
 				}
 			}
 			return std::string();
+		}
+
+		// Refuses, unless the environment is the system's, to make, change or delete an external id
+		// of an installed app (`Vals`: what a create or write gives, if any). Which roles and access
+		// rows an app owns is read from these ids, and an app's upgrade deletes the records its ids
+		// name that its files no longer list: an id moved, removed or planted from outside would
+		// make an app's role editable, or have the app delete a record that is not its own.
+		void RequireNotAppIds(const FRecordset& Rows, const FVals* Vals)
+		{
+			if (IsSuperuser(Rows.RawEnv()))
+			{
+				return;
+			}
+			std::vector<std::string> Modules;
+			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
+			{
+				Modules.emplace_back(Rows[Index].Get("module").AsStr());
+			}
+			if (Vals && Vals->Has("module"))
+			{
+				Modules.emplace_back(Vals->Get("module").AsStr());
+			}
+			for (const std::string& Module : Modules)
+			{
+				if (IsInstalledApp(Rows, Module))
+				{
+					throw FError("external ids of the app '" + Module + "' are written by the app only: they say which records it owns");
+				}
+			}
 		}
 
 		// Refuses, unless the environment is the system's, to change a role an app ships in
@@ -211,6 +267,63 @@ namespace Strata::Core
 			RequireOwnRoles(Rows.Env()["res.groups"].Browse(Roles.data(), static_cast<uint32_t>(Roles.size())), false);
 		}
 
+		// Refuses, unless the environment is the system's, a change to what a role an app ships is
+		// built on that is made from the other side of the link, where RequireOwnRoles does not see
+		// it: a role put under it or taken from under it through implied_by_ids (written, created,
+		// copied), or a role it is built on deleted. The app's files say what its roles are built on.
+		void RequireAppBasesKept(const FRecordset& Changed)
+		{
+			if (IsSuperuser(Changed.RawEnv()))
+			{
+				return;
+			}
+			for (uint32_t Index = 0; Index < Changed.Num(); ++Index)
+			{
+				const std::string App = OwnerApp(Changed[Index]);
+				if (!App.empty())
+				{
+					throw FError("role '" + std::string(Changed[Index].Get("name").AsStr()) + "' comes with the app '" + App +
+					             "': only the app says which roles it is built on. To build on it, make a new role with it in implied_ids");
+				}
+			}
+		}
+
+		// Every link "role R is built on role B" with B one of these, as (R, B).
+		std::set<std::pair<st_id, st_id>> BuiltOnLinks(const FRecordset& Bases)
+		{
+			std::set<std::pair<st_id, st_id>> Links;
+			for (uint32_t Index = 0; Index < Bases.Num(); ++Index)
+			{
+				for (const st_id Role : Bases[Index].Related("implied_by_ids").Ids())
+				{
+					Links.emplace(Role, Bases[Index].Id());
+				}
+			}
+			return Links;
+		}
+
+		// Runs `Save`, a create or write of roles that gives implied_by_ids, as one step, and undoes
+		// and refuses it when it changed what a role an app ships is built on. `Before` is the roles
+		// written as they were (nothing for a create); `Save` returns them as they are after.
+		void SaveKeepingAppBases(const Strata::FEnv& Env, const FRecordset& Before, const std::function<FRecordset()>& Save)
+		{
+			const std::set<std::pair<st_id, st_id>> Was = BuiltOnLinks(Before);
+			Env.Atomic([&]
+			{
+				const std::set<std::pair<st_id, st_id>> Now = BuiltOnLinks(Save());
+				std::vector<std::pair<st_id, st_id>> Moved;
+				std::set_symmetric_difference(Was.begin(), Was.end(), Now.begin(), Now.end(), std::back_inserter(Moved));
+				std::vector<st_id> Roles;
+				for (const std::pair<st_id, st_id>& Link : Moved)
+				{
+					Roles.push_back(Link.first);
+				}
+				RequireAppBasesKept(Env["res.groups"].Browse(Roles.data(), static_cast<uint32_t>(Roles.size())));
+			});
+		}
+
+		// Refuses, unless the environment is the system's, every create, write and delete of
+		// ir.rule: rules are declared in the apps' code, and only switched on or off per role.
 		void RefuseRuleChange(const FRecordset& Rules)
 		{
 			if (!IsSuperuser(Rules.RawEnv()))
@@ -245,17 +358,58 @@ namespace Strata::Core
 		FModelBuilder(ModelDefOf(App, "res.groups"))
 			.Method(CheckRoles, [](TCall<void()>& Self)
 		{ CheckSaved(Self.Env(), Self.Ids()); })
-			.Constrains("_check_role", {"implied_ids", "rule_groups", "forbid_rule_ids", "remove_rule_ids"})
+			.Constrains("_check_role", {"rule_groups", "forbid_rule_ids", "remove_rule_ids"})
+			// A new base reaches every role built on this one too: each is checked against its bases as they are now.
+			// (A forbid added to the role itself is not checked against them: the forbid wins over their allows.)
+			.Method(CheckBases, [](TCall<void()>& Self)
+		{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Ids())); })
+			.Constrains("_check_implied_ids", {"implied_ids"})
 			.Method(CheckBuiltOnThis, [](TCall<void()>& Self)
-		{ CheckSaved(Self.Env(), Self.Related("implied_by_ids").Ids()); })
+		{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids())); })
 			.Constrains("_check_implied_by_ids", {"implied_by_ids"})
-			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{
+			if (!Vals.Has("implied_by_ids") || IsSuperuser(Self.RawEnv()))
+			{
+				return Self.Super(Vals);
+			}
+			FRecordset Made;
+			SaveKeepingAppBases(Self.Env(), Self.Browse(nullptr, 0), [&]
+			{ return Made = Self.Super(Vals); });
+			return Made;
+		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			RequireOwnRoles(Self, OnlyUsers(Vals));
-			return Self.Super(Vals);
+			if (!Vals.Has("implied_by_ids") || IsSuperuser(Self.RawEnv()))
+			{
+				return Self.Super(Vals);
+			}
+			bool bDone = false;
+			SaveKeepingAppBases(Self.Env(), Self, [&]
+			{
+				bDone = Self.Super(Vals);
+				return FRecordset(Self);
+			});
+			return bDone;
 		}).Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			RequireOwnRoles(Self, false);
+			RequireAppBasesKept(Self.Related("implied_by_ids"));
+			return Self.Super();
+		});
+
+		FModelBuilder(ModelDefOf(App, "ir.model.data"))
+			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{
+			RequireNotAppIds(Self, &Vals);
+			return Self.Super(Vals);
+		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{
+			RequireNotAppIds(Self, &Vals);
+			return Self.Super(Vals);
+		}).Method(Base::Unlink, [](TCall<bool()>& Self)
+		{
+			RequireNotAppIds(Self, nullptr);
 			return Self.Super();
 		});
 

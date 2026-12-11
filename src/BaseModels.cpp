@@ -235,21 +235,68 @@ namespace Strata::Core
 			}
 			return Out;
 		}
-		// A password given to a user is kept as its hash, never as itself (Odoo's _set_password):
-		// whoever writes `password`, from any app, writes the password. The system user is never
-		// given one, so it can never log in.
-		void KeepPasswordHashed(const FRecordset& Users, FVals& Vals)
+		// The system user (id 1) stays as base made it: every record the system makes names it as its
+		// maker, and it passes every check. No one deletes it or makes it active (Odoo refuses both
+		// for SUPERUSER_ID), only the system changes it at all, and it is never given a password, so
+		// it can never log in.
+		void KeepSystemUser(const FRecordset& Users, const FVals* Vals)
 		{
-			if (!Vals.Has("password"))
+			if (!Users.Contains(1))
 			{
 				return;
 			}
-			if (Users.Contains(1))
+			if (!Vals)
+			{
+				throw FError("the system user (base.user_root) cannot be deleted: it is the maker of what the system makes");
+			}
+			if (!IsSuperuser(Users.RawEnv()))
+			{
+				throw FError("the system user (base.user_root) is changed by the system only");
+			}
+			if (Vals->Has("password"))
 			{
 				throw FError("the system user (base.user_root) never logs in: it cannot be given a password");
 			}
-			const std::string_view Given = Vals.Get("password").AsStr();
-			Vals.Set("password", Given.empty() ? FValue() : FValue(Crypto::HashPassword(Given)));
+			if (Vals->Has("active") && Vals->Get("active").AsBool())
+			{
+				throw FError("the system user (base.user_root) never logs in: it stays archived");
+			}
+		}
+
+		// A password given to a user is kept as its hash, never as itself (Odoo's _set_password):
+		// whoever writes `password`, from any app, writes the password.
+		void KeepPasswordHashed(FVals& Vals)
+		{
+			if (Vals.Has("password"))
+			{
+				const std::string Given(Vals.Get("password").AsStr());
+				Vals.Set("password", Given.empty() ? FValue() : FValue(Crypto::HashPassword(Given)));
+			}
+		}
+
+		// res.users' write. A password written to several users is hashed for each of them (each
+		// hash salted on its own, as Odoo's _set_password does per user), so users sharing a
+		// password do not show it and one cracking run does not break them all: the rest of the
+		// chain then writes them one user at a time.
+		bool WriteUsers(TCall<bool(FVals)>& Self, FVals Vals)
+		{
+			KeepSystemUser(Self, &Vals);
+			if (!Vals.Has("password") || Self.Num() <= 1)
+			{
+				KeepPasswordHashed(Vals);
+				return Self.Super(Vals);
+			}
+			const std::string Given(Vals.Get("password").AsStr());
+			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+			{
+				const FRecordset User = Self[Index];
+				st_call One = *Self.Frame; // the same place in the chain, for this user alone
+				One.self = User.Raw();
+				Vals.Set("password", FValue(Given));
+				KeepPasswordHashed(Vals);
+				TCall<bool(FVals)>(&One).Super(Vals);
+			}
+			return true;
 		}
 	} // namespace
 
@@ -344,12 +391,14 @@ access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1
 		FModelBuilder(ModelDefOf(App, "res.users"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{
-			KeepPasswordHashed(Self, Vals);
+			KeepPasswordHashed(Vals);
 			return Self.Super(Vals);
 		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return WriteUsers(Self, Vals); })
+			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
-			KeepPasswordHashed(Self, Vals);
-			return Self.Super(Vals);
+			KeepSystemUser(Self, nullptr);
+			return Self.Super();
 		});
 		DefineViewMethods(App);
 		DefineAccessMethods(App);
@@ -376,10 +425,25 @@ access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1
 		}
 	}
 
+	bool NeedsBaseUsers(const Strata::FEnv& Env)
+	{
+		const FRecordset Users = Env["res.users"];
+		if (Base::Search(Users, FDomain{}.WithArchived().Limit(1)).IsEmpty())
+		{
+			return true;
+		}
+		if (Base::Search(Users, FDomain{{"id", ST_EQ, int64_t(1)}}.WithArchived()).IsEmpty())
+		{
+			throw FError("the database has users but not the system user (id 1, base.user_root), whom everything the system does names; "
+			             "it cannot be opened until res_users has it back");
+		}
+		return false;
+	}
+
 	void BaseUsers(FEnv& Env)
 	{
 		const Strata::FEnv Sdk(&Env.Abi);
-		if (!Sdk.Ref("base.user_root", false).IsEmpty())
+		if (!NeedsBaseUsers(Sdk))
 		{
 			return;
 		}

@@ -25,6 +25,7 @@
 #include <iostream>
 #include <sstream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -3008,6 +3009,16 @@ static void UserTests(const std::string& Postgres)
 		CHECK_ERROR("role 'Free' cannot allow create", Env.Atomic([&]
 		{ Base::Write(Env["res.groups"].Browse({Roles.Middle}), Env.Vals({{"implied_by_ids", FValue::Link(Free)}})); }));
 		CHECK(Free.Related("implied_ids").IsEmpty());
+		// Nor can a role that Free is built on: Free would then be built on the forbid too.
+		const FRecordset Plain = Base::Create(Groups, Env.Vals({{"name", "Plain"}}));
+		Base::Write(Free, Env.Vals({{"implied_ids", FValue::Link(Plain)}}));
+		CHECK_ERROR("role 'Free' cannot allow create on res.partner: it is forbidden by 'Base'", Env.Atomic([&]
+		{ Base::Write(Plain, Env.Vals({{"implied_ids", FValue::Ids({Roles.Middle})}})); }));
+		CHECK_ERROR("role 'Free' cannot allow create on res.partner: it is forbidden by 'Base'", Env.Atomic([&]
+		{ Base::Write(Env["res.groups"].Browse({Roles.Base}), Env.Vals({{"implied_by_ids", FValue::Link(Plain)}})); }));
+		CHECK(Plain.Related("implied_ids").IsEmpty());
+		// A forbid the role adds itself is let be (recorded departure): it wins over what roles built on it allow.
+		Base::Create(Access, Env.Vals({{"name", "forbid on plain"}, {"model_id", Partners}, {"group_id", FValue::Ref(Plain.Id())}, {"perm_create", true}, {"mode", "forbid"}}));
 	});
 
 	Run("roles, access rows and rules an app ships are changed only by the system; its users by anyone", [&]
@@ -3054,6 +3065,143 @@ static void UserTests(const std::string& Postgres)
 		CHECK_ERROR("record rules are declared by apps", Base::Create(Env["ir.rule"], Env.Vals({{"name", "mine"}, {"model_id", Partners}})));
 		CHECK_EQ(std::string(TheRule.Get("domain_force").AsStr()), std::string("[]"));
 		CHECK(Base::Unlink(MyRole));
+	});
+
+	Run("what an app's role is built on cannot be changed from the other side of the link", [&]
+	{
+		CHECK(Start(Storage("roleother")));
+		st_id Under = 0;
+		{
+			auto Handle = Host::NewEnv(); // the system may: an app's data file can put its role on another
+			FEnv Env(Handle.get());
+			Under = Base::Create(Env["res.groups"], Env.Vals({{"name", "Under"}, {"implied_by_ids", FValue::Link(Env.Ref("base.group_system"))}})).Id();
+			Env.Commit();
+		}
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		const FRecordset Users = Env.Ref("base.group_user"), Managers = Env.Ref("base.group_erp_manager"), System = Env.Ref("base.group_system");
+		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}}));
+		Base::Create(Env["ir.model.access"], Env.Vals({{"name", "mine"}, {"model_id", FValue::Ref(Env.Ref("base.model_ir_rule").Id())}, {"group_id", FValue::Ref(Mine.Id())}, {"perm_write", true}}));
+		const std::string Refused = "comes with the app 'base': only the app says which roles it is built on";
+		// Internal User put on a role of one's own, by writing, creating or copying.
+		CHECK_ERROR("role 'Internal User' " + Refused, Base::Write(Mine, Env.Vals({{"implied_by_ids", FValue::Link(Users)}})));
+		CHECK_ERROR("role 'Access Rights' " + Refused, Base::Create(Env["res.groups"], Env.Vals({{"name", "Planted"}, {"implied_by_ids", FValue::Link(Managers)}})));
+		CHECK_ERROR("role 'Access Rights' " + Refused, Base::Copy(Users, Env.Vals())); // the copy would be under Access Rights, as Internal User is
+		CHECK_ERROR("role 'Settings' " + Refused, Base::Write(Mine, Env.Vals({{"implied_by_ids", FCommand::List({FCommand::Link(System.Id())})}})));
+		CHECK_ERROR("role 'Settings' " + Refused, Base::Write(Env["res.groups"].Browse({Under}), Env.Vals({{"implied_by_ids", FValue::Ids({})}}))); // taken from under it
+		CHECK_ERROR("role 'Settings' " + Refused, Base::Unlink(Env["res.groups"].Browse({Under})));
+		CHECK_ERROR("role 'Internal User' comes with the app 'base': only who holds it can be changed", Base::Write(Mine, Env.Vals({{"implied_by_ids", FCommand::List({FCommand::Update(Users.Id(), Env.Vals({{"name", "Staff"}}))})}})));
+		// Nothing refused was kept.
+		CHECK(Users.Related("implied_ids").IsEmpty());
+		CHECK_EQ(Managers.Related("implied_ids").Ids(), (std::vector<st_id>{Users.Id()}));
+		CHECK_EQ(System.Related("implied_ids").Ids(), (std::vector<st_id>{Managers.Id(), Under}));
+		CHECK(Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Planted"}}).IsEmpty());
+		CHECK_EQ(Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Internal User"}}).Num(), 1u);
+		CHECK(Mine.Related("implied_by_ids").IsEmpty());
+		// Between one's own roles, both sides are free; a role built on an app's role is how to change it.
+		const FRecordset Other = Base::Create(Env["res.groups"], Env.Vals({{"name", "Other"}, {"implied_ids", FValue::Link(Users)}}));
+		Base::Write(Mine, Env.Vals({{"implied_by_ids", FValue::Link(Other)}}));
+		CHECK_EQ(Other.Related("implied_ids").Num(), 2u);
+		CHECK(Base::Unlink(Other)); // a role built on an app's role goes freely
+	});
+
+	Run("the system user is never deleted or made active, and only the system changes it", [&]
+	{
+		CHECK(Start(Storage("rootuser")));
+		st_id Bea = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Root = Env.Ref("base.user_root");
+			CHECK_ERROR("the system user (base.user_root) cannot be deleted", Base::Unlink(Root)); // not even by the system (Odoo)
+			CHECK_ERROR("it stays archived", Base::Write(Root, Env.Vals({{"active", true}})));
+			Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}})).Id();
+			Env.Commit();
+		}
+		{
+			auto Handle = EnvAs(2);
+			FEnv Env(Handle.get());
+			const FRecordset Root = Env["res.users"].Browse({1});
+			CHECK_ERROR("the system user (base.user_root) is changed by the system only", Base::Write(Root, Env.Vals({{"login", "root2"}})));
+			CHECK_ERROR("is changed by the system only", Base::Write(Root, Env.Vals({{"active", true}})));
+			CHECK_ERROR("is changed by the system only", Base::Write(Env.Ref("base.partner_root"), Env.Vals({{"user_ids", FCommand::List({FCommand::Update(1, Env.Vals({{"login", "root2"}}))})}})));
+			CHECK_ERROR("cannot be deleted", Base::Unlink(Root | Env["res.users"].Browse({Bea})));
+			CHECK_EQ(std::string(Root.Get("login").AsStr()), std::string("__system__"));
+			CHECK(!Root.Get("active").AsBool());
+			CHECK(Base::Unlink(Env["res.users"].Browse({Bea}))); // other users go as before
+			Env.Commit();
+		}
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})).Get("create_uid").AsInt(), int64_t(1)); // a user who is there
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2}));
+	});
+
+	Run("an app's external ids are written by the app only, so its roles and rows stay its own", [&]
+	{
+		CHECK(Start(Storage("appids")));
+		auto Handle = EnvAs(2);
+		FEnv Env(Handle.get());
+		const FRecordset Ids = Env["ir.model.data"], Users = Env.Ref("base.group_user");
+		const auto IdOf = [&](const char* Name)
+		{ return Base::Search(Ids, FDomain{{"module", ST_EQ, "base"}, {"name", ST_EQ, Name}}); };
+		const std::string Refused = "external ids of the app 'base' are written by the app only";
+		CHECK_ERROR(Refused, Base::Unlink(IdOf("user_root")));
+		CHECK_ERROR(Refused, Base::Write(IdOf("group_user"), Env.Vals({{"module", "__custom__"}})));
+		CHECK_ERROR(Refused, Base::Write(IdOf("access_res_users_group_user"), Env.Vals({{"res_id", int64_t(999)}})));
+		CHECK_ERROR(Refused, Base::Create(Ids, Env.Vals({{"module", "base"}, {"name", "planted"}, {"model", "res.users"}, {"res_id", int64_t(2)}})));
+		// So base's role and access row are still base's.
+		CHECK_ERROR("role 'Internal User' comes with the app 'base'", Base::Write(Users, Env.Vals({{"name", "Staff"}})));
+		CHECK_ERROR("comes with the app 'base' and cannot be changed or deleted", Base::Write(Env.Ref("base.access_res_users_group_user"), Env.Vals({{"perm_write", true}})));
+		// An id of no installed app is anyone's, but it cannot be turned into an app's.
+		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}}));
+		const FRecordset Exported = Base::Create(Ids, Env.Vals({{"module", "__export__"}, {"name", "mine"}, {"model", "res.groups"}, {"res_id", static_cast<int64_t>(Mine.Id())}}));
+		Base::Write(Exported, Env.Vals({{"name", "my_role"}}));
+		CHECK_ERROR(Refused, Base::Write(Exported, Env.Vals({{"module", "base"}})));
+		Base::Write(Mine, Env.Vals({{"name", "Mine, renamed"}}));
+		CHECK(Base::Unlink(Exported));
+	});
+
+	Run("base does not make its users again when the system user's external id is gone", [&]
+	{
+		CHECK(Start(Storage("rootid")));
+		{ // only the system can remove it; base then still sees its users in res_users
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Base::Unlink(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "base"}, {"name", ST_EQ, "user_root"}})));
+			Env.Commit();
+		}
+		std::string Err;
+		CHECK(Host::Upgrade({"base"}, Err));
+		CHECK_EQ(Err, std::string());
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2}));
+		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User"));
+	});
+
+	Run("a password written to several users is hashed for each of them", [&]
+	{
+		CHECK(Start(Storage("pwsalt")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Ann = Base::Create(Env["res.users"], Env.Vals({{"name", "Ann"}, {"login", "ann"}}));
+		const FRecordset Bob = Base::Create(Env["res.users"], Env.Vals({{"name", "Bob"}, {"login", "bob"}, {"password", "one secret"}}));
+		const FRecordset Cy = Base::Create(Env["res.users"], Env.Vals({{"name", "Cy"}, {"login", "cy"}, {"password", "one secret"}}));
+		CHECK(Bob.Get("password").AsStr() != Cy.Get("password").AsStr()); // two creates, two salts
+		CHECK(Base::Write(Ann | Bob | Cy, Env.Vals({{"password", "same secret"}, {"must_change_password", true}})));
+		bool bReplace = false;
+		std::set<std::string> Kept;
+		for (const FRecordset& User : {Ann, Bob, Cy})
+		{
+			const std::string Text(User.Get("password").AsStr());
+			CHECK(Text.rfind("$argon2id$", 0) == 0 && Core::Crypto::CheckPassword("same secret", Text, bReplace));
+			CHECK(User.Get("must_change_password").AsBool()); // the other values are written to each too
+			Kept.insert(Text);
+		}
+		CHECK_EQ(Kept.size(), size_t(3)); // three salts: a shared password does not show
+		Base::Write(Ann | Bob, Env.Vals({{"password", ""}}));
+		CHECK(Ann.Get("password").IsNull() && Bob.Get("password").IsNull());
 	});
 }
 

@@ -1328,9 +1328,9 @@ namespace Strata::Core
 				const auto Had = Stored.find(App->Name);
 				const bool bNew = Had == Stored.end() || Had->second.first != "installed";
 				const bool bOlder = !bNew && CompareVersions(Had->second.second, App->Version) < 0;
-				// A database without the system user (a new one, or one made before there were users)
-				// gets it with base. Until it exists, what is made names no one as its maker.
-				const bool bNoUsers = App->Name == "base" && Sdk.Ref("base.user_root", false).IsEmpty();
+				// A database without users (a new one, or one made before there were users) gets the
+				// system user with base. Until it exists, what is made names no one as its maker.
+				const bool bNoUsers = App->Name == "base" && NeedsBaseUsers(Sdk);
 				if (!bNew && !bOlder && !Upgrade.count(App->Name) && !bNoUsers)
 				{
 					continue;

@@ -235,6 +235,7 @@ namespace Strata
 	{
 		static constexpr auto _name = "res.users";
 		static constexpr auto _description = "User";
+		// Odoo orders by "name, login"; name is kept on the contact, and a search cannot yet be ordered by a linked record's field.
 		static constexpr auto _order = "login";
 		static constexpr auto _rec_name = "name";
 		static constexpr std::pair _inherits{"res.partner", "partner_id"};

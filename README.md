@@ -258,7 +258,8 @@ Env().Context("lang");                                // null when nothing set i
 `res.users` (a user is a contact: `_inherits` res.partner), `res.groups` (a role),
 `ir.model.access`, `ir.rule`, `res.users.apikeys` and `res.users.session` are base
 models with Odoo 19's tables. User 1 (`base.user_root`, login `__system__`) is the
-system itself: archived, without a password, it never logs in. `base.user_admin`
+system itself: archived, without a password, it never logs in; it cannot be deleted or
+made active, and only the system changes it. `base.user_admin`
 (id 2) starts with the password `admin` and `must_change_password` set. Base ships
 the roles Internal User, Access Rights (built on it) and Settings (built on that).
 
@@ -267,9 +268,10 @@ say what it changes: `mode` allow (Odoo's), remove (takes back an allow of a bas
 for this role only) or forbid (holds for every role built on it). Record rules are
 switched on per role the same three ways (`rule_groups`, `remove_rule_ids`,
 `forbid_rule_ids`). A role is refused when saved if it is built on itself, allows and
-removes one thing, or allows or removes what a base forbids. Roles, access rows and
-rules an app ships change with the app only: anyone else may change who holds such a
-role, nothing more. Logins, and access rights actually being enforced, are not built yet.
+removes one thing, or allows or removes what a base forbids; when a role gets a new
+base, so is every role built on it. Roles, access rows, rules and external ids an app
+ships change with the app only: anyone else may change who holds such a role, nothing
+more, and cannot change what it is built on from the other side (`implied_by_ids`). Logins, and access rights actually being enforced, are not built yet.
 
 ## Rules, copies, forms and lists
 

@@ -753,9 +753,13 @@ namespace Strata::Core
 	bool IsSuperuser(const st_env* Env);
 	// What a new database gets that is not in a data file, because people change it: the first company, which currencies are in use.
 	void BaseFirstInstall(const Strata::FEnv& Env);
+	// Whether base still has to make its users: res_users is empty (a new database, or one made before
+	// there were users). Read from the users themselves, not from an external id; users without user 1
+	// (the system) throw, as everything the system does would name a user who is not there.
+	bool NeedsBaseUsers(const Strata::FEnv& Env);
 	// The system user (id 1, base.user_root, who never logs in) and the first administrator (id 2,
-	// base.user_admin, password "admin" to be changed at the first login), when the database has no
-	// system user yet. Records made before there is one name no one as their maker (uid 0).
+	// base.user_admin, password "admin" to be changed at the first login), when NeedsBaseUsers.
+	// Records made before there is one name no one as their maker (uid 0).
 	void BaseUsers(FEnv& Env);
 	const char* TypeName(uint32_t Ftype);
 
