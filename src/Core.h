@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
@@ -19,6 +20,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+namespace pugi
+{
+	class xml_document;
+}
 
 namespace Strata::Core
 {
@@ -64,8 +70,14 @@ namespace Strata::Core
 		std::string Text() const;
 	};
 	int Compare(const FVal& Left, const FVal& Right);
-	// Checks that `In` is JSON and gives it back in one fixed spelling; false if it is not JSON.
+	// Checks that `In` is JSON and gives it back in one fixed spelling; false if it is not JSON,
+	// or nested deeper than JSON from a request may be (DeepestJson).
 	bool NormalizeJson(const std::string& In, std::string& Out);
+	// Whether JSON text opens more than `Most` brackets inside each other, found in one pass
+	// without reading it. What reads JSON calls itself once per level, so a text of a million
+	// brackets would run the program out of stack: this is checked before anything reads it.
+	bool NestedDeeperThan(std::string_view Json, int Most);
+	inline constexpr int DeepestJson = 64;
 
 	// ---- names and methods (process-wide) ----------------------------------------
 
@@ -182,7 +194,16 @@ namespace Strata::Core
 	struct FAppDef
 	{
 		std::string Name, Version, Summary, Path, Error;
-		std::vector<std::string> Depends;
+		std::vector<std::string> Depends; // the names of the apps in Needs
+		// One app this one depends on: the oldest version it accepts ("": any; "1.2" takes 1.2 or
+		// newer, below 2.0), and the version and interface of it that the build saw ("": not known).
+		struct FNeed
+		{
+			std::string App, Min, Built, Interface;
+		};
+		std::vector<FNeed> Needs;
+		std::vector<std::string> After; // apps it is set up after when they are installed too; no need for them
+		std::string Interface;          // a fingerprint of this app's headers, given by its build; "" if not known
 		std::deque<FModelDef> Models;
 		std::vector<FServiceDef> Services;
 		std::vector<FHookDef> Hooks;
@@ -415,7 +436,8 @@ namespace Strata::Core
 		{
 		}
 	};
-	std::unique_ptr<IStore> MakeMemoryStore();
+	// Name "": a store of its own. A name: the store kept under it for the life of the process.
+	std::unique_ptr<IStore> MakeMemoryStore(const std::string& Name = "");
 	// Connects with libpq. `Schema` may be empty; both throw Strata::FError on failure.
 	std::unique_ptr<IStore> MakePostgresStore(const std::string& Conninfo, const std::string& Schema);
 
@@ -573,6 +595,9 @@ namespace Strata::Core
 		std::vector<FCheck> Checks;
 		std::vector<FCheck> Onchanges; // methods run when a form changes one of these fields
 		bool bReacts = false;          // some computed field depends on this model's fields
+		// Records a switched-off app's data files made: kept, but no search finds them, so its
+		// screens, menus and jobs do not show or run (filled by FDatabase::Rebuild).
+		std::vector<st_id> OffRecords;
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -755,9 +780,10 @@ namespace Strata::Core
 		FCache* Cache(FModelClass* Cls);
 		const st_blob* Blob(std::string_view Text);
 		// An error is left pending for the caller: its text, and its kind (st_error_kind).
-		void SetError(std::string_view Msg, uint32_t Kind = ST_ERROR);
-		// The same from an exception caught in host code; an FAccessError keeps its kind.
-		void SetError(const std::exception& Exception);
+		void SetError(std::string_view Msg, uint32_t Kind = ST_ERROR_REFUSAL);
+		// The same from an exception caught in host code, with its kind: an FAccessError stays one,
+		// and one that is not an FError is kept as a fault (Detail::KindOf).
+		void Fail(const std::exception& Problem);
 		// The pending error is taken off and thrown, as the kind it was left as.
 		[[noreturn]] void Rethrow();
 		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
@@ -837,6 +863,13 @@ namespace Strata::Core
 	// named in `Upgrade`) runs its migration steps and loads its data files again.
 	// One transaction: throws Strata::FError and changes nothing when a step fails.
 	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// One data file of `App`, loaded as installing the app loads it: XML (record, menuitem,
+	// function, delete), or CSV when `File` ends in .csv (named after its model). Throws
+	// Strata::FError naming the app and the file; what it wrote is in Env's transaction.
+	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes);
+	// The external ids ("app.id") an app's data files give records for, or delete, read from the files
+	// without loading them. A file that is not well-formed gives none here; loading it says why.
+	std::vector<std::string> DataIds(const FAppDef& App);
 	// A value written as Python in a view or an action ("[('state', '=', 'draft')]",
 	// "{'default_type': 'out'}") as JSON text; false when it is more than plain values.
 	bool PythonToJson(std::string_view Source, std::string& Json);
@@ -850,6 +883,29 @@ namespace Strata::Core
 	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values);
 	// get_view on every model, and the check a view goes through when it is saved.
 	void DefineViewMethods(FAppDef& App);
+	// How an XML document is built, found without one call per level: how deep it goes, how many
+	// nodes it has, the most children or attributes one node has, and the characters of its text
+	// and attributes. What goes through a view or a data file
+	// calls itself once per level, so one nested without end would run the program out of stack:
+	// no screen or data file needs more than DeepestXml. What an XPath expression costs grows
+	// with the nodes and their children, so a view, with every change made to it, is kept to
+	// LargestView nodes, WidestView children or attributes of one node and LongestView characters
+	// (no screen needs more either).
+	struct FXmlShape
+	{
+		int Depth = 0;
+		int Nodes = 0;
+		int Widest = 0;
+		size_t Characters = 0;
+		// Each text's characters times the elements it is inside: what reading the text of every
+		// element (an XPath condition like [field='x'] does) copies.
+		size_t DeepText = 0;
+	};
+	FXmlShape XmlShape(const pugi::xml_document& Doc);
+	inline constexpr int DeepestXml = 100;
+	inline constexpr int LargestView = 10000;
+	inline constexpr int WidestView = 1000;
+	inline constexpr size_t LongestView = 1000000;
 	// After an app left: its data records in the models that stay go with it, and its record
 	// rules, with the switches its code gave.
 	void DropAppData(FDatabase& Database, const FAppDef& App);
@@ -897,6 +953,7 @@ namespace Strata::Core
 	{
 		std::unique_ptr<IStore> Store; // the connection that changes tables and the list of installed apps
 		std::set<std::string> Installed{"base"};
+		std::set<std::string> Off; // installed, but switched off by the admin: kept out of the classes
 		std::atomic<int> OpenEnvs{0};
 		std::shared_ptr<FRegistry> Reg;
 		std::unordered_map<st_name, FVal> Settings;                              // guarded by Runtime::SharedMu
@@ -917,6 +974,7 @@ namespace Strata::Core
 		std::deque<FAppDef> Apps;
 		std::unordered_map<std::string, FAppDef*> ByName;
 		std::unique_ptr<FDatabase> Database;                                     // the one database of this process
+		std::map<std::string, std::string> Unmounted;                            // library file name without extension: why it was refused
 		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by SharedMu
 		// Mounting, installing, opening and closing take `Mu` alone; opening an
 		// environment shares it. Environments then run without it: each keeps the
@@ -930,11 +988,42 @@ namespace Strata::Core
 		FRuntime();
 		~FRuntime();
 		bool RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err);
-		std::vector<FAppDef*> Order(const std::set<std::string>& Want); // dependency order; throws
-		FDatabase& Db();                                                // opened in memory on first use, unless Host::Open() chose other storage
+		// The order apps are set up in: each after what it depends on and after the installed apps
+		// it names in "after"; where that leaves a choice, the first by name. Throws FError listing every problem.
+		std::vector<FAppDef*> Order(const std::set<std::string>& Want);
+		FDatabase& Db(); // opened in memory on first use, unless Host::Open() chose other storage
 	};
 	FRuntime& Rt();
 	void FillEnvApi(st_host_api& Api);
+
+	// ---- app dependencies (Apps.cpp) -----------------------------------------------
+
+	// 1.10 is newer than 1.9: versions compare number by number.
+	int CompareVersions(std::string_view Left, std::string_view Right);
+	// Reads an app's "depends" text (see st_app_info in Abi.h) into Needs, Depends, After and Interface,
+	// and checks the app's name. Throws FError.
+	void ReadDepends(FAppDef& App, std::string_view Text);
+	// What keeps these apps from being set up together: one that is not mounted, a dependency
+	// missing or at a version it does not accept, apps that depend on each other in a circle.
+	std::vector<Host::FAppProblem> NeedsProblems(const std::set<std::string>& Want);
+	// What a database keeps about its apps, read straight from the store before any class is built.
+	struct FStoredApps
+	{
+		std::set<std::string> Installed;             // switched-off apps included; base is not listed
+		std::map<std::string, std::string> Versions; // the version each app was last set up at (ir.module.module)
+		std::map<std::string, std::string> Choices;  // the admin's choice per app: "off", or "run anyway: <what was accepted>"
+	};
+	FStoredApps ReadStoredApps(IStore& Store);
+	// How an app's library compares with the apps it was built against, as they are mounted now. A
+	// different major version is a real break (an Error); another version or other headers of the same
+	// major are a Warning, or a Note when the admin chose to run it anyway. Gives the mismatch as a
+	// text that a "run anyway" choice keeps ("" when there is none).
+	std::string BuildProblems(const FAppDef& App, const std::map<std::string, std::string>& Choices, std::vector<Host::FAppProblem>& Out);
+	// Everything wrong with starting these apps, every problem at once. `Off` gets the apps that are
+	// switched off, those that need one included. An Error means the database must not be opened.
+	std::vector<Host::FAppProblem> StartProblems(const FStoredApps& Stored, std::set<std::string>& Off);
+	// "memory", "memory:<name>" (kept for the life of the process, for tests of a restart) or "postgres...".
+	std::unique_ptr<IStore> MakeStore(const std::string& Storage);
 
 	// The pieces of a text between separators, without spaces and without empty pieces:
 	// "a, b,,c" at ',' is a, b, c.
@@ -962,5 +1051,26 @@ namespace Strata::Core
 			Out.push_back(Cur);
 		}
 		return Out;
+	}
+
+	// The value of an environment variable, empty when it is not set. The text is copied out at once:
+	// the pointer std::getenv gives may be freed by another thread changing the environment, which is
+	// why cl's /sdl refuses std::getenv.
+	inline std::string EnvironmentValue(const char* Name)
+	{
+#ifdef _WIN32
+		char* Value = nullptr;
+		size_t Size = 0;
+		std::string Text;
+		if (_dupenv_s(&Value, &Size, Name) == 0 && Value)
+		{
+			Text = Value;
+		}
+		std::free(Value);
+		return Text;
+#else
+		const char* Value = std::getenv(Name);
+		return Value ? Value : "";
+#endif
 	}
 } // namespace Strata::Core

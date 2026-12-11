@@ -1,0 +1,1 @@
+[Command.create({'name': 'Linus'}), Command.link(4)]

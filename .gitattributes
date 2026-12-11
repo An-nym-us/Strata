@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# Fuzz inputs are read byte for byte: git must not change their line ends.
+tests/fuzz/seeds/** -text
+tests/fuzz/finds/** -text

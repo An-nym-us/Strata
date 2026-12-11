@@ -1,0 +1,1 @@
+{'default_type': 'out', 'group_by': 'kind', 'flags': [True, False, None], 'text': 'a \n "b" \' c'}

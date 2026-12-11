@@ -1,0 +1,16 @@
+<form string="Thing">
+	<header><button name="confirm" string="Confirm" type="object" class="btn-primary" invisible="state != 'draft'" confirm="Sure?"/><field name="kind" widget="statusbar"/></header>
+	<sheet>
+		<group name="main" string="Main">
+			<field name="name" placeholder="Name" required="1"/>
+			<field name="partner_id" domain="[('kind', 'in', ('person', 'company'))]" context="{'default_kind': 'person', 'x': [1, 2.5]}" help="Who"/>
+			<field name="day"/><field name="moment"/><field name="extra"/><field name="blob" filename="x"/>
+		</group>
+		<notebook>
+			<page string="Lines" name="lines">
+				<field name="line_ids" readonly="done"><list editable="bottom"><field name="name"/><field name="qty" sum="Total"/></list><form><field name="name"/></form></field>
+			</page>
+			<page string="Notes"><field name="note"/><field name="body" widget="html"/><p>Text &amp; more <![CDATA[<raw>]]></p></page>
+		</notebook>
+	</sheet>
+</form>

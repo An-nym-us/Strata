@@ -1,0 +1,1 @@
+<tree editable="top" decoration-info="count &gt; 1"><field name="name"/><field name="count" column_invisible="1"/><field name="tag_ids" widget="many2many_tags"/></tree>

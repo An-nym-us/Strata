@@ -1,0 +1,21 @@
+# French texts
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: Tests.cpp
+msgctxt "fuzz.thing,view.Lines"
+msgid "Lines"
+msgstr "Lignes "
+"et \"plus\"\n"
+
+msgctxt "fuzz.thing,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#, fuzzy
+msgctxt "fuzz.thing,view.Notes"
+msgid "Notes"
+msgid_plural "Notes"
+msgstr[0] "Note"
+msgstr[1] "Notes"

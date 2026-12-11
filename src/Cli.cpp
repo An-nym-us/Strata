@@ -1,7 +1,9 @@
-// The `strata` command: scaffold an app, list mounted apps, describe the models, serve them.
+// The `strata` command: scaffold an app, list mounted apps, check how they fit together, describe the models, serve them.
+#include "Core.h"
 #include "Strata/Host.h"
 #include "Strata/Server.h"
 
+#include <algorithm>
 #include <cctype>
 #include <csignal>
 #include <cstdlib>
@@ -10,6 +12,7 @@
 #include <iostream>
 #include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,6 +28,16 @@ namespace
 		std::cout << "strata - runtime-composed models in C++\n\n"
 					 "  strata new <name> [folder]             create a new app (default folder: apps/<name>)\n"
 					 "  strata list <apps-folder>              mount every app library in a folder and list them\n"
+					 "  strata apps check <apps-folder> [options]\n"
+					 "                                         list what is wrong between the apps, their libraries and the\n"
+					 "                                         database, and choose per app what to do about it:\n"
+					 "      --db <storage>                     the database to check (or STRATA_DATABASE); without one, every\n"
+					 "                                         mounted app is checked as if all were installed\n"
+					 "      --rebuild <app>[,<app>...]         build these apps again first (cmake --build)\n"
+					 "      --build-dir <folder>               the build folder for that (default: the one above the apps folder)\n"
+					 "      --run-anyway <app>[,<app>...]      accept their present mismatch; a different one warns again\n"
+					 "      --off <app>[,<app>...]             switch them off, and the apps that need them; records stay\n"
+					 "      --on <app>[,<app>...]              switch them back on, and the apps they need\n"
 					 "  strata describe <apps-folder> <app>... install apps on a scratch database and show the result\n"
 					 "  strata gather <app-source-folder> [apps-folder]\n"
 					 "                                         collect the texts to translate into i18n/<app>.pot, and bring\n"
@@ -161,6 +174,24 @@ STRATA_APP()
 		return 0;
 	}
 
+	// "a,b,,c" as a, b, c.
+	void AddNames(std::vector<std::string>& Out, const std::string& Names)
+	{
+		for (size_t At = 0; At <= Names.size();)
+		{
+			size_t End = Names.find(',', At);
+			if (End == std::string::npos)
+			{
+				End = Names.size();
+			}
+			if (End > At)
+			{
+				Out.push_back(Names.substr(At, End - At));
+			}
+			At = End + 1;
+		}
+	}
+
 	bool Mount(const std::string& Dir)
 	{
 		std::vector<std::string> Errors;
@@ -182,14 +213,18 @@ STRATA_APP()
 		for (const Host::FAppInfo& Info : Host::Apps())
 		{
 			std::cout << Info.Name << " " << Info.Version;
-			if (!Info.Depends.empty())
+			std::string Links;
+			for (const std::string& Need : Info.Needs)
 			{
-				std::cout << "  (needs";
-				for (const auto& Dependency : Info.Depends)
-				{
-					std::cout << " " << Dependency;
-				}
-				std::cout << ")";
+				Links += (Links.empty() ? "needs " : ", needs ") + Need.substr(0, Need.find(" @")); // what it was built against is for `strata apps check`
+			}
+			for (const std::string& Other : Info.After)
+			{
+				Links += (Links.empty() ? "after " : ", after ") + Other;
+			}
+			if (!Links.empty())
+			{
+				std::cout << "  (" << Links << ")";
 			}
 			if (!Info.Summary.empty())
 			{
@@ -415,6 +450,193 @@ STRATA_APP()
 		return 0;
 	}
 
+	// ---- strata apps check: how the apps fit together, and the admin's choice per app ----
+
+	// Said so nobody can miss it: framed in lines of '!', on the error stream.
+	void Shout(const std::string& Title, const std::vector<std::string>& Lines)
+	{
+		const std::string Bar(100, '!');
+		std::cerr << "\n"
+				  << Bar << "\n!!  " << Title << "\n"
+				  << Bar << "\n";
+		for (const std::string& Line : Lines)
+		{
+			std::cerr << "!!  - " << Line << "\n";
+		}
+		std::cerr << Bar << "\n\n";
+	}
+
+	// The problems of one kind, as lines.
+	std::vector<std::string> Lines(const std::vector<Host::FAppProblem>& Problems, Host::FAppProblem::EKind Kind)
+	{
+		std::vector<std::string> Out;
+		for (const Host::FAppProblem& Found : Problems)
+		{
+			if (Found.Kind == Kind)
+			{
+				Out.push_back(Found.Text);
+			}
+		}
+		return Out;
+	}
+
+	// Errors and warnings about the apps, loud; notes, plain. True when there was no error.
+	bool SayProblems(const std::vector<Host::FAppProblem>& Problems, const std::string& Folder)
+	{
+		const std::vector<std::string> Errors = Lines(Problems, Host::FAppProblem::Error), Warnings = Lines(Problems, Host::FAppProblem::Warning);
+		if (!Errors.empty())
+		{
+			Shout("ERROR: " + std::to_string(Errors.size()) + " problem(s) with the apps: a database that has them installed is not opened", Errors);
+		}
+		if (!Warnings.empty())
+		{
+			Shout("WARNING: " + std::to_string(Warnings.size()) + " problem(s) with the apps: they run, but may misbehave", Warnings);
+		}
+		for (const std::string& Note : Lines(Problems, Host::FAppProblem::Note))
+		{
+			std::cout << "note: " << Note << "\n";
+		}
+		if (!Errors.empty() || !Warnings.empty())
+		{
+			std::cerr << "`strata apps check " << Folder << " --db <storage>` lists them and lets you choose, per app: --rebuild, --run-anyway, --off\n\n";
+		}
+		return Errors.empty();
+	}
+
+	// Builds one app's library again with CMake. Nothing from a library reaches the command line:
+	// the name is checked, the folder must be a CMake build folder, and neither may hold a quote or a shell sign.
+	bool Rebuild(const std::string& App, const Fs::path& BuildDir)
+	{
+		const bool bName = !App.empty() && std::all_of(App.begin(), App.end(), [](char Ch)
+		{ return (Ch >= 'a' && Ch <= 'z') || (Ch >= '0' && Ch <= '9') || Ch == '_'; });
+		const std::string Dir = BuildDir.string();
+		std::error_code Ec;
+		if (!bName || !Fs::exists(BuildDir / "CMakeCache.txt", Ec) || Dir.find_first_of("\"%!^&|<>$`\r\n") != std::string::npos)
+		{
+			std::cerr << "cannot rebuild '" << App << "': " << (bName ? Dir + " is not a CMake build folder (give --build-dir)" : "that is not an app name") << "\n";
+			return false;
+		}
+		const std::string Command = "cmake --build \"" + Dir + "\" --target app_" + App;
+		std::cout << "rebuilding " << App << ": " << Command << std::endl;
+		if (std::system(Command.c_str()) != 0)
+		{
+			std::cerr << "the rebuild of '" << App << "' failed; on Windows, run it from a Visual Studio developer prompt\n";
+			return false;
+		}
+		return true;
+	}
+
+	int CmdApps(const std::vector<std::string>& Args)
+	{
+		if (Args.size() < 2 || Args[0] != "check")
+		{
+			return Usage();
+		}
+		const std::string Folder = Args[1];
+		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), Err;
+		Fs::path BuildDir = Fs::path(Folder).parent_path();
+		std::vector<std::string> Rebuilds;
+		std::vector<std::pair<std::string, std::string>> Choices; // (app, choice), in the order given
+		for (size_t Index = 2; Index + 1 < Args.size(); Index += 2)
+		{
+			const std::string& Flag = Args[Index];
+			std::vector<std::string> Names;
+			AddNames(Names, Args[Index + 1]);
+			if (Flag == "--db")
+			{
+				Storage = Args[Index + 1];
+			}
+			else if (Flag == "--build-dir")
+			{
+				BuildDir = Args[Index + 1];
+			}
+			else if (Flag == "--rebuild")
+			{
+				Rebuilds.insert(Rebuilds.end(), Names.begin(), Names.end());
+			}
+			else if (Flag == "--run-anyway" || Flag == "--off" || Flag == "--on")
+			{
+				for (const std::string& Name : Names)
+				{
+					Choices.emplace_back(Name, Flag == "--run-anyway" ? "run anyway" : Flag.substr(2));
+				}
+			}
+			else
+			{
+				return Usage();
+			}
+		}
+		if (Args.size() % 2 != 0)
+		{
+			return Usage();
+		}
+		bool bOk = true;
+		for (const std::string& App : Rebuilds) // before mounting: a mounted library cannot be written over
+		{
+			bOk = Rebuild(App, BuildDir) && bOk;
+		}
+		Mount(Folder);
+		for (const auto& [App, Choice] : Choices)
+		{
+			std::vector<std::string> Changed;
+			if (!Host::ChooseForApp(Storage, App, Choice, Changed, Err))
+			{
+				std::cerr << "'" << Choice << "' for " << App << ": " << Err << "\n";
+				bOk = false;
+				continue;
+			}
+			std::cout << (Choice == "off" ? "switched off:" : Choice == "on" ? "switched on:"
+			                                                                 : "runs anyway:");
+			for (const std::string& Name : Changed)
+			{
+				std::cout << " " << Name;
+			}
+			std::cout << (Changed.empty() ? " nothing changed" : "") << "\n";
+		}
+		std::vector<Host::FAppProblem> Problems = Storage.empty() ? Host::CheckMountedApps() : std::vector<Host::FAppProblem>();
+		if (!Storage.empty() && !Host::CheckApps(Storage, Problems, Err))
+		{
+			std::cerr << "could not read the database: " << Err << "\n"; // the storage text may hold a password: it is not repeated
+			return 1;
+		}
+		std::cout << (Storage.empty() ? "every mounted app, as if all were installed:\n" : "the apps of the database:\n");
+		bOk = SayProblems(Problems, Folder) && bOk;
+		if (Problems.empty())
+		{
+			std::cout << "no problems\n";
+		}
+		// Where only names decide the order: shown for the mounted apps that are not broken, installed together.
+		std::set<std::string> Broken;
+		for (const Host::FAppProblem& Found : Problems)
+		{
+			if (Found.Kind == Host::FAppProblem::Error)
+			{
+				Broken.insert(Found.App);
+			}
+		}
+		std::vector<std::string> Together;
+		for (const Host::FAppInfo& Info : Host::Apps())
+		{
+			if (Info.Name != "base" && !Broken.count(Info.Name))
+			{
+				Together.push_back(Info.Name);
+			}
+		}
+		if (!Host::Open("memory", Err) || !Host::Install(Together, Err))
+		{
+			std::cout << "the order of the apps could not be looked at: " << Err << "\n";
+			return bOk ? 0 : 1;
+		}
+		const std::vector<std::string> ByName = Host::NameDecided();
+		std::cout << "\nwhere only their names decide the order of the mounted apps (\"after\" in app.json decides it instead):\n";
+		for (const std::string& Spot : ByName)
+		{
+			std::cout << "  " << Spot << "\n";
+		}
+		std::cout << (ByName.empty() ? "  nowhere\n" : "");
+		return bOk ? 0 : 1;
+	}
+
 	Server::FServer* GServer = nullptr;
 	void OnStopSignal(int)
 	{
@@ -433,10 +655,7 @@ STRATA_APP()
 		std::string Storage, Err, Client;
 		std::vector<std::string> InstallList, Upgrade;
 		int Port = 8700;
-		if (const char* FromEnv = std::getenv("STRATA_DATABASE"))
-		{
-			Storage = FromEnv;
-		}
+		Storage = Core::EnvironmentValue("STRATA_DATABASE");
 		for (size_t Index = 1; Index < Args.size(); ++Index)
 		{
 			const bool bMore = Index + 1 < Args.size();
@@ -459,21 +678,8 @@ STRATA_APP()
 			}
 			else if ((Args[Index] == "--install" || Args[Index] == "--upgrade") && bMore)
 			{
-				std::vector<std::string>& Install = Args[Index] == "--install" ? InstallList : Upgrade;
-				std::string Names = Args[++Index];
-				for (size_t At = 0; At <= Names.size();)
-				{
-					size_t End = Names.find(',', At);
-					if (End == std::string::npos)
-					{
-						End = Names.size();
-					}
-					if (End > At)
-					{
-						Install.push_back(Names.substr(At, End - At));
-					}
-					At = End + 1;
-				}
+				AddNames(Args[Index] == "--install" ? InstallList : Upgrade, Args[Index + 1]);
+				++Index;
 			}
 			else
 			{
@@ -484,6 +690,13 @@ STRATA_APP()
 		// The storage settings may hold a password: they are never printed.
 		if (!Storage.empty() && !Host::Open(Storage, Err))
 		{
+			std::vector<Host::FAppProblem> Problems;
+			std::string Why;
+			if (Host::CheckApps(Storage, Problems, Why) && !SayProblems(Problems, Args[0]))
+			{
+				std::cerr << "THE SERVER DOES NOT START.\n";
+				return 1;
+			}
 			std::cerr << "could not open the database: " << Err << "\n";
 			return 1;
 		}
@@ -496,6 +709,11 @@ STRATA_APP()
 		{
 			std::cerr << "upgrade failed: " << Err << "\n";
 			return 1;
+		}
+		std::vector<Host::FAppProblem> Problems;
+		if (Host::CheckApps("", Problems, Err)) // the database in use: without --db, an empty one in memory
+		{
+			SayProblems(Problems, Args[0]); // it is open, so what is left are warnings and notes
 		}
 		Server::FServer Server;
 		if (!Client.empty() && !Server.ServeClient(Client, Err))
@@ -550,6 +768,10 @@ int main(int argc, char** argv)
 		if (Cmd == "list")
 		{
 			return CmdList(Args);
+		}
+		if (Cmd == "apps")
+		{
+			return CmdApps(Args);
 		}
 		if (Cmd == "describe")
 		{

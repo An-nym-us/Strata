@@ -111,6 +111,7 @@ namespace Strata::Core
 			std::unordered_map<std::string, FTable> Tables;
 			std::unordered_map<std::string, FRelation> Relations;
 			std::unordered_map<std::string, std::vector<FStoreConstraint>> Constraints;
+			std::vector<std::string> Apps; // the installed apps, as SaveApps last gave them
 
 			// The relation table `Rel` names, made when missing. A table kept under other
 			// column names (from an app that left) is refused, never read as the other side.
@@ -362,6 +363,16 @@ namespace Strata::Core
 			std::unique_ptr<IStore> Connect() override
 			{
 				return std::make_unique<FMemoryStore>(Shared);
+			}
+			std::vector<std::string> LoadApps() override
+			{
+				FLock Lock(Shared->Mu);
+				return Shared->Apps;
+			}
+			void SaveApps(const std::set<std::string>& Apps) override
+			{
+				FLock Lock(Shared->Mu);
+				Shared->Apps.assign(Apps.begin(), Apps.end());
 			}
 
 			void Begin() override
@@ -944,9 +955,22 @@ namespace Strata::Core
 
 	} // namespace
 
-	std::unique_ptr<IStore> MakeMemoryStore()
+	std::unique_ptr<IStore> MakeMemoryStore(const std::string& Name)
 	{
-		return std::make_unique<FMemoryStore>(std::make_shared<FData>());
+		if (Name.empty())
+		{
+			return std::make_unique<FMemoryStore>(std::make_shared<FData>());
+		}
+		// A named store outlives the database that used it, so a test can close and open it again.
+		static std::mutex KeptMu;
+		static std::map<std::string, std::shared_ptr<FData>> Kept;
+		std::lock_guard Lock(KeptMu);
+		std::shared_ptr<FData>& Data = Kept[Name];
+		if (!Data)
+		{
+			Data = std::make_shared<FData>();
+		}
+		return std::make_unique<FMemoryStore>(Data);
 	}
 
 } // namespace Strata::Core

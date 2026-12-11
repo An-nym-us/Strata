@@ -139,6 +139,15 @@ namespace Strata
 		using FError::FError;
 	};
 
+	// An exception that was not a refusal (std::out_of_range, a JSON library's own error, anything
+	// not an FError: a bug) on its way through the host's plain-C interface, which carries errors as
+	// text. It is an FError, so code that handles errors goes on as before; a test or a fuzz target
+	// catches it first to tell a bug from a refusal.
+	struct FFault : FError
+	{
+		using FError::FError;
+	};
+
 	class FRecordset;
 	class FVals;
 	class FDomain;
@@ -200,14 +209,9 @@ namespace Strata
 			st_str Text = GApi->name_str(Name);
 			return std::string(Text.ptr, static_cast<size_t>(Text.len));
 		}
-		inline void SetError(st_env* Env, std::string_view Message, uint32_t Kind = ST_ERROR)
+		inline void SetError(st_env* Env, std::string_view Message, uint32_t Kind = ST_ERROR_REFUSAL)
 		{
 			GApi->set_error(Env, Kind, Message.data(), Message.size());
-		}
-		// An exception caught in app code, handed to the host with its kind.
-		inline void SetError(st_env* Env, const std::exception& Exception)
-		{
-			SetError(Env, Exception.what(), dynamic_cast<const FAccessError*>(&Exception) ? ST_ERROR_ACCESS : ST_ERROR);
 		}
 		// Whether the work in this environment has an error waiting. It is kept on the plain
 		// environment, which a sudo twin points to, so either one can be asked.
@@ -215,17 +219,43 @@ namespace Strata
 		{
 			return Env->main->error != 0;
 		}
+		// A bug rather than a refusal: anything but an FError, or an FFault passed on (null: not even an std::exception).
+		inline bool IsFault(const std::exception* Problem)
+		{
+			return !Problem || !dynamic_cast<const FError*>(Problem) || dynamic_cast<const FFault*>(Problem);
+		}
+		// The st_error_kind of a caught exception (null: not even an std::exception).
+		inline uint32_t KindOf(const std::exception* Problem)
+		{
+			return IsFault(Problem) ? ST_ERROR_FAULT : dynamic_cast<const FAccessError*>(Problem) ? ST_ERROR_ACCESS
+			                                                                                      : ST_ERROR_REFUSAL;
+		}
+		// Throws an error of this kind: what a pending error is thrown again as.
+		[[noreturn]] inline void Throw(uint32_t Kind, const std::string& Message)
+		{
+			if (Kind == ST_ERROR_FAULT)
+			{
+				throw FFault(Message);
+			}
+			if (Kind == ST_ERROR_ACCESS)
+			{
+				throw FAccessError(Message);
+			}
+			throw FError(Message);
+		}
+		// Turns a caught exception into the environment's pending error, with its kind.
+		inline void Fail(st_env* Env, const std::exception* Problem)
+		{
+			SetError(Env, Problem ? Problem->what() : "unknown error", KindOf(Problem));
+		}
+		// Throws the pending error again, as the kind it was left as, and clears it.
 		[[noreturn]] inline void Raise(st_env* Env)
 		{
 			st_str Message = GApi->get_error(Env);
 			std::string Msg(Message.ptr, static_cast<size_t>(Message.len));
 			const uint32_t Kind = Env->main->error;
 			GApi->clear_error(Env);
-			if (Kind == ST_ERROR_ACCESS)
-			{
-				throw FAccessError(Msg);
-			}
-			throw FError(Msg);
+			Throw(Kind, Msg);
 		}
 
 	} // namespace Detail
@@ -2255,11 +2285,11 @@ namespace Strata
 				}
 				catch (const std::exception& Exception)
 				{
-					SetError(Call->env, Exception);
+					Fail(Call->env, &Exception);
 				}
 				catch (...)
 				{
-					SetError(Call->env, "unknown error");
+					Fail(Call->env, nullptr);
 				}
 				if constexpr (!std::is_void_v<R>)
 				{
@@ -2331,11 +2361,11 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex);
+					Fail(Env, &Ex);
 				}
 				catch (...)
 				{
-					SetError(Env, "unknown error");
+					Fail(Env, nullptr);
 				}
 			}
 		};
@@ -2351,11 +2381,11 @@ namespace Strata
 				}
 				catch (const std::exception& Ex)
 				{
-					SetError(Env, Ex);
+					Fail(Env, &Ex);
 				}
 				catch (...)
 				{
-					SetError(Env, "unknown error");
+					Fail(Env, nullptr);
 				}
 			}
 		};

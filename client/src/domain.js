@@ -2,10 +2,24 @@
 // conditions side by side must all hold, and '|', '&', '!' stand before what
 // they apply to.
 
+// The lists among these that hold something. A condition is always a list: anything else
+// (a number, a text, an object) is refused rather than read letter by letter.
+function lists(domains) {
+  return domains.filter((domain) => {
+    if (domain === undefined || domain === null) {
+      return false
+    }
+    if (!Array.isArray(domain)) {
+      throw new Error(`a search condition is a list, not a ${typeof domain}`)
+    }
+    return domain.length > 0
+  })
+}
+
 // The same conditions as one expression, with every "and" written out, so it
 // can be put after a '|' or a '!'.
 export function single(domain) {
-  if (!domain || domain.length === 0) {
+  if (lists([domain]).length === 0) {
     return []
   }
   // How many whole expressions the list holds: an operator needs one more.
@@ -27,12 +41,12 @@ export function single(domain) {
 
 // Records that meet every one of these.
 export function and(...domains) {
-  return domains.filter((domain) => domain && domain.length).flat()
+  return lists(domains).flat()
 }
 
 // Records that meet at least one of these.
 export function or(...domains) {
-  const parts = domains.filter((domain) => domain && domain.length).map(single)
+  const parts = lists(domains).map(single)
   if (parts.length === 0) {
     return []
   }

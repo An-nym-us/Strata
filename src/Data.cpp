@@ -8,8 +8,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <sstream>
 
 namespace Strata::Core
@@ -150,9 +152,9 @@ namespace Strata::Core
 			}
 		};
 
-		std::string FullId(const FLoad& Load, std::string_view Id)
+		std::string FullId(const std::string& App, std::string_view Id)
 		{
-			return Id.find('.') == std::string_view::npos ? Load.App + "." + std::string(Id) : std::string(Id);
+			return Id.find('.') == std::string_view::npos ? App + "." + std::string(Id) : std::string(Id);
 		}
 
 		// The row of ir.model.data for an external id; empty when there is none.
@@ -165,7 +167,7 @@ namespace Strata::Core
 		// The record an external id names.
 		st_id RefId(FLoad& Load, std::string_view Id)
 		{
-			const std::string Full = FullId(Load, Id);
+			const std::string Full = FullId(Load.App, Id);
 			auto Found = Load.Known.find(Full);
 			if (Found == Load.Known.end())
 			{
@@ -181,7 +183,7 @@ namespace Strata::Core
 
 		const FField& FieldOf(const FLoad& Load, const FModelClass* Model, std::string_view Name)
 		{
-			const int Slot = Model->Find(Intern(Name));
+			const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
 			if (Slot < 0)
 			{
 				Load.Fail("model '" + Model->NameS + "' has no field '" + std::string(Name) + "'");
@@ -430,8 +432,27 @@ namespace Strata::Core
 					const std::string Number(Src.substr(At, End - At));
 					At = End;
 					Out.Kind = bFloat ? FPy::Float : FPy::Int;
-					Out.Real = std::strtod(Number.c_str(), nullptr);
-					Out.Number = std::strtoll(Number.c_str(), nullptr, 10);
+					bool bFits = true;
+					char* Read = nullptr; // where the number read ends: all of what was written, or it is not one ('1.2.3', a lone '-')
+					errno = 0;
+					if (bFloat)
+					{
+						Out.Real = std::strtod(Number.c_str(), &Read);
+						bFits = std::isfinite(Out.Real);
+					}
+					else
+					{
+						Out.Number = std::strtoll(Number.c_str(), &Read, 10);
+						bFits = errno != ERANGE;
+					}
+					if (Read != Number.c_str() + Number.size() || Number.find_first_of("0123456789") == std::string::npos)
+					{
+						Bad("'" + Number + "' is not a number");
+					}
+					if (!bFits)
+					{ // a number held as "inf" or cut to the largest there is would not be the one written
+						Bad("the number " + Number + " is too big");
+					}
 					return Out;
 				}
 				if (std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_')
@@ -708,7 +729,7 @@ namespace Strata::Core
 				Load.Fail("a record of " + Model->NameS + " has no id. Every record needs one, so that loading the file again updates it instead of making another");
 			}
 			const FRecordset Records = Load.Sdk[Model->NameS];
-			const std::string Full = FullId(Load, Id);
+			const std::string Full = FullId(Load.App, Id);
 			const size_t Dot = Full.find('.');
 			Load.Seen.insert(Full);
 			const FRecordset Row = DataRow(Load, Full);
@@ -741,7 +762,7 @@ namespace Strata::Core
 
 		const FModelClass* ModelOf(const FLoad& Load, const std::string& Name, const std::string& Where)
 		{
-			const FModelClass* Model = Load.Env->Reg->Get(Intern(Name));
+			const FModelClass* Model = Load.Env->Reg->Get(FindName(Name));
 			if (!Model || Model->bAbstract)
 			{
 				Load.Fail(Where + ": there is no model '" + Name + "' (is the app that has it in \"depends\"?)");
@@ -811,7 +832,7 @@ namespace Strata::Core
 			if (const pugi::xml_attribute Action = Node.attribute("action"))
 			{
 				const st_id ActionId = RefId(Load, Action.value());
-				const std::string ActionModel = Load.Known[FullId(Load, Action.value())].first;
+				const std::string ActionModel = Load.Known[FullId(Load.App, Action.value())].first;
 				Values.Set("action", ActionModel + "," + std::to_string(ActionId));
 				if (Name.empty())
 				{ // an entry without a name takes its action's
@@ -875,7 +896,7 @@ namespace Strata::Core
 				}
 				else if (Tag == "delete")
 				{
-					const std::string Full = FullId(Load, Node.attribute("id").value());
+					const std::string Full = FullId(Load.App, Node.attribute("id").value());
 					const FRecordset Row = DataRow(Load, Full);
 					if (!Row.IsEmpty())
 					{
@@ -913,6 +934,10 @@ namespace Strata::Core
 			if (Tag != "odoo" && Tag != "openerp" && Tag != "strata")
 			{
 				Load.Fail("a data file starts with <odoo>, not <" + std::string(Tag) + ">");
+			}
+			if (XmlShape(Document).Depth > DeepestXml)
+			{ // <data> and <menuitem> are read by calling the reader again per level
+				Load.Fail("its elements are nested more than " + std::to_string(DeepestXml) + " deep");
 			}
 			LoadNodes(Load, Root);
 		}
@@ -1055,34 +1080,79 @@ namespace Strata::Core
 			Load.File = FileName;
 		}
 
+		bool IsCsv(const FAppDef::FFile& File)
+		{
+			return File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
+		}
+
+		// One file: CSV when its name ends in .csv, XML otherwise.
+		void LoadFile(FLoad& Load, const FAppDef::FFile& File)
+		{
+			Load.File = File.Name;
+			try
+			{
+				if (IsCsv(File))
+				{
+					LoadCsv(Load, File.Bytes);
+				}
+				else
+				{
+					LoadXml(Load, File.Bytes);
+				}
+			}
+			catch (const FError& Problem)
+			{ // what a model refused (a required field, a rule, a view that does not fit) is said with the file it came from
+				const std::string Why = Problem.what();
+				if (Why.rfind("app '", 0) == 0)
+				{
+					throw;
+				}
+				Load.Fail(Why);
+			}
+			Load.File.clear();
+		}
+
 		void LoadAppData(FLoad& Load, const FAppDef& App)
 		{
 			for (const FAppDef::FFile& File : App.Data)
 			{
-				Load.File = File.Name;
-				const bool bCsv = File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
-				try
-				{
-					if (bCsv)
-					{
-						LoadCsv(Load, File.Bytes);
-					}
-					else
-					{
-						LoadXml(Load, File.Bytes);
-					}
-				}
-				catch (const FError& Problem)
-				{ // what a model refused (a required field, a rule, a view that does not fit) is said with the file it came from
-					const std::string Why = Problem.what();
-					if (Why.rfind("app '", 0) == 0)
-					{
-						throw;
-					}
-					Load.Fail(Why);
-				}
+				LoadFile(Load, File);
 			}
-			Load.File.clear();
+		}
+
+		// Whether a text is UTF-8 as JSON readers take it: no stray or overlong bytes, no
+		// surrogates, nothing past U+10FFFF. XML and Python texts arrive here unchecked.
+		bool IsUtf8(std::string_view Text)
+		{
+			static constexpr uint32_t Least[] = {0, 0, 0x80, 0x800, 0x10000}; // the smallest code each length may hold
+			for (size_t At = 0; At < Text.size();)
+			{
+				const unsigned char Lead = static_cast<unsigned char>(Text[At]);
+				const size_t Size = Lead < 0x80 ? 1 : (Lead >> 5) == 0x6 ? 2
+				                                  : (Lead >> 4) == 0xE   ? 3
+				                                  : (Lead >> 3) == 0x1E  ? 4
+				                                                         : 0;
+				if (Size == 0 || At + Size > Text.size())
+				{
+					return false;
+				}
+				uint32_t Code = Size == 1 ? Lead : Lead & (0x7Fu >> Size);
+				for (size_t Index = 1; Index < Size; ++Index)
+				{
+					const unsigned char Next = static_cast<unsigned char>(Text[At + Index]);
+					if ((Next & 0xC0) != 0x80)
+					{
+						return false;
+					}
+					Code = (Code << 6) | (Next & 0x3Fu);
+				}
+				if (Code < Least[Size] || Code > 0x10FFFF || (Code >= 0xD800 && Code <= 0xDFFF))
+				{
+					return false;
+				}
+				At += Size;
+			}
+			return true;
 		}
 
 		std::string JsonText(const std::string& Text)
@@ -1342,34 +1412,6 @@ namespace Strata::Core
 			}
 		}
 
-		// 1.10 is newer than 1.9: versions compare number by number.
-		int CompareVersions(std::string_view Left, std::string_view Right)
-		{
-			size_t LeftAt = 0, RightAt = 0;
-			const auto Part = [](std::string_view Text, size_t& At)
-			{
-				long long Number = 0;
-				for (; At < Text.size() && Text[At] != '.'; ++At)
-				{
-					if (std::isdigit(static_cast<unsigned char>(Text[At])))
-					{
-						Number = Number * 10 + (Text[At] - '0');
-					}
-				}
-				++At;
-				return Number;
-			};
-			while (LeftAt < Left.size() || RightAt < Right.size())
-			{
-				const long long First = Part(Left, LeftAt), Second = Part(Right, RightAt);
-				if (First != Second)
-				{
-					return First < Second ? -1 : 1;
-				}
-			}
-			return 0;
-		}
-
 	} // namespace
 
 	bool PythonToJson(std::string_view Source, std::string& Json)
@@ -1378,12 +1420,18 @@ namespace Strata::Core
 		try
 		{
 			Json = PyJson(FPyReader(Nobody, Source).Whole());
-			return true;
+			return IsUtf8(Json); // JSON is UTF-8: a text in another encoding is not a plain value a client could read
 		}
 		catch (const FError&)
 		{
 			return false; // it names things only a client knows (uid, today), or is not Python
 		}
+	}
+
+	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes)
+	{
+		FLoad Load{&Env, Strata::FEnv(&Env.Abi), App, std::string(), {}, {}};
+		LoadFile(Load, {File, Bytes});
 	}
 
 	void AddTexts(FRuntime& Runtime, const std::string& Lang, std::string_view Po)
@@ -1507,7 +1555,7 @@ namespace Strata::Core
 			// Apps that are mounted but not installed are listed too, so a client can offer them.
 			for (const FAppDef& App : Rt().Apps)
 			{
-				if (Installed.count(App.Name))
+				if (Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}
@@ -1534,6 +1582,51 @@ namespace Strata::Core
 			}
 			throw;
 		}
+	}
+
+	std::vector<std::string> DataIds(const FAppDef& App)
+	{
+		std::vector<std::string> Out;
+		// <record>, <menuitem> (inside another, too) and <delete>, inside <odoo> or <data>.
+		const std::function<void(const pugi::xml_node&)> Walk = [&](const pugi::xml_node& Parent)
+		{
+			for (const pugi::xml_node& Node : Parent.children())
+			{
+				const std::string_view Tag = Node.name(), Id = Node.attribute("id").value();
+				if ((Tag == "record" || Tag == "menuitem" || Tag == "delete") && !Id.empty())
+				{
+					Out.push_back(FullId(App.Name, Id));
+				}
+				if (Tag == "data" || Tag == "menuitem")
+				{
+					Walk(Node);
+				}
+			}
+		};
+		for (const FAppDef::FFile& File : App.Data)
+		{
+			if (IsCsv(File))
+			{
+				const std::vector<std::vector<std::string>> Rows = ParseCsv(File.Bytes);
+				for (size_t Column = 0; !Rows.empty() && Column < Rows[0].size(); ++Column)
+				{
+					for (size_t Row = 1; Trimmed(Rows[0][Column]) == "id" && Row < Rows.size(); ++Row)
+					{
+						if (Column < Rows[Row].size() && !Trimmed(Rows[Row][Column]).empty())
+						{
+							Out.push_back(FullId(App.Name, Trimmed(Rows[Row][Column])));
+						}
+					}
+				}
+				continue;
+			}
+			pugi::xml_document Document;
+			if (Document.load_buffer(File.Bytes.data(), File.Bytes.size()))
+			{
+				Walk(Document.document_element());
+			}
+		}
+		return Out;
 	}
 
 	void DropAppData(FDatabase& Database, const FAppDef& App)

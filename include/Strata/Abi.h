@@ -257,11 +257,12 @@ extern "C"
 		uint32_t reserved;
 	} st_cache;
 
-	/* The kind of an error pending on an environment (st_env.error), as Odoo's exception classes. */
+	/* The kind of an error pending on an environment (st_env.error). */
 	enum st_error_kind
 	{
-		ST_ERROR = 1,       /* any other refusal: a missing value, a delete rule, an app's own check */
-		ST_ERROR_ACCESS = 2 /* AccessError: the user may not do this (rights of their roles) */
+		ST_ERROR_REFUSAL = 1, /* the input refused (an FError): a missing value, a delete rule, an app's own check */
+		ST_ERROR_ACCESS = 2,  /* Odoo's AccessError (an FAccessError): the user may not do this (rights of their roles) */
+		ST_ERROR_FAULT = 3    /* a bug (an FFault): any exception that is not an FError */
 	};
 
 	enum st_env_flags
@@ -544,7 +545,16 @@ extern "C"
 		uint64_t layout_hash;
 		const char* name;
 		const char* version;
-		const char* depends; /* comma separated app names */
+		/* Comma separated entries, each one of:
+		 *   "contacts"                    an app this one depends on
+		 *   "contacts 1.2"                ... at 1.2 or newer, below 2.0
+		 *   "contacts 1.2 @1.4:<hex>"     ... and the build saw contacts 1.4, whose headers have that fingerprint
+		 *   "after hr"                    set up after hr when hr is installed too; hr is not needed
+		 *   "=<hex>"                      the fingerprint of this app's own headers
+		 * Names are lowercase letters, digits and '_' ("after" is not one); versions are numbers
+		 * and dots; fingerprints lowercase hexadecimal.
+		 * cmake/StrataApp.cmake writes it from app.json. */
+		const char* depends;
 		const char* summary;
 		int(STRATA_CALL* define)(const st_host_api* api, st_appdef* app); /* 1 = ok */
 	} st_app_info;

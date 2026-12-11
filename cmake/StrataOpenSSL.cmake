@@ -10,7 +10,7 @@
 # ever skipped. The search runs again at every configure, so a build folder never keeps an
 # OpenSSL found earlier once another is named (a security update, ROADMAP problem 9).
 # Afterwards: OpenSSL::Crypto, STRATA_OPENSSL (the one used, which tools/test.ps1 prints) and
-# strata_copy_openssl(<target>). tests/cmake/OpenSslLookup.cmake holds it to this order.
+# STRATA_OPENSSL_DLLS (its library files, copied beside a program with strata_copy_beside). tests/cmake/OpenSslLookup.cmake holds it to this order.
 set(strata_openssl_ways "Name one in one of these ways (the first given is used):\n  1. -DOPENSSL_ROOT_DIR=<folder>, or the environment variable OPENSSL_ROOT_DIR\n  2. -DPostgreSQL_ROOT=<folder> (the PostgreSQL package for Windows carries one)\n  3. the environment variable STRATA_PG_ROOT\n  4. the system's OpenSSL (Linux only)")
 if(OPENSSL_ROOT_DIR)
   set(strata_openssl_way "-DOPENSSL_ROOT_DIR")
@@ -53,8 +53,4 @@ set(STRATA_OPENSSL_DLLS "")
 if(WIN32)
   file(GLOB STRATA_OPENSSL_DLLS "${openssl_root}/bin/libcrypto-3*.dll")
 endif()
-function(strata_copy_openssl target)
-  foreach(dll ${STRATA_OPENSSL_DLLS})
-    add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:${target}>")
-  endforeach()
-endfunction()
+

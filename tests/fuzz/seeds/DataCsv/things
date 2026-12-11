@@ -1,0 +1,5 @@
+fuzz.thing.csv
+id,name,code,count,ratio,price,done,day,moment,kind,note,partner_id/id,tag_ids/id,parent_id:id
+thing_a,"A, ""quoted""",AA,3,1.25,9.99,1,2026-12-31,2026-12-31 18:30:00,two,"two
+lines",partner_ada,"contacts.tag_customer, contacts.tag_supplier",thing_one
+thing_b,B,,,,,false,,,one,,,,

@@ -37,6 +37,9 @@ export function areaOf(file) {
 }
 
 export const isCpp = (file) => /\.(h|cpp)$/.test(file)
+// An input kept for a fuzz target (tests/fuzz/seeds/<Key>/..., tests/fuzz/finds/<Key>/...): bytes the
+// target reads, not a source file, so it opens with no comment and is listed by folder, not by name.
+export const fuzzInput = (file) => /^tests\/fuzz\/(seeds|finds)\/([^/]+)\//.exec(file)
 export const isScript = (file) => /\.(js|mjs|vue)$/.test(file)
 
 // The first sentence or two of a comment, on one line.

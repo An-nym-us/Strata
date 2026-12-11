@@ -2149,41 +2149,6 @@ namespace Strata::Server
 			Res.set_content(Reply.Body, "application/json");
 		}
 
-		// Whether a JSON text is nested deeper than `Most`. The functions that read a request call
-		// themselves once per level (values inside commands inside values), so a body made of a
-		// million brackets would run the program out of stack. Found here in one pass, before
-		// anything else looks at the body.
-		bool NestedDeeperThan(const std::string& Json, int Most)
-		{
-			int Depth = 0;
-			bool bText = false;
-			for (size_t At = 0; At < Json.size(); ++At)
-			{
-				const char Ch = Json[At];
-				if (bText)
-				{
-					At += Ch == '\\' ? 1 : 0;
-					bText = Ch != '"';
-				}
-				else if (Ch == '"')
-				{
-					bText = true;
-				}
-				else if (Ch == '[' || Ch == '{')
-				{
-					if (++Depth > Most)
-					{
-						return true;
-					}
-				}
-				else if (Ch == ']' || Ch == '}')
-				{
-					--Depth;
-				}
-			}
-			return false;
-		}
-
 	} // namespace
 
 	// ---- the public functions ----------------------------------------------------------------
@@ -2204,9 +2169,9 @@ namespace Strata::Server
 	{
 		try
 		{
-			if (NestedDeeperThan(Body, 64))
-			{
-				return Problem(400, "the request body is nested more than 64 deep");
+			if (Core::NestedDeeperThan(Body, Core::DeepestJson))
+			{ // the functions that read a request call themselves once per level (values inside commands inside values)
+				return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
 			}
 			return Route(Method, Path, Body);
 		}

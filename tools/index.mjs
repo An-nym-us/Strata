@@ -10,12 +10,12 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { AREAS, areaOf, cppSymbols, isCpp, isScript, projectFiles, purposeOf, read, root, scriptSymbols } from './lib.mjs'
+import { AREAS, areaOf, cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root, scriptSymbols } from './lib.mjs'
 
 const files = projectFiles()
 const perFile = new Map()
 for (const file of files) {
-  const text = /\.(png|jpg|ico|woff2?)$/.test(file) ? '' : read(file)
+  const text = /\.(png|jpg|ico|woff2?)$/.test(file) || fuzzInput(file) ? '' : read(file)
   const symbols = isCpp(file) ? cppSymbols(text) : isScript(file) ? scriptSymbols(file, text) : []
   perFile.set(file, { purpose: purposeOf(file, text), symbols })
 }
@@ -80,6 +80,12 @@ for (const [dir, what] of AREAS) {
   // Translations and data are many small files of one kind: one line for each kind in a folder.
   const grouped = new Map()
   for (const file of mine) {
+    const input = fuzzInput(file)
+    if (input) { // one line per kind of input, with how many each target has
+      const key = `tests/fuzz/${input[1]}|fuzz inputs, ${input[1] === 'seeds' ? 'to start from' : 'that found a bug'}`
+      grouped.set(key, [...(grouped.get(key) || []), input[2]])
+      continue
+    }
     const kind = /\.(po|pot)$/.test(file) ? 'translations' : /\.csv$/.test(file) ? 'records' : ''
     if (kind) {
       const folder = file.slice(0, file.lastIndexOf('/'))
@@ -91,7 +97,8 @@ for (const [dir, what] of AREAS) {
   }
   for (const [key, names] of grouped) {
     const [folder, kind] = key.split('|')
-    map.push(`- \`${folder}/\`: ${kind} (${names.join(', ')})`)
+    const counted = kind.startsWith('fuzz') ? [...new Set(names)].map((name) => `${name} ${names.filter((other) => other === name).length}`) : names
+    map.push(`- \`${folder}/\`: ${kind} (${counted.join(', ')})`)
   }
   map.push('')
 }

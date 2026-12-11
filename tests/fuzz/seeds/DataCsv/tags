@@ -1,0 +1,4 @@
+res.partner.tag.csv
+id,name
+tag_new,New
+contacts.tag_customer,Customers
