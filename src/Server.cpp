@@ -12,6 +12,7 @@
 #include <json.hpp>
 
 #include "Core.h"
+#include "Crypto.h"
 #include "Strata/Server.h"
 
 #include <algorithm>
@@ -170,9 +171,6 @@ namespace Strata::Server
 			}
 		}
 
-		std::string Base64(std::string_view Bytes);
-		bool FromBase64(std::string_view Text, std::string& Out);
-
 		FVals ValsFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, const std::string& What);
 
 		// Changes to the records of a to-many field, written as Odoo writes them.
@@ -312,7 +310,7 @@ namespace Strata::Server
 				case ST_F_BINARY:
 				{
 					std::string Bytes;
-					if (!Json.is_string() || !FromBase64(Json.get_ref<const std::string&>(), Bytes))
+					if (!Json.is_string() || !Core::Crypto::FromBase64(Json.get_ref<const std::string&>(), Core::Crypto::EBase64::Standard, Bytes))
 					{
 						Fail(400, What + " expects its bytes as base64 text");
 					}
@@ -539,81 +537,6 @@ namespace Strata::Server
 			return Out;
 		}
 
-		// Bytes travel in JSON as base64, as Odoo sends them.
-		std::string Base64(std::string_view Bytes)
-		{
-			static const char Table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-			std::string Out;
-			Out.reserve((Bytes.size() + 2) / 3 * 4);
-			for (size_t At = 0; At < Bytes.size(); At += 3)
-			{
-				const size_t Left = Bytes.size() - At;
-				const uint32_t Three = static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At])) << 16 |
-				                       (Left > 1 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 1])) << 8 : 0) |
-				                       (Left > 2 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 2])) : 0);
-				Out += Table[Three >> 18];
-				Out += Table[Three >> 12 & 63];
-				Out += Left > 1 ? Table[Three >> 6 & 63] : '=';
-				Out += Left > 2 ? Table[Three & 63] : '=';
-			}
-			return Out;
-		}
-		bool FromBase64(std::string_view Text, std::string& Out)
-		{
-			uint32_t Bits = 0;
-			int Have = 0;
-			size_t Pad = 0;
-			for (char Ch : Text)
-			{
-				int Value;
-				if (Ch >= 'A' && Ch <= 'Z')
-				{
-					Value = Ch - 'A';
-				}
-				else if (Ch >= 'a' && Ch <= 'z')
-				{
-					Value = Ch - 'a' + 26;
-				}
-				else if (Ch >= '0' && Ch <= '9')
-				{
-					Value = Ch - '0' + 52;
-				}
-				else if (Ch == '+' || Ch == '-')
-				{
-					Value = 62;
-				}
-				else if (Ch == '/' || Ch == '_')
-				{
-					Value = 63;
-				}
-				else if (Ch == '=')
-				{
-					++Pad;
-					continue;
-				}
-				else if (Ch == '\n' || Ch == '\r')
-				{
-					continue;
-				}
-				else
-				{
-					return false;
-				}
-				if (Pad)
-				{
-					return false; // data after the padding
-				}
-				Bits = Bits << 6 | static_cast<uint32_t>(Value);
-				Have += 6;
-				if (Have >= 8)
-				{
-					Have -= 8;
-					Out += static_cast<char>(Bits >> Have & 255);
-				}
-			}
-			return Pad <= 2;
-		}
-
 		FJson Plain(const st_value& Value)
 		{
 			switch (Value.type)
@@ -632,7 +555,7 @@ namespace Strata::Server
 				case ST_DATETIME:
 					return FDatetimeValue{Value.u.i}.ToString();
 				case ST_BYTES:
-					return Base64(std::string_view(Value.u.s, Value.len));
+					return Core::Crypto::ToBase64(std::string_view(Value.u.s, Value.len), Core::Crypto::EBase64::Standard); // bytes travel in JSON as base64, as Odoo sends them
 				case ST_IDS:
 					return IdArray(Value.u.ids, Value.len);
 				default:

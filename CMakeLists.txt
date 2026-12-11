@@ -16,7 +16,7 @@ include(cmake/StrataApp.cmake)
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
 add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
-  src/Data.cpp src/Views.cpp third_party/pugixml/pugixml.cpp)
+  src/Data.cpp src/Views.cpp src/Crypto.cpp third_party/pugixml/pugixml.cpp)
 target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
 
 # PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake
@@ -30,6 +30,27 @@ else()
   message(STATUS "Strata: libpq not found, building with in-memory storage only")
 endif()
 target_include_directories(strata_core PUBLIC include)
+
+# Passwords and tokens use OpenSSL 3.2 or newer (Argon2id). On Windows the PostgreSQL
+# package carries one: it is looked for there when PostgreSQL_ROOT is given, or name
+# the folder with -DOPENSSL_ROOT_DIR=<folder>. On Linux the system's OpenSSL is used.
+if(NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR} AND PostgreSQL_ROOT)
+  set(OPENSSL_ROOT_DIR "${PostgreSQL_ROOT}")
+endif()
+find_package(OpenSSL 3.2 REQUIRED COMPONENTS Crypto)
+target_link_libraries(strata_core PUBLIC OpenSSL::Crypto)
+message(STATUS "Strata: OpenSSL ${OPENSSL_VERSION} for passwords and tokens")
+# Programs find OpenSSL's library next to them on Windows: it is copied there.
+set(STRATA_OPENSSL_DLLS "")
+if(WIN32)
+  get_filename_component(openssl_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
+  file(GLOB STRATA_OPENSSL_DLLS "${openssl_root}/bin/libcrypto-3*.dll")
+endif()
+function(strata_copy_openssl target)
+  foreach(dll ${STRATA_OPENSSL_DLLS})
+    add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${dll}" "$<TARGET_FILE_DIR:${target}>")
+  endforeach()
+endfunction()
 if(UNIX)
   target_link_libraries(strata_core PUBLIC ${CMAKE_DL_LIBS})
 endif()
@@ -49,6 +70,7 @@ endif()
 
 add_executable(strata src/Cli.cpp)
 target_link_libraries(strata PRIVATE strata_server)
+strata_copy_openssl(strata)
 if(MSVC)
   target_compile_definitions(strata PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
@@ -68,7 +90,7 @@ get_property(fixture_targets GLOBAL PROPERTY STRATA_FIXTURE_TARGETS)
 enable_testing()
 add_executable(strata_tests tests/Tests.cpp)
 target_link_libraries(strata_tests PRIVATE strata_server Threads::Threads)
-target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" third_party/nlohmann)
+target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src" third_party/nlohmann)
 if(MSVC)
   target_compile_options(strata_tests PRIVATE /bigobj)
 endif()
@@ -81,13 +103,17 @@ if(MSVC)
   target_compile_definitions(strata_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME strata_tests COMMAND strata_tests)
+strata_copy_openssl(strata_tests)
 
 add_executable(strata_bench bench/Bench.cpp)
 target_link_libraries(strata_bench PRIVATE strata_core)
+target_include_directories(strata_bench PRIVATE "${CMAKE_SOURCE_DIR}/src")
+strata_copy_openssl(strata_bench)
 
 # How long things take on a table with millions of rows, in PostgreSQL.
 add_executable(strata_bigtable bench/BigTable.cpp)
 target_link_libraries(strata_bigtable PRIVATE strata_core)
+strata_copy_openssl(strata_bigtable)
 if(WIN32)
   target_link_libraries(strata_bigtable PRIVATE psapi)
 endif()

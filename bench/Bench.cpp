@@ -4,6 +4,7 @@
 #include <Strata/Model.h>
 #include <Strata/Sdk.h>
 
+#include <Crypto.h>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -260,5 +261,17 @@ int main()
 	{ double Sum = 0; const double* Ptr = Plain.data(); for (uint32_t Index = 0; Index < Count; ++Index){ Sum += Ptr[Index];
 } GFsink = Sum; });
 	std::printf("  sum a plain std::vector<double>, per row %7.2f ns\n", Elapsed);
+
+	// What a login costs the server: one password checked against its kept text.
+	const std::string Kept = Core::Crypto::HashPassword("correct horse");
+	bool bReplace = false;
+	Elapsed = NsPer(20, [&](uint64_t Count)
+	{
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			GSink = Core::Crypto::CheckPassword("correct horse", Kept, bReplace);
+		}
+	});
+	std::printf("password check (Argon2id, 64 MiB, 2 passes) %7.1f ms\n", Elapsed / 1e6);
 	return 0;
 }

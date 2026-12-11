@@ -7,6 +7,7 @@
 #   STRATA_BUILD_DIR       the build folder (default: build, in the project)
 #   STRATA_PG_ROOT         a PostgreSQL installation; with STRATA_TEST_POSTGRES the tests also run on it
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
+#   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT)
 param([switch]$Cross)
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,6 +17,7 @@ if (-not (Test-Path $vswhere)) { Write-Host "error: Visual Studio was not found"
 $latest = & $vswhere -latest -prerelease -products * -property installationPath
 $others = @(& $vswhere -all -prerelease -products * -property installationPath | Where-Object { $_ -ne $latest })
 $failed = $false
+if (-not $env:OPENSSL_ROOT_DIR -and $env:STRATA_PG_ROOT) { $env:OPENSSL_ROOT_DIR = $env:STRATA_PG_ROOT }
 # The host built without PostgreSQL must not be pointed at one: the setting is put back
 # only for the run that is built with it.
 $database = $env:STRATA_TEST_POSTGRES
