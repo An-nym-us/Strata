@@ -6,11 +6,12 @@
 
 const ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
 
+// A character written by its number past the last one Unicode has (&#99999999;) stays as it is written.
 export function unescapeXml(text) {
   return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/g, (whole, name) => {
     if (name[0] === '#') {
       const code = name[1] === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
-      return String.fromCodePoint(code)
+      return code <= 0x10ffff ? String.fromCodePoint(code) : whole
     }
     return name in ENTITIES ? ENTITIES[name] : whole
   })
@@ -45,6 +46,9 @@ export function parseXml(source) {
       at = end < 0 ? source.length : end + 3
     } else if (source[at + 1] === '/') {
       const end = source.indexOf('>', at)
+      if (end < 0) {
+        fail('a closing tag is not closed') // reading on from the start again would never end
+      }
       const tag = source.slice(at + 2, end).trim()
       const node = open.pop()
       if (!node || node.tag !== tag) {
@@ -97,22 +101,24 @@ export function parseXml(source) {
 
 // Every element of a tree with this tag, outermost first. `stopAt` names tags
 // whose inside is not looked at (the list inside a one2many field belongs to
-// another model).
+// another model). It keeps its own list of what is left to look at instead of
+// calling itself per level, so a tree nested without end cannot run the stack out.
 export function findAll(node, tag, stopAt = []) {
   const found = []
-  const walk = (current) => {
-    for (const child of current.children || []) {
-      if (!child.tag) {
-        continue
-      }
-      if (child.tag === tag) {
-        found.push(child)
-      }
-      if (!stopAt.includes(child.tag)) {
-        walk(child)
+  const left = [...(node.children || [])].reverse()
+  while (left.length) {
+    const child = left.pop()
+    if (!child.tag) {
+      continue
+    }
+    if (child.tag === tag) {
+      found.push(child)
+    }
+    if (!stopAt.includes(child.tag)) {
+      for (let index = (child.children || []).length - 1; index >= 0; index -= 1) {
+        left.push(child.children[index])
       }
     }
   }
-  walk(node)
   return found
 }

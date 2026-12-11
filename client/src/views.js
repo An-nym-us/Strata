@@ -18,7 +18,7 @@ export function fieldNames(arch) {
 export function listColumns(arch, fields) {
   const columns = []
   for (const node of arch.children) {
-    if (node.tag !== 'field' || !fields[node.attrs.name]) {
+    if (node.tag !== 'field' || !Object.hasOwn(fields, node.attrs.name)) {
       continue
     }
     if (holds(node.attrs.column_invisible, {}) || node.attrs.invisible === '1' || node.attrs.invisible === 'True') {
@@ -45,10 +45,12 @@ function jsonAttr(node, name) {
 // What a search view offers: the fields typed text is looked for in, the
 // filters, and the ways to group. A filter whose condition is not plain values
 // (it names the user, or today) is left out: this client cannot work it out.
+// So is one whose condition is not a list. A field is one the model has: a name
+// like "constructor" is not taken from what every object has.
 export function searchParts(arch, fields) {
   const parts = { textFields: [], filters: [], groups: [] }
   for (const node of findAll(arch, 'field')) {
-    const field = fields[node.attrs.name]
+    const field = Object.hasOwn(fields, node.attrs.name) ? fields[node.attrs.name] : null
     if (field && field.searchable && ['char', 'text', 'html'].includes(field.type)) {
       parts.textFields.push(field.name)
     }
@@ -59,10 +61,10 @@ export function searchParts(arch, fields) {
     const domain = jsonAttr(node, 'domain')
     if (context && context.group_by) {
       const name = String(context.group_by).split(':')[0]
-      if (fields[name]) {
+      if (Object.hasOwn(fields, name)) {
         parts.groups.push({ name: node.attrs.name, label, field: name })
       }
-    } else if (domain) {
+    } else if (Array.isArray(domain)) {
       parts.filters.push({ name: node.attrs.name, label, domain })
     }
   }
