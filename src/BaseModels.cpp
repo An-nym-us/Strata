@@ -97,9 +97,9 @@ namespace Strata::Core
 				}
 				else if (Field.DefaultMethodId)
 				{
-					if (!GApi->call_dynamic(&Env->Abi, None.Raw(), MethodName(Field.DefaultMethodId), nullptr, 0, &Value))
+					if (!GApi->call_dynamic(Env->Raw(), None.Raw(), MethodName(Field.DefaultMethodId), nullptr, 0, &Value))
 					{
-						Detail::Raise(&Env->Abi);
+						Detail::Raise(Env->Raw());
 					}
 				}
 				else if (Field.bHasDefault)
@@ -168,13 +168,13 @@ namespace Strata::Core
 					const st_rs Made = DraftCreate(Env, Self.Raw(), Given.Raw());
 					if (Env->Abi.error)
 					{
-						Detail::Raise(&Env->Abi);
+						Detail::Raise(Env->Raw());
 					}
-					Record = FRecordset(&Env->Abi, Made);
+					Record = FRecordset(Env->Raw(), Made);
 				}
 				else if (Sent && !Sent->Items.empty() && !DraftWrite(Env, Self.Raw(), Values.Raw()))
 				{
-					Detail::Raise(&Env->Abi);
+					Detail::Raise(Env->Raw());
 				}
 				for (const FModelClass::FCheck& Watch : Model->Onchanges)
 				{
@@ -183,9 +183,9 @@ namespace Strata::Core
 						continue;
 					}
 					st_value Nothing{};
-					if (!GApi->call_dynamic(&Env->Abi, Record.Raw(), MethodName(Watch.Method), nullptr, 0, &Nothing))
+					if (!GApi->call_dynamic(Env->Raw(), Record.Raw(), MethodName(Watch.Method), nullptr, 0, &Nothing))
 					{
-						Detail::Raise(&Env->Abi);
+						Detail::Raise(Env->Raw());
 					}
 				}
 				for (const FField& Field : Model->Fields)
@@ -500,7 +500,7 @@ access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1
 		};
 		// The system itself: no password and archived, so it can never log in.
 		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}, {"company_id", FValue::Ref(Company)}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
-		Env.Abi.uid = 1; // from here on, what is made is made by the system user
+		Env.SetWho(FPrincipal{}); // from here on, what is made is made by the system user
 		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}, {"company_id", FValue::Ref(Company)}}),
 		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id()})}}));
 	}

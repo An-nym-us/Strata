@@ -1569,7 +1569,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("not a Strata app") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badabi" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("built for Strata interface v99") != std::string::npos);
+		CHECK(Err.find("built for Strata interface v12, this host speaks v13") != std::string::npos); // one version back: built before users and sudo
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
@@ -2184,7 +2184,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 12);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 13);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2743,15 +2743,6 @@ STRATA_STATIC_APP(AppTunder, "__tunder", "1.0", "")
 {
 }
 
-// An environment working as user `Uid`, which is not the system's, so the checks that only the system
-// skips run. (Logins come later; this is what a logged-in request will get.)
-static Host::FEnvPtr EnvAs(uint32_t Uid)
-{
-	Host::FEnvPtr Handle = Host::NewEnv();
-	Handle->uid = Uid;
-	return Handle;
-}
-
 static void UserTests(const std::string& Postgres)
 {
 	const auto Storage = [&](const char* Name)
@@ -2875,7 +2866,7 @@ static void UserTests(const std::string& Postgres)
 			Env.Commit();
 		}
 		{
-			auto Handle = EnvAs(static_cast<uint32_t>(UserId));
+			auto Handle = Host::NewEnvAs(UserId);
 			FEnv Env(Handle.get());
 			const FRecordset Ada = Env["res.partner"].Browse({PartnerId});
 			Base::Write(Ada, Env.Vals({{"email", "ada@example.com"}, {"write_uid", FValue::Ref(1)}, {"create_uid", FValue::Ref(UserId)}}));
@@ -3042,7 +3033,7 @@ static void UserTests(const std::string& Postgres)
 			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"comment", "changed by the system"}}));
 			Env.Commit();
 		}
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		const FRecordset Users = Env.Ref("base.group_user"), Row = Env.Ref("base.access_res_users_group_user");
 		const FValue Partners = FValue::Ref(Env.Ref("base.model_res_partner").Id());
@@ -3082,7 +3073,7 @@ static void UserTests(const std::string& Postgres)
 			Under = Base::Create(Env["res.groups"], Env.Vals({{"name", "Under"}, {"implied_by_ids", FValue::Link(Env.Ref("base.group_system"))}})).Id();
 			Env.Commit();
 		}
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		const FRecordset Users = Env.Ref("base.group_user"), Managers = Env.Ref("base.group_erp_manager"), System = Env.Ref("base.group_system");
 		const FRecordset Mine = Base::Create(Env["res.groups"], Env.Vals({{"name", "Mine"}}));
@@ -3124,7 +3115,7 @@ static void UserTests(const std::string& Postgres)
 			Env.Commit();
 		}
 		{
-			auto Handle = EnvAs(2);
+			auto Handle = Host::NewEnvAs(2);
 			FEnv Env(Handle.get());
 			const FRecordset Root = Env["res.users"].Browse({1});
 			CHECK_ERROR("the system user (base.user_root) is changed by the system only", Base::Write(Root, Env.Vals({{"login", "root2"}})));
@@ -3145,7 +3136,7 @@ static void UserTests(const std::string& Postgres)
 	Run("an app's external ids are written by the app only, so its roles and rows stay its own", [&]
 	{
 		CHECK(Start(Storage("appids")));
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		const FRecordset Ids = Env["ir.model.data"], Users = Env.Ref("base.group_user");
 		const auto IdOf = [&](const char* Name)
@@ -3175,7 +3166,7 @@ static void UserTests(const std::string& Postgres)
 		CHECK(Has(Err, "app names starting with '__' are kept for external ids made outside apps"));
 		st_id Victim = 0;
 		{
-			auto Handle = EnvAs(2);
+			auto Handle = Host::NewEnvAs(2);
 			FEnv Env(Handle.get());
 			const FRecordset Ids = Env["ir.model.data"];
 			Victim = Base::Create(Env["res.groups"], Env.Vals({{"name", "Victim"}})).Id();
@@ -3200,7 +3191,7 @@ static void UserTests(const std::string& Postgres)
 	Run("what the context gives as a default passes the same checks as a value given", [&]
 	{
 		CHECK(Start(Storage("ctxdefaults")));
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		// A password: kept as its hash.
 		FRecordset Dee;
@@ -3235,7 +3226,7 @@ static void UserTests(const std::string& Postgres)
 	Run("the rows Strata keeps of models and apps are changed by the system only", [&]
 	{
 		CHECK(Start(Storage("keptrows")));
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		const FRecordset Models = Env.Ref("base.model_ir_model"), Keys = Env.Ref("base.model_res_users_apikeys");
 		const std::string Refused = "is kept by Strata";
@@ -3265,7 +3256,7 @@ static void UserTests(const std::string& Postgres)
 			Held = Base::Create(Env["res.groups"], Env.Vals({{"name", "Held"}, {"user_ids", FValue::Ids({1})}})).Id();
 			Env.Commit();
 		}
-		auto Handle = EnvAs(2);
+		auto Handle = Host::NewEnvAs(2);
 		FEnv Env(Handle.get());
 		const FRecordset Root = Env["res.users"].Browse({1}), Contact = Env.Ref("base.partner_root"), HeldRole = Env["res.groups"].Browse({Held});
 		const std::string Refused = "the system user (base.user_root) is changed by the system only";
@@ -3335,6 +3326,393 @@ static void UserTests(const std::string& Postgres)
 		CHECK_EQ(Kept.size(), size_t(3)); // three salts: a shared password does not show
 		Base::Write(Ann | Bob, Env.Vals({{"password", ""}}));
 		CHECK(Ann.Get("password").IsNull() && Bob.Get("password").IsNull());
+	});
+}
+
+// ---- sudo, the acting user, the roles a user holds, rights, and record rules apps declare ---------
+
+// Record rules declared next to the fields: one for everyone (global), one switched on for
+// Internal User, one switched on as a forbid for Access Rights, and one switched on nowhere.
+struct FTRuled : TModel<FTRuled>
+{
+	static constexpr auto _name = "t.ruled";
+	static constexpr auto _description = "Ruled";
+
+	FChar Name = Char("name");
+	FChar State = Char("state");
+	FMany2one UserId = Many2one("user_id", "res.users");
+	FMany2one CompanyId = Many2one("company_id", "res.company");
+	FChar UserPassword = Char("user_password").Related("user_id.password"); // a secret read through a link
+
+	FRecordRule CompanyRule = Rule("t_ruled_comp", NSLOCTEXT("TRuled", "RuleCompany", "Records of the user's companies, or of none"),
+	                               FDomain{{"company_id", ST_EQ, FValue()}} || FDomain{{"company_id", ST_IN, Strata::UserCompanies}})
+	                              .Global();
+	FRecordRule Personal = Rule("t_ruled_personal", NSLOCTEXT("TRuled", "RulePersonal", "The user's own records"), FDomain{{"user_id", ST_EQ, Strata::UserId}})
+	                           .OnFor({"base.group_user"});
+	FRecordRule Quoted = Rule("t_ruled_quoted", NSLOCTEXT("TRuled", "RuleQuoted", "Not the finished ones of the user's contact"),
+	                          !FDomain{{"name", ST_ILIKE, "it's \\ done"}} && FDomain{{"user_id.partner_id", ST_EQ, Strata::UserPartner}})
+	                         .Perms(EPerm::Write | EPerm::Unlink)
+	                         .ForbidFor({"base.group_erp_manager"});
+	FRecordRule Nowhere = Rule("t_ruled_nowhere", NSLOCTEXT("TRuled", "RuleNowhere", "Done ones of the current company"),
+	                           FDomain{{"state", ST_EQ, "done"}, {"company_id", ST_EQ, Strata::UserCompany}});
+};
+STRATA_STATIC_APP(AppTruled, "truled", "1.0", "")
+{
+	App.Register<FTRuled>();
+}
+// Rules an install must refuse, each naming what is wrong.
+#define STRATA_BAD_RULE_APP(Ident, Name, ...)                                                                                                        \
+	STRATA_STATIC_APP(Ident, Name, "1.0", "")                                                                                                        \
+	{                                                                                                                                                \
+		App.Model("t." Name).Field("name", Char()).Field("user_id", Many2one("res.users")).Field("company_id", Many2one("res.company")).__VA_ARGS__; \
+	}
+STRATA_BAD_RULE_APP(AppTrulebad1, "trulebad1", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"nope", ST_EQ, 1}}))
+STRATA_BAD_RULE_APP(AppTrulebad2, "trulebad2", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"user_id.nope", ST_EQ, 1}}))
+STRATA_BAD_RULE_APP(AppTrulebad3, "trulebad3", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"company_id", ST_EQ, Strata::UserCompanies}}))
+STRATA_BAD_RULE_APP(AppTrulebad4, "trulebad4", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain()).RuleOn("r", "base.no_such_role"))
+STRATA_BAD_RULE_APP(AppTrulebad5, "trulebad5", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain()).RuleOn("missing", "base.group_user"))
+STRATA_BAD_RULE_APP(AppTrulebad6, "trulebad6", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain().WithArchived()))
+STRATA_BAD_RULE_APP(AppTrulebad7, "trulebad7", Rule("a.b", NSLOCTEXT("T", "R", "Bad"), FDomain()))
+STRATA_BAD_RULE_APP(AppTrulebad8, "trulebad8", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"user_id", ST_EQ, Strata::UserId}}).RuleOn("r", "base.main_company"))
+#undef STRATA_BAD_RULE_APP
+
+static void SudoTests(const std::string& Postgres)
+{
+	const auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+	static const bool bRegistered = []
+	{
+		for (st_entry_fn Entry : {&AppTruled, &AppTrulebad1, &AppTrulebad2, &AppTrulebad3, &AppTrulebad4, &AppTrulebad5, &AppTrulebad6, &AppTrulebad7, &AppTrulebad8})
+		{
+			std::string Err;
+			if (!Host::RegisterStatic(Entry, Err))
+			{
+				std::cout << "  register: " << Err << "\n";
+			}
+		}
+		return true;
+	}();
+	(void)bRegistered;
+	// A user made by the system, with these roles (external ids); gives the new user's id.
+	const auto MakeUser = [](const char* Login, std::initializer_list<const char*> Roles)
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		std::vector<st_id> Held;
+		for (const char* Role : Roles)
+		{
+			Held.push_back(Env.Ref(Role).Id());
+		}
+		const st_id Id = Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"group_ids", FValue::Ids(Held)}})).Id();
+		Env.Commit();
+		return Id;
+	};
+
+	Run("sudo is a twin of the environment: the same user and caches, checks skipped, carried by what is reached from it", [&]
+	{
+		CHECK(Start(Storage("sudo")));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.IsSudo() && Env.Uid() == 1); // the system
+			CHECK(Env.Sudo(false).IsSudo());       // and it stays the system (Odoo: uid 1 is always su)
+		}
+		CHECK_ERROR("user 1 is the system", Host::NewEnvAs(1));
+		CHECK_ERROR("0 is no one", Host::NewEnvAs(0));
+		const st_id Bea = MakeUser("bea", {});
+		auto Handle = Host::NewEnvAs(Bea);
+		FEnv Env(Handle.get());
+		CHECK(!Env.IsSudo());
+		CHECK_EQ(Env.Uid(), Bea);
+		CHECK_EQ(std::string(Env.User().Get("login").AsStr()), std::string("bea"));
+		CHECK(Env.User().IsSudo()); // read as Odoo's env.user is
+		const FRecordset Role = Env.Ref("base.group_user");
+		const FRecordset Su = Role.Sudo();
+		CHECK(!Role.IsSudo() && Su.IsSudo() && !Su.Sudo(false).IsSudo());
+		CHECK_EQ(Su.Env().Uid(), Bea);             // the same user under sudo
+		CHECK(Su.Raw().cache == Role.Raw().cache); // and the same records
+		CHECK(Su.RawEnv()->main == Role.RawEnv());
+
+		// The host's checks (an app's role takes changes to its users only) see which of the two a
+		// call came through, down the method chain: refused plainly, done under sudo, refused again.
+		const std::string Refused = "comes with the app 'base'";
+		CHECK_ERROR(Refused, Base::Write(Role, Env.Vals({{"comment", "plain"}})));
+		CHECK(Base::Write(Su, Env.Vals({{"comment", "under sudo"}})));
+		CHECK_ERROR(Refused, Base::Write(Role, Env.Vals({{"comment", "plain again"}})));
+		CHECK_ERROR(Refused, Base::Write(Su.Sudo(false), Env.Vals({{"comment", "sudo taken off"}})));
+		CHECK_EQ(std::string(Role.Get("comment").AsStr()), std::string("under sudo"));
+		// Records reached through a link carry it; reached without it, they do not.
+		const FRecordset Held = Env["res.users"].Browse({2}).Sudo().Related("group_ids");
+		CHECK(Held.IsSudo());
+		CHECK(Base::Write(Held, Env.Vals({{"comment", "through a link"}})));
+		CHECK_ERROR(Refused, Base::Write(Env["res.users"].Browse({2}).Related("group_ids"), Env.Vals({{"comment", "x"}})));
+		// The batches of ForEachBatch work for the same user, checked the same way.
+		int Batches = 0;
+		Env["res.groups"].ForEachBatch(FDomain{{"id", ST_EQ, static_cast<int64_t>(Role.Id())}}, 10, [&](const FRecordset& Batch)
+		{
+			++Batches;
+			CHECK(!Batch.IsSudo());
+			CHECK_EQ(Batch.Env().Uid(), Bea);
+			CHECK_ERROR(Refused, Base::Write(Batch, Env.Vals({{"comment", "in a batch"}})));
+		});
+		Su.ForEachBatch(FDomain{{"id", ST_EQ, static_cast<int64_t>(Role.Id())}}, 10, [&](const FRecordset& Batch)
+		{
+			++Batches;
+			CHECK(Batch.IsSudo());
+			CHECK(Base::Write(Batch, Batch.Env().Vals({{"comment", "in a batch under sudo"}})));
+		});
+		CHECK_EQ(Batches, 2);
+		CHECK_EQ(std::string(Role.Get("comment").AsStr()), std::string("in a batch under sudo"));
+		// What an app can write into its st_env (the uid, the flags) does not make it the system:
+		// the host reads its own copy.
+		Handle->uid = 1;
+		Handle->flags = ST_ENV_SU;
+		CHECK_ERROR(Refused, Base::Write(Role, Env.Vals({{"comment", "forged"}})));
+		Env.Commit();
+		// Nothing carries into the next environment of the same user.
+		auto Next = Host::NewEnvAs(Bea);
+		FEnv Later(Next.get());
+		CHECK_ERROR(Refused, Base::Write(Later.Ref("base.group_user"), Later.Vals({{"comment", "next request"}})));
+	});
+
+	Run("create_uid and write_uid name the real user under sudo too, never what an st_env says", [&]
+	{
+		CHECK(Start(Storage("whosudo")));
+		const st_id Bea = MakeUser("bea", {});
+		st_id Ada = 0, Cy = 0, Dee = 0, Eve = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})).Id();
+			Env.Commit();
+		}
+		{
+			auto Handle = Host::NewEnvAs(Bea);
+			FEnv Env(Handle.get());
+			CHECK(Base::Write(Env["res.partner"].Browse({Ada}).Sudo(), Env.Vals({{"email", "ada@example.com"}, {"write_uid", FValue::Ref(1)}})));
+			Cy = Base::Create(Env["res.partner"].Sudo(), Env.Vals({{"name", "Cy"}, {"create_uid", FValue::Ref(1)}, {"write_uid", FValue::Ref(1)}})).Id();
+			Handle->uid = 1; // an app writing its st_env's uid does not change who did the work
+			Dee = Base::Create(Env["res.partner"].Sudo(), Env.Vals({{"name", "Dee"}})).Id();
+			Env.Commit();
+		}
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Handle->uid = Bea; // nor the system's
+			Eve = Base::Create(Env["res.partner"], Env.Vals({{"name", "Eve"}})).Id();
+			Env.Commit();
+		}
+		auto Handle = Host::NewEnv(); // read back from storage
+		FEnv Env(Handle.get());
+		const FRecordset Partners = Env["res.partner"];
+		CHECK_EQ(Partners.Browse({Ada}).Get("create_uid").AsInt(), int64_t(1));
+		CHECK_EQ(Partners.Browse({Ada}).Get("write_uid").AsInt(), static_cast<int64_t>(Bea));
+		for (const st_id Id : {Cy, Dee})
+		{
+			CHECK_EQ(Partners.Browse({Id}).Get("create_uid").AsInt(), static_cast<int64_t>(Bea));
+			CHECK_EQ(Partners.Browse({Id}).Get("write_uid").AsInt(), static_cast<int64_t>(Bea));
+		}
+		CHECK_EQ(Partners.Browse({Eve}).Get("create_uid").AsInt(), int64_t(1));
+	});
+
+	Run("has_group: the roles a user holds and every role they are built on", [&]
+	{
+		CHECK(Start(Storage("hasgroup")));
+		const st_id Bea = MakeUser("bea", {}), Cy = MakeUser("cy", {"base.group_erp_manager"});
+		const auto Holds = [](st_id Uid, const char* Role)
+		{
+			auto Handle = Host::NewEnvAs(Uid);
+			return FEnv(Handle.get()).HasGroup(Role);
+		};
+		for (const char* Role : {"base.group_system", "base.group_erp_manager", "base.group_user"})
+		{
+			CHECK(Holds(2, Role)); // admin holds Settings, built on Access Rights, built on Internal User
+			CHECK(!Holds(Bea, Role));
+		}
+		CHECK(Holds(Cy, "base.group_erp_manager") && Holds(Cy, "base.group_user") && !Holds(Cy, "base.group_system"));
+		CHECK(!Holds(2, "base.no_such_role") && !Holds(2, "base.main_company")); // not a role: held by no one
+		auto Handle = Host::NewEnvAs(Cy);
+		CHECK(!FEnv(Handle.get()).Sudo().HasGroup("base.group_system")); // sudo does not give roles
+		auto System = Host::NewEnv();
+		CHECK(!FEnv(System.get()).HasGroup("base.group_user")); // the system user holds none, and needs none
+	});
+
+	Run("check_access: the rights a user's roles give; a forbid wins over every allow; a remove stays with its role", [&]
+	{
+		CHECK(Start(Storage("rights")));
+		st_id NoUsers = 0, Trimmed = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Access = Env["ir.model.access"], Groups = Env["res.groups"];
+			const FValue UsersModel = FValue::Ref(Env.Ref("base.model_res_users").Id());
+			NoUsers = Base::Create(Groups, Env.Vals({{"name", "NoUsers"}})).Id();
+			Base::Create(Access, Env.Vals({{"name", "no reading users"}, {"model_id", UsersModel}, {"group_id", FValue::Ref(NoUsers)}, {"perm_read", true}, {"mode", "forbid"}}));
+			Base::Create(Groups, Env.Vals({{"name", "Under"}, {"implied_ids", FValue::Ids({NoUsers})}}));
+			Trimmed = Base::Create(Groups, Env.Vals({{"name", "Trimmed"}, {"implied_ids", FValue::Ids({Env.Ref("base.group_erp_manager").Id()})}})).Id();
+			Base::Create(Access, Env.Vals({{"name", "no writing users"}, {"model_id", UsersModel}, {"group_id", FValue::Ref(Trimmed)}, {"perm_write", true}, {"mode", "remove"}}));
+			Base::Create(Access, Env.Vals({{"name", "everyone reads rates"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_currency_rate").Id())}, {"perm_read", true}}));
+			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"group_ids", FValue::Link(Groups.Browse({NoUsers}))}}));
+			Env.Commit();
+		}
+		const st_id Bea = MakeUser("bea", {}), Cy = MakeUser("cy", {"base.group_user"}), Dee = MakeUser("dee", {"base.group_erp_manager"});
+		const st_id Eve = MakeUser("eve", {}), Fay = MakeUser("fay", {}), Gus = MakeUser("gus", {});
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Users = Env["res.users"];
+			Base::Write(Users.Browse({Eve}), Env.Vals({{"group_ids", FValue::Ids({Trimmed})}}));
+			Base::Write(Users.Browse({Fay}), Env.Vals({{"group_ids", FValue::Ids({Trimmed, Env.Ref("base.group_erp_manager").Id()})}}));
+			Base::Write(Users.Browse({Gus}), Env.Vals({{"group_ids", FValue::Ids({Base::Search(Env["res.groups"], FDomain{{"name", ST_EQ, "Under"}}).Id(), Env.Ref("base.group_system").Id()})}}));
+			Env.Commit();
+		}
+		const auto May = [](st_id Uid, const char* Model, EPerm Perm)
+		{
+			auto Handle = Host::NewEnvAs(Uid);
+			try
+			{
+				FEnv(Handle.get())[Model].CheckAccess(Perm);
+				return true;
+			}
+			catch (const FError&)
+			{
+				return false;
+			}
+		};
+		{
+			auto Handle = Host::NewEnvAs(Bea);
+			FEnv Env(Handle.get());
+			CHECK_ERROR("you may not read User records (res.users)", Env["res.users"].CheckAccess(EPerm::Read));
+			CHECK_ERROR("one operation", Env["res.users"].CheckAccess(EPerm::Read | EPerm::Write));
+			Env["res.users"].Sudo().CheckAccess(EPerm::Unlink); // sudo: nothing is checked
+		}
+		CHECK(May(Cy, "res.users", EPerm::Read) && !May(Cy, "res.users", EPerm::Write));    // Internal User reads users
+		CHECK(May(Dee, "res.users", EPerm::Write) && May(Dee, "res.users", EPerm::Unlink)); // Access Rights changes them
+		// A forbid wins over every allow, an administrator's included, and reaches roles built on it.
+		CHECK(!May(2, "res.users", EPerm::Read) && May(2, "res.users", EPerm::Write));
+		CHECK(!May(Gus, "res.users", EPerm::Read) && May(Gus, "res.users", EPerm::Create));
+		// A remove holds for its role and those built on it; another role held directly still gives it.
+		CHECK(May(Eve, "res.users", EPerm::Read) && !May(Eve, "res.users", EPerm::Write) && May(Eve, "res.users", EPerm::Create));
+		CHECK(May(Fay, "res.users", EPerm::Write));
+		// A model nobody is given anything on: administrators only (res.partner has no rows yet).
+		CHECK(May(Gus, "res.partner", EPerm::Write) && !May(Cy, "res.partner", EPerm::Read) && !May(Dee, "res.partner", EPerm::Read));
+		// A row without a role is for every user.
+		CHECK(May(Bea, "res.currency.rate", EPerm::Read) && !May(Bea, "res.currency.rate", EPerm::Write));
+		auto System = Host::NewEnv();
+		FEnv(System.get())["res.users"].CheckAccess(EPerm::Unlink); // the system: nothing is checked
+	});
+
+	Run("record rules declared next to a model's fields become ir.rule rows with Odoo's columns, switched on as the app says", [&]
+	{
+		CHECK(Start(Storage("rules")));
+		CHECK(Install({"truled"}));
+		const auto Look = [](const std::function<void(FEnv&)>& Body)
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Body(Env);
+		};
+		st_id CompId = 0;
+		Look([&](FEnv& Env)
+		{
+			const FRecordset Comp = Env.Ref("truled.t_ruled_comp"), Personal = Env.Ref("truled.t_ruled_personal");
+			const FRecordset Quoted = Env.Ref("truled.t_ruled_quoted"), Nowhere = Env.Ref("truled.t_ruled_nowhere");
+			CompId = Comp.Id();
+			CHECK_EQ(Comp.Model(), std::string("ir.rule"));
+			CHECK_EQ(std::string(Comp.Get("name").AsStr()), std::string("Records of the user's companies, or of none"));
+			CHECK_EQ(Comp.Get("model_id").AsInt(), static_cast<int64_t>(Env.Ref("truled.model_t_ruled").Id()));
+			CHECK_EQ(std::string(Comp.Get("domain_force").AsStr()), std::string(R"(['|', ('company_id', '=', False), ('company_id', 'in', company_ids)])"));
+			CHECK(Comp.Get("global").AsBool() && Comp.Get("active").AsBool());
+			for (const char* Perm : {"perm_read", "perm_write", "perm_create", "perm_unlink"})
+			{
+				CHECK(Comp.Get(Perm).AsBool());
+			}
+			CHECK_EQ(std::string(Personal.Get("domain_force").AsStr()), std::string("[('user_id', '=', user.id)]"));
+			CHECK(!Personal.Get("global").AsBool());
+			CHECK_EQ(Personal.Related("groups").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id()}));
+			CHECK_EQ(std::string(Quoted.Get("domain_force").AsStr()), std::string(R"(['&', '!', ('name', 'ilike', 'it\'s \\ done'), ('user_id.partner_id', '=', user.partner_id.id)])"));
+			CHECK(!Quoted.Get("perm_read").AsBool() && Quoted.Get("perm_write").AsBool() && !Quoted.Get("perm_create").AsBool() && Quoted.Get("perm_unlink").AsBool());
+			CHECK(Quoted.Related("groups").IsEmpty());
+			CHECK_EQ(Env.Ref("base.group_erp_manager").Related("forbid_rule_ids").Ids(), (std::vector<st_id>{Quoted.Id()}));
+			CHECK_EQ(std::string(Nowhere.Get("domain_force").AsStr()), std::string("[('state', '=', 'done'), ('company_id', '=', company_id)]"));
+			CHECK(Nowhere.Related("groups").IsEmpty());
+			CHECK_EQ(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).Num(), 4u);
+			Base::Write(Comp, Env.Vals({{"name", "Changed by hand"}}));
+			Env.Commit();
+		});
+		// The secrets, and what reads one through a link.
+		Look([&](FEnv& Env)
+		{
+			const auto Flags = [&](const char* Model, const char* Field)
+			{ return st_find_slot(Env[Model].Raw().cache->model, Detail::Intern(Field))->flags; };
+			CHECK(Flags("res.users", "password") & ST_FF_SECRET);
+			CHECK(Flags("res.users.apikeys", "key") & ST_FF_SECRET);
+			CHECK(Flags("res.users.session", "token_hash") & ST_FF_SECRET);
+			CHECK(Flags("t.ruled", "user_password") & ST_FF_SECRET);
+			CHECK(!(Flags("res.users", "login") & ST_FF_SECRET) && !(Flags("t.ruled", "name") & ST_FF_SECRET));
+		});
+		// An upgrade puts the rows back as the code says, without making them twice.
+		std::string Err;
+		CHECK(Host::Upgrade({"truled"}, Err));
+		Look([&](FEnv& Env)
+		{
+			CHECK_EQ(Env.Ref("truled.t_ruled_comp").Id(), CompId);
+			CHECK_EQ(std::string(Env.Ref("truled.t_ruled_comp").Get("name").AsStr()), std::string("Records of the user's companies, or of none"));
+			CHECK_EQ(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).Num(), 4u);
+			CHECK_EQ(Env.Ref("truled.t_ruled_personal").Related("groups").Num(), 1u);
+		});
+		// The app leaves: its rules go, and the switches on them.
+		CHECK(Host::Uninstall("truled", Err));
+		Look([&](FEnv& Env)
+		{
+			CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
+			CHECK(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "truled"}, {"model", ST_EQ, "ir.rule"}}).IsEmpty());
+			CHECK(Env.Ref("base.group_user").Related("rule_groups").IsEmpty());
+			CHECK(Env.Ref("base.group_erp_manager").Related("forbid_rule_ids").IsEmpty());
+		});
+	});
+
+	Run("a record rule naming an unknown field, path or role, or taking a stand-in it cannot, fails the install, naming it", [&]
+	{
+		CHECK(Start(Storage("rulesbad")));
+		const std::pair<const char*, const char*> Cases[] = {
+			{"trulebad1", "record rule 'trulebad1.r' of model 't.trulebad1': model 't.trulebad1' has no field 'nope'"},
+			{"trulebad2", "record rule 'trulebad2.r' of model 't.trulebad2': model 'res.users' has no field 'nope'"},
+			{"trulebad3", "compares 'company_id' with a stand-in for the user it cannot take"},
+			{"trulebad4", "the record rule 'trulebad4.r' is switched on for the role 'base.no_such_role', which is not a role of an installed app"},
+			{"trulebad5", "the record rule 'trulebad5.missing' is switched on for the role 'base.group_user', but no installed app declares that rule"},
+			{"trulebad6", "asks for archived records"},
+			{"trulebad7", "is named 'a.b': a rule's key is its external id without the app, with no dot"},
+			{"trulebad8", "for the role 'base.main_company', which is not a role of an installed app"},
+		};
+		for (const auto& [App, Expected] : Cases)
+		{
+			std::string Why;
+			CHECK(!Install({App}, &Why));
+			CHECK_EQ(Why.find(Expected) != std::string::npos ? std::string(Expected) : Why, std::string(Expected));
+		}
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).IsEmpty()); // nothing of theirs was kept
+	});
+
+	Run("the stand-ins for the user are refused anywhere but a record rule", [&]
+	{
+		CHECK(Start(Storage("standins")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Partners = Env["res.partner"];
+		const std::string Refused = "a stand-in for the user (UserId, UserPartner, UserCompany, UserCompanies), which only a record rule can hold";
+		CHECK_ERROR(Refused, Base::Search(Partners, FDomain{{"company_id", ST_EQ, Strata::UserCompany}}));
+		CHECK_ERROR(Refused, Base::Search(Partners, FDomain{{"user_ids.partner_id", ST_EQ, Strata::UserPartner}}));
+		CHECK_ERROR("takes a record id or a list of them", Base::Search(Partners, FDomain{{"company_id", ST_IN, Strata::UserCompanies}}));
+		CHECK_ERROR("takes a record id", Base::Search(Partners, FDomain{{"id", ST_EQ, Strata::UserId}}));
+		CHECK_ERROR(Refused, Base::Create(Partners, Env.Vals({{"name", "Forged"}, {"company_id", Strata::UserCompany}})));
+		const FRecordset Ada = Base::Create(Partners, Env.Vals({{"name", "Ada"}}));
+		CHECK_ERROR(Refused, Base::Write(Ada, Env.Vals({{"company_id", Strata::UserCompany}})));
+		CHECK(Ada.Get("company_id").IsNull()); // not read as company 3
+		CHECK(Base::Search(Partners, FDomain{{"name", ST_EQ, "Forged"}}).IsEmpty());
 	});
 }
 
@@ -4909,6 +5287,7 @@ int main(int argc, char** argv)
 	ModelTests(Postgres);
 	RelationColumnTests(Postgres);
 	UserTests(Postgres);
+	SudoTests(Postgres);
 	DataTests(Postgres);
 	ViewTests(Postgres);
 	ClientPagesTest();

@@ -24,7 +24,7 @@ namespace Strata::Core
 					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
 					CreateUid = Intern("create_uid"), WriteUid = Intern("write_uid"), ResUsers = Intern("res.users"),
-					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context");
+					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret");
 		};
 		const FKeys& K()
 		{
@@ -392,6 +392,7 @@ namespace Strata::Core
 		SetupRelations();
 		SetupComputed();
 		SetupConstraints();
+		SetupRecordRules();
 
 		for (auto& Up : Models)
 		{
@@ -659,6 +660,10 @@ namespace Strata::Core
 			{
 				Field.Flags |= ST_FF_READONLY;
 			}
+			if (Has(K().Secret) && Truthy(Attrs[K().Secret]))
+			{
+				Field.Flags |= ST_FF_SECRET;
+			}
 			Field.Label = Has(K().Label) ? Attrs[K().Label].StringValue : Title(FnameS);
 			if (Has(K().Help))
 			{
@@ -820,7 +825,7 @@ namespace Strata::Core
 			}
 			if (IsMany(Type))
 			{
-				Field.Flags &= ST_FF_COMPUTED | ST_FF_READONLY; // no column of its own, and an empty list is always allowed
+				Field.Flags &= ST_FF_COMPUTED | ST_FF_READONLY | ST_FF_SECRET; // no column of its own, and an empty list is always allowed
 			}
 			if (Has(K().Def))
 			{
@@ -900,7 +905,7 @@ namespace Strata::Core
 					}
 					FField Field = Pf;
 					Field.Slot = static_cast<uint32_t>(Model->Fields.size());
-					Field.Flags = ST_FF_INDIRECT | (Pf.Flags & ST_FF_READONLY);
+					Field.Flags = ST_FF_INDIRECT | (Pf.Flags & (ST_FF_READONLY | ST_FF_SECRET));
 					Field.Watchers.clear();
 					Field.Mirrors.clear();
 					Field.bInherited = true;
@@ -1009,6 +1014,7 @@ namespace Strata::Core
 					Field.Type = End->Type;
 					Field.Comodel = End->Comodel;
 					Field.Selection = End->Selection;
+					Field.Flags |= End->Flags & ST_FF_SECRET; // a secret read through a link is as secret
 					bProgress = true;
 				}
 			}
@@ -1135,25 +1141,17 @@ namespace Strata::Core
 					}
 					else
 					{
-						std::vector<st_term> Terms;
-						for (const FConstraintDef::FCondition& Condition : Declared.Check)
+						const std::vector<st_term> Terms = TermsOf(Declared.Check);
+						for (const st_term& Term : Terms)
 						{
-							st_term Term{Condition.Field, Condition.Op, Condition.Value.View()};
-							if (!Condition.Ids.empty() || Condition.Op == ST_IN || Condition.Op == ST_NOT_IN)
+							if (Term.op < ST_AND)
 							{
-								Term.value.type = ST_IDS;
-								Term.value.len = static_cast<uint32_t>(Condition.Ids.size());
-								Term.value.u.ids = Condition.Ids.data();
-							}
-							if (Condition.Op < ST_AND)
-							{
-								if (NameOf(Condition.Field).find('.') != std::string::npos)
+								if (NameOf(Term.field).find('.') != std::string::npos)
 								{
 									throw FError("rule '" + RuleName + "' of model '" + Model->NameS + "' can only look at the record's own fields");
 								}
-								OwnColumn(Condition.Field, RuleName);
+								OwnColumn(Term.field, RuleName);
 							}
-							Terms.push_back(Term);
 						}
 						Rule.Store.Check = StoreTerms(Model, st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), 0, 0, 0, nullptr});
 					}
@@ -1170,6 +1168,120 @@ namespace Strata::Core
 					{
 						Model->Rules.push_back(std::move(Rule));
 					}
+				}
+			}
+		}
+	}
+
+	std::vector<FConstraintDef::FCondition> KeepConditions(const st_domain* Domain)
+	{
+		std::vector<FConstraintDef::FCondition> Out;
+		for (uint32_t Index = 0; Domain && Index < Domain->n; ++Index)
+		{
+			const st_term& Term = Domain->terms[Index];
+			FConstraintDef::FCondition Condition{Term.field, Term.op, FVal::From(Term.value), {}};
+			if (Term.value.type == ST_IDS)
+			{
+				Condition.Ids.assign(Term.value.u.ids, Term.value.u.ids + Term.value.len);
+			}
+			Out.push_back(std::move(Condition));
+		}
+		return Out;
+	}
+
+	std::vector<st_term> TermsOf(const std::vector<FConstraintDef::FCondition>& Conditions)
+	{
+		std::vector<st_term> Terms;
+		for (const FConstraintDef::FCondition& Condition : Conditions)
+		{
+			st_term Term{Condition.Field, Condition.Op, Condition.Value.View()};
+			const bool bList = Condition.Op == ST_IN || Condition.Op == ST_NOT_IN;
+			if (Condition.Value.Type != ST_ENVREF && (!Condition.Ids.empty() || bList))
+			{
+				Term.value.type = ST_IDS;
+				Term.value.len = static_cast<uint32_t>(Condition.Ids.size());
+				Term.value.u.ids = Condition.Ids.data();
+			}
+			Terms.push_back(Term);
+		}
+		return Terms;
+	}
+
+	// The record rules each model's own definitions declare (not a mixin's: a rule names its
+	// model's records). Each is checked the way a search on the model would be, with a stand-in
+	// for the user, so a field, a path or a stand-in that does not fit fails the install, naming the rule.
+	void FRegistry::SetupRecordRules()
+	{
+		std::map<std::string, std::string> Taken; // external id -> the model that declares it
+		for (auto& Up : Models)
+		{
+			FModelClass* Model = Up.get();
+			Model->RecordRules.clear();
+			for (const FModelDef* Def : Model->Defs)
+			{
+				if (Def->Name != Model->Name || Def->RecordRules.empty())
+				{
+					continue;
+				}
+				const std::string App = Def->App ? Def->App->Name : std::string("?");
+				for (const FRecordRuleDef& Rule : Def->RecordRules)
+				{
+					const std::string Key = NameOf(Rule.Key);
+					const std::string Id = App + "." + Key;
+					const std::string Where = "record rule '" + Id + "' of model '" + Model->NameS + "'";
+					if (Key.empty() || Key.find('.') != std::string::npos)
+					{
+						throw FError("a record rule of model '" + Model->NameS + "' (app '" + App + "') is named '" + Key + "': a rule's key is its external id without the app, with no dot");
+					}
+					if (const auto [It, bNew] = Taken.emplace(Id, Model->NameS); !bNew)
+					{
+						throw FError(Where + " is declared twice (also on '" + It->second + "'): each rule of an app needs a key of its own");
+					}
+					if (Model->bAbstract)
+					{
+						throw FError(Where + ": an abstract model has no records for a rule to choose from");
+					}
+					if (Rule.Sentence.empty())
+					{
+						throw FError(Where + " has no sentence: administrators switch rules on by what they say");
+					}
+					if (Rule.Perms == 0 || (Rule.Perms & ~static_cast<uint32_t>(ST_PERM_ALL)) || (Rule.Flags & ~static_cast<uint32_t>(ST_RULE_GLOBAL)))
+					{
+						throw FError(Where + " applies to unknown operations or has unknown flags");
+					}
+					// Stand-ins for the user take a value of the right shape, so the rule can be checked as a search.
+					std::vector<FConstraintDef::FCondition> Shaped = Rule.Domain;
+					for (FConstraintDef::FCondition& Condition : Shaped)
+					{
+						if (Condition.Op == ST_WITH_ARCHIVED)
+						{
+							throw FError(Where + " asks for archived records: a rule only narrows what a search finds");
+						}
+						if (Condition.Value.Type != ST_ENVREF)
+						{
+							continue;
+						}
+						const int64_t Which = Condition.Value.IntValue;
+						const bool bList = Condition.Op == ST_IN || Condition.Op == ST_NOT_IN;
+						if (Which < ST_ENVREF_USER || Which > ST_ENVREF_COMPANIES || (Which == ST_ENVREF_COMPANIES) != bList)
+						{
+							throw FError(Where + " compares '" + NameOf(Condition.Field) + "' with a stand-in for the user it cannot take: UserCompanies goes with in and not in, the others with the rest");
+						}
+						Condition.Value = FVal{};
+						Condition.Value.Type = ST_REF;
+						Condition.Value.IntValue = 1;
+						Condition.Ids = {1};
+					}
+					try
+					{
+						const std::vector<st_term> Terms = TermsOf(Shaped);
+						StoreTerms(Model, st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), 0, 0, 0, nullptr});
+					}
+					catch (const std::exception& Problem)
+					{
+						throw FError(Where + ": " + Problem.what());
+					}
+					Model->RecordRules.push_back({Id, &Rule});
 				}
 			}
 		}

@@ -82,7 +82,7 @@ namespace Strata
 			Raw.push_back(One.Raw());
 		}
 		const st_rs Made = GApi->create_many(EnvPtr, Rs, Raw.data(), static_cast<uint32_t>(Raw.size()));
-		if (EnvPtr->error)
+		if (Detail::Failed(EnvPtr))
 		{
 			Detail::Raise(EnvPtr);
 		}

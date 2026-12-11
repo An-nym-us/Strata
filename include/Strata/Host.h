@@ -75,7 +75,12 @@ namespace Strata::Host
 	};
 	std::vector<FTextInfo> ModelTexts(const std::string& App);
 	std::vector<std::string> Installed();
+	// An environment of the system: every check is skipped (the command line, installs, scheduled jobs).
 	FEnvPtr NewEnv();
+	// An environment working for the user with this res.users id: rights and record rules apply
+	// to it, as they will to a logged-in request. Throws for ids below 2: id 1 is the system,
+	// which never logs in (use NewEnv), and 0 is no one.
+	FEnvPtr NewEnvAs(st_id Uid);
 
 	// Introspection.
 	std::vector<std::string> Mro(const std::string& Model);

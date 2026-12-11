@@ -410,6 +410,62 @@ namespace Strata::Core
 			}
 		}
 
+		// What one role allows and forbids, with the roles it is built on:
+		//   Allow = (what its bases allow) - what it removes itself + what it allows itself
+		//   Forbid = what its bases forbid + what it forbids itself (never taken away)
+		// so a remove holds for the role and those built on it, and a forbid for every role built on it.
+		struct FRoleRights
+		{
+			std::set<FItem> Allow, Forbid;
+		};
+		const FRoleRights& RoleRights(const Strata::FEnv& Su, st_id Role, std::map<st_id, FRoleRights>& Memo, std::set<st_id>& Busy)
+		{
+			if (const auto Known = Memo.find(Role); Known != Memo.end())
+			{
+				return Known->second;
+			}
+			if (!Busy.insert(Role).second)
+			{
+				throw FError("role " + RoleName(Su, Role) + " is built on itself");
+			}
+			FRoleRights Out;
+			for (const st_id Base : Su["res.groups"].Browse({Role}).Related("implied_ids").Ids())
+			{
+				const FRoleRights& Got = RoleRights(Su, Base, Memo, Busy);
+				Out.Allow.insert(Got.Allow.begin(), Got.Allow.end());
+				Out.Forbid.insert(Got.Forbid.begin(), Got.Forbid.end());
+			}
+			std::map<std::string, std::set<FItem>> Own = OwnItems(Su, Role);
+			for (const FItem& Item : Own["remove"])
+			{
+				Out.Allow.erase(Item);
+			}
+			Out.Allow.insert(Own["allow"].begin(), Own["allow"].end());
+			Out.Forbid.insert(Own["forbid"].begin(), Own["forbid"].end());
+			Busy.erase(Role);
+			return Memo[Role] = std::move(Out);
+		}
+
+		// The roles a user holds as stored (group_ids), each with every role it is built on: what
+		// membership means for has_group. A remove does not take membership away.
+		std::set<st_id> MemberOf(const Strata::FEnv& Su, st_id Uid)
+		{
+			std::set<st_id> Roles;
+			if (Uid <= 0)
+			{
+				return Roles;
+			}
+			for (const st_id Held : Su["res.users"].Browse({Uid}).Related("group_ids").Ids())
+			{
+				Roles.insert(Held);
+				for (const st_id Base : BasesOf(Su, Held))
+				{
+					Roles.insert(Base);
+				}
+			}
+			return Roles;
+		}
+
 		// Whether a write names only the role's users.
 		bool OnlyUsers(const FVals& Vals)
 		{
@@ -419,9 +475,133 @@ namespace Strata::Core
 		}
 	} // namespace
 
-	bool IsSuperuser(const st_env* Env)
+	bool HasGroup(FEnv* Env, std::string_view Xmlid)
 	{
-		return Env->uid <= 1;
+		const Strata::FEnv Su(&Env->SudoAbi);
+		const FRecordset Role = Su.Ref(Xmlid, false);
+		return !Role.IsEmpty() && Role.Model() == "res.groups" && MemberOf(Su, Env->Who.Uid).count(Role.Id());
+	}
+
+	// Odoo's rule, with Strata's remove and forbid: the user may do the operation if a role they hold
+	// allows it, or an active row with no role does (every user), or nobody is given anything on the
+	// model and the user is an administrator (base.group_system); and no role they hold forbids it,
+	// which no allow overrides, an administrator's included.
+	void RequireRight(FEnv* Env, const FModelClass* Model, uint32_t Perm)
+	{
+		if (Env->bSu)
+		{
+			return;
+		}
+		const int Which = Perm == ST_PERM_READ ? 0 : (Perm == ST_PERM_WRITE ? 1 : (Perm == ST_PERM_CREATE ? 2 : (Perm == ST_PERM_UNLINK ? 3 : -1)));
+		if (Which < 0)
+		{
+			throw FError("an access check names one operation: read, write, create or unlink");
+		}
+		const auto& [Field, Operation] = Operations[Which];
+		const Strata::FEnv Su(&Env->SudoAbi);
+		const FRecordset Row = Base::Search(Su["ir.model"], FDomain{{"model", ST_EQ, Model->NameS}});
+		std::map<st_id, FRoleRights> Memo;
+		std::set<st_id> Busy;
+		bool bAllowed = false, bForbidden = false;
+		for (const st_id Held : Env->Who.Uid > 0 ? Su["res.users"].Browse({Env->Who.Uid}).Related("group_ids").Ids() : std::vector<st_id>())
+		{
+			const FRoleRights& Rights = RoleRights(Su, Held, Memo, Busy);
+			const FItem Key{Row.IsEmpty() ? 0 : Row.Id(), Operation};
+			bAllowed = bAllowed || Rights.Allow.count(Key);
+			bForbidden = bForbidden || Rights.Forbid.count(Key);
+		}
+		if (!bAllowed)
+		{
+			const FRecordset Rows = Su["ir.model.access"];
+			const FDomain ForModel{{"model_id", ST_EQ, FValue::Ref(Row.IsEmpty() ? 0 : Row.Id())}};
+			bAllowed = !Base::Search(Rows, FDomain::All({ForModel, FDomain{{"group_id", ST_EQ, FValue()}, {"mode", ST_EQ, "allow"}, {Field, ST_EQ, true}}})).IsEmpty() ||
+			           (Base::SearchCount(Rows, ForModel) == 0 && HasGroup(Env, "base.group_system"));
+		}
+		if (!bAllowed || bForbidden)
+		{
+			throw FError("you may not " + std::string(Operation) + " " + Model->Description + " records (" + Model->NameS + ")");
+		}
+	}
+
+	std::string DomainText(const std::vector<FConstraintDef::FCondition>& Conditions)
+	{
+		const auto Quoted = [](const std::string& Text)
+		{
+			std::string Out = "'";
+			for (const char Ch : Text)
+			{
+				Out += Ch == '\\' || Ch == '\'' ? std::string("\\") + Ch : (Ch == '\n' ? std::string("\\n") : std::string(1, Ch));
+			}
+			return Out + "'";
+		};
+		const auto Value = [&](const FConstraintDef::FCondition& Condition) -> std::string
+		{
+			const FVal& Given = Condition.Value;
+			switch (Given.Type)
+			{
+				case ST_NULL:
+				case ST_IDS:
+				{
+					if (Given.Type == ST_NULL && Condition.Ids.empty() && Condition.Op != ST_IN && Condition.Op != ST_NOT_IN)
+					{
+						return "False";
+					}
+					std::string List = "[";
+					for (const st_id Id : Condition.Ids)
+					{
+						List += (List.size() > 1 ? ", " : "") + std::to_string(Id);
+					}
+					return List + "]";
+				}
+				case ST_BOOL:
+					return Given.IntValue ? "True" : "False";
+				case ST_ENVREF:
+				{
+					static const char* const Names[] = {"user.id", "user.partner_id.id", "company_id", "company_ids"};
+					return Given.IntValue >= ST_ENVREF_USER && Given.IntValue <= ST_ENVREF_COMPANIES ? Names[Given.IntValue - 1] : "None";
+				}
+				case ST_STR:
+				case ST_DATE:
+				case ST_DATETIME:
+					return Quoted(Given.Text());
+				default:
+					return Given.Text();
+			}
+		};
+		std::string Out = "[";
+		for (const FConstraintDef::FCondition& Condition : Conditions)
+		{
+			Out += Out.size() > 1 ? ", " : "";
+			switch (Condition.Op)
+			{
+				case ST_AND:
+					Out += "'&'";
+					continue;
+				case ST_OR:
+					Out += "'|'";
+					continue;
+				case ST_NOT:
+					Out += "'!'";
+					continue;
+				case ST_TRUE:
+				case ST_WITH_ARCHIVED:
+					Out += "(1, '=', 1)";
+					continue;
+				default:
+					break;
+			}
+			const char* Op = "?";
+			for (const auto& [Name, Known] : OpNames)
+			{
+				if (Known == Condition.Op)
+				{
+					Op = Name;
+					break;
+				}
+			}
+			Out += "(" + Quoted(NameOf(Condition.Field)) + ", '" + Op + "', " + Value(Condition) + ")";
+		}
+		return Out + "]";
 	}
 
 	void RequireSystemForRoot(const st_env* Env)

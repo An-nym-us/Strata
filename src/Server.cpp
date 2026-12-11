@@ -72,7 +72,7 @@ namespace Strata::Server
 		struct FRequest
 		{
 			Host::FEnvPtr Handle = Host::NewEnv();
-			Core::FEnv* Env = E(Handle.get());
+			Core::FEnv* Env = Owner(Handle.get());
 			std::deque<std::vector<st_id>> Lists; // id lists that values point at
 			std::deque<FDomain> Domains;
 			std::deque<st_domain> RawDomains;
@@ -80,7 +80,7 @@ namespace Strata::Server
 
 			FRecordset All(FModelClass* Model)
 			{
-				return FRecordset(&Env->Abi, st_rs{&Env->Cache(Model)->Abi, nullptr, 0, 0});
+				return FRecordset(Env->Raw(), st_rs{&Env->Cache(Model)->Abi, nullptr, 0, 0});
 			}
 		};
 
@@ -352,7 +352,7 @@ namespace Strata::Server
 			{
 				Fail(400, What + " must be an object of field names and values, like {\"name\": \"Ada\"}");
 			}
-			FVals Vals(GApi->vals_new(&Rq.Env->Abi));
+			FVals Vals(GApi->vals_new(Rq.Env->Raw()));
 			for (auto It = Json.begin(); It != Json.end(); ++It)
 			{
 				const Core::FField& Field = FieldOf(Model, It.key());
@@ -393,9 +393,8 @@ namespace Strata::Server
 
 		st_op OpFrom(const FJson& Json)
 		{
-			static const std::pair<const char*, st_op> Ops[] = {{"=", ST_EQ}, {"!=", ST_NE}, {"<", ST_LT}, {"<=", ST_LE}, {">", ST_GT}, {">=", ST_GE}, {"like", ST_LIKE}, {"ilike", ST_ILIKE}, {"in", ST_IN}, {"not in", ST_NOT_IN}, {"not like", ST_NOT_LIKE}, {"not ilike", ST_NOT_ILIKE}, {"=like", ST_EQ_LIKE}, {"=ilike", ST_EQ_ILIKE}, {"child_of", ST_CHILD_OF}, {"parent_of", ST_PARENT_OF}, {"<>", ST_NE}, {"==", ST_EQ}};
 			const std::string& Text = Json.get_ref<const std::string&>();
-			for (const auto& [Name, Op] : Ops)
+			for (const auto& [Name, Op] : OpNames)
 			{
 				if (Text == Name)
 				{
@@ -505,7 +504,7 @@ namespace Strata::Server
 		FRecordset RecordsFrom(FRequest& Rq, FModelClass* Model, const FJson& In, bool bRequired)
 		{
 			const std::vector<st_id> Ids = IdsFrom(In, bRequired);
-			return FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), Ids.data(), static_cast<uint32_t>(Ids.size())));
+			return FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), Ids.data(), static_cast<uint32_t>(Ids.size())));
 		}
 
 		void Only(const FJson& In, std::initializer_list<const char*> Known, const char* Action)
@@ -570,7 +569,7 @@ namespace Strata::Server
 			{
 				try
 				{
-					It->second = std::string(Base::DisplayName(FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1))));
+					It->second = std::string(Base::DisplayName(FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1))));
 				}
 				catch (const FError&)
 				{ // the record is gone: the link is shown without a name
@@ -1029,7 +1028,7 @@ namespace Strata::Server
 				{
 					Raw.push_back(ValsFrom(Rq, Model, One, "each of \"values\"").Raw());
 				}
-				const st_rs Several = GApi->create_many(&Rq.Env->Abi, Rq.All(Model).Raw(), Raw.data(), static_cast<uint32_t>(Raw.size()));
+				const st_rs Several = GApi->create_many(Rq.Env->Raw(), Rq.All(Model).Raw(), Raw.data(), static_cast<uint32_t>(Raw.size()));
 				if (Rq.Env->Abi.error)
 				{
 					Raise(Rq.Env);
@@ -1154,7 +1153,7 @@ namespace Strata::Server
 
 			const FRecordset Self = RecordsFrom(Rq, Model, In, false);
 			st_value Ret{};
-			if (!GApi->call_dynamic(&Rq.Env->Abi, Self.Raw(), NameId, Raw.data(), static_cast<uint32_t>(Raw.size()), &Ret))
+			if (!GApi->call_dynamic(Rq.Env->Raw(), Self.Raw(), NameId, Raw.data(), static_cast<uint32_t>(Raw.size()), &Ret))
 			{
 				Raise(Rq.Env);
 			}
@@ -1203,7 +1202,7 @@ namespace Strata::Server
 		}
 		FVals ValsOrNone(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
-			return In.contains("values") ? ValsFrom(Rq, Model, In["values"], "\"values\"") : FVals(GApi->vals_new(&Rq.Env->Abi));
+			return In.contains("values") ? ValsFrom(Rq, Model, In["values"], "\"values\"") : FVals(GApi->vals_new(Rq.Env->Raw()));
 		}
 
 		FJson DoCopy(FRequest& Rq, FModelClass* Model, const FJson& In)
@@ -1268,7 +1267,7 @@ namespace Strata::Server
 					Fail(400, "\"id\" is the id of the record being edited; leave it out for a new record");
 				}
 				const st_id Id = In["id"].get<int64_t>();
-				Record = FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1));
+				Record = FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1));
 			}
 			std::string Field;
 			if (In.contains("field"))
@@ -1352,7 +1351,7 @@ namespace Strata::Server
 			const st_domain Raw = Domain.Raw();
 			const st_value* Cells = nullptr;
 			uint32_t Rows = 0;
-			if (!GApi->read_group(&Rq.Env->Abi, Rq.All(Model).Raw(), &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
+			if (!GApi->read_group(Rq.Env->Raw(), Rq.All(Model).Raw(), &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
 			{
 				Raise(Rq.Env);
 			}
@@ -1372,7 +1371,7 @@ namespace Strata::Server
 						std::string Name;
 						if (Others)
 						{
-							Name = std::string(Base::DisplayName(FRecordset(&Rq.Env->Abi, Browse(Rq.Env, Rq.Env->Cache(const_cast<FModelClass*>(Others)), &Id, 1))));
+							Name = std::string(Base::DisplayName(FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(const_cast<FModelClass*>(Others)), &Id, 1))));
 						}
 						Line.push_back(FJson::array({Id, Name}));
 						continue;
@@ -1419,7 +1418,7 @@ namespace Strata::Server
 		// The menu, as a tree: [{"id", "name", "sequence", "action": {"model", "id"} or null, "children": [...]}].
 		FJson MenusJson(FRequest& Rq)
 		{
-			const Strata::FEnv Env(&Rq.Env->Abi);
+			const Strata::FEnv Env(Rq.Env->Raw());
 			const std::map<st_id, std::string> Keys = ExternalIds(Env, "ir.ui.menu");
 			const FRecordset Menus = Base::Search(Env["ir.ui.menu"], FDomain().OrderBy("sequence, id"));
 			std::map<st_id, FJson> Nodes;
@@ -1463,7 +1462,7 @@ namespace Strata::Server
 		// A window action, ready for a client: its conditions and context as JSON, its kinds of view as a list.
 		FJson ActionJson(FRequest& Rq, const std::string& IdText)
 		{
-			const Strata::FEnv Env(&Rq.Env->Abi);
+			const Strata::FEnv Env(Rq.Env->Raw());
 			const st_id Id = std::atoll(IdText.c_str());
 			const FRecordset Action = Env["ir.actions.act_window"].Browse({Id}).Exists();
 			if (Action.IsEmpty())
@@ -1549,7 +1548,7 @@ namespace Strata::Server
 			{
 				Fail(400, "\"context\" is an object, like {\"active_test\": false}");
 			}
-			FVals Values(GApi->vals_new(&Rq.Env->Abi));
+			FVals Values(GApi->vals_new(Rq.Env->Raw()));
 			for (auto Item = Given.begin(); Item != Given.end(); ++Item)
 			{
 				if (Item.value().is_array() || Item.value().is_object())
@@ -1566,7 +1565,7 @@ namespace Strata::Server
 				{
 					GApi->context_pop(Env, Mark);
 				}
-			} Pushed{&Rq.Env->Abi, GApi->context_push(&Rq.Env->Abi, Values.Raw())};
+			} Pushed{Rq.Env->Raw(), GApi->context_push(Rq.Env->Raw(), Values.Raw())};
 			FJson Rest = In;
 			Rest.erase("context");
 			return ActOn(Rq, Model, Action, Rest);

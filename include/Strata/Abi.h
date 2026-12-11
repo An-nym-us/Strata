@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 12u
+#define STRATA_ABI_VERSION 13u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -57,7 +57,17 @@ extern "C"
 		ST_DATE = 10,      /* u.i: days since 1970-01-01 */
 		ST_DATETIME = 11,  /* u.i: microseconds since 1970-01-01 00:00:00 UTC */
 		ST_BYTES = 12,     /* like ST_STR, but any bytes rather than text */
-		ST_COMMANDS = 13   /* written to a to-many field: a list of st_command, applied in order */
+		ST_COMMANDS = 13,  /* written to a to-many field: a list of st_command, applied in order */
+		ST_ENVREF = 14     /* in a record rule's conditions only: who the rule is read for (u.i: an st_envref) */
+	};
+
+	/* What an ST_ENVREF stands for, worked out for the environment a rule is applied in. */
+	enum st_envref
+	{
+		ST_ENVREF_USER = 1,     /* the user's id (Odoo's user.id) */
+		ST_ENVREF_PARTNER = 2,  /* the user's contact (user.partner_id.id) */
+		ST_ENVREF_COMPANY = 3,  /* the company the work is done for (company_id) */
+		ST_ENVREF_COMPANIES = 4 /* the companies the work may touch, a list of ids (company_ids) */
 	};
 
 	typedef struct st_value
@@ -139,7 +149,8 @@ extern "C"
 		ST_FF_REQUIRED = 2,
 		ST_FF_READONLY = 4,
 		ST_FF_STORED = 8,
-		ST_FF_COMPUTED = 16
+		ST_FF_COMPUTED = 16,
+		ST_FF_SECRET = 32 /* a password, a key or a token's hash: never sent, searched, ordered or written from outside */
 	};
 
 	/* What happens to records whose many2one points at a record being deleted. */
@@ -163,7 +174,8 @@ extern "C"
 		const st_blob* p;
 	} st_cell;
 
-	/* state: 0 = not loaded, 1 = has a value, 2 = null.
+	/* state: 0 = not loaded, 1 = has a value, 2 = null, 3 = hidden from this environment's
+ * user (cell_get then says why, as an error).
  * Cells of to-many fields belong to the host: read them with cell_get or rel_get. */
 	typedef struct st_column
 	{
@@ -245,13 +257,25 @@ extern "C"
 		uint32_t reserved;
 	} st_cache;
 
+	enum st_env_flags
+	{
+		ST_ENV_SU = 1 /* checks of rights and record rules are skipped: a sudo twin, or the system's environment */
+	};
+
+	/* An environment as an app sees it. Each has a twin for sudo(): the same caches,
+	 * the same user, the flag set, and `main` pointing back at the plain one. Records
+	 * carry the pointer they were reached through, so sudo travels with them (Odoo's env.su).
+	 * The host reads who the user is and whether checks apply from its own copy, never
+	 * from these fields; they are here for apps to read. */
 	typedef struct st_env
 	{
-		uint32_t error; /* non-zero while an error is pending */
-		uint32_t uid;
+		uint32_t error;          /* non-zero while an error is pending; only meaningful on `main` */
+		uint32_t flags;          /* st_env_flags */
+		st_id uid;               /* the user the work is done for (res.users id) */
 		st_cache* const* caches; /* by model index, null until first used */
 		uint32_t ncaches;
 		uint32_t reserved;
+		struct st_env* main; /* the environment itself, or for a sudo twin the plain one */
 	} st_env;
 
 	typedef struct st_rs
@@ -324,6 +348,28 @@ extern "C"
 		uint32_t norder;
 		const st_order* order; /* none: the model's own order, which is "id" unless it says otherwise */
 	} st_domain;
+
+	/* What may be done to records: the operations of rights and record rules (Odoo's perm_*). */
+	enum st_perm
+	{
+		ST_PERM_READ = 1,
+		ST_PERM_WRITE = 2,
+		ST_PERM_CREATE = 4,
+		ST_PERM_UNLINK = 8,
+		ST_PERM_ALL = 15
+	};
+
+	/* A record rule (Odoo's ir.rule), as an app declares it with def_rule. */
+	enum st_rule_flags
+	{
+		ST_RULE_GLOBAL = 1 /* holds for every user; without it the rule holds only where a role switches it on */
+	};
+	/* How a role switches a rule on, with def_rule_on. */
+	enum st_rule_mode
+	{
+		ST_RULE_ALLOW = 1, /* the role's users see the records the rule lets through (rules switched on as allow are or-ed) */
+		ST_RULE_FORBID = 2 /* the role's users, and those of every role built on it, never see what the rule lets through */
+	};
 
 	/* Rules a model's records must keep. */
 	enum st_constraint
@@ -463,6 +509,22 @@ extern "C"
        the translation kept for (namespace, key) if its source is still `source`,
        or else `source` itself. `env` may be null: the language last set on this thread. */
 		st_str(STRATA_CALL* translate)(st_env* env, const char* ns, uint64_t ns_len, const char* key, uint64_t key_len, const char* source, uint64_t source_len);
+
+		/* The environment with checks of rights and rules skipped (on = 1) or applied (on = 0):
+		   its sudo twin, or the plain one. The user stays the same (Odoo's sudo()). */
+		st_env*(STRATA_CALL* env_sudo)(st_env* env, int on);
+		/* 1 when the environment's user holds the role with this external id ("base.group_system"),
+		   directly or through roles built on it; 0 when not, or when there is no such role. */
+		int(STRATA_CALL* has_group)(st_env* env, st_name xmlid);
+		/* 1 when the environment may do `perm` (one st_perm) to these records; 0 with the error set when not. */
+		int(STRATA_CALL* check_access)(st_env* env, st_rs records, uint32_t perm);
+		/* A record rule of the model, kept as the ir.rule "<app>.<key>": `sentence` is what
+		   administrators read (translated under `text_key`, "Namespace,Key"), `domain` the records
+		   it lets through, `perms` the st_perm it applies to, `flags` st_rule_flags. */
+		void(STRATA_CALL* def_rule)(st_modeldef* m, st_name key, st_name text_key, const char* sentence, uint64_t len, const st_domain* domain, uint32_t perms,
+		                            uint32_t flags);
+		/* Switches the rule `key` (this app's, or "<app>.<key>") on for the role with this external id; `mode` is an st_rule_mode. */
+		void(STRATA_CALL* def_rule_on)(st_modeldef* m, st_name key, st_name role_xmlid, uint32_t mode);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */

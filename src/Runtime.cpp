@@ -253,17 +253,24 @@ namespace Strata::Core
 			Rule.Name = Name;
 			Rule.Fields.assign(Fields, Fields + FieldCount);
 			Rule.Message.assign(Message ? Message : "", Message ? static_cast<size_t>(Length) : 0);
-			for (uint32_t Index = 0; Check && Index < Check->n; ++Index)
-			{
-				const st_term& Term = Check->terms[Index];
-				FConstraintDef::FCondition Condition{Term.field, Term.op, FVal::From(Term.value), {}};
-				if (Term.value.type == ST_IDS)
-				{
-					Condition.Ids.assign(Term.value.u.ids, Term.value.u.ids + Term.value.len);
-				}
-				Rule.Check.push_back(std::move(Condition));
-			}
+			Rule.Check = KeepConditions(Check);
 			M(ModelDef)->Constraints.push_back(std::move(Rule));
+		}
+		void STRATA_CALL ApiDefRule(st_modeldef* ModelDef, st_name Key, st_name TextKey, const char* Sentence, uint64_t Length, const st_domain* Domain, uint32_t Perms,
+		                            uint32_t Flags)
+		{
+			FRecordRuleDef Rule;
+			Rule.Key = Key;
+			Rule.TextKey = TextKey ? NameOf(TextKey) : std::string();
+			Rule.Sentence.assign(Sentence ? Sentence : "", Sentence ? static_cast<size_t>(Length) : 0);
+			Rule.Domain = KeepConditions(Domain);
+			Rule.Perms = Perms;
+			Rule.Flags = Flags;
+			M(ModelDef)->RecordRules.push_back(std::move(Rule)); // checked when the registry is built
+		}
+		void STRATA_CALL ApiDefRuleOn(st_modeldef* ModelDef, st_name Key, st_name Role, uint32_t Mode)
+		{
+			M(ModelDef)->RuleSwitches.push_back({NameOf(Key), NameOf(Role), Mode}); // the role is looked up when the app is installed
 		}
 		void STRATA_CALL ApiDefField(st_modeldef* ModelDef, st_name Field, uint32_t Type)
 		{
@@ -324,7 +331,7 @@ namespace Strata::Core
 			std::string_view Lang = GLang;
 			if (RawEnv)
 			{
-				const FVal* Set = reinterpret_cast<FEnv*>(RawEnv)->Ctx(LangKey);
+				const FVal* Set = Owner(RawEnv)->Ctx(LangKey);
 				Lang = Set && Set->IsText() ? std::string_view(Set->StringValue) : std::string_view();
 			}
 			if (!Lang.empty())
@@ -342,7 +349,7 @@ namespace Strata::Core
 
 		void* STRATA_CALL ApiService(st_env* RawEnv, st_name Name)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			if (auto It = Env->Services.find(Name); It != Env->Services.end())
 			{
 				return It->second.first;
@@ -384,7 +391,7 @@ namespace Strata::Core
 
 		void STRATA_CALL ApiEmit(st_env* RawEnv, st_name Event, const st_value* Args, uint32_t Count)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			auto It = Env->Reg->Subs.find(Event);
 			if (It == Env->Reg->Subs.end())
 			{
@@ -393,7 +400,7 @@ namespace Strata::Core
 			for (const FSubDef& Sub : It->second)
 			{
 				Sub.Fn(RawEnv, Sub.User, Args, Count);
-				if (RawEnv->error)
+				if (Env->Abi.error)
 				{
 					return;
 				}
@@ -402,7 +409,7 @@ namespace Strata::Core
 
 		int STRATA_CALL ApiSettingGet(st_env* RawEnv, st_name Key, st_value* Out)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			FVal Value;
 			{
 				std::lock_guard Lock(Rt().SharedMu);
@@ -424,7 +431,7 @@ namespace Strata::Core
 		{
 			FVal Owned = FVal::From(Value);
 			std::lock_guard Lock(Rt().SharedMu);
-			E(Env)->Db->Settings[Key] = std::move(Owned);
+			Owner(Env)->Db->Settings[Key] = std::move(Owned);
 		}
 
 		void STRATA_CALL ApiLog(int Level, const char* Msg, uint64_t Len)
@@ -443,7 +450,7 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					Hook.Fn(&Env.Abi);
+					Hook.Fn(Env.Raw());
 					if (Env.Abi.error)
 					{
 						Err = "app '" + AppDef->Name + "': " + Env.Error;
@@ -485,6 +492,8 @@ namespace Strata::Core
 		Api.def_delegate = &ApiDefDelegate;
 		Api.def_attr = &ApiDefAttr;
 		Api.def_constraint = &ApiDefConstraint;
+		Api.def_rule = &ApiDefRule;
+		Api.def_rule_on = &ApiDefRuleOn;
 		Api.def_field = &ApiDefField;
 		Api.def_field_attr = &ApiDefFieldAttr;
 		Api.def_method = &ApiDefMethod;
@@ -793,7 +802,7 @@ namespace Strata::Host
 
 	void FEnvDeleter::operator()(st_env* Env) const
 	{
-		delete E(Env);
+		delete Owner(Env);
 	}
 
 	const st_host_api* Api()
@@ -1305,18 +1314,38 @@ namespace Strata::Host
 	}
 
 	// Many threads may open environments at once; each environment is then used by one thread at a time.
-	FEnvPtr NewEnv()
+	static FEnvPtr NewEnvFor(const FPrincipal& Who)
 	{
 		FRuntime& Runtime = Rt();
+		Core::FEnv* Made = nullptr;
 		{
 			std::shared_lock Lock(Runtime.Mu);
 			if (Runtime.Database)
 			{
-				return FEnvPtr(&(new Core::FEnv(Runtime.Database.get()))->Abi);
+				Made = new Core::FEnv(Runtime.Database.get());
 			}
 		}
-		std::unique_lock Lock(Runtime.Mu); // nothing was opened yet: start the in-memory database
-		return FEnvPtr(&(new Core::FEnv(&Runtime.Db()))->Abi);
+		if (!Made)
+		{
+			std::unique_lock Lock(Runtime.Mu); // nothing was opened yet: start the in-memory database
+			Made = new Core::FEnv(&Runtime.Db());
+		}
+		Made->SetWho(Who);
+		return FEnvPtr(&Made->Abi);
+	}
+
+	FEnvPtr NewEnv()
+	{
+		return NewEnvFor(FPrincipal{});
+	}
+
+	FEnvPtr NewEnvAs(st_id Uid)
+	{
+		if (Uid < 2)
+		{
+			throw FError("an environment for user " + std::to_string(Uid) + " is refused: user 1 is the system, which never logs in (use NewEnv), and 0 is no one");
+		}
+		return NewEnvFor(FPrincipal{Uid, false});
 	}
 
 	// The caller holds the runtime lock.
@@ -1335,7 +1364,7 @@ namespace Strata::Host
 		FEnvPtr Handle = NewEnv();
 		Strata::FEnv Env(Handle.get());
 		std::vector<std::string> Names;
-		for (const auto& Model : reinterpret_cast<Core::FEnv*>(Handle.get())->Reg->Models)
+		for (const auto& Model : Owner(Handle.get())->Reg->Models)
 		{
 			if (Model->bTransient && !Model->bAbstract && Model->CreateDateSlot >= 0)
 			{

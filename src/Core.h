@@ -97,6 +97,9 @@ namespace Strata::Core
 		st_thunk Thunk;
 	};
 
+	// Search operators as Odoo writes them, each name once; the spellings after the first of an operator are also read.
+	inline constexpr std::pair<const char*, st_op> OpNames[] = {{"=", ST_EQ}, {"!=", ST_NE}, {"<", ST_LT}, {"<=", ST_LE}, {">", ST_GT}, {">=", ST_GE}, {"like", ST_LIKE}, {"ilike", ST_ILIKE}, {"in", ST_IN}, {"not in", ST_NOT_IN}, {"not like", ST_NOT_LIKE}, {"not ilike", ST_NOT_ILIKE}, {"=like", ST_EQ_LIKE}, {"=ilike", ST_EQ_ILIKE}, {"child_of", ST_CHILD_OF}, {"parent_of", ST_PARENT_OF}, {"<>", ST_NE}, {"==", ST_EQ}};
+
 	// A rule as an app declares it.
 	struct FConstraintDef
 	{
@@ -113,6 +116,31 @@ namespace Strata::Core
 		std::vector<FCondition> Check;
 		std::string Message;
 	};
+	// Search conditions as an app gave them, kept by the host (their texts and id lists are copied).
+	std::vector<FConstraintDef::FCondition> KeepConditions(const st_domain* Domain);
+	// The same conditions as search terms again; they point into `Conditions`, which must outlive them.
+	std::vector<st_term> TermsOf(const std::vector<FConstraintDef::FCondition>& Conditions);
+
+	// A record rule as an app declares it (def_rule): the ir.rule "<app>.<Key>".
+	struct FRecordRuleDef
+	{
+		st_name Key = 0;
+		std::string TextKey;  // "Namespace,Key": what its sentence is translated under
+		std::string Sentence; // what administrators read; the ir.rule's name
+		std::vector<FConstraintDef::FCondition> Domain;
+		uint32_t Perms = ST_PERM_ALL;
+		uint32_t Flags = 0; // st_rule_flags
+	};
+	// Conditions written as Odoo writes a domain, for ir.rule's domain_force: shown and compared, never
+	// read back. A stand-in for the user is written as Odoo's rule context has it (user.id, company_ids).
+	std::string DomainText(const std::vector<FConstraintDef::FCondition>& Conditions);
+	// A record rule an app's code switches on for a role (def_rule_on).
+	struct FRuleSwitchDef
+	{
+		std::string Rule;  // as given: a key of the declaring app's, or "<app>.<key>"
+		std::string Role;  // the role's external id
+		uint32_t Mode = 0; // st_rule_mode
+	};
 
 	struct FModelDef
 	{
@@ -125,6 +153,8 @@ namespace Strata::Core
 		std::deque<FFieldDef> Fields;
 		std::vector<FMethodImpl> Methods;
 		std::vector<FConstraintDef> Constraints;
+		std::vector<FRecordRuleDef> RecordRules;
+		std::vector<FRuleSwitchDef> RuleSwitches;
 
 		const FVal* Attr(st_name Key) const;
 		FFieldDef& Field(st_name Name);
@@ -528,6 +558,13 @@ namespace Strata::Core
 			std::string Message;
 		};
 		std::vector<FRule> Rules;
+		// Record rules (ir.rule) apps declare on the model, checked; Id is the external id "<app>.<key>".
+		struct FDeclaredRule
+		{
+			std::string Id;
+			const FRecordRuleDef* Def;
+		};
+		std::vector<FDeclaredRule> RecordRules;
 		struct FCheck
 		{ // a method run when one of these fields is written
 			uint32_t Method;
@@ -582,6 +619,7 @@ namespace Strata::Core
 		void SetupRelations();
 		void SetupComputed();
 		void SetupConstraints();
+		void SetupRecordRules();
 	};
 
 	// ---- environment: one request's working state ---------------------------------
@@ -623,9 +661,24 @@ namespace Strata::Core
 		std::vector<std::pair<st_name, st_value>> Items;
 	};
 
+	// Who an environment does its work for. The host reads this, never the st_env fields an app
+	// can reach. The system (the command line, installs, scheduled jobs, base's own records) skips
+	// every check; anyone else is checked unless working through the sudo twin.
+	struct FPrincipal
+	{
+		st_id Uid = 1;       // res.users id; 0 while base makes the records that come before any user
+		bool bSystem = true; // the system's environment: everything is allowed (Odoo's uid 1, always su)
+	};
+
 	struct FEnv
 	{
 		st_env Abi{}; // must stay first
+		// The same environment as sudo() gives it to apps: the same caches and user, flagged
+		// ST_ENV_SU, with `main` pointing at Abi. Which of the two an app's call came through
+		// decides whether checks apply while the host answers it (see Enter).
+		st_env SudoAbi{};
+		FPrincipal Who;
+		bool bSu = true; // checks are skipped for the call being answered: set by Enter, else bSystem
 		FDatabase* Db;
 		std::shared_ptr<FRegistry> Reg;
 		FArena Arena;
@@ -681,8 +734,18 @@ namespace Strata::Core
 		};
 		std::vector<FComputed> Computed;
 
-		explicit FEnv(FDatabase* Database);
+		explicit FEnv(FDatabase* Database); // the system's, until SetWho says otherwise
+		FEnv(const FEnv&) = delete;         // Abi.main and SudoAbi.main point into the object itself
+		FEnv& operator=(const FEnv&) = delete;
 		~FEnv(); // changes that were not committed are thrown away
+		// Works for `Principal` from now on; what apps read of it (uid, flags) follows.
+		void SetWho(const FPrincipal& Principal);
+		// The environment to hand to app code: the sudo twin while checks are skipped for a user,
+		// else the plain one (a system environment's plain one is flagged ST_ENV_SU already).
+		st_env* Raw()
+		{
+			return bSu && !Who.bSystem ? &SudoAbi : &Abi;
+		}
 		IStore& Store();
 		void Commit();
 		void Rollback();
@@ -695,14 +758,56 @@ namespace Strata::Core
 		st_rs Rows(FCache* Cache, const std::vector<uint32_t>& Rows);
 	};
 
-	inline FEnv* E(st_env* Env)
+	// The host's environment behind an st_env, the plain one or its sudo twin. It is not an entry
+	// (see Enter): the sudo flag is not set by it. For the few places that only need the object.
+	inline FEnv* Owner(const st_env* Raw)
 	{
-		return reinterpret_cast<FEnv*>(Env);
+		return reinterpret_cast<FEnv*>(Raw->main);
+	}
+	// Whether checks are skipped for work that comes through `Raw`: the sudo twin, or the system's environment.
+	inline bool IsSuperuser(const st_env* Raw)
+	{
+		const FEnv* Env = Owner(Raw);
+		return Raw == &Env->SudoAbi || Env->Who.bSystem;
+	}
+
+	// A call from an app into the host, for as long as it runs: the environment it came through
+	// decides whether checks apply (bSu), and the earlier answer is put back at the end, so a call
+	// made by code the host itself called keeps its own. Every host function that takes an st_env
+	// starts with one; there is no other way from an st_env to its FEnv that sets the flag.
+	class FEntry
+	{
+		FEnv* Env;
+		bool bWas;
+
+	public:
+		explicit FEntry(st_env* Raw) : Env(Owner(Raw)), bWas(Env->bSu)
+		{
+			Env->bSu = IsSuperuser(Raw);
+		}
+		~FEntry()
+		{
+			Env->bSu = bWas;
+		}
+		FEntry(const FEntry&) = delete;
+		FEntry& operator=(const FEntry&) = delete;
+		FEnv* operator->() const
+		{
+			return Env;
+		}
+		operator FEnv*() const
+		{
+			return Env;
+		}
+	};
+	[[nodiscard]] inline FEntry Enter(st_env* Raw)
+	{
+		return FEntry(Raw);
 	}
 	// The host's environment behind an app-side recordset.
 	inline FEnv* HostEnv(const Strata::FRecordset& Records)
 	{
-		return reinterpret_cast<FEnv*>(Records.RawEnv());
+		return Owner(Records.RawEnv());
 	}
 	inline FCache* C(st_cache* Cache)
 	{
@@ -748,9 +853,13 @@ namespace Strata::Core
 	st_modeldef* ModelDefOf(FAppDef& App, std::string_view Model);
 	// The checks roles, access rows and record rules go through when they are saved (src/Access.cpp).
 	void DefineAccessMethods(FAppDef& App);
-	// Whether an environment is the system's, which every access check lets through: uid 1
-	// (base.user_root), or 0 while base makes its first records. To be replaced by the sudo flag.
-	bool IsSuperuser(const st_env* Env);
+	// Whether the environment's user holds the role `Xmlid`, directly or through roles it is built on
+	// (Odoo's has_group). Read under sudo. False for no such role, and for no user (uid 0).
+	bool HasGroup(FEnv* Env, std::string_view Xmlid);
+	// Throws unless the environment may do `Perm` (one st_perm) to records of `Model`, as the roles its
+	// user holds say (Odoo's check_access_rights, with Strata's remove and forbid; see src/Access.cpp).
+	// Passes at once while checks are skipped (sudo, the system).
+	void RequireRight(FEnv* Env, const FModelClass* Model, uint32_t Perm);
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is
 	// part of it (its contact, the roles it holds) are changed by the system only.
 	void RequireSystemForRoot(const st_env* Env);

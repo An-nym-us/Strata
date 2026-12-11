@@ -22,6 +22,7 @@ namespace Strata::Core
 			case ST_REF:
 			case ST_DATE:
 			case ST_DATETIME:
+			case ST_ENVREF:
 				Result.IntValue = Value.u.i;
 				break;
 			case ST_FLOAT:
@@ -49,6 +50,7 @@ namespace Strata::Core
 			case ST_REF:
 			case ST_DATE:
 			case ST_DATETIME:
+			case ST_ENVREF:
 				Value.u.i = IntValue;
 				break;
 			case ST_FLOAT:
@@ -187,6 +189,11 @@ namespace Strata::Core
 		if (In.IsNull())
 		{
 			return true;
+		}
+		if (In.Type == ST_ENVREF)
+		{ // read as a plain number it would be a record id: user 1, company 3
+			Err = "was given a stand-in for the user (UserId, UserPartner, UserCompany, UserCompanies), which only a record rule can hold";
+			return false;
 		}
 		switch (Field.Type)
 		{
@@ -499,11 +506,24 @@ namespace Strata::Core
 	FEnv::FEnv(FDatabase* Database) : Db(Database), Reg(Database->Reg)
 	{
 		++Db->OpenEnvs;
-		Abi.uid = 1;
 		Caches.resize(Reg->Models.size());
 		CachePtrs.assign(Reg->Models.size(), nullptr);
-		Abi.caches = CachePtrs.data();
-		Abi.ncaches = static_cast<uint32_t>(CachePtrs.size());
+		for (st_env* Face : {&Abi, &SudoAbi})
+		{
+			Face->caches = CachePtrs.data();
+			Face->ncaches = static_cast<uint32_t>(CachePtrs.size());
+			Face->main = &Abi;
+		}
+		SetWho(FPrincipal{});
+	}
+
+	void FEnv::SetWho(const FPrincipal& Principal)
+	{
+		Who = Principal;
+		bSu = Who.bSystem;
+		Abi.uid = SudoAbi.uid = Who.Uid;
+		Abi.flags = Who.bSystem ? ST_ENV_SU : 0;
+		SudoAbi.flags = ST_ENV_SU;
 	}
 
 	FEnv::~FEnv()
@@ -939,12 +959,12 @@ namespace Strata::Core
 		FRecordset ModelOf(FEnv* Env, st_name Name)
 		{
 			FCache* Pc = Env->Cache(Env->Reg->Get(Name));
-			return FRecordset(&Env->Abi, st_rs{&Pc->Abi, nullptr, 0, 0});
+			return FRecordset(Env->Raw(), st_rs{&Pc->Abi, nullptr, 0, 0});
 		}
 
 		FVals MakeVals(FEnv* Env, const std::vector<std::pair<st_name, st_value>>& Items)
 		{
-			FVals Vals(GApi->vals_new(&Env->Abi));
+			FVals Vals(GApi->vals_new(Env->Raw()));
 			for (const auto& Kv : Items)
 			{
 				GApi->vals_set(Vals.Raw(), Kv.first, Kv.second);
@@ -1239,7 +1259,7 @@ namespace Strata::Core
 				}
 				else
 				{
-					st_call Call{&Env->Abi, Env->Rows(Cache, Rows), &Cls->Chains[Field.Compute], 0, Field.Compute};
+					st_call Call{Env->Raw(), Env->Rows(Cache, Rows), &Cls->Chains[Field.Compute], 0, Field.Compute};
 					reinterpret_cast<Detail::TRawFn<void>>(Cls->ChainFns[Field.Compute][0])(&Call);
 					if (Env->Abi.error)
 					{
@@ -1321,7 +1341,7 @@ namespace Strata::Core
 				{
 					case ST_CMD_CREATE:
 					{
-						FVals Values(Command.vals ? Command.vals : GApi->vals_new(&Env->Abi));
+						FVals Values(Command.vals ? Command.vals : GApi->vals_new(Env->Raw()));
 						if (Field.Type == ST_F_ONE2MANY)
 						{ // a line belongs to its record through the link back
 							GApi->vals_set(Values.Raw(), Field.Inverse, FValue::Ref(Id).Raw);
@@ -1518,7 +1538,7 @@ namespace Strata::Core
 		}
 		st_value STRATA_CALL BaseDefaultCompany(st_call* Call) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				const st_id Company = CompanyOf(Env);
@@ -1564,7 +1584,7 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				st_call Call{&Env->Abi, Records, &Model->Chains[Check.Method], 0, Check.Method};
+				st_call Call{Env->Raw(), Records, &Model->Chains[Check.Method], 0, Check.Method};
 				reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Check.Method][0])(&Call);
 				if (Env->Abi.error)
 				{
@@ -1588,17 +1608,17 @@ namespace Strata::Core
 		FVal ActingUser(const FEnv* Env)
 		{
 			FVal Who;
-			if (Env->Abi.uid)
+			if (Env->Who.Uid)
 			{
 				Who.Type = ST_REF;
-				Who.IntValue = Env->Abi.uid;
+				Who.IntValue = Env->Who.Uid;
 			}
 			return Who;
 		}
 
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				FCache* Cache = C(Call->self.cache);
@@ -1660,7 +1680,7 @@ namespace Strata::Core
 				const FValsObj* Decided = nullptr;
 				if (Base::DefaultGet.Id < Model->Chains.size() && Model->Chains[Base::DefaultGet.Id].len > 1)
 				{
-					Decided = reinterpret_cast<const FValsObj*>(Base::DefaultGet(FRecordset(&Env->Abi, st_rs{&Cache->Abi, nullptr, 0, 0})).Raw());
+					Decided = reinterpret_cast<const FValsObj*>(Base::DefaultGet(FRecordset(Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0})).Raw());
 				}
 				// This record's own values are checked first, so a mistake in them stops the create before anything is stored.
 				for (const FField& Field : Model->Fields)
@@ -1690,7 +1710,7 @@ namespace Strata::Core
 					}
 					else if (Field.DefaultMethodId)
 					{ // a method gives the default; it is called on the model, with no records
-						st_call Ask{&Env->Abi, st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
+						st_call Ask{Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
 						st_value Given{};
 						if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Given))
 						{
@@ -1813,7 +1833,7 @@ namespace Strata::Core
 				Touched(Env, Model, Given, {Id}, EWhen::After);
 				if (!Afterwards.empty())
 				{
-					Base::Write(FRecordset(&Env->Abi, Env->Rows(Cache, {RowIndex})), MakeVals(Env, Afterwards));
+					Base::Write(FRecordset(Env->Raw(), Env->Rows(Cache, {RowIndex})), MakeVals(Env, Afterwards));
 				}
 				if (!Model->Checks.empty())
 				{
@@ -1830,7 +1850,7 @@ namespace Strata::Core
 
 		uint8_t STRATA_CALL BaseWrite(st_call* Call, st_vals* Rv) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				FCache* Cache = C(Call->self.cache);
@@ -2134,7 +2154,7 @@ namespace Strata::Core
 							}
 						}
 					}
-					st_call Carry{&Env->Abi, Call->self, &Model->Chains[Field.InverseId], 0, Field.InverseId};
+					st_call Carry{Env->Raw(), Call->self, &Model->Chains[Field.InverseId], 0, Field.InverseId};
 					reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Field.InverseId][0])(&Carry);
 					if (Env->Abi.error)
 					{
@@ -2157,7 +2177,7 @@ namespace Strata::Core
 
 		uint8_t STRATA_CALL BaseUnlink(st_call* Call) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			FCache* Cache = C(Call->self.cache);
 			FModelClass* Model = Cache->Cls;
 			const uint32_t Mi = Model->Abi.index;
@@ -2696,7 +2716,7 @@ namespace Strata::Core
 
 		st_rs STRATA_CALL BaseSearch(st_call* Call, st_domain Domain) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				FCache* Cache = C(Call->self.cache);
@@ -2717,7 +2737,7 @@ namespace Strata::Core
 
 		int64_t STRATA_CALL BaseSearchCount(st_call* Call, st_domain Domain) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				FModelClass* Model = C(Call->self.cache)->Cls;
@@ -2734,7 +2754,7 @@ namespace Strata::Core
 
 		st_str STRATA_CALL BaseDisplayName(st_call* Call) noexcept
 		{
-			FEnv* Env = E(Call->env);
+			const FEntry Env = Enter(Call->env);
 			try
 			{
 				if (Call->self.n == 0)
@@ -2769,7 +2789,7 @@ namespace Strata::Core
 
 		st_cache* STRATA_CALL ApiEnvCache(st_env* RawEnv, st_name Model)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			FModelClass* Cls = Env->Reg->Get(Model);
 			if (!Cls)
 			{
@@ -2780,28 +2800,28 @@ namespace Strata::Core
 		}
 		st_rs STRATA_CALL ApiBrowse(st_env* Env, st_cache* Cache, const st_id* Ids, uint32_t Count)
 		{
-			return Browse(E(Env), C(Cache), Ids, Count);
+			return Browse(Enter(Env), C(Cache), Ids, Count);
 		}
 		int STRATA_CALL ApiCellGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot, st_value* Out)
 		{
-			return CellGet(E(Env), C(Cache), Row, Slot, Out) ? 1 : 0;
+			return CellGet(Enter(Env), C(Cache), Row, Slot, Out) ? 1 : 0;
 		}
 		int STRATA_CALL ApiEnsureLoaded(st_env* Env, st_cache* Cache, uint32_t Slot)
 		{
-			return EnsureLoaded(E(Env), C(Cache), Slot) ? 1 : 0;
+			return EnsureLoaded(Enter(Env), C(Cache), Slot) ? 1 : 0;
 		}
 		st_rs STRATA_CALL ApiRelGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot)
 		{
-			return RelGet(E(Env), C(Cache), Row, Slot);
+			return RelGet(Enter(Env), C(Cache), Row, Slot);
 		}
 		void* STRATA_CALL ApiAlloc(st_env* Env, uint64_t Bytes)
 		{
-			return E(Env)->Arena.Alloc(static_cast<size_t>(Bytes));
+			return Owner(Env)->Arena.Alloc(static_cast<size_t>(Bytes));
 		}
 
 		int STRATA_CALL ApiCellSet(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value Value)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			FCache* Cache = C(RawCache);
 			try
 			{
@@ -2831,74 +2851,79 @@ namespace Strata::Core
 			return 0;
 		}
 
-		int STRATA_CALL ApiFlush(st_env* Env)
+		int STRATA_CALL ApiFlush(st_env* RawEnv)
 		{
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				Flush(E(Env));
+				Flush(Env);
 				return 1;
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				Env->SetError(Ex.what());
 			}
 			return 0;
 		}
-		int STRATA_CALL ApiCommit(st_env* Env)
+		int STRATA_CALL ApiCommit(st_env* RawEnv)
 		{
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				E(Env)->Commit();
+				Env->Commit();
 				return 1;
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				Env->SetError(Ex.what());
 			}
 			return 0;
 		}
-		int STRATA_CALL ApiRollback(st_env* Env)
+		int STRATA_CALL ApiRollback(st_env* RawEnv)
 		{
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				E(Env)->Rollback();
+				Env->Rollback();
 				return 1;
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				Env->SetError(Ex.what());
 			}
 			return 0;
 		}
-		uint32_t STRATA_CALL ApiSavepoint(st_env* Env)
+		uint32_t STRATA_CALL ApiSavepoint(st_env* RawEnv)
 		{
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				return E(Env)->Savepoint();
+				return Env->Savepoint();
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				Env->SetError(Ex.what());
 			}
 			return 0;
 		}
-		int STRATA_CALL ApiSavepointEnd(st_env* Env, uint32_t Savepoint, int Keep)
+		int STRATA_CALL ApiSavepointEnd(st_env* RawEnv, uint32_t Savepoint, int Keep)
 		{
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				E(Env)->SavepointEnd(Savepoint, Keep != 0);
+				Env->SavepointEnd(Savepoint, Keep != 0);
 				return 1;
 			}
 			catch (const std::exception& Ex)
 			{
-				E(Env)->SetError(Ex.what());
+				Env->SetError(Ex.what());
 			}
 			return 0;
 		}
 
 		st_vals* STRATA_CALL ApiValsNew(st_env* RawEnv)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			Env->Vals.emplace_back();
 			Env->Vals.back().Env = Env;
 			return reinterpret_cast<st_vals*>(&Env->Vals.back());
@@ -2967,15 +2992,16 @@ namespace Strata::Core
 
 		void STRATA_CALL ApiSetError(st_env* Env, const char* Msg, uint64_t Len)
 		{
-			E(Env)->SetError(std::string_view(Msg, static_cast<size_t>(Len)));
+			Owner(Env)->SetError(std::string_view(Msg, static_cast<size_t>(Len)));
 		}
 		st_str STRATA_CALL ApiGetError(st_env* Env)
 		{
-			return st_str{E(Env)->Error.data(), E(Env)->Error.size()};
+			const FEnv* Host = Owner(Env);
+			return st_str{Host->Error.data(), Host->Error.size()};
 		}
 		void STRATA_CALL ApiClearError(st_env* Env)
 		{
-			E(Env)->Abi.error = 0;
+			Owner(Env)->Abi.error = 0;
 		}
 
 		// A context value changes: what was worked out from it is worked out again when next read.
@@ -2998,7 +3024,7 @@ namespace Strata::Core
 		}
 		int STRATA_CALL ApiContextGet(st_env* RawEnv, st_name Key, st_value* Out)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			static const st_name Company = Intern("company_id");
 			try
 			{
@@ -3024,7 +3050,7 @@ namespace Strata::Core
 		}
 		uint32_t STRATA_CALL ApiContextPush(st_env* RawEnv, const st_vals* Values)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			std::vector<std::pair<st_name, FVal>> Frame;
 			if (Values)
 			{
@@ -3039,7 +3065,7 @@ namespace Strata::Core
 		}
 		void STRATA_CALL ApiContextPop(st_env* RawEnv, uint32_t Pushed)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			while (Pushed && Env->Context.size() >= Pushed)
 			{
 				const std::vector<std::pair<st_name, FVal>> Frame = std::move(Env->Context.back());
@@ -3050,7 +3076,7 @@ namespace Strata::Core
 
 		int STRATA_CALL ApiIncrement(st_env* RawEnv, st_rs Record, st_name FieldName, int64_t By, int64_t* Before)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
 				FCache* Cache = C(Record.cache);
@@ -3076,11 +3102,11 @@ namespace Strata::Core
 
 		st_rs STRATA_CALL ApiCreateMany(st_env* RawEnv, st_rs ModelRs, st_vals* const* Values, uint32_t Count)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
 				FCache* Cache = C(ModelRs.cache);
-				const FRecordset None(&Env->Abi, st_rs{&Cache->Abi, nullptr, 0, 0});
+				const FRecordset None(Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0});
 				std::vector<uint32_t> Rows;
 				Rows.reserve(Count);
 				const uint32_t Mark = Env->Savepoint(); // all of them, or none
@@ -3123,7 +3149,7 @@ namespace Strata::Core
 		int STRATA_CALL ApiReadGroup(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, const st_name* GroupBy, uint32_t GroupCount, const st_name* Aggregates,
 		                             uint32_t AggregateCount, const st_value** Cells, uint32_t* RowCount)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
 				FModelClass* Model = C(ModelRs.cache)->Cls;
@@ -3249,7 +3275,7 @@ namespace Strata::Core
 
 		int STRATA_CALL ApiForEachBatch(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, uint32_t Batch, int(STRATA_CALL* Fn)(st_env*, st_rs, void*), void* User)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			try
 			{
 				FModelClass* Model = C(ModelRs.cache)->Cls;
@@ -3276,7 +3302,8 @@ namespace Strata::Core
 							Borrower->TxNow = Owner->TxNow;
 							Borrower->Context = Owner->Context;
 							Borrower->NextSavepoint = Owner->NextSavepoint;
-							Borrower->Abi.uid = Owner->Abi.uid;
+							Borrower->SetWho(Owner->Who); // the same user, checked the same way
+							Borrower->bSu = Owner->bSu;
 							Borrower->bDraft = Owner->bDraft;
 							Owner->bLent = true;
 						}
@@ -3329,7 +3356,7 @@ namespace Strata::Core
 							Batched->Set(Records.rows[Index], Warm[Column], Value);
 						}
 					}
-					if (!Fn(&Child.Abi, Records, User))
+					if (!Fn(Child.Raw(), Records, User))
 					{
 						Child.Abi.error = 0;
 						throw FError(Child.Error);
@@ -3354,9 +3381,48 @@ namespace Strata::Core
 			return 0;
 		}
 
+		st_env* STRATA_CALL ApiEnvSudo(st_env* RawEnv, int On)
+		{
+			FEnv* Env = Owner(RawEnv);
+			return On ? &Env->SudoAbi : &Env->Abi;
+		}
+
+		int STRATA_CALL ApiHasGroup(st_env* RawEnv, st_name Xmlid)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				return HasGroup(Env, NameOf(Xmlid)) ? 1 : 0;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return 0;
+		}
+
+		int STRATA_CALL ApiCheckAccess(st_env* RawEnv, st_rs Records, uint32_t Perm)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				if (!Records.cache)
+				{
+					throw FError("an access check needs records of a model");
+				}
+				RequireRight(Env, C(Records.cache)->Cls, Perm);
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+			}
+			return 0;
+		}
+
 		int STRATA_CALL ApiCallDynamic(st_env* RawEnv, st_rs Self, st_name Method, const st_value* Args, uint32_t Count, st_value* Ret)
 		{
-			FEnv* Env = E(RawEnv);
+			const FEntry Env = Enter(RawEnv);
 			if (!Self.cache)
 			{
 				Env->SetError("name-based call on a null recordset");
@@ -3488,13 +3554,16 @@ namespace Strata::Core
 		Api.read_group = &ApiReadGroup;
 		Api.for_each_batch = &ApiForEachBatch;
 		Api.increment = &ApiIncrement;
+		Api.env_sudo = &ApiEnvSudo;
+		Api.has_group = &ApiHasGroup;
+		Api.check_access = &ApiCheckAccess;
 	}
 
 	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values)
 	{
 		const FModelClass* Class = C(Model.cache)->Cls;
 		const st_chain& Chain = Class->Chains[Base::Create.Id];
-		st_call Call{&Env->Abi, Model, &Chain, Chain.len - 1, Base::Create.Id}; // the last of the chain is the framework's own
+		st_call Call{Env->Raw(), Model, &Chain, Chain.len - 1, Base::Create.Id}; // the last of the chain is the framework's own
 		return BaseCreate(&Call, Values);
 	}
 
@@ -3502,7 +3571,7 @@ namespace Strata::Core
 	{
 		const FModelClass* Class = C(Records.cache)->Cls;
 		const st_chain& Chain = Class->Chains[Base::Write.Id];
-		st_call Call{&Env->Abi, Records, &Chain, Chain.len - 1, Base::Write.Id};
+		st_call Call{Env->Raw(), Records, &Chain, Chain.len - 1, Base::Write.Id};
 		return BaseWrite(&Call, Values) != 0;
 	}
 

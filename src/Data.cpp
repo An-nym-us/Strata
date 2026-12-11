@@ -1223,6 +1223,79 @@ namespace Strata::Core
 			}
 		}
 
+		// The record rules the app's code declares, as ir.rule rows under their external ids
+		// "<app>.<key>", given as code gives one and in line with the code on every install and
+		// upgrade; a rule the code no longer declares goes. Then the switches its code gives: a
+		// rule switched on for a role as allow (rule_groups) or forbid (forbid_rule_ids). Run
+		// after the app's data files, which make its roles. Without `App` (it is leaving), every
+		// rule it declared goes.
+		void ReflectRules(FLoad& Load, const FAppDef* App)
+		{
+			static const std::deque<FModelDef> None;
+			const std::deque<FModelDef>& Models = App ? App->Models : None;
+			const FRecordset Rules = Load.Sdk["ir.rule"];
+			std::set<std::string> Declared;
+			for (const FModelDef& Def : Models)
+			{
+				for (const FRecordRuleDef& Rule : Def.RecordRules)
+				{
+					const std::string Key = NameOf(Rule.Key), Id = Load.App + "." + Key;
+					Declared.insert(Key);
+					const FRecordset Model = Base::Search(Load.Sdk["ir.model"], FDomain{{"model", ST_EQ, NameOf(Def.Name)}});
+					const std::string Domain = DomainText(Rule.Domain);
+					const FVals Values = Load.Sdk.Vals({{"name", Rule.Sentence},
+					                                    {"model_id", FValue::Ref(Model.Id())},
+					                                    {"domain_force", Domain},
+					                                    {"global", (Rule.Flags & ST_RULE_GLOBAL) != 0},
+					                                    {"perm_read", (Rule.Perms & ST_PERM_READ) != 0},
+					                                    {"perm_write", (Rule.Perms & ST_PERM_WRITE) != 0},
+					                                    {"perm_create", (Rule.Perms & ST_PERM_CREATE) != 0},
+					                                    {"perm_unlink", (Rule.Perms & ST_PERM_UNLINK) != 0}});
+					const FRecordset Row = Load.Sdk.Ref(Id, false);
+					if (Row.IsEmpty())
+					{
+						FIrModelData::Assign(Load.Sdk, Id, Base::Create(Rules, Values));
+					}
+					else
+					{
+						Base::Write(Row, Values);
+					}
+				}
+			}
+			const FRecordset Ids = Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}, {"model", ST_EQ, "ir.rule"}});
+			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
+			{
+				if (!Declared.count(std::string(Ids[Index].Get("name").AsStr())))
+				{
+					Base::Unlink(Rules.Browse({static_cast<st_id>(Ids[Index].Get("res_id").AsInt())}).Exists());
+					Base::Unlink(Ids[Index]);
+				}
+			}
+			for (const FModelDef& Def : Models)
+			{
+				for (const FRuleSwitchDef& Switch : Def.RuleSwitches)
+				{
+					const std::string RuleId = Switch.Rule.find('.') == std::string::npos ? Load.App + "." + Switch.Rule : Switch.Rule;
+					const std::string Where = "the record rule '" + RuleId + "' is switched on for the role '" + Switch.Role + "'";
+					const FRecordset Rule = Load.Sdk.Ref(RuleId, false);
+					if (Rule.IsEmpty() || Rule.Model() != "ir.rule")
+					{
+						Load.Fail(Where + ", but no installed app declares that rule");
+					}
+					const FRecordset Role = Load.Sdk.Ref(Switch.Role, false);
+					if (Role.IsEmpty() || Role.Model() != "res.groups")
+					{
+						Load.Fail(Where + ", which is not a role of an installed app");
+					}
+					if (Switch.Mode != ST_RULE_ALLOW && Switch.Mode != ST_RULE_FORBID)
+					{
+						Load.Fail(Where + " in an unknown way (allow or forbid)");
+					}
+					Base::Write(Role, Load.Sdk.Vals({{Switch.Mode == ST_RULE_ALLOW ? "rule_groups" : "forbid_rule_ids", FValue::Link(Rule)}}));
+				}
+			}
+		}
+
 		// 1.10 is newer than 1.9: versions compare number by number.
 		int CompareVersions(std::string_view Left, std::string_view Right)
 		{
@@ -1337,7 +1410,7 @@ namespace Strata::Core
 				}
 				if (bNoUsers)
 				{
-					Env.Abi.uid = 0;
+					Env.SetWho(FPrincipal{0, true});
 				}
 				if (bOlder)
 				{
@@ -1350,7 +1423,7 @@ namespace Strata::Core
 						{
 							continue;
 						}
-						Step.Fn(&Env.Abi);
+						Step.Fn(Env.Raw());
 						if (Env.Abi.error)
 						{
 							const std::string Why = Env.Error;
@@ -1362,6 +1435,7 @@ namespace Strata::Core
 				FLoad Load{&Env, Sdk, App->Name, std::string(), {}, {}};
 				ReflectModels(Load);
 				LoadAppData(Load, *App);
+				ReflectRules(Load, App);
 				if (!bNew)
 				{
 					DropUnseen(Load, false);
@@ -1423,6 +1497,7 @@ namespace Strata::Core
 		try
 		{
 			FLoad Load{&Env, Sdk, App, std::string(), {}, {}};
+			ReflectRules(Load, nullptr);
 			DropUnseen(Load, true);
 			const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App}});
 			if (!Row.IsEmpty())

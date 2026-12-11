@@ -324,6 +324,15 @@ namespace Strata
 				}
 				return *this;
 			}
+			// Never sent, searched or written from outside: a password, a key, a token's hash.
+			STRATA_INLINE TFieldDecl& Secret(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Secret(bOn);
+				}
+				return *this;
+			}
 			STRATA_INLINE TFieldDecl& CurrencyField(std::string_view Field)
 			{
 				if (Spec)
@@ -708,7 +717,74 @@ namespace Strata
 		struct FConstraintMember
 		{
 		};
+
+		// A record rule being declared: Rule(...) gives one, its options follow, and the
+		// FRecordRule member it is assigned to hands it to the model (when the class is declared).
+		struct FRuleDecl
+		{
+			FModelBuilder* Declaring;
+			std::string_view Key;
+			FLocText Sentence;
+			FDomain Domain;
+			EPerm Ops = EPerm::All;
+			bool bGlobal = false;
+			std::vector<std::pair<std::string_view, st_rule_mode>> Switches;
+
+			// Holds for every user (Odoo's global rule): typically the company rule.
+			FRuleDecl& Global()
+			{
+				bGlobal = true;
+				return *this;
+			}
+			// The operations it applies to; all four unless said (Odoo).
+			FRuleDecl& Perms(EPerm Which)
+			{
+				Ops = Which;
+				return *this;
+			}
+			// Switched on as an allow for these roles (external ids): their users see what it lets through.
+			FRuleDecl& OnFor(std::initializer_list<std::string_view> Roles)
+			{
+				for (std::string_view Role : Declaring ? Roles : std::initializer_list<std::string_view>())
+				{
+					Switches.emplace_back(Role, ST_RULE_ALLOW);
+				}
+				return *this;
+			}
+			// Switched on as a forbid for these roles: their users, and those of every role built on them, never see it.
+			FRuleDecl& ForbidFor(std::initializer_list<std::string_view> Roles)
+			{
+				for (std::string_view Role : Declaring ? Roles : std::initializer_list<std::string_view>())
+				{
+					Switches.emplace_back(Role, ST_RULE_FORBID);
+				}
+				return *this;
+			}
+		};
 	} // namespace Detail
+
+	// A record rule (Odoo's ir.rule), declared as a member of its model's class next to the fields:
+	//   FRecordRule CompanyRule = Rule("sale_order_comp_rule", LOCTEXT("RuleCompany", "Orders of the user's companies"),
+	//                                  FDomain{{"company_id", ST_IN, Strata::UserCompanies}}).Global();
+	//   FRecordRule Personal = Rule("sale_order_personal_rule", LOCTEXT("RulePersonal", "The user's own orders"),
+	//                               FDomain{{"user_id", ST_EQ, Strata::UserId}}).OnFor({"sale.group_sale_salesman"});
+	// The key is the rule's external id within the app; the sentence is what administrators read
+	// and switch the rule on by. The member itself holds nothing.
+	class FRecordRule
+	{
+	public:
+		STRATA_INLINE FRecordRule(const Detail::FRuleDecl& Decl)
+		{
+			if (Decl.Declaring)
+			{
+				Decl.Declaring->Rule(Decl.Key, Decl.Sentence, Decl.Domain, Decl.Ops, Decl.bGlobal);
+				for (const auto& [Role, Mode] : Decl.Switches)
+				{
+					Decl.Declaring->RuleOn(Decl.Key, Role, Mode);
+				}
+			}
+		}
+	};
 
 	// A rule the database keeps for a model, declared as a member of its class:
 	//   FConstraint NameUnique = Unique("name_uniq", {"name"}, "That name is taken");
@@ -1217,6 +1293,10 @@ namespace Strata
 				Declaring->Check(Name, FDomain(std::forward<D>(MustHold)), Message);
 			}
 			return {};
+		}
+		STRATA_INLINE Detail::FRuleDecl Rule(std::string_view Key, const FLocText& Sentence, FDomain LetsThrough)
+		{
+			return Detail::FRuleDecl{Declaring, Key, Sentence, Declaring ? std::move(LetsThrough) : FDomain(), EPerm::All, false, {}};
 		}
 		STRATA_INLINE Detail::FMethodMember DeclareOnchange(std::string_view Method, std::initializer_list<std::string_view> Fields)
 		{

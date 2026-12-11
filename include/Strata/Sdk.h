@@ -198,6 +198,12 @@ namespace Strata
 		{
 			GApi->set_error(Env, Message.data(), Message.size());
 		}
+		// Whether the work in this environment has an error waiting. It is kept on the plain
+		// environment, which a sudo twin points to, so either one can be asked.
+		inline bool Failed(const st_env* Env)
+		{
+			return Env->main->error != 0;
+		}
 		[[noreturn]] inline void Raise(st_env* Env)
 		{
 			st_str Message = GApi->get_error(Env);
@@ -638,6 +644,36 @@ namespace Strata
 	};
 	static_assert(sizeof(FValue) == sizeof(st_value), "Value must be layout-compatible with st_value");
 
+	// Stand-ins for the user in a record rule's conditions, worked out for each environment the
+	// rule is applied in (Odoo's user.id, user.partner_id.id, company_id and company_ids):
+	//   FDomain{{"user_id", ST_EQ, Strata::UserId}}   FDomain{{"company_id", ST_IN, Strata::UserCompanies}}
+	// Anywhere else (a search, a value to write) they are refused.
+	inline FValue EnvRef(st_envref Which)
+	{
+		st_value Raw{};
+		Raw.type = ST_ENVREF;
+		Raw.u.i = Which;
+		return FValue(Raw);
+	}
+	inline const FValue UserId = EnvRef(ST_ENVREF_USER);
+	inline const FValue UserPartner = EnvRef(ST_ENVREF_PARTNER);
+	inline const FValue UserCompany = EnvRef(ST_ENVREF_COMPANY);
+	inline const FValue UserCompanies = EnvRef(ST_ENVREF_COMPANIES); // a list: with ST_IN or ST_NOT_IN
+
+	// What may be done to records, for CheckAccess and record rules (Odoo's perm_read, ...).
+	enum class EPerm : uint32_t
+	{
+		Read = ST_PERM_READ,
+		Write = ST_PERM_WRITE,
+		Create = ST_PERM_CREATE,
+		Unlink = ST_PERM_UNLINK,
+		All = ST_PERM_ALL
+	};
+	constexpr EPerm operator|(EPerm Left, EPerm Right)
+	{
+		return static_cast<EPerm>(static_cast<uint32_t>(Left) | static_cast<uint32_t>(Right));
+	}
+
 	// ---- typed field handles ---------------------------------------------------
 
 	namespace Detail
@@ -804,7 +840,7 @@ namespace Strata
 		FRecordset Related(const st_field_slot* Fs) const
 		{
 			st_rs Result = GApi->rel_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot);
-			if (EnvPtr->error)
+			if (Detail::Failed(EnvPtr))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -1212,7 +1248,7 @@ namespace Strata
 		FRecordset Browse(const st_id* Ids, uint32_t Count) const
 		{
 			st_rs Result = GApi->browse(EnvPtr, Rs.cache, Ids, Count);
-			if (EnvPtr->error)
+			if (Detail::Failed(EnvPtr))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -1235,6 +1271,28 @@ namespace Strata
 		R Call(const TMethod<R(A...)>& Method, std::type_identity_t<A>... Args) const
 		{
 			return Method(*this, Args...);
+		}
+
+		// The same records with rights and record rules not checked (On), or checked again (Off),
+		// as Odoo's sudo(). The user stays the same. Records reached from these (links, method
+		// calls) carry the same choice; nothing carries into the next request.
+		FRecordset Sudo(bool bOn = true) const
+		{
+			return FRecordset(GApi->env_sudo(EnvPtr, bOn ? 1 : 0), Rs);
+		}
+		// Whether these records skip the checks: reached through Sudo(), or the system's own.
+		bool IsSudo() const
+		{
+			return (EnvPtr->flags & ST_ENV_SU) != 0;
+		}
+		// Throws unless the environment's user may do `Perm` (one operation) to these records:
+		// Odoo's check_access. Under sudo it always passes.
+		void CheckAccess(EPerm Perm) const
+		{
+			if (!GApi->check_access(EnvPtr, Rs, static_cast<uint32_t>(Perm)))
+			{
+				Detail::Raise(EnvPtr);
+			}
 		}
 
 		FEnv Env() const;
@@ -1683,7 +1741,7 @@ namespace Strata
 		void Emit(std::string_view Event, std::initializer_list<FValue> Args = {}) const
 		{
 			GApi->emit(Ptr, Detail::Intern(Event), Args.size() ? &Args.begin()->Raw : nullptr, static_cast<uint32_t>(Args.size()));
-			if (Ptr->error)
+			if (Detail::Failed(Ptr))
 			{
 				Detail::Raise(Ptr);
 			}
@@ -1783,6 +1841,37 @@ namespace Strata
 		st_env* Raw() const
 		{
 			return Ptr;
+		}
+
+		// The user the work is done for (a res.users id), the same under sudo.
+		st_id Uid() const
+		{
+			return Ptr->uid;
+		}
+		// That user's record, read under sudo as Odoo's env.user is, so code can always read who it works for.
+		FRecordset User() const
+		{
+			return Sudo()["res.users"].Browse({Uid()});
+		}
+		// Whether the user holds the role with this external id, directly or through a role built on
+		// it, as Odoo's has_group("sale.group_sale_manager"). False for a role that does not exist.
+		bool HasGroup(std::string_view Xmlid) const
+		{
+			const int bHolds = GApi->has_group(Ptr, Detail::Intern(Xmlid));
+			if (Detail::Failed(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+			return bHolds != 0;
+		}
+		// This environment with checks skipped (On) or applied (Off): see FRecordset::Sudo.
+		FEnv Sudo(bool bOn = true) const
+		{
+			return FEnv(GApi->env_sudo(Ptr, bOn ? 1 : 0));
+		}
+		bool IsSudo() const
+		{
+			return (Ptr->flags & ST_ENV_SU) != 0;
 		}
 	};
 
@@ -2058,7 +2147,7 @@ namespace Strata
 			if constexpr (std::is_void_v<R>)
 			{
 				Fn(&Call, TAbi<A>::ToRaw(Args)...);
-				if (Env->error)
+				if (Detail::Failed(Env))
 				{
 					Detail::Raise(Env);
 				}
@@ -2066,7 +2155,7 @@ namespace Strata
 			else
 			{
 				auto Result = Fn(&Call, TAbi<A>::ToRaw(Args)...);
-				if (Env->error)
+				if (Detail::Failed(Env))
 				{
 					Detail::Raise(Env);
 				}
@@ -2107,7 +2196,7 @@ namespace Strata
 				Frame->pos++;
 				Fn(Frame, TAbi<A>::ToRaw(Args)...);
 				Frame->pos--;
-				if (Frame->env->error)
+				if (Detail::Failed(Frame->env))
 				{
 					Detail::Raise(Frame->env);
 				}
@@ -2117,7 +2206,7 @@ namespace Strata
 				Frame->pos++;
 				auto Result = Fn(Frame, TAbi<A>::ToRaw(Args)...);
 				Frame->pos--;
-				if (Frame->env->error)
+				if (Detail::Failed(Frame->env))
 				{
 					Detail::Raise(Frame->env);
 				}
@@ -2182,7 +2271,7 @@ namespace Strata
 					auto Result = Fn(Call, TAbi<A>::FromValue(Call->env, Args[I])...);
 					*Ret = TAbi<R>::ToValue(Call->env, Result);
 				}
-				return Call->env->error ? 0 : 1;
+				return Failed(Call->env) ? 0 : 1;
 			}
 			static int STRATA_CALL Fn(void* Function, st_call* Call, const st_value* Args, uint32_t Count, st_value* Ret) noexcept
 			{
@@ -2377,6 +2466,12 @@ namespace Strata
 				All.append(All.empty() ? "" : ",").append(Path);
 			}
 			return Attr("depends", FValue(All));
+		}
+		// A password, a key or a token's hash: never sent to a client, searched, ordered, grouped
+		// or written from outside, an administrator's request included. Code still reads and writes it.
+		FFieldSpec& Secret(bool bOn = true)
+		{
+			return Attr("secret", FValue(bOn));
 		}
 		// Keeps a computed or related field in the database as well, so it can be
 		// searched. Without it the value is worked out when it is read.
@@ -2610,6 +2705,19 @@ namespace Strata
 			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
 			return *this;
 		}
+		// A record rule of this model (Odoo's ir.rule), kept as "<app>.<Key>": the records of the
+		// model that meet `Domain` are the ones it lets through, for the operations in `Perms`.
+		// A global rule holds for everyone; any other holds where a role switches it on (RuleOn,
+		// or an administrator). `Sentence` is what administrators read and switch rules on by.
+		FModelBuilder& Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms = EPerm::All, bool bGlobal = false);
+		// Switches the rule `Key` (this app's, or "<app>.<key>") on for the role with the external id `Role`:
+		// ST_RULE_ALLOW lets its users see what the rule lets through; ST_RULE_FORBID hides that from
+		// them and from every role built on it.
+		FModelBuilder& RuleOn(std::string_view Key, std::string_view Role, st_rule_mode Mode = ST_RULE_ALLOW)
+		{
+			GApi->def_rule_on(Def, Detail::Intern(Key), Detail::Intern(Role), Mode);
+			return *this;
+		}
 		// Off: the model does not keep create_date and write_date for its records.
 		FModelBuilder& LogAccess(bool bOn)
 		{
@@ -2767,6 +2875,14 @@ namespace Strata
 	{
 		const st_domain Raw = MustHold.Raw();
 		GApi->def_constraint(Def, ST_C_CHECK, Detail::Intern(Name), nullptr, 0, &Raw, Message.data(), Message.size());
+		return *this;
+	}
+	inline FModelBuilder& FModelBuilder::Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms, bool bGlobal)
+	{
+		const st_domain Raw = Domain.Raw();
+		const std::string TextKey = std::string(Sentence.GetNamespace()) + "," + Sentence.GetKey();
+		GApi->def_rule(Def, Detail::Intern(Key), Detail::Intern(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
+		               bGlobal ? ST_RULE_GLOBAL : 0);
 		return *this;
 	}
 

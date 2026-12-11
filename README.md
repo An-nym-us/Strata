@@ -177,7 +177,7 @@ cmake -S apps/todo -B build-todo -DSTRATA_ROOT=<this folder>
 ```
 
 Drop the resulting library in the folder the host mounts. The host looks for
-one symbol, `strata_app_entry`, checks the interface version (now 12) and data
+one symbol, `strata_app_entry`, checks the interface version (now 13) and data
 layout, and lets the app register its models. A library built for another
 interface version is refused with a message saying so; rebuild it.
 
@@ -278,6 +278,30 @@ with `__`, as Odoo's `__export__`; an app named so is not mounted), and `ir.mode
 `ir.module.module` and `ir.rule` are not written at all. What the context gives as a
 default (`default_password`, `default_group_id`, `default_module`) is checked like a
 value given. Logins, and access rights actually being enforced, are not built yet.
+
+| Odoo | Strata |
+| --- | --- |
+| `records.sudo()`, `records.sudo(False)` | `Records.Sudo()`, `Records.Sudo(false)` |
+| `self.env.su`, `self.env.uid`, `self.env.user` | `Records.IsSudo()`, `Env.Uid()`, `Env.User()` |
+| `self.env.user.has_group('base.group_system')` | `Env.HasGroup("base.group_system")` |
+| `records.check_access('write')` | `Records.CheckAccess(EPerm::Write)` |
+| `<record model="ir.rule">` with `domain_force` | `FRecordRule Mine = Rule("order_personal_rule", LOCTEXT(...), FDomain{{"user_id", ST_EQ, Strata::UserId}}).OnFor({"sale.group_sale_salesman"});` |
+| `user.id`, `user.partner_id.id`, `company_id`, `company_ids` in a rule | `Strata::UserId`, `UserPartner`, `UserCompany`, `UserCompanies` |
+| `fields.Char(groups=...)` for a password | `FChar Password = Char("password").Secret();` |
+
+`Sudo()` gives the same records, the same user and the same caches with rights and
+rules not checked; what is reached from them (links, method calls, batches) carries
+it, and nothing carries into the next request. The host decides who is working from
+its own copy: what an app writes into its `st_env` (the uid, the flags) changes
+nothing, and `create_uid` and `write_uid` always name the real user. A record rule is
+declared next to the fields, `.Global()` for everyone, `.Perms(...)` for some
+operations, `.OnFor({...})` or `.ForbidFor({...})` for roles; it becomes an `ir.rule`
+row `<app>.<key>` with Odoo's `domain_force` text, put back at each upgrade and
+removed with the app. An install fails if a rule names an unknown field or role or
+uses a stand-in where it cannot. The stand-ins are refused everywhere but a rule.
+`CheckAccess` checks the rights of the user's roles on the model (rules come next);
+a `Secret()` field (the password, API keys, session tokens, and what reads one
+through a link) is flagged for the server to keep from clients.
 
 ## Rules, copies, forms and lists
 

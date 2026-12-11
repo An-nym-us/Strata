@@ -243,7 +243,7 @@ namespace Strata
 		TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner").String("Related Partner").Required().OnDelete(Restrict).Index();
 		FChar Login = Char("login").Required().Help("Used to log into the system");
 		// The kept text (Argon2id, or an imported Odoo hash), never the password itself.
-		FChar Password = Char("password").Copy(false).Help("Keep empty if you don't want the user to be able to connect on the system.");
+		FChar Password = Char("password").Copy(false).Secret().Help("Keep empty if you don't want the user to be able to connect on the system.");
 		FBoolean Active = Boolean("active").Default(true);
 		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company").Help("The default company for this user.");
 		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_company_users_rel", "user_id", "cid").String("Companies");
@@ -381,7 +381,7 @@ namespace Strata
 		FChar Scope = Char("scope");
 		FChar Index = Char("index").Size(8).Required().Index();
 		// "$sha256$<hex>" for keys made here; a key brought over from Odoo keeps its passlib text.
-		FChar Key = Char("key").Required().Copy(false);
+		FChar Key = Char("key").Required().Copy(false).Secret();
 		FDatetime ExpirationDate = Datetime("expiration_date");
 	};
 
@@ -395,7 +395,7 @@ namespace Strata
 		static constexpr auto _order = "id";
 
 		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
-		FChar TokenHash = Char("token_hash").Required().Copy(false);
+		FChar TokenHash = Char("token_hash").Required().Copy(false).Secret();
 		FSelection Kind = Selection("kind", {{"session", "Session"}, {"device", "Device"}}).Default("session").Required();
 		FDatetime LastSeen = Datetime("last_seen");
 		FDatetime Expires = Datetime("expires").Index();
