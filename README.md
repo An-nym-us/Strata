@@ -108,8 +108,33 @@ on the call lines and 10% on creating a record.
 
 These lines are the worst case: a call costs nanoseconds where a database round trip costs tens of
 microseconds. The owner's rule keeps or drops a protection by what it costs alone on the million-row
-benchmark (`strata_bigtable`, on PostgreSQL), which has still to be run with them; until then all are on
-(ROADMAP.md, "Night 1: blocked").
+benchmark: one that costs more than 5% is left off. Measured with `strata_bigtable` (see "Big tables"),
+one million rows, PostgreSQL 19 with its default settings on the same desktop, Release, cl 14.51: one
+build folder per column with `-DSTRATA_PROTECT=<names>`, 10 runs of each, all builds interleaved in a
+rotated order, each run's schema dropped and a `CHECKPOINT` taken before the next. Another build was
+compiling and running its tests on a second PostgreSQL meanwhile (machine load 16 to 100%, median 62%),
+so single runs spread from 31 to 59 s; the interleaving spreads that noise over every build alike.
+"Whole run" is the sum of the benchmark's twelve timed lines:
+
+| Build | Whole run, median | Best | Median against none | Best against none | `CreateMany`, median | Read every row, median |
+| --- | --- | --- | --- | --- | --- | --- |
+| none | 34.9 s | 31.6 s | | | 25.3 s | 1.25 s |
+| `aslr` | 34.7 s | 31.4 s | -0.5% | -0.6% | 0% | -3% |
+| `guard` (with `aslr`) | 35.6 s | 32.5 s | +2.0% | +2.8% | 0% | +6% |
+| `ehcont` (with `guard`, `aslr`) | 36.5 s | 32.7 s | +4.8% | +3.4% | +6% | +1% |
+| `cet` | 34.3 s | 30.7 s | -1.7% | -2.8% | 0% | +2% |
+| `stack` | 34.6 s | 30.6 s | -0.7% | -3.2% | 0% | +2% |
+| `sdl` | 34.5 s | 30.8 s | -1.1% | -2.6% | -2% | 0% |
+| `stl` | 34.4 s | 31.0 s | -1.2% | -2.0% | -1% | +6% |
+| all | 35.5 s | 31.8 s | +1.7% | +0.7% | +2% | +6% |
+| all, shadow-stack bit cleared | 34.9 s | 34.4 s | +0.1% | +8.8% | +1% | +5% |
+
+No protection costs more than 5% alone, so all seven stay on (`STRATA_PROTECT` default `all`). The
+closest, `ehcont`, is measured with the two it needs: over `guard` alone it adds +2.7% (median) and
++0.6% (best). The shadow stack, judged on the same code byte for byte (`all` against its twin with the
+header bit cleared), adds +1.6% (median) on the whole run. Memory held stayed at 33-34 MB after loading
+and 44-45 MB after reading every row in every build. The cost shows only where Strata's own code runs
+long without waiting on PostgreSQL: reading every row in a loop is about 6% slower with all on.
 
 ## Write an app
 

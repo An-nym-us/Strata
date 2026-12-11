@@ -18,7 +18,9 @@ include(CheckCXXSourceCompiles)
 #                              (gcc, clang). A sanitizer build stops at the first report. With cl or
 #                              clang-cl use RelWithDebInfo.
 #   STRATA_PROTECT             the compiler and linker protections: all (the default), none, or a list
-#                              of guard ehcont cet stack sdl aslr stl (what each is: strata_target_flags)
+#                              of guard ehcont cet stack sdl aslr stl (what each is: strata_target_flags).
+#                              The default keeps all seven: none costs more than 5% alone on the
+#                              million-row benchmark, the owner's rule (README.md, "Sanitizers and protections")
 #   STRATA_WARNINGS_AS_ERRORS  ON: a compiler warning stops the build. ON in the host's own build (its
 #                              programs and the sample apps built with it). For an app built on its own
 #                              it is OFF until the owner answers whether a warning should stop an app
