@@ -47,47 +47,69 @@ with the host. Three settings, given with `-D` when a build folder is made:
 | --- | --- | --- |
 | `STRATA_PROTECT` | `all` | the protections below, or `none`, or a list of their names |
 | `STRATA_SANITIZE` | empty | `address` (cl, clang-cl), `address;undefined` (clang-cl), and on Linux `thread` |
-| `STRATA_WARNINGS_AS_ERRORS` | `ON` | a compiler warning stops the build; an app may set it `OFF` |
+| `STRATA_WARNINGS_AS_ERRORS` | `ON` in the host's build, `OFF` for an app built on its own | a compiler warning stops the build (for apps not decided yet: ROADMAP.md, "Night 1: blocked") |
 
-The protections, on Windows (Linux equivalents are written, and proven with the Linux build):
+The protections, on Windows (Linux equivalents are written, and proven with the Linux build). A name
+left out is switched off, also where the compiler would have it on by itself, so `none` is really none:
 
 | Name | Windows switch | What it stops |
 | --- | --- | --- |
-| `guard` | `/guard:cf` | a call through a damaged pointer that does not land on a function's start |
+| `guard` | `/guard:cf` | a call through a damaged pointer that does not land on a function's start (needs `aslr`: Windows checks nothing in a file loaded at a fixed address) |
 | `ehcont` | `/guard:ehcont` | an exception that returns somewhere no `catch` ends (needs `guard`) |
 | `cet` | `/CETCOMPAT` | a return to an address other than the caller (the processor's shadow stack) |
 | `stack` | `/GS` | a function returning after a buffer on its stack was overrun |
-| `sdl` | `/sdl` | unsafe C functions at compile time; a pointer used after `delete` |
+| `sdl` | `/sdl` | unsafe C functions and uninitialised reads at compile time; with cl also a pointer used after `delete`, and `/GS` comes with it. clang-cl ignores `/sdl`, so it gets the compile-time refusals as errors and nothing for the pointer |
 | `aslr` | `/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT` | code at a guessable address; data run as code |
 | `stl` | `_MSVC_STL_HARDENING=1` | an index or size past the end of a standard container |
 
 `node tools/check.mjs --all` proves them from the built files, not from the settings: `dumpbin` must
-find the marks in every program and app library, and `strata_probe` breaks the stack, container,
-call-guard and `/sdl` rules on purpose and must be stopped. `tools\test.ps1 -Sanitize` builds
-everything with the address sanitizer (cl, folder `<build>-asan`) and with address and undefined
-behaviour (clang-cl, `<build>-asan-clang`), runs the whole suite under each, checks each catches a
-planted bug, and prints the first lines of any report.
+find the marks in every program and app library, every object file of every target (the static
+libraries included) must record `/GS`, `/sdl` and the guards, and `strata_probe` breaks the stack,
+shadow stack, container, call-guard and `/sdl` rules on purpose and must be stopped. Each of these
+proofs is first tried on `strata_probe_bare`, built with no protection, where it must fail; otherwise it
+would prove nothing. Making a build folder fails when the `sdl` switches let `strcpy` through.
+`tools\test.ps1 -Sanitize` builds everything with the address sanitizer (cl, folder `<build>-asan`) and
+with address and undefined behaviour (clang-cl, `<build>-asan-clang`), runs the whole suite under each,
+checks each catches a planted bug, and prints the first lines of any report.
 
-What each protection costs alone, measured with `strata_bench` (Release, cl 14.51, best of 6 runs,
-interleaved, on a desktop where other builds were running; in-memory store, so no PostgreSQL time
-hides it). Only lines that moved by more than the noise (about 5 to 10%) are shown:
+What each protection costs, measured with `strata_bench` (Release, cl 14.51, in-memory store so no
+database time hides it; best of 6 runs, all builds interleaved, on a desktop where other builds were
+running). Each column is one build against the build with none; `guard` is built with `aslr`, which
+it needs, and `ehcont` with both. The last column is different: the `all` program itself, run once as
+built and once with only its shadow-stack bit cleared in the file header, so the code is the same byte
+for byte and the difference is the processor's shadow stack alone. Every line is shown:
 
-| Line of `strata_bench` | none | `guard` | `guard` + `ehcont` | `cet` | `stl` | all |
-| --- | --- | --- | --- | --- | --- | --- |
-| C++ virtual call | 1.10 ns | +26% | +19% | +21% | 0% | +68% |
-| Strata method, one implementation | 2.32 ns | +25% | +26% | +20% | -2% | +46% |
-| Strata method, 3 apps chained by super | 6.28 ns | +40% | +33% | +6% | -3% | +46% |
-| model class method, one implementation | 4.54 ns | +17% | +27% | +43% | +13% | +60% |
-| Strata call by name | 33.9 ns | +3% | +8% | +29% | +11% | +52% |
-| read one field of one record | 3.46 ns | +3% | +1% | +46% | +4% | -6% |
-| sum a field over the recordset, per row | 1.26 ns | +18% | +18% | 0% | +51% | +51% |
-| create one record (in-memory store) | 2.40 µs | -9% | -1% | -10% | +3% | +9% |
+| Line of `strata_bench` | none | `aslr` | `guard` | `ehcont` | `stack` | `sdl` | `stl` | `cet` | all | shadow stack, same code |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C++ virtual call | 1.16 ns | -1% | +22% | +23% | 0% | +1% | -3% | +18% | +59% | +39% |
+| Strata method, one implementation | 2.22 ns | 0% | +29% | +31% | +8% | +2% | -1% | +39% | +63% | +29% |
+| C++ virtual, 3 levels calling the base | 1.16 ns | 0% | +22% | +21% | -2% | +1% | 0% | +20% | +62% | +33% |
+| Strata method, 3 apps chained by super | 6.53 ns | 0% | +41% | +40% | 0% | +2% | -7% | +14% | +45% | +10% |
+| the same, written as 3 model classes | 18.1 ns | -1% | +10% | +9% | +4% | +14% | -2% | +17% | +35% | +23% |
+| model class method, one implementation | 4.26 ns | +1% | +20% | +19% | +22% | +27% | -3% | +28% | +78% | +53% |
+| Strata call by name (dynamic arguments) | 35.3 ns | 0% | +8% | +6% | +6% | +6% | +8% | +28% | +50% | +33% |
+| create one record (in-memory store) | 2.59 µs | 0% | +2% | +1% | +2% | 0% | +1% | +6% | +10% | +35% |
+| read one field of one record | 2.86 ns | -1% | -10% | -10% | +21% | +1% | -10% | +12% | +13% | +14% |
+| the same, as `Thing.Amount` in a loop | 3.79 ns | -1% | -1% | 0% | +42% | +20% | 0% | +34% | +66% | +44% |
+| sum a field over the recordset, per row | 1.52 ns | 0% | -14% | -12% | -14% | -1% | +31% | -1% | +28% | +3% |
+| sum a plain `std::vector<double>`, per row | 0.65 ns | 0% | 0% | -2% | -2% | 0% | -2% | 0% | -2% | 0% |
+| password check (Argon2id, 64 MiB, 2 passes) | 83.3 ms | +17% | +11% | +17% | +14% | +15% | +14% | +15% | -1% | 0% |
 
-`stack`, `sdl` and `aslr` alone moved nothing beyond the noise (`/GS` and address randomisation were
-on before, as the compiler's defaults). The rule for keeping a protection is its cost on the
-million-row benchmark (`strata_bigtable`, on PostgreSQL), which has still to be run with them; until
-then all are on. A call costs nanoseconds where a database round trip costs tens of microseconds, so
-these lines are the worst case, not what a request feels.
+How far to trust it: separate builds lay their code out differently, and on lines of a few nanoseconds
+that alone moves a line by 10 to 20% either way. `sdl` includes `/GS`, yet `stack` reads +42% on the
+`Thing.Amount` line and `sdl` +20%; `guard` makes "read one field" 10% faster. The password check is
+OpenSSL's code, which these switches do not touch: its spread (up to 17%) is the machine's own noise.
+Single cells under about 20% from the build columns are therefore not a cost; the patterns across lines
+are. Calls through pointers cost about 20 to 40% with `guard`; a hot loop over checked indexes about 30%
+with `stl`; `aslr` costs nothing. The last column has no layout noise: the shadow stack itself, which
+this Windows 10 22H2 on a Zen 3 processor enforces (strata_probe's `return` rule is stopped), costs 10
+to 50% on every line that calls and returns, and 35% on creating a record. All together cost 45 to 78%
+on the call lines and 10% on creating a record.
+
+These lines are the worst case: a call costs nanoseconds where a database round trip costs tens of
+microseconds. The owner's rule keeps or drops a protection by what it costs alone on the million-row
+benchmark (`strata_bigtable`, on PostgreSQL), which has still to be run with them; until then all are on
+(ROADMAP.md, "Night 1: blocked").
 
 ## Write an app
 
