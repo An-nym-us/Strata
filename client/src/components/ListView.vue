@@ -34,6 +34,7 @@ export default {
     state.lists[props.action.id] = view
     const data = reactive({ records: [], count: 0, groups: [], sums: {}, loading: true, typed: view.text, panel: false })
     const selected = reactive(new Set())
+    const may = props.screens.may // what the user may do here: no button for the rest
 
     const domain = () => {
       const chosen = parts.filters.filter((filter) => view.filters.includes(filter.name)).map((filter) => filter.domain)
@@ -192,7 +193,7 @@ export default {
 
     onMounted(load)
     return {
-      columns, parts, view, data, selected, rows, grouping, limit, nameOf, isNumber,
+      columns, parts, view, data, selected, may, rows, grouping, limit, nameOf, isNumber,
       activeFilters, search, toggleFilter, sortable, sortBy, sortMark, turn, groupBy, open, toggle, toggleAll, removeSelected, toggleGroup, isTags, show, number,
     }
   },
@@ -209,9 +210,9 @@ export default {
 <div class="list-page">
   <div class="cp">
     <div class="cp-left">
-      <button class="btn primary" @click="open('new')">{{ t('New') }}</button>
+      <button v-if="may.create" class="btn primary" @click="open('new')">{{ t('New') }}</button>
       <h1 class="title">{{ action.name }}</h1>
-      <button v-if="selected.size" class="btn danger" @click="removeSelected">{{ t('Delete') }} ({{ selected.size }})</button>
+      <button v-if="may.unlink && selected.size" class="btn danger" @click="removeSelected">{{ t('Delete') }} ({{ selected.size }})</button>
     </div>
     <div class="cp-search">
       <div class="searchbox">
@@ -248,7 +249,7 @@ export default {
     <table class="grid">
       <thead>
         <tr>
-          <th class="check"><input v-if="!grouping" type="checkbox" :checked="data.records.length > 0 && data.records.every((record) => selected.has(record.id))" @change="toggleAll" aria-label="Select all"></th>
+          <th class="check"><input v-if="may.unlink && !grouping" type="checkbox" :checked="data.records.length > 0 && data.records.every((record) => selected.has(record.id))" @change="toggleAll" aria-label="Select all"></th>
           <th v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field), sortable: sortable(column) }" @click="sortBy(column)">{{ column.label }}{{ sortMark(column) }}</th>
         </tr>
       </thead>
@@ -265,7 +266,7 @@ export default {
             <td></td><td :colspan="columns.length" class="muted">{{ t('the first {0} of {1}', row.group.records.length, row.group.count.toLocaleString()) }}</td>
           </tr>
           <tr v-else class="record-row" :class="{ picked: selected.has(row.record.id) }" @click="open(row.record.id)">
-            <td class="check" @click.stop><input type="checkbox" :checked="selected.has(row.record.id)" @change="toggle(row.record.id)" aria-label="Select"></td>
+            <td class="check" @click.stop><input v-if="may.unlink" type="checkbox" :checked="selected.has(row.record.id)" @change="toggle(row.record.id)" aria-label="Select"></td>
             <td v-for="column in columns" :key="column.name" :class="{ num: isNumber(column.field) }">
               <template v-if="isTags(column)"><span v-for="id in row.record[column.name] || []" :key="id" class="tag">{{ nameOf(column.field.model, id) }}</span></template>
               <template v-else>{{ show(row.record, column) }}</template>

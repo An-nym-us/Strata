@@ -20,9 +20,10 @@ export default {
   setup(props) {
     const form = inject('form')
     const name = props.field.name
-    const state = reactive({ columns: [], fields: {}, editable: false, ready: false, hiddenCount: 0 })
+    const state = reactive({ columns: [], fields: {}, editable: false, ready: false, hiddenCount: 0, may: {} })
     const lines = computed(() => (form.lines[name] || []).filter((line) => !line.removed))
-    const canEdit = computed(() => state.editable && !props.readonly)
+    // Lines are typed in place only by someone who may change records of their model.
+    const canEdit = computed(() => state.editable && !props.readonly && state.may.write === true)
 
     onMounted(() =>
       attempt(async () => {
@@ -30,6 +31,7 @@ export default {
         const screens = await loadViews(props.field.model, [[false, 'list']])
         const arch = inner || screens.list
         state.fields = screens.fields
+        state.may = screens.may
         // The column that points back at this record says nothing here.
         state.columns = listColumns(arch, screens.fields).filter((column) => column.name !== props.field.inverse && !isMany(column.field))
         state.editable = Boolean(arch.attrs.editable)
@@ -78,10 +80,10 @@ export default {
       </tr>
     </thead>
     <tbody>
-      <x2many-row v-for="line in lines" :key="line.key" :line="line" :columns="state.columns" :fields="state.fields" :model="field.model" :editable="canEdit" @remove="remove(line)"></x2many-row>
+      <x2many-row v-for="line in lines" :key="line.key" :line="line" :columns="state.columns" :fields="state.fields" :model="field.model" :editable="canEdit" :removable="state.may.unlink === true" @remove="remove(line)"></x2many-row>
     </tbody>
   </table>
   <div v-if="state.hiddenCount" class="muted lines-more">+ {{ state.hiddenCount.toLocaleString() }}</div>
-  <button v-if="state.ready && canEdit" class="btn link" type="button" @click="add">{{ t('Add a line') }}</button>
+  <button v-if="state.ready && canEdit && state.may.create" class="btn link" type="button" @click="add">{{ t('Add a line') }}</button>
 </div>
 </template>

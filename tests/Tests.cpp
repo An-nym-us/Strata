@@ -5407,6 +5407,15 @@ static void LoginTests(const std::string& Postgres)
 		CHECK(!Has(AskAs(Sal, "GET", "/api/models/res.partner").Body.dump(), "\"apps\"") && Has(AskAs(Admin, "GET", "/api/models/res.partner").Body.dump(), "\"apps\""));
 		CHECK(!Has(AskAs(Sal, "GET", "/api/nowhere").Error(), "apps"));
 
+		// What a user may do with a model comes with its screens, so that a client shows no button the server would refuse.
+		const auto May = [&](const Server::FHeaders& Who, const char* Model)
+		{ return On(Who, Model, "get_views", J(R"({"views": [[null, "list"]]})")).Body["may"].dump(); };
+		CHECK_EQ(May(Eva, "res.partner"), std::string(R"({"create":false,"unlink":false,"write":false})")); // she reads contacts, no more
+		CHECK_EQ(May(Sal, "res.partner"), std::string(R"({"create":true,"unlink":false,"write":true})"));
+		CHECK_EQ(May(Sal, "sale.order"), std::string(R"({"create":true,"unlink":false,"write":true})")); // deleting orders is the sales administrator's
+		CHECK_EQ(May(Admin, "sale.order"), std::string(R"({"create":true,"unlink":true,"write":true})"));
+		CHECK_EQ(AskAs(Sal, "GET", "/api/models/sale.order").Body["may"].dump(), May(Sal, "sale.order"));
+
 		// H1, menus: only what a user's roles are given, and only what opens something they may read.
 		const auto MenusOf = [&](const Server::FHeaders& Who)
 		{ return AskAs(Who, "GET", "/api/menus").Body; };

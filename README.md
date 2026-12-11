@@ -434,6 +434,7 @@ left out of everything that lists.
 | a field that lists records (`order_ids`) | whoever may not read the model listed | the same |
 | a `Secret()` field | everyone outside | the same |
 | part of a screen with `groups=` | whoever holds none of the roles | taken out of the view, with any page or group it leaves empty; the attribute itself is never sent |
+| New, Save, Delete, and adding or removing lines | whoever's roles do not allow it on the model | the server says what the user may do (`may`, with a model's screens and its description); the web client leaves the other buttons out and shows the record read-only. A record rule may still refuse one record: that is said when it is tried |
 | the list of apps, and which app gave a field or a method | whoever does not administer the database (Settings) | `/api/apps` is answered as a path that leads nowhere; the names are left out of `GET /api` and of a model's description |
 
 Someone who is allowed something on a model is told plainly what they may not do with
@@ -885,7 +886,7 @@ form and search from its fields.
 | --- | --- |
 | `GET /api/menus` | the menu as a tree; each entry has its action's model and id |
 | `GET /api/actions/<id>` | a window action: model, kinds of view, conditions and context as JSON |
-| `POST /api/models/<model>/get_views` | `{"views": [[false, "list"], [false, "form"], [false, "search"]]}` gives each view's XML, combined, and the model's fields |
+| `POST /api/models/<model>/get_views` | `{"views": [[false, "list"], [false, "form"], [false, "search"]]}` gives each view's XML, combined, the model's fields, and `may`: which of create, write and unlink the user's roles allow, so that a client shows no button for the rest |
 
 In C++, `Base::GetView(Env["sale.order"], 0, "form")` gives the same. Add
 `"context": {"lang": "fr"}` (POST) for menus, action names, labels and the

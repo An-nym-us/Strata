@@ -948,9 +948,22 @@ namespace Strata::Server
 			return Out;
 		}
 
+		// What the person asking may do with the model's records besides reading them, by the rights
+		// of their roles: a client leaves out the buttons that would be refused. A record rule may
+		// still refuse a single record; that is found when it is tried.
+		FJson MayJson(const FModelClass* Model)
+		{
+			FJson Json = FJson::object();
+			Json["create"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_CREATE);
+			Json["write"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_WRITE);
+			Json["unlink"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_UNLINK);
+			return Json;
+		}
+
 		FJson ModelJson(const FModelClass* Model)
 		{
 			FJson Json = ModelSummary(Model);
+			Json["may"] = MayJson(Model);
 			if (Model->RecName)
 			{
 				Json["name_field"] = NameOf(Model->RecName);
@@ -1795,6 +1808,7 @@ namespace Strata::Server
 				FJson Out = FJson::object();
 				Out["model"] = Model->NameS;
 				Out["views"] = std::move(Views);
+				Out["may"] = MayJson(Model);
 				Out["fields"] = ModelJson(Model)["fields"];
 				return Out;
 			}

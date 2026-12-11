@@ -116,13 +116,16 @@ export function loadAction(id) {
   return actions.get(id)
 }
 
-// A model's views, read into trees, and its fields by name.
+// A model's views, read into trees, its fields by name, and what the user may do
+// with its records (`may`: create, write, unlink) as the server said it. What the
+// server did not say is not offered: the screens show no button for it.
 // `views` is what get_views takes: [[view id or false, 'list'], ...].
 export function loadViews(model, views) {
   const key = `${model}|${JSON.stringify(views)}`
   if (!screens.has(key)) {
     const asked = api.model(model, 'get_views', { views }).then((got) => {
-      const out = { model, fields: {}, ids: {} }
+      const said = got.may || {}
+      const out = { model, fields: {}, ids: {}, may: { create: said.create === true, write: said.write === true, unlink: said.unlink === true } }
       for (const field of got.fields) {
         out.fields[field.name] = field
       }

@@ -20,7 +20,7 @@ globalThis.fetch = async (url, options) => {
 }
 
 const { api, session } = await import('../src/api.js')
-const { begin, changePassword, logIn, logOut, state } = await import('../src/store.js')
+const { begin, changePassword, loadViews, logIn, logOut, state } = await import('../src/store.js')
 const { problemText } = await import('../src/texts.js')
 
 const refusal = (status, code, message = 'refused') => [status, { error: { message, code } }]
@@ -130,6 +130,17 @@ test('the server asking for a new password in the middle of work shows that scre
   server = () => refusal(403, '')
   await assert.rejects(api.model('res.partner', 'read', { ids: [1] }), { status: 403 })
   assert.equal(session.user.must_change_password, false)
+})
+
+test('a screen offers only what the server said the user may do, and nothing when it said nothing', async () => {
+  const answer = (may) => () => [200, { model: 't.thing', views: {}, fields: [{ name: 'name', type: 'char' }], ...(may ? { may } : {}) }]
+  server = answer({ create: true, write: false, unlink: false })
+  assert.deepEqual((await loadViews('t.thing', [[false, 'list']])).may, { create: true, write: false, unlink: false })
+  server = answer(null)
+  assert.deepEqual((await loadViews('t.other', [[false, 'list']])).may, { create: false, write: false, unlink: false })
+  // Only a plain yes counts.
+  server = answer({ create: 'yes', write: 1, unlink: true })
+  assert.deepEqual((await loadViews('t.third', [[false, 'list']])).may, { create: false, write: false, unlink: true })
 })
 
 test('logging out forgets what was read for the user', async () => {

@@ -26,6 +26,7 @@ export default {
     const missing = ref(false)
     let original = {}
     let leaving = false
+    const may = props.screens.may // what the user may do with these records
 
     // What the fields and buttons inside the form work with.
     const form = reactive({
@@ -33,7 +34,8 @@ export default {
       fields,
       values: {},
       id: props.recordId,
-      locked: false,
+      // Nothing can be typed into a record the user may not change, or a new one they may not make.
+      locked: computed(() => (form.id ? !may.write : !may.create)),
       busy: true,
       touched: 0,
       lines: {}, // one2many field -> [{ key, id, values, original, removed }]
@@ -248,9 +250,10 @@ export default {
     const guard = () => leaving || !dirty.value || window.confirm(t('Discard the changes?'))
     onBeforeRouteLeave(guard)
     onBeforeRouteUpdate(guard)
-    onMounted(load)
+    // A new record asked for by its address, by someone who may not make one: back to the list.
+    onMounted(() => (!form.id && !may.create ? back() : load()))
 
-    return { arch, form, version, missing, dirty, title, save, discard, remove, back, another }
+    return { arch, form, version, missing, dirty, title, may, save, discard, remove, back, another }
   },
 }
 </script>
@@ -259,16 +262,16 @@ export default {
 <div class="form-page">
   <div class="cp">
     <div class="cp-left">
-    <button v-if="form.id" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
+    <button v-if="form.id && may.create" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
     <h1 class="title"><a class="crumb" href="#" @click.prevent="back">{{ action.name }}</a> <span class="crumb-sep">/</span> {{ title }}</h1>
-    <template v-if="dirty || !form.id">
+    <template v-if="(dirty || !form.id) && !form.locked">
       <button class="btn" :class="{ primary: !form.id }" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
       <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
       <span v-if="dirty" class="muted unsaved">{{ t('Unsaved changes') }}</span>
     </template>
     </div>
     <div class="cp-right">
-    <button v-if="form.id && !missing" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
+    <button v-if="form.id && !missing && may.unlink" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
     </div>
   </div>
   <div v-if="missing" class="empty"><p class="empty-title">{{ t('This record no longer exists.') }}</p></div>
