@@ -30,7 +30,10 @@ namespace Strata::Core::Crypto
 
 		// Costs a kept text may ask for at most. A kept text is data: one that asks for
 		// terabytes of memory or a billion passes must not be able to stop the server.
-		constexpr uint32_t MostMemoryKiB = 1024 * 1024;
+		// No more memory than a new password gets: the Argon2idAtOnce turns count runs, so
+		// this is what bounds what they hold together (4 x 64 MiB). Up to 64 passes keep a
+		// turn about 3 s here.
+		constexpr uint32_t MostMemoryKiB = MemoryNowKiB;
 		constexpr uint32_t MostPasses = 64;
 		constexpr uint32_t MostLanes = 16;
 		constexpr uint32_t MostRounds = 10'000'000;

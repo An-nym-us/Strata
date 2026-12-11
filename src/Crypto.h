@@ -55,7 +55,8 @@ namespace Strata::Core::Crypto
 	bool SelfTest(std::string& Err);
 
 	// At most this many Argon2id runs go at once in the process; the others wait their
-	// turn. One run takes 64 MiB, so a crowd of logins takes 256 MiB at most.
+	// turn. A run takes 64 MiB at most (a kept text asking for more is refused), so a
+	// crowd of logins takes 256 MiB at most.
 	constexpr int Argon2idAtOnce = 4;
 	// The most Argon2id runs seen going at the same time since the last call, which starts
 	// the count again. For tests.

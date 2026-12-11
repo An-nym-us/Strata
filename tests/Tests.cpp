@@ -3899,6 +3899,19 @@ static void CryptoTests()
 		CHECK_EQ(Failed.load(), 0);
 		CHECK_EQ(Crypto::Argon2idMostAtOnce(), Crypto::Argon2idAtOnce); // never more, and the four turns are used
 	});
+	Run("passwords: a kept text asking for more than 64 MiB is refused, so four turns hold 256 MiB at most", []
+	{
+		// Right texts for the password, at the limit and 8 KiB past it: only the size refuses one.
+		const std::string Salt = Crypto::RandomBytes(16);
+		const auto Kept = [&Salt](uint32_t MemoryKiB)
+		{
+			const std::string Hash = Crypto::Argon2id("correct horse", Salt, 1, MemoryKiB, 1, {}, {}, 32);
+			return "$argon2id$v=19$m=" + std::to_string(MemoryKiB) + ",t=1,p=1$" + Crypto::ToBase64(Salt, Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Hash, Crypto::EBase64::Plain);
+		};
+		bool bReplace = false;
+		CHECK(Crypto::CheckPassword("correct horse", Kept(64 * 1024), bReplace) && bReplace);
+		CHECK(!Crypto::CheckPassword("correct horse", Kept(64 * 1024 + 8), bReplace));
+	});
 	Run("passwords: a kept password checks, a wrong one does not, and no two are kept alike", []
 	{
 		const std::string Kept = Crypto::HashPassword("correct horse");

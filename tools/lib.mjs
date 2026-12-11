@@ -17,7 +17,7 @@ export const AREAS = [
   ['client', 'The web client (Vue): draws menus, lists and forms from what the server sends'],
   ['tests', 'The C++ test program and its fixtures'],
   ['bench', 'Speed measurements'],
-  ['cmake', 'What an app needs to build against Strata'],
+  ['cmake', 'What an app needs to build against Strata, and how the host finds OpenSSL'],
   ['tools', 'This index, the self-check, and the build and test scripts'],
   ['.', 'Project files'],
 ]

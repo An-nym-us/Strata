@@ -8,7 +8,7 @@
 #   STRATA_PG_ROOT         a PostgreSQL installation; with STRATA_TEST_POSTGRES the tests also run on it
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
 #   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT;
-#                          CMakeLists.txt gives the order, and each build prints the one it used)
+#                          cmake/StrataOpenSSL.cmake gives the order, and each build prints the one it used)
 param([switch]$Cross)
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -38,7 +38,7 @@ function Build([string]$Studio, [string]$Source, [string]$Out, [string]$Options)
     return $false
 }
 
-# Prints the OpenSSL a host build folder uses, as CMakeLists.txt recorded it (STRATA_OPENSSL);
+# Prints the OpenSSL a host build folder uses, as cmake/StrataOpenSSL.cmake recorded it (STRATA_OPENSSL);
 # false when it recorded none.
 function OpenSsl([string]$Name, [string]$Out) {
     $used = Select-String -Path (Join-Path $Out "CMakeCache.txt") -Pattern "^STRATA_OPENSSL:INTERNAL=(.*)$" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -64,6 +64,12 @@ if ((Build $latest $root $build "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER
     Write-Host "error: the build failed"
     exit 1
 }
+
+# ---- the OpenSSL lookup keeps its order (tests/cmake/OpenSslLookup.cmake), tried with the OpenSSL just used ----
+$include = Select-String -Path (Join-Path $build "CMakeCache.txt") -Pattern "^OPENSSL_INCLUDE_DIR:PATH=(.*)$" | Select-Object -First 1
+$cmake = Join-Path $latest "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+$lookup = @("-DROOT=$(Split-Path -Parent $include.Matches[0].Groups[1].Value)", "-DVCVARS=$(Join-Path $latest 'VC\Auxiliary\Build\vcvars64.bat')", "-DOUT=$build-openssl", "-P", (Join-Path $root "tests\cmake\OpenSslLookup.cmake"))
+if (-not (Test "OpenSSL lookup" $cmake $lookup)) { $failed = $true }
 
 # ---- the same with PostgreSQL ----
 if ($env:STRATA_PG_ROOT -and $database) {
