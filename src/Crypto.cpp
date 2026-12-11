@@ -10,7 +10,10 @@
 #include <openssl/params.h>
 #include <openssl/rand.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <climits>
 #include <memory>
 #include <semaphore>
 #include <vector>
@@ -125,29 +128,35 @@ namespace Strata::Core::Crypto
 
 	std::string ToBase64(std::string_view Bytes, EBase64 Kind)
 	{
-		static const char* Standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-		static const char* Url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-		static const char* Passlib = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./";
-		const char* Table = Kind == EBase64::Url ? Url : Kind == EBase64::Passlib ? Passlib
-		                                                                          : Standard;
-		std::string Out;
-		Out.reserve((Bytes.size() + 2) / 3 * 4);
-		for (size_t At = 0; At < Bytes.size(); At += 3)
+		if (Bytes.empty())
 		{
-			const size_t Left = Bytes.size() - At;
-			const uint32_t Three = static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At])) << 16 |
-			                       (Left > 1 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 1])) << 8 : 0) |
-			                       (Left > 2 ? static_cast<uint32_t>(static_cast<unsigned char>(Bytes[At + 2])) : 0);
-			Out += Table[Three >> 18];
-			Out += Table[Three >> 12 & 63];
-			if (Left > 1 || Kind == EBase64::Standard)
-			{
-				Out += Left > 1 ? Table[Three >> 6 & 63] : '=';
-			}
-			if (Left > 2 || Kind == EBase64::Standard)
-			{
-				Out += Left > 2 ? Table[Three & 63] : '=';
-			}
+			return {};
+		}
+		if (Bytes.size() > static_cast<size_t>(INT_MAX) / 2)
+		{
+			throw FError("too many bytes to write as base64 in one piece");
+		}
+		// OpenSSL writes the standard form, padded with '='. The other forms are the same text
+		// without the padding and with the two characters that differ between them swapped:
+		// "-_" fits a URL or a cookie, "./" is passlib's (Odoo's kept passwords).
+		std::string Out((Bytes.size() + 2) / 3 * 4 + 1, '\0'); // and the zero OpenSSL ends it with
+		const int Wrote = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(Out.data()), reinterpret_cast<const unsigned char*>(Bytes.data()), static_cast<int>(Bytes.size()));
+		Out.resize(static_cast<size_t>(std::max(Wrote, 0)));
+		if (Kind == EBase64::Standard)
+		{
+			return Out;
+		}
+		while (!Out.empty() && Out.back() == '=')
+		{
+			Out.pop_back();
+		}
+		if (Kind != EBase64::Plain)
+		{
+			std::replace(Out.begin(), Out.end(), '+', Kind == EBase64::Url ? '-' : '.');
+		}
+		if (Kind == EBase64::Url)
+		{
+			std::replace(Out.begin(), Out.end(), '/', '_');
 		}
 		return Out;
 	}
@@ -155,59 +164,55 @@ namespace Strata::Core::Crypto
 	bool FromBase64(std::string_view Text, EBase64 Kind, std::string& Out)
 	{
 		Out.clear();
-		const bool bPasslib = Kind == EBase64::Passlib;
-		uint32_t Bits = 0;
-		int Have = 0;
-		size_t Pad = 0;
-		for (char Ch : Text)
+		// OpenSSL reads the standard form, padded, on one line. The text is brought to that first:
+		// line ends go, and the two characters a form writes differently are swapped back.
+		std::string Standard(Text);
+		if (Kind == EBase64::Passlib)
 		{
-			int Value;
-			if (Ch >= 'A' && Ch <= 'Z')
+			if (Standard.find_first_of("+=") != std::string::npos)
 			{
-				Value = Ch - 'A';
+				return false; // passlib writes '.' for '+' and never pads
 			}
-			else if (Ch >= 'a' && Ch <= 'z')
-			{
-				Value = Ch - 'a' + 26;
-			}
-			else if (Ch >= '0' && Ch <= '9')
-			{
-				Value = Ch - '0' + 52;
-			}
-			else if (bPasslib ? Ch == '.' : Ch == '+' || Ch == '-')
-			{
-				Value = 62;
-			}
-			else if (Ch == '/' || (!bPasslib && Ch == '_'))
-			{
-				Value = 63;
-			}
-			else if (Ch == '=' && !bPasslib)
-			{
-				++Pad;
-				continue;
-			}
-			else if ((Ch == '\n' || Ch == '\r') && !bPasslib)
-			{
-				continue;
-			}
-			else
-			{
-				return false;
-			}
-			if (Pad)
-			{
-				return false; // data after the padding
-			}
-			Bits = Bits << 6 | static_cast<uint32_t>(Value);
-			Have += 6;
-			if (Have >= 8)
-			{
-				Have -= 8;
-				Out += static_cast<char>(Bits >> Have & 255);
-			}
+			std::replace(Standard.begin(), Standard.end(), '.', '+');
 		}
-		return Pad <= 2;
+		else
+		{
+			std::erase_if(Standard, [](char Ch)
+			{
+				return Ch == '\n' || Ch == '\r';
+			});
+			std::replace(Standard.begin(), Standard.end(), '-', '+');
+			std::replace(Standard.begin(), Standard.end(), '_', '/');
+		}
+		size_t Given = 0;
+		for (; !Standard.empty() && Standard.back() == '='; ++Given)
+		{
+			Standard.pop_back();
+		}
+		// OpenSSL lets some other characters pass as line ends; nothing but the 64 does here.
+		const bool bOnlyThe64 = std::all_of(Standard.begin(), Standard.end(), [](unsigned char Ch)
+		{
+			return std::isalnum(Ch) || Ch == '+' || Ch == '/';
+		});
+		if (Given > 2 || !bOnlyThe64 || Standard.size() % 4 == 1 || Standard.size() > static_cast<size_t>(INT_MAX) - 4)
+		{
+			return false;
+		}
+		if (Standard.empty())
+		{
+			return true;
+		}
+		const size_t Pad = (4 - Standard.size() % 4) % 4;
+		Standard.append(Pad, '=');
+		Out.resize(Standard.size() / 4 * 3);
+		const int Read = EVP_DecodeBlock(reinterpret_cast<unsigned char*>(Out.data()), reinterpret_cast<const unsigned char*>(Standard.data()), static_cast<int>(Standard.size()));
+		if (Read < 0 || static_cast<size_t>(Read) < Pad)
+		{
+			Out.clear();
+			return false;
+		}
+		Out.resize(static_cast<size_t>(Read) - Pad); // OpenSSL counts the padding as bytes
+		return true;
 	}
 
 	std::string RandomBytes(size_t Count)
@@ -227,14 +232,22 @@ namespace Strata::Core::Crypto
 
 	std::string Hex(std::string_view Bytes)
 	{
-		static const char* Digits = "0123456789abcdef";
-		std::string Out;
-		Out.reserve(Bytes.size() * 2);
-		for (unsigned char Byte : Bytes)
+		if (Bytes.empty())
 		{
-			Out += Digits[Byte >> 4];
-			Out += Digits[Byte & 15];
+			return {};
 		}
+		// OpenSSL's own writer; it gives capital letters, and hashes are kept and compared in small ones.
+		std::string Out(Bytes.size() * 2 + 1, '\0');
+		size_t Wrote = 0;
+		if (!OPENSSL_buf2hexstr_ex(Out.data(), Out.size(), &Wrote, reinterpret_cast<const unsigned char*>(Bytes.data()), Bytes.size(), '\0'))
+		{
+			throw FError("bytes could not be written as hexadecimal");
+		}
+		Out.resize(Bytes.size() * 2);
+		std::transform(Out.begin(), Out.end(), Out.begin(), [](unsigned char Ch)
+		{
+			return static_cast<char>(std::tolower(Ch));
+		});
 		return Out;
 	}
 

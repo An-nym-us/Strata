@@ -174,6 +174,19 @@ const unmarkedReads = (file, text) => {
   if (unmarkedReads('probe', probe).length !== 1 || unmarkedReads('probe', probe.replace('\tauto', '\t// access: none, a probe\n\tauto')).length !== 0) {
     problems.push('the rule on direct storage reads does not catch its own probe')
   }
+  // The server answers for users only: its files cannot make the system's environment (Host::NewEnv()),
+  // so no route can forget who it works for. What needs the system (finding a session) is Auth.cpp's.
+  const systemEnv = (file, text) =>
+    text
+      .split('\n')
+      .map((line, at) => (/\bNewEnv\(\)/.test(line.replace(/\/\/.*$/, '')) ? `${file}:${at + 1} makes the system's environment: the server works for the user who is logged in (Host::NewEnvAs)` : ''))
+      .filter(Boolean)
+  for (const file of ['src/Server.cpp', 'src/Session.cpp']) {
+    problems.push(...systemEnv(file, read(file)))
+  }
+  if (systemEnv('probe', 'auto Handle = Host::NewEnv();').length !== 1 || systemEnv('probe', 'auto Handle = Host::NewEnvAs(Who.Uid); // not NewEnv()').length !== 0) {
+    problems.push('the rule on system environments in the server does not catch its own probe')
+  }
   // Models no access row names are the administrators' alone: listed, so that one left out by mistake shows.
   const models = new Set()
   for (const file of files.filter((name) => /^apps\/.*\.(h|cpp)$/.test(name) || name === 'include/Strata/BaseModels.h')) {

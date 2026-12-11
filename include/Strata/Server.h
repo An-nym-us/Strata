@@ -5,6 +5,16 @@
 // own transaction, which is committed if the request succeeds and thrown away
 // if it fails.
 //
+// Every request is a user's: it carries the session cookie that logging in gave,
+// or an API key ("Authorization: Bearer <key>"). Without one the answer is 401.
+//   POST /api/session/login                 {"login": ..., "password": ...}: sets the cookie
+//   POST /api/session/logout
+//   GET  /api/session                       who the request is for
+//   POST /api/session/password              {"old": ..., "new": ...}: change one's own password
+//   POST /api/session/password/give         {"id": user, "new": ..., "password": one's own}: for who manages users
+//   GET  /api/session/apikeys               one's own keys;  POST {"name", "password"} makes one, shown once
+//   POST /api/session/apikeys/revoke        {"id": ...}
+//
 //   GET  /api                               the server and its installed apps
 //   GET  /api/apps                          every mounted app
 //   GET  /api/models                        the models
@@ -39,13 +49,15 @@ namespace Strata::Server
 	{
 		int Status = 200; // 0 from Request(): the server could not be reached, and `Body` says why
 		std::string Body; // JSON
-		FHeaders Headers; // filled in by Request() only
+		FHeaders Headers; // from Handle(): the cookies to set and when to try again; from Request(): everything the server sent
 		std::string Header(const std::string& Name) const;
 	};
 
 	// Answers one request without any network involved. This is what the HTTP
 	// server calls for each request it accepts.
-	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body);
+	// `In`: the request's Cookie and Authorization headers, which say who it is for. A request
+	// for no one is answered 401, except the session routes (POST /api/session/login).
+	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In = {});
 
 	// Searches return at most this many records unless the request sets "limit".
 	inline constexpr unsigned DefaultLimit = 100;
@@ -58,7 +70,7 @@ namespace Strata::Server
 		FServer(const FServer&) = delete;
 		FServer& operator=(const FServer&) = delete;
 
-		// Starts answering requests on background threads. Strata has no logins yet,
+		// Starts answering requests on background threads. Connections are not encrypted yet,
 		// so only addresses of this computer are accepted ("127.0.0.1", "localhost",
 		// "::1"), and requests that a web page on another site makes are refused.
 		// `Port` 0 picks a free one. It refuses to start when the password hash (Argon2id)

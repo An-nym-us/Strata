@@ -927,6 +927,42 @@ namespace Strata::Core
 		}
 	}
 
+	void RequireReadable(FEnv* Env, FCache* Cache, const st_rs& Records)
+	{
+		if (Env->bSu || !Records.n)
+		{
+			return;
+		}
+		RequireRight(Env, Cache->Cls, ST_PERM_READ);
+		if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+		{
+			return;
+		}
+		Flush(Env);
+		std::vector<uint32_t> Rows(Records.rows, Records.rows + Records.n);
+		KeepReadable(Env, Cache, Rows);
+		std::vector<st_id> Hidden;
+		for (uint32_t Index = 0; Index < Records.n; ++Index)
+		{
+			if (Cache->Seen[Records.rows[Index]] != 1)
+			{
+				Hidden.push_back(Cache->Ids[Records.rows[Index]]);
+			}
+		}
+		if (!Hidden.empty())
+		{
+			throw FAccessError(OutOfReach(Cache->Cls, ST_PERM_READ, Hidden));
+		}
+	}
+
+	void RequireNotSecret(const FEnv* Env, const FModelClass* Model, const FField& Field, const char* Use)
+	{
+		if (!Env->bSu && (Field.Flags & ST_FF_SECRET))
+		{
+			throw FAccessError("'" + Model->NameS + "." + std::string(NameOf(Field.Name)) + "' is kept secret: records cannot be " + Use + " it");
+		}
+	}
+
 	// The records of a list a user under record rules may read, in the list's order: what
 	// following a link to many records gives them.
 	static std::vector<st_id> ReadableOf(FEnv* Env, FModelClass* Co, const std::vector<st_id>& Ids)
@@ -2810,6 +2846,10 @@ namespace Strata::Core
 				throw FError("model '" + Model->NameS + "' has no field '" + Head + "'");
 			}
 			const FField& Field = Model->Fields[Fi];
+			if (GSearching)
+			{ // a search by a secret would tell what it is, a guess at a time
+				RequireNotSecret(GSearching, Model, Field, "searched by");
+			}
 
 			if (Field.bInherited)
 			{ // kept on the delegated parent record: the condition applies there
@@ -3105,6 +3145,13 @@ namespace Strata::Core
 				FCache* Cache = C(Call->self.cache);
 				FModelClass* Model = Cache->Cls;
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
+				for (uint32_t Index = 0; Index < Domain.norder; ++Index)
+				{ // the order of the answer would tell a secret too
+					if (const int Fi = Model->Find(Domain.order[Index].field); Fi >= 0)
+					{
+						RequireNotSecret(Env, Model, Model->Fields[Fi], "sorted by");
+					}
+				}
 				const FStorePage Page = SearchPage(Model, Domain);
 				Flush(Env); // stored computed values that are out of date are settled first
 				// access: SearchTerms added the record rules
@@ -3623,6 +3670,7 @@ namespace Strata::Core
 						throw FError("model '" + Model->NameS + "' has no field '" + Name + "'");
 					}
 					const FField& Field = Model->Fields[Index];
+					RequireNotSecret(Env, Model, Field, "grouped or totalled by");
 					if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
 					{
 						throw FError("'" + Spec + "': totals and groups work on fields stored with the record itself");

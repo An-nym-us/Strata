@@ -953,6 +953,10 @@ namespace Strata::Core
 		// Each text's characters times the elements it is inside: what reading the text of every
 		// element (an XPath condition like [field='x'] does) copies.
 		size_t DeepText = 0;
+		// "<filter> has the attribute 'domain' twice" for the first element that does, or empty.
+		// XML does not allow it; the reader used here does, and a reader of the element would then
+		// see one of the two and a writer change the other.
+		std::string Repeated;
 	};
 	FXmlShape XmlShape(const pugi::xml_document& Doc);
 	inline constexpr int DeepestXml = 100;
@@ -994,6 +998,14 @@ namespace Strata::Core
 	// Throws an FAccessError unless the user may do `Perm` to every one of these records by the
 	// record rules: one query. A record that is missing and one that is out of reach read the same.
 	void RequireRows(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
+	// The check at the server's edge, before records are sent: the user must be allowed to read
+	// every one of them, whatever loaded them into the cache (code under sudo may have, and
+	// what sudo loaded can be read again by the same request). Throws an FAccessError.
+	void RequireReadable(FEnv* Env, FCache* Cache, const st_rs& Records);
+	// Throws an FAccessError when a checked user searches, sorts, groups or totals by a secret
+	// field (a password, a key, a token's hash): the answer would tell it a guess at a time.
+	// `Use` ends the sentence "records cannot be ... it".
+	void RequireNotSecret(const FEnv* Env, const FModelClass* Model, const FField& Field, const char* Use);
 	// What a user is told about records the rules keep from them, and about ones that do not exist.
 	std::string OutOfReach(const FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is

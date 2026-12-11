@@ -47,6 +47,10 @@ namespace Strata::Core
 		void CheckShape(const FRecordset& View, const pugi::xml_document& Doc, const std::string& What)
 		{
 			const FXmlShape Shape = XmlShape(Doc);
+			if (!Shape.Repeated.empty())
+			{
+				ViewFail(View, "its XML is not well-formed: " + Shape.Repeated);
+			}
 			if (Shape.Depth > DeepestXml)
 			{
 				ViewFail(View, What + " nested more than " + std::to_string(DeepestXml) + " deep");
@@ -755,13 +759,12 @@ namespace Strata::Core
 				const pugi::xml_attribute Written = Node.attribute(Name);
 				const std::string Twin = std::string(Name) + "-json";
 				std::string Json;
+				while (Node.remove_attribute(Twin.c_str()))
+				{ // every one of them, should a view kept from before hold the attribute twice
+				}
 				if (Written && PythonToJson(Written.value(), Json))
 				{
-					(Node.attribute(Twin.c_str()) ? Node.attribute(Twin.c_str()) : Node.append_attribute(Twin.c_str())).set_value(Json.c_str());
-				}
-				else
-				{
-					Node.remove_attribute(Twin.c_str());
+					Node.append_attribute(Twin.c_str()).set_value(Json.c_str());
 				}
 			}
 			if (!GLang.empty())
@@ -785,7 +788,10 @@ namespace Strata::Core
 		FVals ViewOf(TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view AskedType)
 		{
 			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
-			const Strata::FEnv Env = Self.Env();
+			// Whoever may read a model may have its screens; the views themselves are the
+			// administrators' to change, so they are read as the system (as Odoo reads them).
+			Self.CheckAccess(EPerm::Read);
+			const Strata::FEnv Env = Self.Env().Sudo();
 			const FRecordset Views = Env["ir.ui.view"];
 			std::string Type(AskedType == "tree" ? std::string_view("list") : AskedType);
 			FRecordset View;
@@ -847,13 +853,22 @@ namespace Strata::Core
 			const size_t Text = std::strlen(At.value());
 			Shape.Characters += Text;
 			Shape.DeepText += At.type() == pugi::node_pcdata || At.type() == pugi::node_cdata ? Text * static_cast<size_t>(Now) : 0;
-			int Attributes = 0;
+			std::vector<std::string_view> Names;
 			for (const pugi::xml_attribute& Attribute : At.attributes())
 			{
-				++Attributes;
-				Shape.Characters += std::strlen(Attribute.name()) + std::strlen(Attribute.value());
+				Names.emplace_back(Attribute.name());
+				Shape.Characters += Names.back().size() + std::strlen(Attribute.value());
 			}
-			Shape.Widest = std::max(Shape.Widest, Attributes);
+			Shape.Widest = std::max(Shape.Widest, static_cast<int>(Names.size()));
+			if (Shape.Repeated.empty() && Names.size() > 1)
+			{
+				std::sort(Names.begin(), Names.end());
+				const auto Twice = std::adjacent_find(Names.begin(), Names.end());
+				if (Twice != Names.end())
+				{
+					Shape.Repeated = "<" + std::string(At.name()) + "> has the attribute '" + std::string(*Twice) + "' twice";
+				}
+			}
 			if (At.first_child())
 			{ // its children counted once, as the walk goes down to the first of them
 				int Children = 0;

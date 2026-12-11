@@ -2,6 +2,7 @@
 // here speaks the database protocol itself; every statement goes through libpq,
 // and every value travels as a statement parameter, never as SQL text.
 #include "Core.h"
+#include "Crypto.h"
 
 #if !defined(STRATA_HAVE_POSTGRES)
 
@@ -90,15 +91,7 @@ namespace Strata::Core
 					return FDatetimeValue{Value.IntValue}.ToString();
 				case ST_BYTES:
 				{ // bytea reads its bytes as hexadecimal after "\x"
-					static const char Hex[] = "0123456789abcdef";
-					std::string Text = "\\x";
-					Text.reserve(2 + Value.StringValue.size() * 2);
-					for (unsigned char Byte : Value.StringValue)
-					{
-						Text += Hex[Byte >> 4];
-						Text += Hex[Byte & 15];
-					}
-					return Text;
+					return "\\x" + Crypto::Hex(Value.StringValue);
 				}
 				default:
 					return Value.StringValue;

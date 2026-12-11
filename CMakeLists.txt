@@ -27,7 +27,7 @@ file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
 add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
-  src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp third_party/pugixml/pugixml.cpp)
+  src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/Auth.cpp third_party/pugixml/pugixml.cpp)
 target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
 
 # PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake
@@ -52,7 +52,7 @@ endif()
 # The remote interface (JSON over HTTP). It uses two header-only libraries kept
 # in third_party/: cpp-httplib and nlohmann/json.
 find_package(Threads REQUIRED)
-add_library(strata_server STATIC src/Server.cpp)
+add_library(strata_server STATIC src/Server.cpp src/Session.cpp)
 target_include_directories(strata_server PRIVATE third_party/httplib third_party/nlohmann)
 target_link_libraries(strata_server PUBLIC strata_core Threads::Threads)
 if(WIN32)

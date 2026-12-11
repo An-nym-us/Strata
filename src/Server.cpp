@@ -13,6 +13,7 @@
 
 #include "Core.h"
 #include "Crypto.h"
+#include "Session.h"
 #include "Strata/Server.h"
 
 #include <algorithm>
@@ -69,10 +70,16 @@ namespace Strata::Server
 
 		// ---- one request ------------------------------------------------------------------
 
+		// A request's environment is its user's: there is no way to make one without saying who
+		// it is for, and none for the system (Host::NewEnvAs refuses user 1 and no one).
 		struct FRequest
 		{
-			Host::FEnvPtr Handle = Host::NewEnv();
-			Core::FEnv* Env = Owner(Handle.get());
+			explicit FRequest(const Core::Auth::FWho& Who)
+				: Handle(Host::NewEnvAs(Who.Uid)), Env(Owner(Handle.get()))
+			{
+			}
+			Host::FEnvPtr Handle;
+			Core::FEnv* Env;
 			std::deque<std::vector<st_id>> Lists; // id lists that values point at
 			std::deque<FDomain> Domains;
 			std::deque<st_domain> RawDomains;
@@ -117,6 +124,10 @@ namespace Strata::Server
 			{
 				Fail(400, "model '" + Model->NameS + "' has no field '" + Shown(Name) + "'");
 			}
+			if (Model->Fields[Fi].Flags & ST_FF_SECRET)
+			{ // a password, a key, a token's hash: every name a request gives comes through here
+				Fail(403, "'" + Model->NameS + "." + Shown(Name) + "' is kept secret: it is never sent, searched by or written from outside");
+			}
 			return Model->Fields[Fi];
 		}
 
@@ -126,6 +137,21 @@ namespace Strata::Server
 		}
 
 		// ---- what the client sent, turned into values --------------------------------------
+
+		// A record a request links to must be one its user may read: a link is not a way to reach
+		// a record the rules hide, nor to learn that it exists (the refusal reads as for a missing one).
+		void RequireLinkable(FRequest& Rq, FModelClass* Target, const st_id* Ids, uint32_t Count)
+		{
+			if (!Target || !Count)
+			{
+				return;
+			}
+			Core::RequireRight(Rq.Env, Target, ST_PERM_READ);
+			if (Core::Ruled(Rq.Env, Target, ST_PERM_READ))
+			{
+				Core::RequireRows(Rq.Env, Target, ST_PERM_READ, std::vector<st_id>(Ids, Ids + Count));
+			}
+		}
 
 		st_value IdList(FRequest& Rq, const FJson& Json, const std::string& What, uint32_t Type = ST_IDS)
 		{
@@ -222,6 +248,10 @@ namespace Strata::Server
 							Fail(400, Shape);
 						}
 						Command.id = Item[1].get<int64_t>();
+						if (Op == ST_CMD_LINK)
+						{
+							RequireLinkable(Rq, Field.Co, &Command.id, 1);
+						}
 						break;
 					case ST_CMD_CLEAR:
 						break;
@@ -234,6 +264,7 @@ namespace Strata::Server
 						const st_value List = IdList(Rq, Item[2], What);
 						Command.ids = List.u.ids;
 						Command.n = List.len;
+						RequireLinkable(Rq, Field.Co, List.u.ids, List.len);
 						break;
 					}
 					default:
@@ -262,7 +293,9 @@ namespace Strata::Server
 				{
 					if (Json.size() == 1 && Json.contains("add"))
 					{
-						return IdList(Rq, Json["add"], What, ST_IDS_ADD);
+						const st_value List = IdList(Rq, Json["add"], What, ST_IDS_ADD);
+						RequireLinkable(Rq, TargetOf(Rq, Field), List.u.ids, List.len);
+						return List;
 					}
 					if (Json.size() == 1 && Json.contains("remove"))
 					{
@@ -274,7 +307,9 @@ namespace Strata::Server
 				{
 					return CommandList(Rq, Field, Json, What);
 				}
-				return IdList(Rq, Json, What);
+				const st_value List = IdList(Rq, Json, What);
+				RequireLinkable(Rq, TargetOf(Rq, Field), List.u.ids, List.len);
+				return List;
 			}
 			switch (Field.Type)
 			{
@@ -336,8 +371,12 @@ namespace Strata::Server
 					{
 						Fail(400, What + " expects a record id");
 					}
-					const int64_t Count = Id->get<int64_t>();
-					return Count > 0 ? FValue::Ref(Count).Raw : st_value{};
+					const st_id Linked = Id->get<int64_t>();
+					if (Linked > 0)
+					{
+						RequireLinkable(Rq, TargetOf(Rq, Field), &Linked, 1);
+					}
+					return Linked > 0 ? FValue::Ref(Linked).Raw : st_value{};
 				}
 				default:
 					if (!Json.is_string())
@@ -571,7 +610,9 @@ namespace Strata::Server
 			{
 				try
 				{
-					It->second = std::string(Base::DisplayName(FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1))));
+					// The name of a linked record is shown also when the record itself is out of the
+					// user's reach (Odoo reads it under sudo too): a link is not left as a bare number.
+					It->second = std::string(Base::DisplayName(FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1)).Sudo()));
 				}
 				catch (const FError&)
 				{ // the record is gone: the link is shown without a name
@@ -614,10 +655,13 @@ namespace Strata::Server
 		{
 			std::vector<uint32_t> Slots;
 			if (!Fields || Fields->is_null())
-			{ // every field
+			{ // every field, but the secret ones
 				for (uint32_t Index = 0; Index < Model->Fields.size(); ++Index)
 				{
-					Slots.push_back(Index);
+					if (!(Model->Fields[Index].Flags & ST_FF_SECRET))
+					{
+						Slots.push_back(Index);
+					}
 				}
 				return Slots;
 			}
@@ -650,6 +694,10 @@ namespace Strata::Server
 				return Out;
 			}
 			FCache* Cache = C(Rs.cache);
+			// The edge's own check, whatever loaded these records: the user may read every one sent.
+			// speed: after a search under the rules this asks nothing; after a method that read
+			// under sudo it is one more query.
+			Core::RequireReadable(Rq.Env, Cache, Rs);
 			// speed: a JSON tree is built (a map node per field of every record) and then written out
 			// as text. Writing the text straight from the cache's columns, with each field's name
 			// looked up once and not per record, is the usual way to make search_read several times
@@ -863,7 +911,10 @@ namespace Strata::Server
 			FJson Fields = FJson::array();
 			for (const Core::FField& Field : Model->Fields)
 			{
-				Fields.push_back(FieldJson(Model, Field));
+				if (!(Field.Flags & ST_FF_SECRET))
+				{ // a secret field is not described: nothing outside can use it
+					Fields.push_back(FieldJson(Model, Field));
+				}
 			}
 			Json["fields"] = std::move(Fields);
 			FJson Methods = FJson::array();
@@ -1185,13 +1236,18 @@ namespace Strata::Server
 			return Out;
 		}
 
-		FJson ValsJson(const FVals& Vals)
+		// Values a method gave for a record of `Model` (defaults, what an onchange sets), without the secret ones.
+		FJson ValsJson(const FModelClass* Model, const FVals& Vals)
 		{
 			FJson Out = FJson::object();
 			if (Vals.Raw())
 			{
 				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
 				{
+					if (const int Fi = Model->Find(Key); Fi >= 0 && (Model->Fields[Fi].Flags & ST_FF_SECRET))
+					{
+						continue;
+					}
 					Out[NameOf(Key)] = Value.type == ST_IDS ? IdArray(Value.u.ids, Value.len) : Plain(Value);
 				}
 			}
@@ -1224,7 +1280,7 @@ namespace Strata::Server
 		{
 			Only(In, {}, "default_get");
 			FJson Out = FJson::object();
-			Out["values"] = ValsJson(Base::DefaultGet(Rq.All(Model)));
+			Out["values"] = ValsJson(Model, Base::DefaultGet(Rq.All(Model)));
 			return Out;
 		}
 
@@ -1275,6 +1331,16 @@ namespace Strata::Server
 				const st_id Id = In["id"].get<int64_t>();
 				Record = FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1));
 			}
+			// An onchange runs the model's methods on what the form holds: only for someone who
+			// could save the form. For a record that exists, they must be able to read and change it.
+			Core::RequireRight(Rq.Env, Model, Record.IsEmpty() ? ST_PERM_CREATE : ST_PERM_WRITE);
+			for (const uint32_t Perm : {uint32_t(ST_PERM_READ), uint32_t(ST_PERM_WRITE)})
+			{
+				if (!Record.IsEmpty() && Core::Ruled(Rq.Env, Model, Perm))
+				{
+					Core::RequireRows(Rq.Env, Model, Perm, {Record.Id()});
+				}
+			}
 			std::string Field;
 			if (In.contains("field"))
 			{
@@ -1285,7 +1351,7 @@ namespace Strata::Server
 				Field = In["field"].get<std::string>();
 			}
 			FJson Out = FJson::object();
-			Out["value"] = ValsJson(Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
+			Out["value"] = ValsJson(Model, Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
 			return Out;
 		}
 
@@ -1406,7 +1472,8 @@ namespace Strata::Server
 		std::map<st_id, std::string> ExternalIds(const Strata::FEnv& Env, const char* Model)
 		{
 			std::map<st_id, std::string> Out;
-			const FRecordset Rows = Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, Model}});
+			// External ids are the administrators' to read; the ones of menus and actions name their texts for every user.
+			const FRecordset Rows = Base::Search(Env.Sudo()["ir.model.data"], FDomain{{"model", ST_EQ, Model}});
 			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 			{
 				Out[static_cast<st_id>(Rows[Index].Get("res_id").AsInt())] = TextOf(Rows[Index], "module") + "." + TextOf(Rows[Index], "name");
@@ -1557,6 +1624,10 @@ namespace Strata::Server
 			FVals Values(GApi->vals_new(Rq.Env->Raw()));
 			for (auto Item = Given.begin(); Item != Given.end(); ++Item)
 			{
+				if (Item.key() == "uid" || Item.key() == "su" || Item.key() == "superuser")
+				{ // who a request is for is its session's business alone
+					Fail(403, "\"" + Item.key() + "\" cannot be given in the context: a request works for the user who is logged in");
+				}
 				if (Item.value().is_array() || Item.value().is_object())
 				{
 					continue; // lists and objects in a context are for the client; nothing here reads them
@@ -1572,6 +1643,10 @@ namespace Strata::Server
 					GApi->context_pop(Env, Mark);
 				}
 			} Pushed{Rq.Env->Raw(), GApi->context_push(Rq.Env->Raw(), Values.Raw())};
+			if (Given.contains("company_id"))
+			{ // a company that is not one of the user's is refused here, before anything is done for it
+				Strata::FEnv(Rq.Env->Raw()).Company();
+			}
 			FJson Rest = In;
 			Rest.erase("context");
 			return ActOn(Rq, Model, Action, Rest);
@@ -1651,7 +1726,10 @@ namespace Strata::Server
 					FJson All = FJson::array();
 					for (const FField& Field : Model->Fields)
 					{
-						All.push_back(NameOf(Field.Name));
+						if (!(Field.Flags & ST_FF_SECRET))
+						{
+							All.push_back(NameOf(Field.Name));
+						}
 					}
 					With["fields"] = std::move(All);
 				}
@@ -1851,7 +1929,7 @@ namespace Strata::Server
 			return Act(Rq, Model, Method.substr(Dot + 1), Params);
 		}
 
-		FReply Rpc(const std::string& Body, bool bAtomic)
+		FReply Rpc(const Core::Auth::FWho& Who, const std::string& Body, bool bAtomic)
 		{
 			static const FJson NoId = nullptr, NoParams = FJson::object();
 			FJson In;
@@ -1913,7 +1991,7 @@ namespace Strata::Server
 					}
 					else
 					{
-						FRequest Rq; // its own environment and transaction
+						FRequest Rq(Who); // its own environment and transaction
 						Outcome.Result = RpcRun(Rq, Call["method"].get_ref<const std::string&>(), Params);
 						Commit(Rq);
 					}
@@ -1935,7 +2013,7 @@ namespace Strata::Server
 				const bool bUp = RpcGuard(
 					[&]
 				{
-					FRequest Rq; // one environment and one transaction for the whole batch
+					FRequest Rq(Who); // one environment and one transaction for the whole batch
 					for (size_t Index = 0; Index < Count && Failed == Count; ++Index)
 					{
 						RunOne(Index, &Rq);
@@ -1990,7 +2068,7 @@ namespace Strata::Server
 			return Reply(bBatch ? Out : Out[0]);
 		}
 
-		FReply Route(const std::string& Method, const std::string& Path, const std::string& Body)
+		FReply Route(const Core::Auth::FWho& Who, const std::string& Method, const std::string& Path, const std::string& Body)
 		{
 			const std::vector<std::string> Parts = SplitPath(Path);
 			if (Parts.empty() || Parts[0] != "api")
@@ -2013,18 +2091,18 @@ namespace Strata::Server
 				{
 					Fail(405, "use POST for JSON-RPC");
 				}
-				return Rpc(Body, bAtomic);
+				return Rpc(Who, Body, bAtomic);
 			}
 
 			if ((Parts.size() == 2 && Parts[1] == "menus") || (Parts.size() == 3 && Parts[1] == "actions"))
 			{ // where a client starts; POST them with {"context": {"lang": ...}} for another language
 				const FJson In = bPost && !Body.empty() ? Parse(Body) : FJson::object();
 				const FSpoken Language(In);
-				FRequest Rq;
+				FRequest Rq(Who);
 				return Reply(Parts[1] == "menus" ? MenusJson(Rq) : ActionJson(Rq, Parts[2]));
 			}
 
-			FRequest Rq;
+			FRequest Rq(Who);
 			if (Parts.size() <= 3)
 			{ // descriptions: nothing changes
 				FJson Out;
@@ -2148,6 +2226,10 @@ namespace Strata::Server
 		void Send(httplib::Response& Res, const FReply& Reply)
 		{
 			Res.status = Reply.Status;
+			for (const auto& [Name, Value] : Reply.Headers)
+			{ // cookies, and when to try again
+				Res.set_header(Name, Value);
+			}
 			Res.set_header("X-Content-Type-Options", "nosniff"); // JSON is JSON, whatever a browser thinks it looks like
 			Res.set_header("Cache-Control", "no-store");         // answers hold records: no cache keeps them
 			Res.set_content(Reply.Body, "application/json");
@@ -2169,7 +2251,7 @@ namespace Strata::Server
 		return std::string();
 	}
 
-	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body)
+	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
 	{
 		try
 		{
@@ -2177,7 +2259,27 @@ namespace Strata::Server
 			{ // the functions that read a request call themselves once per level (values inside commands inside values)
 				return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
 			}
-			return Route(Method, Path, Body);
+			// The gate: every request is somebody's. Only the session routes can be reached without
+			// being logged in, and a user who must choose a new password reaches nothing else.
+			const std::vector<std::string> Parts = SplitPath(Path);
+			if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
+			{
+				return Session::Route(Method, Parts, Body, In);
+			}
+			if (Parts.empty() || Parts[0] != "api")
+			{
+				return Problem(404, "nothing lives here; the interface is under /api");
+			}
+			const Core::Auth::FWho Who = Session::Identify(In);
+			if (!Who.Uid)
+			{
+				return Session::LoginFirst();
+			}
+			if (Who.bMustChange)
+			{
+				return Session::ChangeFirst();
+			}
+			return Route(Who, Method, Path, Body);
 		}
 		catch (const FProblem& Refusal)
 		{
@@ -2241,7 +2343,7 @@ namespace Strata::Server
 		}
 		if (!LocalAddress(Address))
 		{
-			Err = "Strata has no logins yet, so the server only listens on this computer: use 127.0.0.1";
+			Err = "Strata has no encrypted connections (HTTPS) yet, so the server only listens on this computer: use 127.0.0.1";
 			return false;
 		}
 		if (!Core::Crypto::SelfTest(Err))
@@ -2252,6 +2354,12 @@ namespace Strata::Server
 		Host::Api(); // the runtime is up before the first request arrives
 		httplib::Server& Http = Impl->Http;
 		Http.set_payload_max_length(32 * 1024 * 1024); // room for a large batch
+		// A login attempt that waits out a wrong password holds its thread asleep, and at most
+		// 2 * MostWaiting do at once: that many threads are added, so they are never all there are.
+		Http.new_task_queue = []
+		{
+			return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT + 2 * Core::Auth::MostWaiting);
+		};
 
 		Http.set_pre_routing_handler([](const httplib::Request& Req, httplib::Response& Res)
 		{
@@ -2311,7 +2419,17 @@ namespace Strata::Server
 			});
 		}
 		const auto Serve = [](const httplib::Request& Req, httplib::Response& Res)
-		{ Send(Res, Handle(Req.method, Req.path, Req.body)); };
+		{
+			FHeaders In;
+			for (const char* Name : {"Cookie", "Authorization"})
+			{
+				if (Req.has_header(Name))
+				{
+					In.emplace_back(Name, Req.get_header_value(Name));
+				}
+			}
+			Send(Res, Handle(Req.method, Req.path, Req.body, In));
+		};
 		Http.Get(".*", Serve);
 		Http.Post(".*", Serve);
 		Http.set_error_handler([](const httplib::Request&, httplib::Response& Res)

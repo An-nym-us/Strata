@@ -381,7 +381,7 @@ Outside the system, external ids are made only in modules no app can have (start
 with `__`, as Odoo's `__export__`; an app named so is not mounted), and `ir.model`,
 `ir.module.module` and `ir.rule` are not written at all. What the context gives as a
 default (`default_password`, `default_group_id`, `default_module`) is checked like a
-value given. Logins are not built yet; what a user may do and see is enforced (below).
+value given. What a user may do and see is enforced (below), and so is who a request is for ("Logging in").
 
 | Odoo | Strata |
 | --- | --- |
@@ -411,15 +411,18 @@ but a rule. A rule's sentence is translated under its `LOCTEXT` key.
 and throws `FAccessError` (Odoo's AccessError, answered with status 403); archived
 access rows never count, whatever the context says;
 a `Secret()` field (the password, API keys, session tokens, and what reads one
-through a link) is flagged for the server to keep from clients.
+through a link) is never sent, described, written, searched by, sorted by or grouped by
+from outside, for an administrator either; a user's own code may not search or sort by
+one unless it works under `Sudo()`.
 
 ### What a user may do and see
 
 An environment made for a user (`Host::NewEnvAs(uid)`) is checked at every read,
 search, create, write and delete, in the core, so no app can forget it. The system's
 environment (`Host::NewEnv()`, user 1) and anything done through `Sudo()` are not
-checked. The server does not log anyone in yet, so its requests still work as the
-system; that is the next piece.
+checked. Every request to the server gets the environment of the user who is logged in
+("Logging in"); the server's own files cannot make the system's, and the self-check fails
+if one tries.
 
 **The model.** A user may do an operation on a model if a role they hold allows it, or a
 row with no role does, or nobody is given anything on the model and the user is an
@@ -841,12 +844,14 @@ cd ..
 build/strata serve build/apps --install sale --client client/dist
 ```
 
-then open `http://127.0.0.1:8700/`. While working on the client itself, run
+then open `http://127.0.0.1:8700/` and log in: the first time as `admin` with the password
+`admin`, which the next screen has you replace. While working on the client itself, run
 `strata serve build/apps --install sale` and, in `client/`, `npm run dev`:
 the pages reload as you edit and `/api` goes to the server.
 
 ```mermaid
 flowchart LR
+    Login["Login, then a new password<br>if the server asks for one"] -->|/api/session| Home
     Home["Home: the apps"] -->|/api/menus| Menu["an app's menu"]
     Menu -->|/api/actions/id| Action["window action"]
     Action -->|get_views| Screens["list, form and search views + fields"]
@@ -858,6 +863,8 @@ flowchart LR
 
 | Screen | What it does |
 | --- | --- |
+| Login | a login and a password; a wrong one says so, after the wait the server imposes. The session is a cookie the page's scripts cannot read; the client keeps nothing of it. When a session ends in the middle of work, this screen comes back and the work continues where it was |
+| New password | shown before anything else when the server asks for it (the first login, a password someone else gave), and from the user menu in the bar, which also logs out |
 | Home | every app that has a menu, as a grid of icons; type to narrow, Enter opens the first |
 | List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
@@ -1131,12 +1138,77 @@ the others are kept. On `/api/rpc/atomic` the whole batch is one transaction:
 if any call fails, nothing is kept. A large load is much faster that way, as
 the database commits once.
 
+### Logging in
+
+Every request is a user's. It carries the cookie that logging in gave, or an API key;
+without one the answer is 401 (`"code": "login_required"`), for every route but the
+ones a user logs in and out through.
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/session/login` `{"login", "password"}` | opens a session and sets its cookie. Anything wrong (no such login, wrong password, an archived user, a user with no password, the system user) is answered 401 "Wrong login or password", after the same work |
+| `POST /api/session/logout` | ends the session |
+| `GET /api/session` | who the request is for: uid, login, name, companies, roles, `is_admin`, `must_change_password` |
+| `POST /api/session/password` `{"old", "new"}` | a user changes their own password. Their other sessions end, and this one gets a new cookie |
+| `POST /api/session/password/give` `{"id", "new", "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login |
+| `GET /api/session/apikeys` | the user's own API keys, without the keys |
+| `POST /api/session/apikeys` `{"name", "password", "expiration"?}` | makes a key and shows it this once |
+| `POST /api/session/apikeys/revoke` `{"id"}` | takes a key away: one's own, or anyone's for someone who manages users |
+
+**Sessions.** The cookie (`session_id`) is for `/api` only, hidden from scripts
+(`HttpOnly`) and never sent for another site's page (`SameSite=Strict`). Its value is 32
+random bytes; the database keeps only their SHA-256, so nothing read from the database
+logs anyone in. Every login gives a new one, and a session id a browser already had is
+never taken up. A session ends after 7 days without use, at logout, when its user is
+archived, and when their password changes. Sessions are records (`res.users.session`),
+so on PostgreSQL they outlive a restart.
+
+**The first login** is `admin` with the password `admin`. Until that password is
+changed the session reaches nothing but `/api/session` (403,
+`"code": "password_change_required"`). A password has 8 characters or more and is not
+the login, `admin`, or the one before. An administrator who is locked out gets a new
+one from the console: `strata passwd <apps-folder> <login> --db <storage>`.
+
+**Wrong passwords** slow the next attempt on that login down: 1 second, then 2, 4, 8,
+16, and 30 from there on. The right password is never refused, only answered after the
+wait already running; a wait is fixed when its attempt arrives, so more wrong guesses
+cannot keep the real user out, and there is no lock-out. A browser that logged in as the
+user before (it holds a second cookie, `strata_device`, sent to the session routes only)
+has a count of its own, so guesses from elsewhere do not delay the user at their own
+desk. At most 4 attempts wait at once for known browsers and 4 for all others; one more
+is answered 503 with `Retry-After: 1`. A count is forgotten after 15 minutes without a
+wrong guess. A password a logged-in user gives again (to change it, to make a key) is
+slowed the same way under a count of that user's own.
+
+**API keys** are for scripts: `Authorization: Bearer <key>`. A key is 20 random bytes
+written as 40 characters, kept as its SHA-256 and found by its first 8 characters. It
+works as its user, with that user's roles and rules. It stops working when it is
+revoked, past its date, its user is archived, or its user must choose a new password.
+A key cannot change the password or make or revoke keys, so a key that leaked cannot
+make itself permanent.
+
+**What the server adds to the core's checks**, because it is where the outside comes in:
+
+- Secret fields are left out of every answer and description, and a request that names
+  one (to read, write, search, sort or group) is answered 403.
+- A record a request links to (`"partner_id": 7`, a list of ids, the commands "put in"
+  and "replace") must be one the user may read; if not, the answer is the one for a
+  record that does not exist.
+- Before records are sent they are checked once more against the user's rules, whatever
+  read them: a method that looked something up under `Sudo()` does not hand it on.
+- An onchange runs only for someone who could save the form, and on an existing record
+  only if they may read and change it.
+- The context may not say who the request is for (`uid`, `su`), and a `company_id` in
+  it must be one of the user's companies.
+- The name of a linked record is shown also when the record itself is hidden from the
+  user, as in Odoo. Views, menus and actions are read for every user who may read the
+  model they belong to.
+
 ### Who may ask
 
-There are no logins yet: every request works as the system, with nothing of the
-access rules above applied, so the server only listens on this computer and
-refuses anything a web page of another site could make a browser send
-(requests addressed to another name, from another origin, or not sent as
+The server only listens on this computer, because its connections are not encrypted
+(there is no HTTPS yet), and it refuses anything a web page of another site could make a
+browser send (requests addressed to another name, from another origin, or not sent as
 JSON). A request body is 32 MB at most and nested 64 deep at most. Pages served from this computer, such as a web client under
 development, may call it.
 
@@ -1198,7 +1270,8 @@ both from the rule files in this folder.
 - Graph, pivot and calendar views; reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
-- Logins, sessions and API keys: the server works as the system, so access rights and record rules, enforced for every user's environment, do not reach its requests yet
+- Encrypted connections (HTTPS), without which the server answers this computer only
+- In the web client: screens for API keys and for giving another user a password (the server has both)
 - Field-level limits (`groups=` on a field); menus and actions filtered by role; "why can this user not see this record"
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)

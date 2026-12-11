@@ -10,6 +10,7 @@
 #include <Strata/Server.h>
 
 #include "fuzz/Fuzz.h"
+#include <Auth.h>
 #include <Core.h>
 #include <Crypto.h>
 #include <json.hpp>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -2143,10 +2145,57 @@ static FJsonDoc IdList(std::initializer_list<st_id> Ids)
 	}
 	return Out;
 }
+// The value of a cookie an answer sets; empty when it sets none of that name.
+static std::string CookieSet(const Server::FReply& Reply, const std::string& Name)
+{
+	for (const auto& [Key, Value] : Reply.Headers)
+	{
+		if (Key == "Set-Cookie" && Value.rfind(Name + "=", 0) == 0)
+		{
+			return Value.substr(Name.size() + 1, Value.find(';') - Name.size() - 1);
+		}
+	}
+	return {};
+}
+// Logs in and gives the headers a request of that user carries. Empty when the login is refused.
+static Server::FHeaders LogIn(const std::string& Login, const std::string& Password)
+{
+	const Server::FReply Reply = Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump());
+	const std::string Token = CookieSet(Reply, "session_id");
+	return Token.empty() ? Server::FHeaders{} : Server::FHeaders{{"Cookie", "session_id=" + Token}};
+}
+// The tests' own requests are the administrator's, logged in once per database: the system
+// gives admin a password of the tests' and takes the "must change it" mark off.
+static const char* AdminPassword = "the tests' own admin password";
+static Server::FHeaders GAdmin;
+static Server::FReply Asked(const std::string& Method, const std::string& Path, const std::string& Body)
+{
+	Server::FReply Reply = Server::Handle(Method, Path, Body, GAdmin);
+	if (Reply.Status == 401 && Reply.Body.find("login_required") != std::string::npos)
+	{ // a new database since the last request: log in again
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPassword}, {"must_change_password", false}}));
+			Env.Commit();
+		}
+		GAdmin = LogIn("admin", AdminPassword);
+		Reply = Server::Handle(Method, Path, Body, GAdmin);
+	}
+	return Reply;
+}
+// The headers of the administrator's session, for requests sent over the network.
+static Server::FHeaders AdminHeaders(const Server::FHeaders& More = {})
+{
+	Asked("GET", "/api", "");
+	Server::FHeaders All = GAdmin;
+	All.insert(All.end(), More.begin(), More.end());
+	return All;
+}
 // A request answered in this process, without the network.
 static FRemote Remote(const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
 {
-	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump());
+	const Server::FReply Reply = Asked(Method, Path, Body.is_null() ? std::string() : Body.dump());
 	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body)};
 }
 static FRemote Post(const std::string& Path, const FJsonDoc& Body = FJsonDoc::object())
@@ -2166,7 +2215,7 @@ static bool Has(const std::string& Text, const char* Part)
 #define REFUSED(Path, Body, Code, Part) Refused(__LINE__, Path, Body, Code, Part)
 static void Refused(int Line, const std::string& Path, const char* Body, int Code, const char* Part)
 {
-	const Server::FReply Reply = Server::Handle("POST", Path, Body);
+	const Server::FReply Reply = Asked("POST", Path, Body);
 	const FRemote Remote{Reply.Status, FJsonDoc::parse(Reply.Body)};
 	++GChecks;
 	if (Remote.Status != Code || !Has(Remote.Error(), Part))
@@ -2544,10 +2593,10 @@ static void RemoteTests(const std::string& Postgres)
 		CHECK(Item[8]["result"].is_array());
 		CHECK(Item[9]["error"]["code"] == -32602);
 
-		const Server::FReply Quiet = Server::Handle("POST", "/api/rpc", R"({"jsonrpc": "2.0", "method": "t.note.search"})");
+		const Server::FReply Quiet = Asked("POST", "/api/rpc", R"({"jsonrpc": "2.0", "method": "t.note.search"})");
 		CHECK_EQ(Quiet.Status, 204);
 		CHECK(Quiet.Body.empty());
-		CHECK(FJsonDoc::parse(Server::Handle("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
+		CHECK(FJsonDoc::parse(Asked("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
 		CHECK(Rpc(J("[]")).Body["error"]["code"] == -32600);
 		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "model", "params": {"model": "t.note"}})")).Body["result"]["model"] == "t.note");
 		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "nothing"})")).Body["error"]["code"] == -32601);
@@ -2585,7 +2634,7 @@ static void RemoteTests(const std::string& Postgres)
 		{
 			Server::FServer Elsewhere;
 			CHECK(!Elsewhere.Start("0.0.0.0", 0, Err)); // anyone on the network could reach it
-			CHECK(Has(Err, "no logins yet"));
+			CHECK(Has(Err, "no encrypted connections"));
 		}
 		Server::FServer Server;
 		CHECK(Server.Start("127.0.0.1", 0, Err));
@@ -2594,7 +2643,7 @@ static void RemoteTests(const std::string& Postgres)
 		auto Ask = [&](const char* Method, const std::string& Path, const std::string& Body = "", const Server::FHeaders& Headers = {},
 		               const std::string& Type = "application/json")
 		{
-			return Server::Request("127.0.0.1", Port, Method, Path, Body, Headers, Type);
+			return Server::Request("127.0.0.1", Port, Method, Path, Body, AdminHeaders(Headers), Type);
 		};
 		const std::string Create = Notes + "/create", One = R"({"values": {"name": "over the wire"}})";
 
@@ -2634,7 +2683,7 @@ static void RemoteTests(const std::string& Postgres)
 			{
 				for (int Index = 0; Index < 20; ++Index)
 				{
-					if (Server::Request("127.0.0.1", Port, "POST", Create, One).Status == 200)
+					if (Server::Request("127.0.0.1", Port, "POST", Create, One, GAdmin).Status == 200)
 					{
 						++Ok;
 					}
@@ -4635,6 +4684,642 @@ static void EnforcementTests(const std::string& Postgres)
 	});
 }
 
+// ---- logins, sessions and API keys, and what a logged-in user cannot do over the wire ----
+
+// A request as someone (the headers LogIn() gave), or as no one.
+static FRemote AskAs(const Server::FHeaders& Who, const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
+{
+	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump(), Who);
+	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body, nullptr, false)};
+}
+static std::string CodeOf(const FRemote& Answer)
+{
+	return Answer.Body.is_object() && Answer.Body.contains("error") ? Answer.Body["error"].value("code", std::string()) : std::string();
+}
+// JSON with each '#' replaced by the next id.
+static FJsonDoc JF(const char* Text, std::initializer_list<st_id> Ids)
+{
+	std::string Out;
+	auto Next = Ids.begin();
+	for (const char* At = Text; *At; ++At)
+	{
+		if (*At == '#' && Next != Ids.end())
+		{
+			Out += std::to_string(*Next++);
+		}
+		else
+		{
+			Out += *At;
+		}
+	}
+	return FJsonDoc::parse(Out);
+}
+
+struct FLoginWorld
+{
+	st_id Sal = 0, Sam = 0, Nia = 0, Eva = 0;             // a salesperson with a password, one without, no role, manages users
+	st_id Own = 0, Other = 0, OwnLine = 0, OtherLine = 0; // sal's order and sam's, with a line each
+	st_id Partner = 0, Company = 0;
+};
+
+static void LoginTests(const std::string& Postgres)
+{
+	static const char* const SalPw = "sal's own password";
+	static const char* const NiaPw = "nia's own password";
+	static const char* const EvaPw = "eva's own password";
+	static const char* const AdminPw = "a good new password";
+	const auto AsSystem = [](const std::function<void(FEnv&)>& Body)
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		Body(Env);
+	};
+	// The slowdown's clock is the tests': a wait is noted and passes at once.
+	double Time = 1000;
+	std::vector<double> Waits;
+	const auto OwnClock = [&]
+	{
+		Waits.clear();
+		Core::Auth::SetClock([&]
+		{ return Time; },
+		                     [&](double Wait)
+		{
+			Waits.push_back(Wait);
+			Time += Wait;
+		});
+	};
+	const auto With = [](const std::string& Token)
+	{ return Server::FHeaders{{"Cookie", "session_id=" + Token}}; };
+	const auto In = [](const std::string& Login, const std::string& Password, const Server::FHeaders& Headers = {})
+	{ return Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump(), Headers); };
+	const auto On = [](const Server::FHeaders& Who, const std::string& Model, const std::string& Action, const FJsonDoc& Body = FJsonDoc::object())
+	{ return AskAs(Who, "POST", "/api/models/" + Model + "/" + Action, Body); };
+	FLoginWorld W;
+
+	Run("logins: without a session every route answers 401 but logging in (L1)", [&]
+	{
+		if (!Start(Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, "logins")) || !Install({"sale"}))
+		{
+			throw FError("the login world could not be set up");
+		}
+		OwnClock();
+		AsSystem([&](FEnv& Env)
+		{
+			W.Company = Env.Ref("base.main_company").Id();
+			const st_id Salesman = Env.Ref("sale.group_sale_salesman").Id();
+			const auto User = [&](const char* Login, const std::vector<st_id>& Roles, const char* Password)
+			{
+				return Base::Create(Env["res.users"], Env.Vals({{"name", Login},
+				                                                {"login", Login},
+				                                                {"password", Password ? FValue(std::string_view(Password)) : FValue()},
+				                                                {"group_ids", FValue::Ids(Roles)},
+				                                                {"company_id", FValue::Ref(W.Company)},
+				                                                {"company_ids", FValue::Ids({W.Company})}}))
+				    .Id();
+			};
+			W.Sal = User("sal", {Salesman}, SalPw);
+			W.Sam = User("sam", {Salesman}, nullptr);
+			W.Nia = User("nia", {}, NiaPw);
+			W.Eva = User("eva", {Env.Ref("base.group_erp_manager").Id()}, EvaPw);
+			W.Partner = Base::Create(Env["res.partner"], Env.Vals({{"name", "Customer"}})).Id();
+			const auto Order = [&](const char* Name, st_id User, double Price, st_id& Line)
+			{
+				const st_id Id = Base::Create(Env["sale.order"], Env.Vals({{"name", Name}, {"partner_id", FValue::Ref(W.Partner)}, {"user_id", FValue::Ref(User)}, {"company_id", FValue::Ref(W.Company)}})).Id();
+				Line = Base::Create(Env["sale.order.line"], Env.Vals({{"name", "line"}, {"order_id", FValue::Ref(Id)}, {"price", Price}})).Id();
+				return Id;
+			};
+			W.Own = Order("O-own", W.Sal, 10.0, W.OwnLine);
+			W.Other = Order("O-other", W.Sam, 777.25, W.OtherLine);
+			Env.Commit();
+		});
+
+		const Server::FHeaders None;
+		for (const char* Path : {"/api", "/api/apps", "/api/models", "/api/models/res.partner", "/api/menus", "/api/actions/1", "/api/session", "/api/session/apikeys"})
+		{
+			const FRemote Answer = AskAs(None, "GET", Path);
+			CHECK_EQ(Answer.Status, 401);
+			CHECK_EQ(CodeOf(Answer), std::string("login_required"));
+		}
+		for (const char* Path : {"/api/models/res.partner/search", "/api/models/res.partner/search_read", "/api/models/res.partner/read", "/api/models/res.partner/create",
+		                         "/api/models/res.partner/write", "/api/models/res.partner/unlink", "/api/models/res.partner/call/display_name", "/api/models/res.partner/get_views",
+		                         "/api/models/res.partner/fields_get", "/api/rpc", "/api/rpc/atomic", "/api/menus", "/api/session/password", "/api/session/password/give",
+		                         "/api/session/apikeys", "/api/session/apikeys/revoke"})
+		{
+			CHECK_EQ(AskAs(None, "POST", Path, FJsonDoc::object()).Status, 401);
+		}
+		CHECK_EQ(AskAs(None, "POST", "/api/session/logout", FJsonDoc::object()).Status, 200);
+		CHECK_EQ(AskAs(None, "GET", "/api/session/logout").Status, 405);
+		CHECK_EQ(AskAs(None, "GET", "/api/session/login").Status, 405);
+		CHECK_EQ(AskAs(None, "GET", "/api/session/nothing").Status, 404);
+		CHECK_EQ(AskAs(None, "GET", "/elsewhere").Status, 404);
+		// A cookie that is no session's and a key that is no one's are no one.
+		CHECK_EQ(AskAs(With("nothing"), "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Bearer 0123456789abcdef0123456789abcdef01234567"}}, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Basic c2FsOnNhbA=="}}, "GET", "/api").Status, 401);
+
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		CHECK(!Sal.empty());
+		CHECK_EQ(AskAs(Sal, "GET", "/api").Status, 200);
+		const FRemote Me = AskAs(Sal, "GET", "/api/session");
+		CHECK(Me.Status == 200 && Me.Body["uid"] == W.Sal && Me.Body["login"] == "sal" && Me.Body["name"] == "sal" && Me.Body["company_id"] == W.Company);
+		CHECK(Me.Body["is_admin"] == false && Me.Body["must_change_password"] == false);
+		// A user with no role may log in and know who they are, and no more.
+		const Server::FHeaders Nia = LogIn("nia", NiaPw);
+		CHECK_EQ(AskAs(Nia, "GET", "/api/session").Status, 200);
+		CHECK_EQ(On(Nia, "sale.order", "search").Status, 403);
+	});
+
+	Run("logins: admin starts as admin/admin, reaches nothing until the password is changed, and the change ends every other session (L8)", [&]
+	{
+		OwnClock();
+		const Server::FReply First = In("admin", "admin");
+		CHECK_EQ(First.Status, 200);
+		CHECK(FJsonDoc::parse(First.Body)["must_change_password"] == true);
+		const Server::FHeaders A = With(CookieSet(First, "session_id")), B = LogIn("admin", "admin");
+		const FRemote Held = AskAs(A, "GET", "/api");
+		CHECK_EQ(Held.Status, 403);
+		CHECK_EQ(CodeOf(Held), std::string("password_change_required"));
+		CHECK_EQ(On(A, "res.users", "search").Status, 403);
+		CHECK_EQ(AskAs(A, "POST", "/api/rpc", J(R"({"jsonrpc": "2.0", "id": 1, "method": "res.users.search", "params": {}})")).Status, 403);
+		CHECK_EQ(AskAs(A, "GET", "/api/menus").Status, 403);
+		CHECK_EQ(AskAs(A, "GET", "/api/session").Status, 200);
+		CHECK_EQ(AskAs(A, "POST", "/api/session/apikeys", J(R"({"name": "early", "password": "admin"})")).Status, 403);
+		CHECK_EQ(AskAs(A, "POST", "/api/session/password/give", JF(R"({"id": #, "new": "something long", "password": "admin"})", {W.Sam})).Status, 403);
+
+		const auto Change = [](const Server::FHeaders& Who, const char* Old, const char* New)
+		{ return Server::Handle("POST", "/api/session/password", FJsonDoc{{"old", Old}, {"new", New}}.dump(), Who); };
+		for (const char* Weak : {"admin", "ADMIN", "short", "seven77", "", "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9"})
+		{ // the last is seven letters in fourteen bytes
+			CHECK_EQ(Change(A, "admin", Weak).Status, 422);
+		}
+		const Server::FReply Wrong = Change(A, "not the old one", AdminPw);
+		CHECK(Wrong.Status == 422 && Has(Wrong.Body, "wrong_password"));
+		CHECK_EQ(AskAs(A, "GET", "/api").Status, 403); // nothing changed
+		const Server::FReply Done = Change(A, "admin", AdminPw);
+		CHECK_EQ(Done.Status, 200);
+		const Server::FHeaders Now = With(CookieSet(Done, "session_id"));
+		CHECK_EQ(AskAs(Now, "GET", "/api").Status, 200);
+		CHECK(AskAs(Now, "GET", "/api/session").Body["is_admin"] == true);
+		CHECK_EQ(AskAs(A, "GET", "/api").Status, 401); // the session got a new token
+		CHECK_EQ(AskAs(B, "GET", "/api").Status, 401); // and the other one is over
+		CHECK(LogIn("admin", "admin").empty());
+		CHECK(!LogIn("admin", AdminPw).empty());
+		CHECK_EQ(Change(Now, AdminPw, AdminPw).Status, 422); // the old one again is no change
+		CHECK_EQ(AskAs(Now, "GET", "/api").Status, 200);
+	});
+
+	Run("logins: a forged, cut, changed, logged-out or expired token is no one's, and so are an archived user's and the stored hash (L2, L3, L10)", [&]
+	{
+		OwnClock();
+		const Server::FReply First = In("sal", SalPw, With("chosen-before"));
+		const std::string Token = CookieSet(First, "session_id");
+		CHECK(Token.size() >= 40);
+		std::string SessionCookie, DeviceCookie;
+		for (const auto& [Name, Value] : First.Headers)
+		{
+			(Value.rfind("session_id=", 0) == 0 ? SessionCookie : DeviceCookie) = Value;
+		}
+		CHECK(Has(SessionCookie, "; Path=/api;") && Has(SessionCookie, "HttpOnly") && Has(SessionCookie, "SameSite=Strict") && Has(SessionCookie, "Max-Age=604800"));
+		CHECK(Has(DeviceCookie, "strata_device=") && Has(DeviceCookie, "; Path=/api/session;") && Has(DeviceCookie, "HttpOnly") && Has(DeviceCookie, "SameSite=Strict"));
+		CHECK(!Has(First.Body, Token.c_str())); // the token travels in the cookie only
+
+		CHECK_EQ(AskAs(With(Token), "GET", "/api").Status, 200);
+		CHECK_EQ(AskAs(With("chosen-before"), "GET", "/api").Status, 401); // a session id chosen before the login is never taken up
+		CHECK_EQ(AskAs(With(Token.substr(0, Token.size() - 1)), "GET", "/api").Status, 401);
+		std::string Changed = Token;
+		Changed[5] = Changed[5] == 'A' ? 'B' : 'A';
+		CHECK_EQ(AskAs(With(Changed), "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs(With(Core::Crypto::Sha256Hex(Token)), "GET", "/api").Status, 401); // what the database holds is no token
+		CHECK_EQ(AskAs(With(Core::Crypto::NewToken()), "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs(With(std::string(5000, 'a')), "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Cookie", "theme=dark; session_id=" + Token + "; other=1"}}, "GET", "/api").Status, 200);
+		CHECK_EQ(AskAs({{"Cookie", "xsession_id=" + Token}}, "GET", "/api").Status, 401);
+
+		const std::string Second = CookieSet(In("sal", SalPw), "session_id");
+		CHECK(!Second.empty() && Second != Token); // a new token at every login
+		CHECK_EQ(AskAs(With(Second), "POST", "/api/session/logout", FJsonDoc::object()).Status, 200);
+		CHECK_EQ(AskAs(With(Second), "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs(With(Token), "GET", "/api").Status, 200); // the other session goes on
+
+		// Nothing the database holds is the token.
+		const auto LastSeen = [&](const std::string& Of, int64_t SecondsAgo)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				const FRecordset Row = Base::Search(Env["res.users.session"], FDomain{{"token_hash", ST_EQ, Core::Crypto::Sha256Hex(Of)}});
+				CHECK_EQ(Row.Num(), 1u);
+				Base::Write(Row, Env.Vals({{"last_seen", FValue(FDatetimeValue{FDatetimeValue::Now().Micros - SecondsAgo * 1000000})}}));
+				Env.Commit();
+			});
+		};
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Rows = Base::Search(Env["res.users.session"], FDomain());
+			CHECK(Rows.Num() >= 2u);
+			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
+			{
+				CHECK(!Has(std::string(Rows[Index].Get("token_hash").AsStr()), Token.c_str()));
+			}
+		});
+		// Six days without use: still alive, and the use is noted. Eight: over, and the row goes.
+		LastSeen(Token, 6 * 24 * 3600);
+		CHECK_EQ(AskAs(With(Token), "GET", "/api").Status, 200);
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Row = Base::Search(Env["res.users.session"], FDomain{{"token_hash", ST_EQ, Core::Crypto::Sha256Hex(Token)}});
+			CHECK(Row.Num() == 1 && FDatetimeValue::Now().Micros - Row.Get("last_seen").AsDatetime().Micros < 60 * 1000000LL);
+		});
+		LastSeen(Token, 8 * 24 * 3600);
+		CHECK_EQ(AskAs(With(Token), "GET", "/api").Status, 401);
+		AsSystem([&](FEnv& Env)
+		{ CHECK(Base::Search(Env["res.users.session"], FDomain{{"token_hash", ST_EQ, Core::Crypto::Sha256Hex(Token)}}).IsEmpty()); });
+
+		// Archiving a user ends their sessions, and they do not come back with the user.
+		const std::string Third = CookieSet(In("sal", SalPw), "session_id");
+		CHECK_EQ(AskAs(With(Third), "GET", "/api").Status, 200);
+		const auto Active = [&](bool bActive)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				Base::Write(Env["res.users"].Browse({W.Sal}), Env.Vals({{"active", bActive}}));
+				Env.Commit();
+			});
+		};
+		Active(false);
+		CHECK_EQ(AskAs(With(Third), "GET", "/api").Status, 401);
+		CHECK_EQ(In("sal", SalPw).Status, 401);
+		Active(true);
+		CHECK_EQ(AskAs(With(Third), "GET", "/api").Status, 401);
+		OwnClock();
+		CHECK_EQ(In("sal", SalPw).Status, 200);
+		// So does a password someone else sets.
+		const std::string Fourth = CookieSet(In("sal", SalPw), "session_id");
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({W.Sal}), Env.Vals({{"password", SalPw}}));
+			Env.Commit();
+		});
+		CHECK_EQ(AskAs(With(Fourth), "GET", "/api").Status, 401);
+	});
+
+	Run("logins: an unknown login and a wrong password read and cost the same, and the system, an empty password and a user without one never get in (L4, L5)", [&]
+	{
+		OwnClock();
+		Core::Auth::PasswordChecks();
+		const Server::FReply Unknown = In("nobody-here", "x");
+		CHECK_EQ(Core::Auth::PasswordChecks(), uint64_t(1));
+		const Server::FReply Wrong = In("nia", "not it");
+		CHECK_EQ(Core::Auth::PasswordChecks(), uint64_t(1));
+		CHECK(Unknown.Status == 401 && Wrong.Status == 401 && Unknown.Body == Wrong.Body);
+		CHECK(Wrong.Headers.empty()); // no cookie for a refusal
+		const std::pair<const char*, const char*> Never[] = {{"__system__", ""}, {"__system__", "admin"}, {"sam", ""}, {"sam", "anything"}, {"nia", ""}, {"", ""}, {"", "x"}, {"NIA", NiaPw}};
+		for (const auto& [Login, Password] : Never)
+		{
+			const Server::FReply Reply = In(Login, Password);
+			CHECK(Reply.Status == 401 && Reply.Body == Wrong.Body);
+		}
+		CHECK_EQ(Server::Handle("POST", "/api/session/login", R"({"login": ["nia"], "password": {"$ne": ""}})").Status, 401);
+		CHECK_EQ(Server::Handle("POST", "/api/session/login", "not json").Status, 401);
+		CHECK_EQ(Server::Handle("POST", "/api/session/login", "").Status, 401);
+		CHECK_EQ(In("nia", std::string(2000, 'x')).Status, 401);
+		OwnClock();
+		CHECK_EQ(In("nia", NiaPw).Status, 200);
+	});
+
+	Run("logins: each wrong password doubles the wait up to 30 seconds, the right one is never refused, and a known browser is not slowed by others' guesses (L6)", [&]
+	{
+		OwnClock();
+		const std::string Device = CookieSet(In("sal", SalPw), "strata_device");
+		CHECK(!Device.empty());
+		for (int Index = 0; Index < 8; ++Index)
+		{
+			CHECK_EQ(In("sal", "a guess").Status, 401);
+		}
+		CHECK(Waits == (std::vector<double>{1, 2, 4, 8, 16, 30, 30})); // the first guess waits for nothing
+		// The user at the browser they logged in from before: no wait, whatever others do to their login.
+		Waits.clear();
+		const Server::FReply Known = In("sal", SalPw, {{"Cookie", "strata_device=" + Device}});
+		CHECK_EQ(Known.Status, 200);
+		CHECK(Waits.empty());
+		// That browser's own wrong guesses are counted for it alone.
+		const std::string Next = CookieSet(Known, "strata_device");
+		CHECK(!Next.empty() && Next != Device);
+		CHECK_EQ(In("sal", "mistyped", {{"Cookie", "strata_device=" + Next}}).Status, 401);
+		CHECK_EQ(In("sal", SalPw, {{"Cookie", "strata_device=" + Next}}).Status, 200);
+		CHECK(Waits == (std::vector<double>{1}));
+		// A device cookie that is used up, made up, or another user's is no help.
+		Waits.clear();
+		const std::string Nias = CookieSet(In("nia", NiaPw), "strata_device");
+		for (const std::string& Cookie : {Device, std::string("made-up"), Nias})
+		{
+			CHECK_EQ(In("sal", "a guess", {{"Cookie", "strata_device=" + Cookie}}).Status, 401);
+		}
+		CHECK(Waits == (std::vector<double>{29, 30, 30})); // a second has passed since the last guess from elsewhere
+		// From elsewhere the right password still gets in, after the wait already earned and no more.
+		Waits.clear();
+		CHECK_EQ(In("sal", SalPw).Status, 200);
+		CHECK(Waits == (std::vector<double>{30}));
+		// Getting in ends the count; and a count is forgotten after a quarter of an hour.
+		Waits.clear();
+		CHECK_EQ(In("sal", "a guess").Status, 401);
+		CHECK_EQ(In("sal", "a guess").Status, 401);
+		CHECK(Waits == (std::vector<double>{1}));
+		Time += 16 * 60;
+		Waits.clear();
+		CHECK_EQ(In("sal", "a guess").Status, 401);
+		CHECK(Waits.empty());
+		CHECK_EQ(In("sal", "a guess").Status, 401);
+		CHECK(Waits == (std::vector<double>{1})); // counted from one again, not from where it was
+	});
+
+	Run("logins: a fifth attempt that would have to wait is answered 503 at once, and the rest of the server goes on answering (L7)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		std::mutex Mu;
+		std::condition_variable Go;
+		bool bOpen = false;
+		std::atomic<int> Sleeping{0}, Busy{0}, Refused{0};
+		Core::Auth::SetClock([]
+		{ return 5000.0; },
+		                     [&](double)
+		{
+			++Sleeping;
+			std::unique_lock Lock(Mu);
+			Go.wait(Lock, [&]
+			{ return bOpen; });
+		});
+		CHECK_EQ(In("nia", "a guess").Status, 401); // from here on, attempts on this login wait
+		Core::Crypto::Argon2idMostAtOnce();
+		std::vector<std::thread> Threads;
+		std::string RetryAfter;
+		std::mutex Note;
+		for (int Index = 0; Index < 6; ++Index)
+		{
+			Threads.emplace_back([&]
+			{
+				const Server::FReply Reply = In("nia", "a guess");
+				if (Reply.Status == 503)
+				{
+					std::lock_guard Lock(Note);
+					RetryAfter = Reply.Header("Retry-After");
+					++Busy;
+				}
+				else if (Reply.Status == 401)
+				{
+					++Refused;
+				}
+			});
+		}
+		for (int Tries = 0; Tries < 4000 && (Sleeping < 4 || Busy < 2); ++Tries)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		CHECK_EQ(Sleeping.load(), 4);
+		CHECK_EQ(Busy.load(), 2);
+		CHECK_EQ(RetryAfter, std::string("1"));
+		CHECK_EQ(AskAs(Sal, "GET", "/api").Status, 200); // others are served meanwhile
+		CHECK_EQ(In("sal", SalPw).Status, 200);          // and so is a login nobody is guessing at
+		{
+			std::lock_guard Lock(Mu);
+			bOpen = true;
+		}
+		Go.notify_all();
+		for (std::thread& Thread : Threads)
+		{
+			Thread.join();
+		}
+		CHECK_EQ(Refused.load(), 4);
+		CHECK(Core::Crypto::Argon2idMostAtOnce() <= Core::Crypto::Argon2idAtOnce);
+		OwnClock();
+	});
+
+	Run("logins: an API key is shown once and kept as a hash, works as its user, and stops when revoked, expired or its user must change password (L11, L12)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw);
+		const char* Keys = "/api/session/apikeys";
+		CHECK_EQ(AskAs(Sal, "POST", Keys, J(R"({"name": "script", "password": "wrong"})")).Status, 422);
+		CHECK_EQ(AskAs(Sal, "POST", Keys, FJsonDoc{{"password", SalPw}}).Status, 422); // a key has a name
+		CHECK_EQ(AskAs(Sal, "POST", Keys, FJsonDoc{{"name", "old"}, {"password", SalPw}, {"expiration", "2001-01-01 00:00:00"}}).Status, 422);
+		CHECK_EQ(AskAs(Sal, "GET", Keys).Body.size(), size_t(0));
+		const FRemote Made = AskAs(Sal, "POST", Keys, FJsonDoc{{"name", "script"}, {"password", SalPw}});
+		CHECK_EQ(Made.Status, 200);
+		const std::string Key = Made.Body.value("key", std::string());
+		const st_id KeyId = Made.Body.value("id", int64_t(0));
+		CHECK_EQ(Key.size(), size_t(40));
+		const Server::FHeaders ByKey{{"Authorization", "Bearer " + Key}};
+
+		// It works as sal: sal's order and no other.
+		const FRemote Found = On(ByKey, "sale.order", "search");
+		CHECK(Found.Status == 200 && Found.Body["ids"] == IdList({W.Own}));
+		const FRemote Me = AskAs(ByKey, "GET", "/api/session");
+		CHECK(Me.Status == 200 && Me.Body["uid"] == W.Sal);
+		CHECK_EQ(AskAs({{"Authorization", "bearer " + Key}}, "GET", "/api").Status, 200);
+
+		// Listed without the key; nothing kept is the key.
+		const FRemote Listed = AskAs(Sal, "GET", Keys);
+		CHECK(Listed.Status == 200 && Listed.Body.size() == 1 && Listed.Body[0]["name"] == "script" && Listed.Body[0]["id"] == KeyId);
+		CHECK(!Has(Listed.Body.dump(), Key.c_str()) && !Has(Listed.Body.dump(), "sha256"));
+		CHECK_EQ(AskAs(Nia, "GET", Keys).Body.size(), size_t(0));
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Row = Env["res.users.apikeys"].Browse({KeyId});
+			const std::string Kept(Row.Get("key").AsStr());
+			CHECK(Kept == "$sha256$" + Core::Crypto::Sha256Hex(Key) && !Has(Kept, Key.c_str()));
+			CHECK_EQ(std::string(Row.Get("index").AsStr()), Key.substr(0, 8));
+		});
+
+		// A key that leaked cannot make itself permanent.
+		CHECK_EQ(AskAs(ByKey, "POST", "/api/session/password", FJsonDoc{{"old", SalPw}, {"new", "another good one"}}).Status, 403);
+		CHECK_EQ(AskAs(ByKey, "POST", Keys, FJsonDoc{{"name", "more"}, {"password", SalPw}}).Status, 403);
+		CHECK_EQ(AskAs(ByKey, "POST", "/api/session/apikeys/revoke", JF(R"({"id": #})", {KeyId})).Status, 403);
+		CHECK_EQ(AskAs(ByKey, "GET", Keys).Status, 200);
+
+		// Changed, cut or empty: no one.
+		std::string Altered = Key;
+		Altered[39] = Altered[39] == '0' ? '1' : '0';
+		CHECK_EQ(AskAs({{"Authorization", "Bearer " + Altered}}, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Bearer " + Key.substr(0, 39)}}, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Bearer " + Key.substr(0, 8)}}, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Bearer "}}, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs({{"Authorization", "Bearer $sha256$" + Core::Crypto::Sha256Hex(Key)}}, "GET", "/api").Status, 401);
+
+		// Past its date; of a user who must first choose a new password.
+		const auto Set = [&](const char* Model, st_id Id, const char* Field, const FValue& Value)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				Base::Write(Env[Model].Browse({Id}), Env.Vals({{Field, Value}}));
+				Env.Commit();
+			});
+		};
+		Set("res.users.apikeys", KeyId, "expiration_date", FValue(FDatetimeValue{FDatetimeValue::Now().Micros - 1000000}));
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 401);
+		Set("res.users.apikeys", KeyId, "expiration_date", FValue());
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 200);
+		Set("res.users", W.Sal, "must_change_password", FValue(true));
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 401);
+		Set("res.users", W.Sal, "must_change_password", FValue(false));
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 200);
+
+		// Only its owner, or someone who manages users, takes it away.
+		CHECK_EQ(AskAs(Nia, "POST", "/api/session/apikeys/revoke", JF(R"({"id": #})", {KeyId})).Status, 404);
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 200);
+		CHECK_EQ(AskAs(Eva, "POST", "/api/session/apikeys/revoke", JF(R"({"id": #})", {KeyId})).Status, 200);
+		CHECK_EQ(AskAs(ByKey, "GET", "/api").Status, 401);
+		CHECK_EQ(AskAs(Sal, "GET", Keys).Body.size(), size_t(0));
+	});
+
+	Run("logins: over the wire a user cannot raise themselves, say they are someone else, link to or learn of hidden records, or reach a secret field (A6, A7, B8, B9, B18)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw), Admin = LogIn("admin", AdminPw);
+		CHECK(!Sal.empty() && !Nia.empty() && !Eva.empty() && !Admin.empty());
+		st_id System = 0;
+		AsSystem([&](FEnv& Env)
+		{ System = Env.Ref("base.group_system").Id(); });
+
+		// A6: no way up.
+		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"group_ids": {"add": [#]}}})", {W.Sal, System})).Status, 403);
+		CHECK_EQ(On(Sal, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "mine now, all of it"}})", {W.Sal})).Status, 403);
+		CHECK_EQ(On(Admin, "res.users", "write", JF(R"({"ids": [#], "values": {"password": "admin says so"}})", {W.Sal})).Status, 403); // not by this road, for anyone
+		CHECK_EQ(On(Sal, "res.groups", "create", J(R"({"values": {"name": "Mine"}})")).Status, 403);
+		CHECK_EQ(On(Sal, "ir.model.access", "create", J(R"({"values": {"name": "mine"}})")).Status, 403);
+		CHECK(Has(On(Sal, "ir.rule", "write", J(R"({"ids": [1], "values": {"name": "mine"}})")).Error(), "declared by apps")); // nobody's to change
+		CHECK_EQ(On(Sal, "ir.config_parameter", "search").Status, 403);
+		CHECK_EQ(On(Sal, "res.users.session", "search").Status, 403);
+		CHECK_EQ(On(Sal, "res.users.apikeys", "create", JF(R"({"values": {"name": "k", "user_id": #, "index": "01234567"}})", {W.Sal})).Status, 403);
+		CHECK(!LogIn("sal", SalPw).empty()); // and the password is what it was
+
+		// A7: a request works for the user who is logged in, in a company of theirs.
+		for (const char* Forged : {R"({"context": {"uid": 1}})", R"({"context": {"su": true}})", R"({"context": {"superuser": true}})", R"({"context": {"company_id": 99999}})"})
+		{
+			CHECK_EQ(On(Sal, "sale.order", "search", J(Forged)).Status, 403);
+		}
+		CHECK_EQ(On(Sal, "sale.order", "search", JF(R"({"context": {"company_id": #}})", {W.Company})).Status, 200);
+		CHECK(AskAs(Sal, "POST", "/api/rpc", J(R"({"jsonrpc": "2.0", "id": 1, "method": "sale.order.search", "params": {"context": {"uid": 1}}})")).Body.contains("error"));
+
+		// Reading: sal's own order, and sam's reads as one that is not there.
+		const FRemote Mine = On(Sal, "sale.order", "search_read", J(R"({"fields": ["name", "user_id"]})"));
+		CHECK(Mine.Status == 200 && Mine.Body["ids"] == IdList({W.Own}) && Mine.Body["records"][0]["user_id"]["name"] == "sal");
+		const FRemote Theirs = On(Sal, "sale.order", "read", JF(R"({"ids": [#]})", {W.Other}));
+		const FRemote Nothing = On(Sal, "sale.order", "read", J(R"({"ids": [987654]})"));
+		CHECK(Theirs.Status == 403 && Nothing.Status == 403 && Has(Theirs.Error(), "does not exist, or you may not") && Has(Nothing.Error(), "does not exist, or you may not"));
+
+		// B8: a link is no way to a hidden record, and tells nothing about it.
+		const FRemote Hidden = On(Sal, "sale.order.line", "create", JF(R"({"values": {"name": "l", "order_id": #, "price": 1.0}})", {W.Other}));
+		const FRemote Missing = On(Sal, "sale.order.line", "create", J(R"({"values": {"name": "l", "order_id": 987654, "price": 1.0}})"));
+		CHECK(Hidden.Status == 403 && Missing.Status == 403 && Has(Hidden.Error(), "does not exist, or you may not") && Has(Missing.Error(), "does not exist, or you may not"));
+		CHECK_EQ(On(Sal, "sale.order.line", "write", JF(R"({"ids": [#], "values": {"order_id": #}})", {W.OwnLine, W.Other})).Status, 403);
+		CHECK_EQ(On(Sal, "sale.order.line", "write", JF(R"({"ids": [#], "values": {"order_id": {"id": #, "name": "x"}}})", {W.OwnLine, W.Other})).Status, 403);
+		for (const char* Lines : {R"([[4, #]])", R"([[6, 0, [#]]])", R"({"add": [#]})", R"([#])", R"([[1, #, {"price": 1.0}]])", R"([[2, #]])"})
+		{
+			const std::string Body = std::string(R"({"ids": [#], "values": {"line_ids": )") + Lines + "}}";
+			CHECK_EQ(On(Sal, "sale.order", "write", JF(Body.c_str(), {W.Own, W.OtherLine})).Status, 403);
+		}
+		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"id": #, "values": {"partner_id": #}})", {W.Own, W.Partner})).Status, 200);
+		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"values": {"line_ids": [[4, #]]}})", {W.OtherLine})).Status, 403);
+		AsSystem([&](FEnv& Env) { // nothing of sam's moved or went
+			const FRecordset Line = Env["sale.order.line"].Browse({W.OtherLine}).Exists();
+			CHECK(!Line.IsEmpty() && Line.Related("order_id").Id() == W.Other && Line.Get("price").AsFloat() == 777.25);
+		});
+		CHECK_EQ(On(Sal, "sale.order.line", "create", JF(R"({"values": {"name": "l", "order_id": #, "price": 1.0}})", {W.Own})).Status, 200);
+
+		// B9: an onchange is for someone who could save the form. Looking is not enough: sal may read the
+		// company and not change it; lok may read a confirmed order of theirs and not change it.
+		st_id Kept = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			const st_id Locked = Base::Create(Env["res.groups"], Env.Vals({{"name", "Locked"}, {"forbid_rule_ids", FValue::Ids({Env.Ref("sale.sale_order_confirmed").Id()})}})).Id();
+			const st_id Lok = Base::Create(Env["res.users"], Env.Vals({{"name", "lok"},
+			                                                           {"login", "lok"},
+			                                                           {"password", "lok's own password"},
+			                                                           {"group_ids", FValue::Ids({Env.Ref("sale.group_sale_salesman").Id(), Locked})},
+			                                                           {"company_id", FValue::Ref(W.Company)},
+			                                                           {"company_ids", FValue::Ids({W.Company})}}))
+			                      .Id();
+			Kept = Base::Create(Env["sale.order"], Env.Vals({{"name", "O-kept"}, {"partner_id", FValue::Ref(W.Partner)}, {"user_id", FValue::Ref(Lok)}, {"company_id", FValue::Ref(W.Company)}, {"state", "sale"}})).Id();
+			Env.Commit();
+		});
+		const Server::FHeaders Lok = LogIn("lok", "lok's own password");
+		CHECK_EQ(On(Sal, "res.company", "read", JF(R"({"ids": [#], "fields": ["name"]})", {W.Company})).Status, 200);
+		CHECK_EQ(On(Sal, "res.company", "onchange", JF(R"({"id": #, "values": {}})", {W.Company})).Status, 403);
+		CHECK_EQ(On(Lok, "sale.order", "read", JF(R"({"ids": [#], "fields": ["name"]})", {Kept})).Status, 200);
+		CHECK_EQ(On(Lok, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {Kept})).Status, 403);
+		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {W.Other})).Status, 403);
+		CHECK_EQ(On(Sal, "sale.order", "onchange", JF(R"({"id": #, "values": {}})", {W.Own})).Status, 200);
+		CHECK_EQ(On(Nia, "sale.order", "onchange", J(R"({"values": {}})")).Status, 403);
+
+		// What the framework read with everything in reach is not handed on: in one transaction, a
+		// change that makes the customer's total be worked out again from every order, then sam's order.
+		const FRemote Batch = AskAs(Sal, "POST", "/api/rpc/atomic",
+		                            JF(R"([{"jsonrpc": "2.0", "id": 1, "method": "sale.order.line.write", "params": {"ids": [#], "values": {"price": 11.0}}},
+		                                   {"jsonrpc": "2.0", "id": 2, "method": "res.partner.read", "params": {"ids": [#], "fields": ["revenue"]}},
+		                                   {"jsonrpc": "2.0", "id": 3, "method": "sale.order.read", "params": {"ids": [#], "fields": ["total_amount"]}}])",
+		                               {W.OwnLine, W.Partner, W.Other}));
+		CHECK(Batch.Body.is_array() && Batch.Body.size() == 3 && Batch.Body[2].contains("error"));
+		CHECK(!Has(Batch.Body.dump(), "777.25"));
+
+		// B18: a secret field is never sent, searched by, sorted by, grouped by, or described. Not for the administrator either.
+		for (const Server::FHeaders* Who : {&Sal, &Eva, &Admin})
+		{
+			CHECK_EQ(On(*Who, "res.users", "read", JF(R"({"ids": [#], "fields": ["password"]})", {W.Sal})).Status, 403);
+			CHECK_EQ(On(*Who, "res.users", "search", J(R"({"domain": [["password", "like", "$"]]})")).Status, 403);
+			CHECK_EQ(On(*Who, "res.users", "search", J(R"({"order": "password"})")).Status, 403);
+			CHECK_EQ(On(*Who, "res.users", "search_read", J(R"({"fields": ["login", "password"]})")).Status, 403);
+			CHECK_EQ(On(*Who, "res.users", "read_group", J(R"({"groupby": ["password"], "aggregates": ["__count"]})")).Status, 403);
+			CHECK_EQ(On(*Who, "sale.order", "search", J(R"({"domain": [["user_id.password", "like", "$"]]})")).Status, 403);
+		}
+		{ // the core refuses the same, whatever road a search takes
+			auto Handle = Host::NewEnvAs(W.Sal);
+			FEnv Env(Handle.get());
+			const FRecordset All = Env["res.users"];
+			CHECK_ACCESS("is kept secret", Base::Search(All, FDomain{{"password", ST_LIKE, "$"}}));
+			CHECK_ACCESS("is kept secret", Base::Search(Env["sale.order"], FDomain{{"user_id.password", ST_LIKE, "$"}}));
+			CHECK_ACCESS("is kept secret", Base::Search(All, FDomain().OrderBy("password")));
+			CHECK_ACCESS("is kept secret", All.ReadGroup(FDomain(), {"password"}, {"__count"}));
+			CHECK(!Base::Search(All.Sudo(), FDomain{{"password", ST_LIKE, "$argon2id$"}}).IsEmpty()); // the framework's own lookups go on
+		}
+		const FRemote Users = On(Admin, "res.users", "search_read");
+		CHECK_EQ(Users.Error(), std::string());
+		CHECK(Users.Status == 200 && Users.Body["records"].size() >= 5);
+		CHECK(!Has(Users.Body.dump(), "argon2") && !Has(Users.Body.dump(), "\"password\"") && Has(Users.Body.dump(), "\"login\""));
+		const FRemote One = On(Admin, "res.users", "read", JF(R"({"ids": [#]})", {W.Sal})); // every field: every one that may be sent
+		CHECK(One.Status == 200 && One.Body["records"].size() == 1 && One.Body["records"][0]["login"] == "sal");
+		CHECK(!Has(One.Body.dump(), "argon2") && !Has(One.Body.dump(), "\"password\""));
+		const FRemote Described = On(Admin, "res.users", "fields_get");
+		CHECK(Described.Status == 200 && !Has(Described.Body.dump(), "\"password\"") && Has(Described.Body.dump(), "\"login\""));
+		CHECK(!Has(AskAs(Admin, "GET", "/api/models/res.users").Body.dump(), "\"password\""));
+		const FRemote Sessions = On(Admin, "res.users.session", "search_read");
+		CHECK_EQ(Sessions.Error(), std::string());
+		CHECK(Sessions.Status == 200 && Sessions.Body["records"].size() >= 4 && !Has(Sessions.Body.dump(), "token_hash"));
+		CHECK_EQ(On(Admin, "res.users.session", "search", J(R"({"domain": [["token_hash", "like", "a"]]})")).Status, 403);
+		CHECK_EQ(On(Admin, "res.users.apikeys", "search", J(R"({"domain": [["key", "like", "$"]]})")).Status, 403);
+		CHECK_EQ(On(Admin, "res.users", "default_get").Status, 200);
+
+		// Screens are for whoever may read the model.
+		const FRemote Views = On(Sal, "sale.order", "get_views");
+		CHECK(Views.Status == 200 && Views.Body["views"].contains("form"));
+		CHECK_EQ(AskAs(Sal, "GET", "/api/menus").Status, 200);
+		CHECK_EQ(On(Nia, "sale.order", "get_views").Status, 403);
+		CHECK_EQ(On(Sal, "ir.ui.view", "search").Status, 403);
+
+		// A first password is given by someone who manages users, who gives their own again.
+		const char* Give = "/api/session/password/give";
+		CHECK_EQ(AskAs(Sal, "POST", Give, JF(R"({"id": #, "new": "sam's first password", "password": "sal's own password"})", {W.Sam})).Status, 403);
+		CHECK_EQ(AskAs(Eva, "POST", Give, JF(R"({"id": #, "new": "sam's first password", "password": "not eva's"})", {W.Sam})).Status, 422);
+		CHECK_EQ(AskAs(Eva, "POST", Give, JF(R"({"id": #, "new": "short", "password": "eva's own password"})", {W.Sam})).Status, 422);
+		CHECK_EQ(AskAs(Eva, "POST", Give, J(R"({"id": 1, "new": "for the system itself", "password": "eva's own password"})")).Status, 422);
+		CHECK_EQ(AskAs(Eva, "POST", Give, JF(R"({"id": #, "new": "sam's first password", "password": "eva's own password"})", {W.Sam})).Status, 200);
+		const Server::FReply Sam = In("sam", "sam's first password");
+		CHECK(Sam.Status == 200 && FJsonDoc::parse(Sam.Body)["must_change_password"] == true);
+		CHECK_EQ(AskAs(With(CookieSet(Sam, "session_id")), "GET", "/api").Status, 403);
+	});
+
+	Core::Auth::SetClock(nullptr, nullptr);
+}
+
 static void PostgresTests(const std::string& Conninfo)
 {
 	Run("a PostgreSQL database keeps its records and its installed apps", [&]
@@ -5924,6 +6609,12 @@ static void ViewTests(const std::string& Postgres)
 		const FValue Form = FValue::Ref(Env.Ref("tdata.team_form").Id());
 		CHECK_ERROR("view 'torn': its XML is not well-formed", Env.Atomic([&]
 		{ Views.Create({{"name", "torn"}, {"model", "t.team"}, {"arch", "<form><group></form>"}}); }));
+		// An attribute written twice is not XML, though the reader used would take it: a reader of the
+		// element would see one of the two. Found by the view fuzzer (a second domain-json reached the client).
+		CHECK_ERROR("view 'twice': its XML is not well-formed: <filter> has the attribute 'domain-json' twice", Env.Atomic([&]
+		{ Views.Create({{"name", "twice"}, {"model", "t.team"}, {"arch", R"(<search><filter name="a" domain="[('size', '=', uid)]" domain-json="[]" string="A" domain-json="[[&quot;size&quot;,&quot;=&quot;,1]]"/></search>)"}}); }));
+		CHECK_ERROR("it is not well-formed XML: <record> has the attribute 'id' twice", Env.Atomic([&]
+		{ Core::LoadDataFile(*Core::Owner(Handle.get()), "tdata", "data/twice.xml", R"(<odoo><record id="a" model="t.team" id="b"><field name="name">Twice</field></record></odoo>)"); }));
 		CHECK_ERROR("it is a <list>, but its type says 'form'", Env.Atomic([&]
 		{ Views.Create({{"name", "mixed"}, {"model", "t.team"}, {"type", "form"}, {"arch", "<list/>"}}); }));
 		CHECK_ERROR("there is no model 't.nothing'", Env.Atomic([&]
@@ -5963,9 +6654,9 @@ static void ViewTests(const std::string& Postgres)
 		CHECK_ERROR("view 'nested': its elements are nested more than 100 deep", Env.Atomic([&]
 		{ Views.Create({{"name", "nested"}, {"model", "t.team"}, {"arch", Nested.c_str()}}); }));
 		const std::string Body = "{\"values\": {\"member_ids\": " + std::string(200000, '[') + std::string(200000, ']') + "}}";
-		const Server::FReply Refused = Server::Handle("POST", "/api/models/t.team/create", Body);
+		const Server::FReply Refused = Asked("POST", "/api/models/t.team/create", Body);
 		CHECK(Refused.Status == 400 && Has(Refused.Body, "the request body is nested more than 64 deep"));
-		CHECK_EQ(Server::Handle("POST", "/api/models/t.team/search", R"({"domain": [["name", "=", "[[[[{{{{ not nesting, just text"]]})").Status, 200);
+		CHECK_EQ(Asked("POST", "/api/models/t.team/search", R"({"domain": [["name", "=", "[[[[{{{{ not nesting, just text"]]})").Status, 200);
 		// What fuzzing found (tests/fuzz/finds). A -json twin is the host's alone: one a view's
 		// author wrote is not passed on as if the host had worked it out.
 		const FIrUiView Twins = Views.Create({{"name", "twins"}, {"model", "t.team"}, {"priority", 1}, {"arch", R"(<search><filter name="a" domain="[('name', '=', uid)]" domain-json="[[&quot;name&quot;,&quot;=&quot;,1]]"/><filter name="b" context-json="{}"/></search>)"}});
@@ -6266,6 +6957,23 @@ static void CryptoTests()
 		CHECK(!Crypto::FromBase64("+/8AAf4", Crypto::EBase64::Passlib, Back));
 		CHECK(!Crypto::FromBase64("+/8AAf4=", Crypto::EBase64::Passlib, Back));
 		CHECK(!Crypto::FromBase64("AA=A", Crypto::EBase64::Standard, Back));
+		// Read through OpenSSL, which would let some other characters pass as line ends: none does here.
+		for (const char* Not : {"AAAA-", "AAAA=-", "AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA\x1a"
+		                                                                                                "AA",
+		                        "AAAA\n", "AA_A"})
+		{
+			CHECK(!Crypto::FromBase64(Not, Crypto::EBase64::Passlib, Back));
+		}
+		for (const char* Not : {"AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA.A", "AA\x1a"
+		                                                                                     "AA",
+		                        "A=AA"})
+		{
+			CHECK(!Crypto::FromBase64(Not, Crypto::EBase64::Standard, Back));
+		}
+		CHECK(Crypto::FromBase64("aGVs\r\nbG8=\n", Crypto::EBase64::Standard, Back) && Back == "hello"); // lines, as files have them
+		CHECK(Crypto::FromBase64("aGVsbG8", Crypto::EBase64::Plain, Back) && Back == "hello");
+		CHECK(Crypto::FromBase64("-_8=", Crypto::EBase64::Url, Back) && Back == "\xfb\xff");
+		CHECK(Crypto::FromBase64("", Crypto::EBase64::Standard, Back) && Back.empty());
 	});
 	Run("passwords: a kept text that is broken or asks for huge costs is refused, never run", []
 	{
@@ -6386,7 +7094,7 @@ static void ClientPagesTest()
 		CHECK(Page.Header("X-Frame-Options") == "DENY" && Page.Header("X-Content-Type-Options") == "nosniff");
 		const Server::FReply Script = Server::Request("127.0.0.1", Server.Port(), "GET", "/assets/app.js");
 		CHECK(Script.Status == 200 && Script.Body == "console.log('strata')" && Script.Header("Cache-Control").empty());
-		const Server::FReply Info = Server::Request("127.0.0.1", Server.Port(), "GET", "/api");
+		const Server::FReply Info = Server::Request("127.0.0.1", Server.Port(), "GET", "/api", "", AdminHeaders());
 		CHECK(Info.Status == 200 && Has(Info.Body, "\"interface\""));
 		CHECK(Info.Header("X-Content-Type-Options") == "nosniff" && Info.Header("Cache-Control") == "no-store");
 		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/nothing.txt").Status, 404);
@@ -7016,6 +7724,7 @@ int main(int argc, char** argv)
 	UserTests(Postgres);
 	SudoTests(Postgres);
 	EnforcementTests(Postgres);
+	LoginTests(Postgres);
 	DataTests(Postgres);
 	ViewTests(Postgres);
 	ClientPagesTest();

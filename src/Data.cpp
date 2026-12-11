@@ -344,7 +344,8 @@ namespace Strata::Core
 			struct FDeeper
 			{
 				int& Depth;
-				explicit FDeeper(int& In) : Depth(In)
+				explicit FDeeper(int& In)
+					: Depth(In)
 				{
 					++Depth;
 				}
@@ -502,7 +503,8 @@ namespace Strata::Core
 			}
 
 		public:
-			FPyReader(FLoad& InLoad, std::string_view Source) : Load(InLoad), Src(Source)
+			FPyReader(FLoad& InLoad, std::string_view Source)
+				: Load(InLoad), Src(Source)
 			{
 			}
 			FPy Whole()
@@ -935,7 +937,12 @@ namespace Strata::Core
 			{
 				Load.Fail("a data file starts with <odoo>, not <" + std::string(Tag) + ">");
 			}
-			if (XmlShape(Document).Depth > DeepestXml)
+			const FXmlShape Shape = XmlShape(Document);
+			if (!Shape.Repeated.empty())
+			{
+				Load.Fail("it is not well-formed XML: " + Shape.Repeated);
+			}
+			if (Shape.Depth > DeepestXml)
 			{ // <data> and <menuitem> are read by calling the reader again per level
 				Load.Fail("its elements are nested more than " + std::to_string(DeepestXml) + " deep");
 			}

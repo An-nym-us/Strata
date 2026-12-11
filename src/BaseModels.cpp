@@ -287,6 +287,22 @@ namespace Strata::Core
 			}
 		}
 
+		// A user whose password changes, or who is archived, is logged out everywhere: a session
+		// someone else got hold of does not outlive the password it was opened with. The browsers
+		// the user logged in from stay known.
+		void EndSessions(const FRecordset& Users, const FVals& Vals)
+		{
+			if (!Vals.Has("password") && !(Vals.Has("active") && !Vals.Get("active").AsBool()))
+			{
+				return;
+			}
+			const FRecordset Open = Base::Search(Users.Env().Sudo()["res.users.session"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}, {"kind", ST_EQ, "session"}});
+			if (!Open.IsEmpty())
+			{
+				Base::Unlink(Open);
+			}
+		}
+
 		// res.users' create. A password the defaults give (a default_password in the context, say)
 		// is a password given too: it is taken into the values first, so it is hashed like one (Odoo
 		// runs _set_password on defaults as well). default_get itself still gives it as it is, for a form.
@@ -311,6 +327,7 @@ namespace Strata::Core
 		bool WriteUsers(TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			KeepSystemUser(Self, &Vals);
+			EndSessions(Self, Vals);
 			if (!Vals.Has("password") || Self.Num() <= 1)
 			{
 				KeepPasswordHashed(Vals);

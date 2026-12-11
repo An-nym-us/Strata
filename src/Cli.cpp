@@ -1,4 +1,5 @@
 // The `strata` command: scaffold an app, list mounted apps, check how they fit together, describe the models, serve them.
+#include "Auth.h"
 #include "Core.h"
 #include "Strata/Host.h"
 #include "Strata/Server.h"
@@ -42,6 +43,9 @@ namespace
 					 "  strata gather <app-source-folder> [apps-folder]\n"
 					 "                                         collect the texts to translate into i18n/<app>.pot, and bring\n"
 					 "                                         every i18n/<language>.po in line with it\n"
+					 "  strata passwd <apps-folder> <login> [--db <storage>]\n"
+					 "                                         give a user a new password, read from the next line typed:\n"
+					 "                                         for an administrator who forgot theirs\n"
 					 "  strata serve <apps-folder> [options]   answer JSON requests from this computer (http://127.0.0.1:8700/api)\n"
 					 "      --install <app>[,<app>...]         install these apps first\n"
 					 "      --upgrade <app>[,<app>...]         load these apps' data files again\n"
@@ -646,6 +650,52 @@ STRATA_APP()
 		}
 	}
 
+	// strata passwd: a new password for a user, set from the console by whoever runs the server.
+	int CmdPasswd(const std::vector<std::string>& Args)
+	{
+		if (Args.size() < 2)
+		{
+			return Usage();
+		}
+		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), Err;
+		for (size_t Index = 2; Index < Args.size(); ++Index)
+		{
+			if (Args[Index] == "--db" && Index + 1 < Args.size())
+			{
+				Storage = Args[++Index];
+			}
+			else
+			{
+				return Usage();
+			}
+		}
+		if (Storage.empty())
+		{
+			std::cerr << "say which database: --db <storage>, or set STRATA_DATABASE\n";
+			return 2;
+		}
+		Mount(Args[0]);
+		if (!Host::Open(Storage, Err))
+		{
+			std::cerr << "could not open the database: " << Err << "\n";
+			return 1;
+		}
+		std::cout << "new password for " << Args[1] << " (it shows as you type): " << std::flush;
+		std::string New;
+		std::getline(std::cin, New);
+		if (!New.empty() && New.back() == '\r')
+		{
+			New.pop_back();
+		}
+		if (!Core::Auth::SetPassword(Args[1], New, Err))
+		{
+			std::cerr << "not changed: " << Err << "\n";
+			return 1;
+		}
+		std::cout << "the password of " << Args[1] << " is changed, and their open sessions are ended\n";
+		return Host::Close(Err) ? 0 : 1;
+	}
+
 	int CmdServe(const std::vector<std::string>& Args)
 	{
 		if (Args.empty())
@@ -740,8 +790,15 @@ STRATA_APP()
 		{
 			std::cout << "  http://127.0.0.1:" << Server.Port() << "/      the web client\n";
 		}
-		std::cout
-			<< "  only this computer can connect: there are no logins yet\n";
+		std::cout << "  only this computer can connect: connections are not encrypted yet\n";
+		{
+			const Host::FEnvPtr Handle = Host::NewEnv();
+			const Strata::FEnv Env(Handle.get());
+			if (Env.Ref("base.user_admin").Get("must_change_password").AsBool())
+			{
+				std::cout << "  the first login is admin with the password admin; a new password is asked for at once\n";
+			}
+		}
 		if (Storage.empty())
 		{
 			std::cout << "  records are kept in memory and are gone when the server stops (use --db or STRATA_DATABASE to keep them)\n";
@@ -784,6 +841,10 @@ int main(int argc, char** argv)
 		if (Cmd == "gather")
 		{
 			return CmdGather(Args);
+		}
+		if (Cmd == "passwd")
+		{
+			return CmdPasswd(Args);
 		}
 	}
 	catch (const std::exception& Exception)
