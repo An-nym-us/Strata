@@ -17,7 +17,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 11u
+#define STRATA_ABI_VERSION 12u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -447,6 +447,22 @@ extern "C"
        let go when `fn` returns: memory stays flat however many records there are. */
 		int(STRATA_CALL* for_each_batch)(st_env* env, st_rs model, const st_domain* domain, uint32_t batch,
 		                                 int(STRATA_CALL* fn)(st_env* env, st_rs records, void* user), void* user);
+
+		/* What an app ships besides code. A data file holds records to load when the
+       app is installed or upgraded ("data/sequences.xml", "data/res.partner.tag.csv"),
+       in the order they are given; `bytes` must stay valid while the app is mounted. */
+		void(STRATA_CALL* def_data)(st_appdef* app, const char* name, uint64_t name_len, const char* bytes, uint64_t len);
+		/* One language's texts for the app, as a .po file ("fr", "fr_BE"). */
+		void(STRATA_CALL* def_texts)(st_appdef* app, const char* lang, uint64_t lang_len, const char* bytes, uint64_t len);
+		/* A step that runs once when a database that has the app at an older version meets this one. */
+		void(STRATA_CALL* def_migration)(st_appdef* app, const char* version, uint64_t len, st_hook_fn fn);
+		/* Adds to a whole-number field of one record in a single step, safe when several
+       do it at once (a sequence, a counter). `before` gets the value it had. */
+		int(STRATA_CALL* increment)(st_env* env, st_rs record, st_name field, int64_t by, int64_t* before);
+		/* A text in the language of the work being done (the context value "lang"):
+       the translation kept for (namespace, key) if its source is still `source`,
+       or else `source` itself. `env` may be null: the language last set on this thread. */
+		st_str(STRATA_CALL* translate)(st_env* env, const char* ns, uint64_t ns_len, const char* key, uint64_t key_len, const char* source, uint64_t source_len);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */

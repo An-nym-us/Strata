@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cctype>
 #include <iostream>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 namespace Strata::Server
@@ -815,15 +817,30 @@ namespace Strata::Server
 			}
 		}
 
-		FJson FieldJson(const Core::FField& Field)
+		// What a model shows people, in the language of the request (the context value
+		// "lang"). The texts are keyed by model: "field.<name>" is a field's label,
+		// "help.<name>" its help, "selection.<name>.<value>" a choice, "model" the
+		// model's own description.
+		std::string Shown(const FModelClass* Model, const std::string& Key, const std::string& Source)
+		{
+			if (Core::GLang.empty() || Source.empty())
+			{
+				return Source;
+			}
+			const std::string* Text = Core::TextFor(Core::GLang, Model->NameS, Key, Source);
+			return Text ? *Text : Source;
+		}
+
+		FJson FieldJson(const FModelClass* Model, const Core::FField& Field)
 		{
 			FJson Json = FJson::object();
-			Json["name"] = NameOf(Field.Name);
+			const std::string Name = NameOf(Field.Name);
+			Json["name"] = Name;
 			Json["type"] = TypeName(Field.Type);
-			Json["label"] = Field.Label;
+			Json["label"] = Shown(Model, "field." + Name, Field.Label);
 			if (!Field.Help.empty())
 			{
-				Json["help"] = Field.Help;
+				Json["help"] = Shown(Model, "help." + Name, Field.Help);
 			}
 			Json["required"] = Field.Required();
 			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0 || Field.Computed();
@@ -848,7 +865,7 @@ namespace Strata::Server
 				{
 					FJson Choice = FJson::object();
 					Choice["value"] = Value;
-					Choice["label"] = Label;
+					Choice["label"] = Shown(Model, "selection." + Name + "." + Value, Label);
 					Choices.push_back(std::move(Choice));
 				}
 				Json["selection"] = std::move(Choices);
@@ -900,7 +917,7 @@ namespace Strata::Server
 		{
 			FJson Json = FJson::object();
 			Json["model"] = Model->NameS;
-			Json["description"] = Model->Description;
+			Json["description"] = Shown(Model, "model", Model->Description);
 			Json["order"] = Model->OrderSpec.empty() ? "id" : Model->OrderSpec;
 			Json["abstract"] = Model->bAbstract;
 			Json["transient"] = Model->bTransient;
@@ -917,7 +934,7 @@ namespace Strata::Server
 			FJson Fields = FJson::array();
 			for (const Core::FField& Field : Model->Fields)
 			{
-				Fields.push_back(FieldJson(Field));
+				Fields.push_back(FieldJson(Model, Field));
 			}
 			Json["fields"] = std::move(Fields);
 			FJson Methods = FJson::array();
@@ -1494,6 +1511,10 @@ namespace Strata::Server
 		// The built-in actions come first; any other name is a method of the model.
 		FJson ActOn(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
 		{
+			if (Action.rfind("call/", 0) == 0)
+			{
+				return DoCall(Rq, Model, Action.substr(5), In);
+			}
 			if (Action == "copy")
 			{
 				return DoCopy(Rq, Model, In);
@@ -1951,7 +1972,7 @@ namespace Strata::Server
 			}
 
 			const FJson In = Parse(Body);
-			const FJson Out = bCall ? DoCall(Rq, Model, Parts[4], In) : Act(Rq, Model, Action, In);
+			const FJson Out = Act(Rq, Model, bCall ? "call/" + Parts[4] : Action, In); // a call takes a context like any action
 			Commit(Rq);
 			return Reply(Out);
 		}
@@ -2075,6 +2096,11 @@ namespace Strata::Server
 		httplib::Server Http;
 		std::thread Thread;
 		int Port = 0;
+		// The scheduled jobs, when StartJobs() was called.
+		std::thread Jobs;
+		std::mutex JobsMu;
+		std::condition_variable JobsWake;
+		bool bJobsStop = false;
 	};
 
 	FServer::FServer() : Impl(std::make_unique<FImpl>())
@@ -2167,11 +2193,59 @@ namespace Strata::Server
 		return true;
 	}
 
+	void FServer::StartJobs(int EverySeconds)
+	{
+		if (Impl->Jobs.joinable())
+		{
+			return;
+		}
+		Impl->bJobsStop = false;
+		Impl->Jobs = std::thread([this, EverySeconds]
+		{
+			std::unique_lock Lock(Impl->JobsMu);
+			int64_t Waited = 0;
+			while (!Impl->JobsWake.wait_for(Lock, std::chrono::seconds(EverySeconds), [this]
+			{ return Impl->bJobsStop; }))
+			{
+				Lock.unlock();
+				std::string Problems;
+				try
+				{
+					Host::RunDueJobs(Problems);
+					Waited += EverySeconds;
+					if (Waited >= 3600)
+					{ // once an hour: wizards' records that nobody needs any more
+						Waited = 0;
+						Host::Vacuum(3600);
+					}
+				}
+				catch (const std::exception& Exception)
+				{
+					Problems = Exception.what();
+				}
+				if (!Problems.empty())
+				{
+					std::fprintf(stderr, "[strata error] %s\n", Problems.c_str());
+				}
+				Lock.lock();
+			}
+		});
+	}
+
 	void FServer::Wait()
 	{
 		if (Impl->Thread.joinable())
 		{
 			Impl->Thread.join();
+		}
+		if (Impl->Jobs.joinable())
+		{
+			{
+				std::lock_guard Lock(Impl->JobsMu);
+				Impl->bJobsStop = true;
+			}
+			Impl->JobsWake.notify_all();
+			Impl->Jobs.join();
 		}
 	}
 

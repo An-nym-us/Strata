@@ -235,6 +235,33 @@ namespace Strata::Core
 		}
 	} // namespace
 
+	// The currencies a new database can pick from, with Odoo's ids (base.USD) and
+	// values. Which of them are in use is the user's business, so it is not here.
+	static constexpr std::string_view BaseCurrencies = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="USD" model="res.currency"><field name="name">USD</field><field name="full_name">United States dollar</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="EUR" model="res.currency"><field name="name">EUR</field><field name="full_name">Euro</field><field name="symbol">€</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Euros</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="GBP" model="res.currency"><field name="name">GBP</field><field name="full_name">Pound sterling</field><field name="symbol">£</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Pounds</field><field name="currency_subunit_label">Pence</field></record>
+    <record id="JPY" model="res.currency"><field name="name">JPY</field><field name="full_name">Japanese yen</field><field name="symbol">¥</field><field name="rounding">1.0</field><field name="position">before</field><field name="currency_unit_label">Yen</field><field name="currency_subunit_label">Sen</field></record>
+    <record id="CHF" model="res.currency"><field name="name">CHF</field><field name="full_name">Swiss franc</field><field name="symbol">CHF</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Francs</field><field name="currency_subunit_label">Centimes</field></record>
+    <record id="CAD" model="res.currency"><field name="name">CAD</field><field name="full_name">Canadian dollar</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="AUD" model="res.currency"><field name="name">AUD</field><field name="full_name">Australian dollar</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="NZD" model="res.currency"><field name="name">NZD</field><field name="full_name">New Zealand dollar</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="CNY" model="res.currency"><field name="name">CNY</field><field name="full_name">Chinese yuan</field><field name="symbol">¥</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Yuan</field><field name="currency_subunit_label">Fen</field></record>
+    <record id="HKD" model="res.currency"><field name="name">HKD</field><field name="full_name">Hong Kong dollar</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="SGD" model="res.currency"><field name="name">SGD</field><field name="full_name">Singapore dollar</field><field name="symbol">S$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Dollars</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="INR" model="res.currency"><field name="name">INR</field><field name="full_name">Indian rupee</field><field name="symbol">₹</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Rupees</field><field name="currency_subunit_label">Paise</field></record>
+    <record id="MXN" model="res.currency"><field name="name">MXN</field><field name="full_name">Mexican peso</field><field name="symbol">$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Pesos</field><field name="currency_subunit_label">Centavos</field></record>
+    <record id="BRL" model="res.currency"><field name="name">BRL</field><field name="full_name">Brazilian real</field><field name="symbol">R$</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Reais</field><field name="currency_subunit_label">Centavos</field></record>
+    <record id="ZAR" model="res.currency"><field name="name">ZAR</field><field name="full_name">South African rand</field><field name="symbol">R</field><field name="rounding">0.01</field><field name="position">before</field><field name="currency_unit_label">Rand</field><field name="currency_subunit_label">Cents</field></record>
+    <record id="SEK" model="res.currency"><field name="name">SEK</field><field name="full_name">Swedish krona</field><field name="symbol">kr</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Kronor</field><field name="currency_subunit_label">Öre</field></record>
+    <record id="NOK" model="res.currency"><field name="name">NOK</field><field name="full_name">Norwegian krone</field><field name="symbol">kr</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Kroner</field><field name="currency_subunit_label">Øre</field></record>
+    <record id="DKK" model="res.currency"><field name="name">DKK</field><field name="full_name">Danish krone</field><field name="symbol">kr</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Kroner</field><field name="currency_subunit_label">Øre</field></record>
+    <record id="PLN" model="res.currency"><field name="name">PLN</field><field name="full_name">Polish złoty</field><field name="symbol">zł</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Zlotys</field><field name="currency_subunit_label">Groszy</field></record>
+    <record id="AED" model="res.currency"><field name="name">AED</field><field name="full_name">United Arab Emirates dirham</field><field name="symbol">د.إ</field><field name="rounding">0.01</field><field name="position">after</field><field name="currency_unit_label">Dirhams</field><field name="currency_subunit_label">Fils</field></record>
+</odoo>
+)xml";
+
 	void DefineBaseModels(FAppDef& App)
 	{
 		for (FModelDef& ModelDef : App.Models)
@@ -253,7 +280,23 @@ namespace Strata::Core
 			}
 		}
 		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
-		Sdk.Register<FResCurrency, FResCurrencyRate, FResCompany>();
+		Sdk.Register<FResCurrency, FResCurrencyRate, FResCompany, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron>();
+		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
+	}
+
+	void BaseFirstInstall(const Strata::FEnv& Env)
+	{
+		// Every currency is there to pick from; two are in use to begin with.
+		const FRecordset Unused = Base::Search(Env["res.currency"], FDomain{{"name", ST_NE, "USD"}} && FDomain{{"name", ST_NE, "EUR"}});
+		if (!Unused.IsEmpty())
+		{
+			Base::Write(Unused, Env.Vals({{"active", false}}));
+		}
+		if (Env.Ref("base.main_company", false).IsEmpty())
+		{
+			const FRecordset Company = Base::Create(Env["res.company"], Env.Vals({{"name", "My Company"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}}));
+			FIrModelData::Assign(Env, "base.main_company", Company);
+		}
 	}
 
 } // namespace Strata::Core

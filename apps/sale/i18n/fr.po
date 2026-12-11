@@ -1,0 +1,119 @@
+# Texts of the app 'sale' in 'fr'. Kept in line by `strata gather`.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: Sale.h
+msgctxt "Sale,OverLimit"
+msgid "order {0} is over the customer's credit limit"
+msgstr "la commande {0} dépasse la limite de crédit du client"
+
+#: model res.partner
+msgctxt "res.partner,field.email"
+msgid "Email"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.kind"
+msgid "Kind"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,selection.kind.person"
+msgid "Person"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,selection.kind.company"
+msgid "Company"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,selection.kind.reseller"
+msgid "Reseller"
+msgstr "Revendeur"
+
+#: model res.partner
+msgctxt "res.partner,field.credit_limit"
+msgid "Credit limit"
+msgstr "Limite de crédit"
+
+#: model res.partner
+msgctxt "res.partner,field.order_ids"
+msgid "Order Ids"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.revenue"
+msgid "Revenue"
+msgstr "Chiffre d'affaires"
+
+#: model sale.order.line
+msgctxt "sale.order.line,model"
+msgid "Sales order line"
+msgstr "Ligne de commande"
+
+#: model sale.order.line
+msgctxt "sale.order.line,field.name"
+msgid "Name"
+msgstr ""
+
+#: model sale.order.line
+msgctxt "sale.order.line,field.order_id"
+msgid "Order"
+msgstr ""
+
+#: model sale.order.line
+msgctxt "sale.order.line,field.price"
+msgid "Price"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,model"
+msgid "Sales order"
+msgstr "Commande client"
+
+#: model sale.order
+msgctxt "sale.order,field.name"
+msgid "Order Reference"
+msgstr "Référence de la commande"
+
+#: model sale.order
+msgctxt "sale.order,field.partner_id"
+msgid "Partner"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.amount"
+msgid "Amount"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.state"
+msgid "State"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,selection.state.draft"
+msgid "Draft"
+msgstr "Brouillon"
+
+#: model sale.order
+msgctxt "sale.order,selection.state.sale"
+msgid "Confirmed"
+msgstr "Confirmée"
+
+#: model sale.order
+msgctxt "sale.order,field.line_ids"
+msgid "Line Ids"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.total_amount"
+msgid "Total Amount"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.partner_email"
+msgid "Partner Email"
+msgstr ""

@@ -524,6 +524,7 @@ namespace Strata::Core
 		return Given ? static_cast<size_t>(std::strtoull(Given, nullptr, 10)) * 1024 * 1024 : 0;
 	}
 	std::atomic<size_t> GMemoryLimit{StartingLimit()};
+	thread_local std::string GLang;
 
 	void IStore::SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& Cols,
 	                        std::vector<st_id>& Ids, std::vector<std::vector<FVal>>& Rows)
@@ -2931,8 +2932,14 @@ namespace Strata::Core
 		// A context value changes: what was worked out from it is worked out again when next read.
 		void ContextChanged(FEnv* Env, const std::vector<std::pair<st_name, FVal>>& Frame)
 		{
+			static const st_name Lang = Intern("lang");
 			for (const auto& [Key, Value] : Frame)
 			{
+				if (Key == Lang)
+				{
+					const FVal* Now = Env->Ctx(Lang);
+					GLang = Now && Now->IsText() ? Now->StringValue : std::string();
+				}
 				auto Found = Env->Reg->ContextDependents.find(Key);
 				if (Found != Env->Reg->ContextDependents.end())
 				{
@@ -2989,6 +2996,32 @@ namespace Strata::Core
 				const std::vector<std::pair<st_name, FVal>> Frame = std::move(Env->Context.back());
 				Env->Context.pop_back();
 				ContextChanged(Env, Frame);
+			}
+		}
+
+		int STRATA_CALL ApiIncrement(st_env* RawEnv, st_rs Record, st_name FieldName, int64_t By, int64_t* Before)
+		{
+			FEnv* Env = E(RawEnv);
+			try
+			{
+				FCache* Cache = C(Record.cache);
+				FModelClass* Model = Cache->Cls;
+				const int Slot = Model->Find(FieldName);
+				if (Record.n != 1 || Slot < 0 || Model->Fields[Slot].Type != ST_F_INT || !Model->Fields[Slot].Stored() || Model->Fields[Slot].bInherited ||
+				    Model->Fields[Slot].Computed())
+				{
+					throw FError("increment takes one record and a stored whole-number field of its model");
+				}
+				WriteComputed(Env); // what waits goes first, so the order of changes holds
+				const int64_t Was = Env->Store().Increment(Model->Table, Model->Fields[Slot].Column, Cache->Ids[Record.rows[0]], By);
+				Cache->Set(Record.rows[0], static_cast<uint32_t>(Slot), FVal::OfInt(Was + By));
+				*Before = Was;
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->SetError(Exception.what());
+				return 0;
 			}
 		}
 
@@ -3405,6 +3438,7 @@ namespace Strata::Core
 		Api.create_many = &ApiCreateMany;
 		Api.read_group = &ApiReadGroup;
 		Api.for_each_batch = &ApiForEachBatch;
+		Api.increment = &ApiIncrement;
 	}
 
 	void DefineBaseApp(FAppDef& App)

@@ -14,8 +14,10 @@ endif()
 set(STRATA_APPS_OUT "${CMAKE_BINARY_DIR}/apps" CACHE PATH "Output folder for app libraries")
 include(cmake/StrataApp.cmake)
 
-add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp)
-target_include_directories(strata_core PRIVATE third_party/nlohmann)
+# Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
+add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
+  src/Data.cpp third_party/pugixml/pugixml.cpp)
+target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
 
 # PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake
 # at an installation with -DPostgreSQL_ROOT=<folder> if it is not found.

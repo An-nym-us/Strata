@@ -1334,6 +1334,22 @@ namespace Strata::Core
 				                   "listing related records"));
 			}
 
+			int64_t Increment(const std::string& Table, const std::string& Column, st_id Id, int64_t By) override
+			{
+				const std::string Col = Ident(Column);
+				FParams Params;
+				Params.Add(FVal::OfInt(By));
+				Params.Add(FVal::OfInt(Id));
+				// The row stays locked until the transaction ends: numbers are given out in order, with no gaps.
+				FRes Result = Query("UPDATE " + Ident(Table) + " SET " + Col + " = COALESCE(" + Col + ", 0) + $1::bigint WHERE id = $2::bigint RETURNING " + Col + " - $1::bigint", Params,
+				                    "taking the next number");
+				if (PQntuples(Result.get()) == 0)
+				{
+					throw FError("the record does not exist");
+				}
+				return std::strtoll(PQgetvalue(Result.get(), 0, 0), nullptr, 10);
+			}
+
 			std::vector<std::string> LoadApps() override
 			{
 				FRes Result = Query("SELECT name FROM strata_app ORDER BY name", FParams{}, "reading the installed apps");

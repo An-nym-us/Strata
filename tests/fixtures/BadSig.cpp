@@ -6,6 +6,9 @@ using namespace Strata;
 
 inline TMethod<int64_t()> Greeting{"greeting"}; // contacts declares it as returning text
 
+void StrataAppFiles(Strata::FApp&)
+{
+}
 STRATA_APP()
 {
 	App.Extend("res.partner").Method(Greeting, [](TCall<int64_t()>&)

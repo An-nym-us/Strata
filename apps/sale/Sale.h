@@ -1,6 +1,7 @@
 // The sale app's models. Other apps include this to use them and to add to them.
 #pragma once
 #include <contacts/Contacts.h>
+#include <Strata/BaseModels.h>
 
 #include <atomic>
 
@@ -30,6 +31,10 @@ namespace Sale
 		std::atomic<int64_t> Changes{0};
 	};
 } // namespace Sale
+
+// Texts people read are written with LOCTEXT: the English here is the source,
+// and i18n/fr.po holds the French for each key (`strata gather` keeps it in line).
+#define LOCTEXT_NAMESPACE "Sale"
 
 // class SaleOrderLine(models.Model):
 //     _name = 'sale.order.line'
@@ -89,7 +94,7 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	static constexpr auto _name = "sale.order";
 	static constexpr auto _description = "Sales order";
 
-	Strata::FChar Name = Char("name").Required();
+	Strata::FChar Name = Char("name").String("Order Reference").Required().Default("New").Copy(false);
 	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict); // a customer with orders cannot be deleted
 	Strata::FFloat Amount = Float("amount").Default(0.0);
 	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
@@ -107,6 +112,22 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 		}
 	}
 
+	// A new order is named by the sequence "sale.order", which data/sale_data.xml sets up:
+	//     vals['name'] = self.env['ir.sequence'].next_by_code('sale.order')
+	STRATA_METHOD("create", OnCreate)
+	Strata::FRecordset OnCreate_Implementation(Strata::FSuper Super, Strata::FVals Vals)
+	{
+		if (!Vals.Has("name") || Vals.Get("name").AsStr() == "New")
+		{
+			const std::string Next = Strata::FIrSequence::Next(Env(), "sale.order");
+			if (!Next.empty())
+			{
+				Vals.Set("name", Next);
+			}
+		}
+		return Super(Vals);
+	}
+
 	STRATA_METHOD("total", Total)
 	double Total_Implementation()
 	{
@@ -120,9 +141,11 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 		{
 			if (Order.Amount > Order.PartnerId->CreditLimit)
 			{
-				throw Strata::FError("order " + Order.Name + " is over the customer's credit limit");
+				throw Strata::FError(Strata::FLocText::Format(LOCTEXT("OverLimit", "order {0} is over the customer's credit limit"), std::string(Order.Name)));
 			}
 		}
 		return Write({{"state", "sale"}});
 	}
 };
+
+#undef LOCTEXT_NAMESPACE

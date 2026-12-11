@@ -740,11 +740,200 @@ STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 	});
 }
 
+// ---- data files, upgrades, sequences, jobs and texts ----------------------------
+
+#define LOCTEXT_NAMESPACE "TData"
+struct FTSkill : TModel<FTSkill>
+{
+	static constexpr auto _name = "t.skill";
+
+	FChar Name = Char("name").Required();
+};
+struct FTMember : TModel<FTMember>
+{
+	static constexpr auto _name = "t.member";
+
+	FChar Name = Char("name").Required();
+	FChar Badge = Char("badge");
+	FMany2one TeamId = Many2one("team_id", "t.team").OnDelete(Cascade);
+};
+struct FTTeam : TModel<FTTeam>
+{
+	static constexpr auto _name = "t.team";
+	static constexpr auto _description = "Team";
+	static constexpr auto _order = "id";
+
+	FChar Name = Char("name").Required().String("Team name").Help("What the team is called");
+	FChar Code = Char("code");
+	FInteger Size = Integer("size").Default(1);
+	FBoolean Remote = Boolean("remote");
+	FDate Founded = Date("founded");
+	FFloat Budget = Float("budget");
+	FSelection Kind = Selection("kind", {{"core", "Core"}, {"guest", "Guest"}}).Default("guest");
+	FHtml Notes = Html("notes");
+	TMany2one<FTTeam> ParentId = Many2one("parent_id", "t.team");
+	FMany2one CurrencyId = Many2one("currency_id", "res.currency");
+	FOne2many MemberIds = One2many("member_ids", "t.member", "team_id");
+	FMany2many SkillIds = Many2many("skill_ids", "t.skill");
+
+	STRATA_METHOD("greet", Greet)
+	std::string Greet_Implementation()
+	{
+		return FLocText::Format(LOCTEXT("Hello", "Hello from team {0} ({1} people)"), std::string(Name), static_cast<int64_t>(Size));
+	}
+	STRATA_METHOD("refuse", Refuse)
+	bool Refuse_Implementation()
+	{
+		throw FError(LOCTEXT("Closed", "The team is closed"));
+	}
+	// Called by a <function> tag in the data file: a record made in code, with an id of its own.
+	STRATA_METHOD("_load_more", LoadMore)
+	void LoadMore_Implementation()
+	{
+		if (Env().Ref("tdata.team_made", false).IsEmpty())
+		{
+			FIrModelData::Assign(Env(), "tdata.team_made", Base::Create(Env()["t.team"], Env().Vals({{"name", "Made by a function"}})));
+		}
+	}
+	STRATA_METHOD("_cron_count", CronCount)
+	void CronCount_Implementation()
+	{
+		Cast<FIrConfigParameter>(Env()["ir.config_parameter"]).SetParam("t.team.count", std::to_string(Base::SearchCount(Env()["t.team"], FDomain())));
+	}
+	STRATA_METHOD("_cron_fail", CronFail)
+	void CronFail_Implementation()
+	{
+		Base::Create(Env()["t.team"], Env().Vals({{"name", "Should not stay"}}));
+		throw FError("no luck today");
+	}
+};
+#undef LOCTEXT_NAMESPACE
+
+static constexpr std::string_view TDataTeams = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+	<data noupdate="1">
+		<record id="skill_cpp" model="t.skill"><field name="name">C++</field></record>
+		<record id="skill_sql" model="t.skill"><field name="name">SQL</field></record>
+	</data>
+	<!-- a comment is read past -->
+	<record id="team_core" model="t.team">
+		<field name="name">Core</field>
+		<field name="code">  CORE </field>
+		<field name="size">7</field>
+		<field name="remote" eval="True"/>
+		<field name="founded">2020-02-29</field>
+		<field name="budget">1250.5</field>
+		<field name="kind">core</field>
+		<field name="notes"><p>Keeps <b>everything</b> running</p></field>
+		<field name="currency_id" ref="base.EUR"/>
+		<field name="skill_ids" eval="[(6, 0, [ref('skill_cpp'), ref('skill_sql')])]"/>
+		<field name="member_ids" eval="[(5,), (0, 0, {'name': 'Ada', 'badge': 'A-1'}), Command.create({'name': 'Linus'})]"/>
+	</record>
+	<record id="team_web" model="t.team">
+		<field name="name">Web</field>
+		<field name="parent_id" ref="team_core"/>
+		<field name="size" eval="3"/>
+		<field name="remote" eval="False"/>
+		<field name="code" eval="None"/>
+		<field name="budget" eval="99"/>
+		<field name="skill_ids" eval="[Command.link(ref('tdata.skill_sql'))]"/>
+	</record>
+	<record id="seq_member" model="ir.sequence">
+		<field name="name">Members</field>
+		<field name="code">t.member</field>
+		<field name="prefix">M/%(year)s/</field>
+		<field name="padding">4</field>
+	</record>
+	<record id="base.main_company" model="res.company">
+		<field name="name">Strata Ltd</field>
+	</record>
+	<function model="t.team" name="_load_more"/>
+</odoo>
+)xml";
+static constexpr std::string_view TDataMembers = "id,name,team_id/id,badge\n"
+												 "member_grace,Grace,team_web,G-1\n"
+												 "member_hopper,\"Hopper, \"\"Amazing\"\" Grace\",tdata.team_core,\n"
+												 "\n";
+static constexpr std::string_view TDataTeamsCsv = "id,name,size,skill_ids/id,remote\r\nteam_ops,Ops,4,\"skill_cpp, skill_sql\",1\r\n";
+static constexpr std::string_view TDataFrench = R"po(# French texts of the test app
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: Tests.cpp
+msgctxt "TData,Hello"
+msgid "Hello from team {0} ({1} people)"
+msgstr "Bonjour de l'equipe {0} "
+"({1} personnes)"
+
+msgctxt "TData,Closed"
+msgid "The team was closed"
+msgstr "L'equipe est fermee"
+
+msgctxt "t.team,field.name"
+msgid "Team name"
+msgstr "Nom de l'equipe"
+
+msgctxt "t.team,selection.kind.guest"
+msgid "Guest"
+msgstr "Invite"
+
+msgctxt "t.team,model"
+msgid "Team"
+msgstr "Equipe"
+)po";
+
+// Notes which migration steps ran, in order, in a system parameter.
+static void TDataStep(const FEnv& Env, const char* Version)
+{
+	FIrConfigParameter Parameters = Cast<FIrConfigParameter>(Env["ir.config_parameter"]);
+	Parameters.SetParam("tdata.steps", Parameters.GetParam("tdata.steps", "") + " " + Version);
+}
+STRATA_STATIC_APP(AppTdata, "tdata", "2.0", "")
+{
+	App.Register<FTSkill, FTMember, FTTeam>();
+	App.Data("data/teams.xml", TDataTeams).Data("data/t.member.csv", TDataMembers).Data("data/t.team.csv", TDataTeamsCsv);
+	App.Texts("fr", TDataFrench);
+	App.Migrate("3.0", [](FEnv Env)
+	{ TDataStep(Env, "3.0"); }); // newer than this version: never runs
+	App.Migrate("2.0", [](FEnv Env)
+	{
+		TDataStep(Env, "2.0");
+		Base::Create(Env["t.skill"], Env.Vals({{"name", "Rust"}}));
+	});
+	App.Migrate("1.5", [](FEnv Env)
+	{ TDataStep(Env, "1.5"); });
+	App.Migrate("1.0", [](FEnv Env)
+	{ TDataStep(Env, "1.0"); }); // not newer than what the database has
+}
+STRATA_STATIC_APP(AppTdatabad1, "tdatabad1", "1.0", "tdata")
+{
+	App.Data("data/bad.xml", R"(<odoo>
+	<record id="fine" model="t.team"><field name="name">Lost</field></record>
+	<record id="broken" model="t.team"><field name="name">Lost too</field><field name="parent_id" ref="nowhere"/></record>
+</odoo>)");
+}
+STRATA_STATIC_APP(AppTdatabad2, "tdatabad2", "1.0", "tdata")
+{
+	App.Data("data/torn.xml", "<odoo>\n<record id=\"a\" model=\"t.team\">\n</odoo>");
+}
+STRATA_STATIC_APP(AppTdatabad3, "tdatabad3", "1.0", "tdata")
+{
+	App.Data("data/t.team.csv", "id,name,size\nteam_x,X,many\n");
+	App.Migrate("1.0", [](FEnv)
+	{ throw FError("never called"); });
+}
+STRATA_STATIC_APP(AppTdatabad4, "tdatabad4", "1.0", "tdata")
+{
+	App.Data("data/eval.xml", R"(<odoo><record id="a" model="t.team"><field name="name">A</field><field name="size" eval="1 +"/></record></odoo>)");
+}
+
 static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
-	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc})
+	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc,
+	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1156,7 +1345,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(37)); // base + 33 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(42)); // base + 38 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -1763,7 +1952,7 @@ static void RemoteTests(const std::string& Postgres)
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 11);
+		CHECK_EQ(Info.Body["interface"].get<int>(), 12);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)
@@ -2868,9 +3057,16 @@ static void FieldTests(const std::string& Postgres)
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		FResCurrency Currencies = Cast<FResCurrency>(Env["res.currency"]);
-		FResCurrency Usd = Currencies.Create({{"name", "USD"}, {"symbol", "$"}});
-		FResCurrency Jpy = Currencies.Create({{"name", "JPY"}, {"symbol", "Y"}, {"rounding", 1.0}});
+		// The base app ships the common currencies, under Odoo's ids.
+		FResCurrency Usd = Cast<FResCurrency>(Env.Ref("base.USD"));
+		FResCurrency Jpy = Cast<FResCurrency>(Env.Ref("base.USD"));
+		Jpy.Rebind(Cast<FResCurrency>(Env.Ref("base.JPY"))); // a model object is pointed at other records with Rebind
 		FResCurrency Bhd = Currencies.Create({{"name", "BHD dinar"}, {"symbol", "BD"}, {"rounding", 0.001}});
+		CHECK(Usd.Symbol == "$" && Usd.Active && !Jpy.Active && Jpy.Rounding == 1.0);
+		CHECK_ERROR("The currency code must be unique!", Env.Atomic([&]
+		{ Currencies.Create({{"name", "USD"}, {"symbol", "$"}}); }));
+		CHECK_ERROR("The rounding factor must be greater than 0!", Env.Atomic([&]
+		{ Currencies.Create({{"name", "XXX"}, {"symbol", "x"}, {"rounding", 0.0}}); }));
 		CHECK(Usd.DecimalPlaces == 2 && Jpy.DecimalPlaces == 0 && Bhd.DecimalPlaces == 3);
 		CHECK(Bhd.Name == "BHD"); // a currency code has 3 letters
 		CHECK_EQ(Usd.Round(2.675), 2.68);
@@ -2884,16 +3080,15 @@ static void FieldTests(const std::string& Postgres)
 
 		// The company the work is done for: the first one, unless another is said.
 		FResCompany Companies = Cast<FResCompany>(Env["res.company"]);
-		CHECK(Env.Company().IsEmpty());
+		CHECK_EQ(Env.Company().Id(), Env.Ref("base.main_company").Id()); // a new database has one
+		CHECK(Cast<FResCompany>(Env.Company()).Name == "My Company" && Cast<FResCompany>(Env.Company()).CurrencyId->Name == "USD");
 		CHECK_ERROR("'Currency' is required on Companies", Companies.Create({{"name", "Nobody"}}));
 		FResCompany Acme = Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}});
-		Env.Rollback();                                                    // looked up once per transaction: start over
-		Usd.Rebind(Currencies.Create({{"name", "USD"}, {"symbol", "$"}})); // a model object is pointed at other records with Rebind
-		Jpy.Rebind(Currencies.Create({{"name", "JPY"}, {"symbol", "Y"}, {"rounding", 1.0}}));
-		Acme.Rebind(Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}}));
 		FResCompany Branch = Companies.Create({{"name", "Branch"}, {"currency_id", FValue::Ref(Jpy.Id())}, {"parent_id", FValue::Ref(Acme.Id())}, {"sequence", 20}});
+		CHECK_EQ(Env.Company().Id(), Env.Ref("base.main_company").Id());
+		const FContextScope ForAcme = Env.WithCompany(Acme); // the rest is Acme's work
 		CHECK_EQ(Env.Company().Id(), Acme.Id());
-		CHECK(Branch.ParentId->Name == "Acme" && Branch.CurrencyId->Symbol == "Y");
+		CHECK(Branch.ParentId->Name == "Acme" && Branch.CurrencyId->Name == "JPY");
 		{
 			const FContextScope Scope = Env.WithCompany(Branch);
 			CHECK_EQ(Env.Company().Id(), Branch.Id());
@@ -2956,13 +3151,13 @@ static void FieldTests(const std::string& Postgres)
 		CHECK_EQ(static_cast<double>(Free.Fee), 0.12345); // no currency: as given
 
 		// The context can also ask for archived records.
-		Jpy.Active = false;
-		CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(1));
+		Bhd.Active = false;
+		CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(2)); // the two a new database starts with in use
 		{
 			const FContextScope Scope = Env.WithContext({{"active_test", false}});
-			CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(2));
+			CHECK_EQ(Currencies.SearchCount(FDomain()), int64_t(21));
 		}
-		CHECK_EQ(NamesOf(Currencies.Search(FDomain().WithArchived())), (FStrings{"USD", "JPY"})); // active first, as the model orders them
+		CHECK_EQ(NamesOf(Currencies.Search(FDomain().WithArchived().Limit(4))), (FStrings{"EUR", "USD", "AED", "AUD"})); // active first, as the model orders them
 		Env.Rollback();
 	});
 
@@ -3038,6 +3233,261 @@ static void FieldTests(const std::string& Postgres)
 	});
 }
 
+static void DataTests(const std::string& Postgres)
+{
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+	const auto Sorted = [](FStrings Names)
+	{
+		std::sort(Names.begin(), Names.end());
+		return Names;
+	};
+	const std::string DataStorage = Storage("data");
+
+	Run("data files: records from XML and CSV, found again by the ids the files give them", [&]
+	{
+		CHECK(Start(DataStorage));
+		CHECK(Install({"tdata"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTeam Core = Cast<FTTeam>(Env.Ref("tdata.team_core"));
+		CHECK(Core.Name == "Core" && Core.Code == "CORE" && Core.Size == 7 && Core.Remote && Core.Kind == "core");
+		CHECK(Core.Founded == FDateValue::Of(2020, 2, 29));
+		CHECK_EQ(static_cast<double>(Core.Budget), 1250.5);
+		CHECK(Has(std::string(Core.Notes), "<b>everything</b> running"));
+		CHECK_EQ(FRecordset(Core).Related("currency_id").Id(), Env.Ref("base.EUR").Id());
+		CHECK_EQ(NamesOf(FRecordset(Core).Related("skill_ids")), (FStrings{"C++", "SQL"}));
+		CHECK_EQ(NamesOf(FRecordset(Core).Related("member_ids")), (FStrings{"Ada", "Linus", "Hopper, \"Amazing\" Grace"}));
+		FTTeam Web = Cast<FTTeam>(Env.Ref("tdata.team_web"));
+		CHECK(Web.ParentId->Name == "Core" && Web.Size == 3 && !Web.Remote && Web.Get("code").IsNull() && Web.Kind == "guest");
+		CHECK_EQ(static_cast<double>(Web.Budget), 99.0);
+		CHECK_EQ(NamesOf(FRecordset(Web).Related("skill_ids")), (FStrings{"SQL"}));
+		CHECK_EQ(NamesOf(FRecordset(Web).Related("member_ids")), (FStrings{"Grace"}));
+		FTTeam Ops = Cast<FTTeam>(Env.Ref("tdata.team_ops"));
+		CHECK(Ops.Size == 4 && Ops.Remote);
+		CHECK_EQ(NamesOf(FRecordset(Ops).Related("skill_ids")), (FStrings{"C++", "SQL"}));
+		CHECK(Env.Ref("tdata.member_grace").Get("badge").AsStr() == "G-1");
+		CHECK(Env.Ref("base.main_company").Get("name").AsStr() == "Strata Ltd");       // another app's record, changed by this app's file
+		CHECK(Env.Ref("tdata.team_made").Get("name").AsStr() == "Made by a function"); // the <function> tag
+		CHECK_ERROR("there is no record with the external id 'tdata.nope'", Env.Ref("tdata.nope"));
+		CHECK(Env.Ref("tdata.nope", false).IsEmpty() && Env.Ref("nodot", false).IsEmpty());
+
+		const FRecordset Row = Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "tdata"}, {"name", ST_EQ, "team_web"}});
+		CHECK(Row.Get("complete_name").AsStr() == "tdata.team_web" && Row.Get("model").AsStr() == "t.team" && Row.Get("res_id").AsInt() == Web.Id());
+		CHECK_ERROR("Another record of this app already has that external id", Env.Atomic([&]
+		{ Base::Create(Env["ir.model.data"], Env.Vals({{"module", "tdata"}, {"name", "team_web"}, {"model", "t.team"}, {"res_id", 1}})); }));
+		// The apps the database knows, and at which version.
+		const FRecordset Modules = Env["ir.module.module"];
+		const FRecordset Module = Base::Search(Modules, FDomain{{"name", ST_EQ, "tdata"}});
+		CHECK(Module.Get("state").AsStr() == "installed" && Module.Get("latest_version").AsStr() == "2.0");
+		CHECK(Base::Search(Modules, FDomain{{"name", ST_EQ, "tdatabad1"}}).Get("state").AsStr() == "uninstalled");
+		CHECK(Base::Search(Modules, FDomain{{"name", ST_EQ, "base"}}).Get("state").AsStr() == "installed");
+	});
+
+	Run("data files with a mistake say where it is, and the app is not left half installed", [&]
+	{
+		std::string Why;
+		CHECK(!Install({"tdatabad1"}, &Why));
+		CHECK(Has(Why, "app 'tdatabad1', data/bad.xml") && Has(Why, "there is no record with the external id 'tdatabad1.nowhere'"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "tdata"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["t.team"], FDomain{{"name", ST_LIKE, "Lost"}}), int64_t(0)); // the record before the bad one went too
+			CHECK(Env.Ref("tdatabad1.fine", false).IsEmpty());
+		}
+		CHECK(!Install({"tdatabad2"}, &Why) && Has(Why, "data/torn.xml") && Has(Why, "not well-formed XML") && Has(Why, "line 3"));
+		CHECK(!Install({"tdatabad3"}, &Why) && Has(Why, "data/t.team.csv line 2") && Has(Why, "'many' is not a whole number (field 'size' of t.team)"));
+		CHECK(!Install({"tdatabad4"}, &Why) && Has(Why, "eval=\"1 +\"") && Has(Why, "there is more after the value"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "tdata"}));
+	});
+
+	Run("sequences give each number once, a company's own first; system parameters", [&]
+	{
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const std::string Year = std::to_string(Today().Year());
+		CHECK_EQ(FIrSequence::Next(Env, "t.member"), "M/" + Year + "/0001");
+		CHECK_EQ(FIrSequence::Next(Env, "t.member"), "M/" + Year + "/0002");
+		Env.Rollback(); // the work was undone, and so were its numbers: no gaps
+		CHECK_EQ(FIrSequence::Next(Env, "t.member"), "M/" + Year + "/0001");
+		Env.Commit();
+		CHECK_EQ(FIrSequence::Next(Env, "nothing.like.it"), std::string());
+		FIrSequence Sequences = Cast<FIrSequence>(Env["ir.sequence"]);
+		FIrSequence Tens = Sequences.Create({{"name", "Tens"}, {"code", "t.tens"}, {"number_next", 10}, {"number_increment", 10}, {"suffix", "-%(y)s"}});
+		CHECK_EQ(Tens.NextById(), "10-" + Year.substr(2));
+		CHECK_EQ(Tens.NextById(), "20-" + Year.substr(2));
+		CHECK(Tens.NumberNext == 30);
+		FResCompany Acme = Cast<FResCompany>(Env["res.company"]).Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}});
+		Sequences.Create({{"name", "Acme members"}, {"code", "t.member"}, {"prefix", "ACME-"}, {"company_id", FValue::Ref(Acme.Id())}});
+		{
+			const FContextScope Scope = Env.WithCompany(Acme);
+			CHECK_EQ(FIrSequence::Next(Env, "t.member"), std::string("ACME-1"));
+			CHECK_EQ(FIrSequence::Next(Env, "t.tens"), "30-" + Year.substr(2)); // none of its own: the shared one
+		}
+		CHECK_EQ(FIrSequence::Next(Env, "t.member"), "M/" + Year + "/0002");
+		FIrSequence Bad = Sequences.Create({{"name", "Bad"}, {"prefix", "%(moon)s"}});
+		CHECK_ERROR("it can be year, y, month", Bad.NextById());
+		CHECK_ERROR("increment takes one record and a stored whole-number field", FRecordset(Tens).Increment("name"));
+
+		FIrConfigParameter Parameters = Cast<FIrConfigParameter>(Env["ir.config_parameter"]);
+		CHECK_EQ(Parameters.GetParam("web.base.url", "none"), std::string("none"));
+		CHECK(!Parameters.SetParam("web.base.url", "http://localhost:8700"));
+		CHECK(Parameters.SetParam("web.base.url", "http://example.test") && Parameters.GetParam("web.base.url", "") == "http://example.test");
+		CHECK(Parameters.SetParam("web.base.url", "") && Parameters.GetParam("web.base.url", "gone") == "gone");
+		Env.Commit();
+		// From outside, like any method.
+		const FRemote Next = Post("/api/models/ir.sequence/call/next_by_code", J(R"({"args": ["t.member"]})"));
+		CHECK(Next.Status == 200 && Next.Body["result"] == "M/" + Year + "/0003");
+	});
+
+	Run("an upgrade runs the steps between the two versions and loads the data files again", [&]
+	{
+		std::string Err;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Cast<FIrConfigParameter>(Env["ir.config_parameter"]).GetParam("tdata.steps", ""), std::string()); // a first install runs none
+			Cast<FTTeam>(Env.Ref("tdata.team_web")).Name = "Web, renamed by hand";
+			// As if an older version's files had given this record, and the new ones do not.
+			const FRecordset Cobol = Base::Create(Env["t.skill"], Env.Vals({{"name", "COBOL"}}));
+			Base::Create(Env["ir.model.data"], Env.Vals({{"module", "tdata"}, {"name", "skill_cobol"}, {"model", "t.skill"}, {"res_id", static_cast<int64_t>(Cobol.Id())}}));
+			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "tdata"}}), Env.Vals({{"latest_version", "1.0"}}));
+			Env.Commit();
+		}
+		CHECK(Host::Upgrade({}, Err)); // nobody is named: only apps whose version moved on
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Cast<FIrConfigParameter>(Env["ir.config_parameter"]).GetParam("tdata.steps", ""), std::string(" 1.5 2.0"));
+			CHECK(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "tdata"}}).Get("latest_version").AsStr() == "2.0");
+			CHECK(Env.Ref("tdata.team_web").Get("name").AsStr() == "Web"); // the file is what counts
+			CHECK(Env.Ref("tdata.skill_cobol", false).IsEmpty());          // no longer in the files: gone, record and id
+			CHECK_EQ(Base::SearchCount(Env["t.skill"], FDomain{{"name", ST_EQ, "COBOL"}}), int64_t(0));
+			CHECK_EQ(Base::SearchCount(Env["t.skill"], FDomain{{"name", ST_EQ, "Rust"}}), int64_t(1)); // what the step to 2.0 made
+			CHECK(Env.Ref("tdata.team_made").Get("name").AsStr() == "Made by a function");             // made by code: files leave it alone
+			CHECK_EQ(Base::SearchCount(Env["t.team"], FDomain()), int64_t(4));                         // and nothing was made twice
+			CHECK_EQ(Sorted(NamesOf(Env.Ref("tdata.team_core").Related("member_ids"))), (FStrings{"Ada", "Hopper, \"Amazing\" Grace", "Linus"}));
+			CHECK_EQ(FIrSequence::Next(Env, "t.member"), "M/" + std::to_string(Today().Year()) + "/0004"); // the sequence kept its place
+			Cast<FTTeam>(Env.Ref("tdata.team_web")).Name = "Web, renamed again";
+			Env.Commit();
+		}
+		CHECK(Host::Upgrade({}, Err)); // same version: nothing to do
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.Ref("tdata.team_web").Get("name").AsStr() == "Web, renamed again");
+		}
+		CHECK(Host::Upgrade({"tdata"}, Err)); // named: its files load again, but no step runs
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.Ref("tdata.team_web").Get("name").AsStr() == "Web");
+			CHECK_EQ(Cast<FIrConfigParameter>(Env["ir.config_parameter"]).GetParam("tdata.steps", ""), std::string(" 1.5 2.0"));
+		}
+		CHECK(!Host::Upgrade({"nope"}, Err) && Has(Err, "app 'nope' is not installed"));
+	});
+
+	Run("scheduled jobs run when they are due, each in a transaction of its own", [&]
+	{
+		std::string Err;
+		const FDatetimeValue Past = Now().AddSeconds(-2 * 86400 - 600), Before = Now();
+		st_id CountId = 0, FailId = 0, LaterId = 0, OffId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			FIrCron Jobs = Cast<FIrCron>(Env["ir.cron"]);
+			CountId = Jobs.Create({{"name", "Count teams"}, {"model", "t.team"}, {"method", "_cron_count"}, {"interval_number", 1}, {"interval_type", "hours"}, {"nextcall", FValue(Past)}}).Id();
+			FailId = Jobs.Create({{"name", "Fails"}, {"model", "t.team"}, {"method", "_cron_fail"}, {"nextcall", FValue(FDatetimeValue::Of(2026, 1, 31, 8, 0, 0))}, {"priority", 9}}).Id();
+			LaterId = Jobs.Create({{"name", "Later"}, {"model", "t.team"}, {"method", "_cron_count"}, {"nextcall", FValue(Now().AddSeconds(3600))}}).Id();
+			OffId = Jobs.Create({{"name", "Off"}, {"model", "t.team"}, {"method", "_cron_count"}, {"nextcall", FValue(Past)}, {"active", false}}).Id();
+			CHECK_ERROR("The interval number must be a strictly positive number", Env.Atomic([&]
+			{ Jobs.Create({{"name", "Never"}, {"model", "t.team"}, {"method", "x"}, {"interval_number", 0}}); }));
+			Env.Commit();
+		}
+		CHECK_EQ(Host::RunDueJobs(Err), 2);
+		CHECK(Has(Err, "scheduled job 'Fails': no luck today"));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FContextScope All = Env.WithContext({{"active_test", false}});
+			const FRecordset Jobs = Env["ir.cron"];
+			CHECK_EQ(Cast<FIrConfigParameter>(Env["ir.config_parameter"]).GetParam("t.team.count", ""), std::string("4"));
+			const FRecordset Count = Jobs.Browse({CountId}), Failing = Jobs.Browse({FailId});
+			const int64_t Next = Count.Get("nextcall").AsDatetime().Micros, Hour = 3600 * 1000000LL;
+			CHECK(Next > Before.Micros && Next - Before.Micros <= Hour + 1000000 && (Next - Past.Micros) % Hour == 0); // the next hour of its own rhythm
+			CHECK(Count.Get("lastcall").AsDatetime().Micros >= Before.Micros && Count.Get("failure_count").AsInt() == 0);
+			CHECK(Failing.Get("failure_count").AsInt() == 1 && Has(std::string(Failing.Get("last_error").AsStr()), "no luck today"));
+			CHECK_EQ(Base::SearchCount(Env["t.team"], FDomain{{"name", ST_EQ, "Should not stay"}}), int64_t(0)); // what the failed job did is undone
+			const int64_t FailNext = Failing.Get("nextcall").AsDatetime().Micros;
+			CHECK(FailNext > Before.Micros && FailNext % (24 * Hour) == 8 * Hour); // months later, still at eight
+			CHECK(Jobs.Browse({LaterId}).Get("lastcall").IsNull() && Jobs.Browse({OffId}).Get("lastcall").IsNull());
+		}
+		Err.clear();
+		CHECK(Host::RunDueJobs(Err) == 0 && Err.empty());
+	});
+
+	Run("texts: the source in the code, one table per language, the language from the context", [&]
+	{
+		CHECK_EQ(Host::Languages(), (FStrings{"fr"}));
+		CHECK_EQ(Host::Translate("fr", "TData", "Hello", "Hello from team {0} ({1} people)"), std::string("Bonjour de l'equipe {0} ({1} personnes)"));
+		CHECK_EQ(Host::Translate("de", "TData", "Hello", "Hello from team {0} ({1} people)"), std::string("Hello from team {0} ({1} people)"));
+		CHECK_EQ(Host::Translate("fr", "TData", "Hello", "Hello, team"), std::string("Hello, team")); // the source moved on: it shows until the table catches up
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTeam Core = Cast<FTTeam>(Env.Ref("tdata.team_core"));
+		CHECK_EQ(Core.Greet(), std::string("Hello from team Core (7 people)"));
+		{
+			const FContextScope French = Env.WithContext({{"lang", "fr_BE"}}); // Belgian French falls back to French
+			CHECK(Env.Lang() == "fr_BE");
+			CHECK_EQ(Core.Greet(), std::string("Bonjour de l'equipe Core (7 personnes)"));
+			CHECK_ERROR("The team is closed", Core.Refuse());
+		}
+		CHECK(Env.Lang().empty());
+		CHECK_EQ(Core.Greet(), std::string("Hello from team Core (7 people)"));
+		CHECK_EQ(FLocText::Format(NSLOCTEXT("Any", "Key", "{0} of {1}, {2} and {9}{"), 1, 2.5, "three"), std::string("1 of 2.5, three and {9}{"));
+
+		// What a model shows people comes in the language asked for.
+		const auto Described = [](const FJsonDoc& Body)
+		{
+			FJsonDoc ByName = FJsonDoc::object();
+			for (const FJsonDoc& Item : Body["fields"])
+			{
+				ByName[Item["name"].get<std::string>()] = Item;
+			}
+			return ByName;
+		};
+		const FJsonDoc InFrench = Described(Post("/api/models/t.team/fields_get", J(R"({"context": {"lang": "fr"}})")).Body);
+		CHECK(InFrench["name"]["label"] == "Nom de l'equipe" && InFrench["name"]["help"] == "What the team is called");
+		CHECK(InFrench["kind"]["selection"] == J(R"([{"value": "core", "label": "Core"}, {"value": "guest", "label": "Invite"}])"));
+		const FJsonDoc Plain = Described(Post("/api/models/t.team/fields_get").Body);
+		CHECK(Plain["name"]["label"] == "Team name" && Plain["kind"]["selection"][1]["label"] == "Guest");
+		const FRemote Greeted = Post("/api/models/t.team/call/greet", FJsonDoc{{"ids", IdList({Core.Id()})}, {"context", {{"lang", "fr"}}}});
+		CHECK(Greeted.Status == 200 && Greeted.Body["result"] == "Bonjour de l'equipe Core (7 personnes)");
+	});
+
+	Run("an app that leaves takes its data out of the models that stay; back again, it finds its own", [&]
+	{
+		std::string Err;
+		CHECK(Host::Uninstall("tdata", Err));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK(Env.Ref("tdata.seq_member", false).IsEmpty());
+			CHECK_EQ(NamesOf(Base::Search(Env["ir.sequence"], FDomain{{"code", ST_EQ, "t.member"}})), (FStrings{"Acme members"})); // made by hand: stays
+			CHECK(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "tdata"}}).Get("state").AsStr() == "uninstalled");
+			CHECK_EQ(Base::SearchCount(Env["ir.model.data"], FDomain{{"module", ST_EQ, "tdata"}, {"model", ST_EQ, "t.team"}}), int64_t(4)); // its own tables are kept
+		}
+		CHECK(Install({"tdata"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["t.team"], FDomain()), int64_t(4));
+			CHECK(Env.Ref("tdata.team_core").Get("name").AsStr() == "Core" && !Env.Ref("tdata.seq_member").IsEmpty());
+		}
+	});
+}
+
 int main(int argc, char** argv)
 {
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
@@ -3064,6 +3514,7 @@ int main(int argc, char** argv)
 	RemoteTests(Postgres);
 	FieldTests(Postgres);
 	ModelTests(Postgres);
+	DataTests(Postgres);
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

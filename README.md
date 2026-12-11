@@ -166,7 +166,7 @@ cmake -S apps/todo -B build-todo -DSTRATA_ROOT=<this folder>
 ```
 
 Drop the resulting library in the folder the host mounts. The host looks for
-one symbol, `strata_app_entry`, checks the interface version (now 7) and data
+one symbol, `strata_app_entry`, checks the interface version (now 12) and data
 layout, and lets the app register its models. A library built for another
 interface version is refused with a message saying so; rebuild it.
 
@@ -332,6 +332,135 @@ The process held 32 MB after loading the million rows and 42 MB after reading
 every one of them. The two update lines are what PostgreSQL itself takes to
 write a new version of 125,000 rows with four indexes; changing them one by one
 in a loop costs no more than one statement for all of them.
+
+## Data files, upgrades and translations
+
+An app's folder holds more than code. The build packs all of it into the app's
+library, so an app is still one file to hand around:
+
+```
+apps/sale/
+  app.json             name, version, depends, and "data": ["data/sale_data.xml"]
+  Sale.h  Sale.cpp     models
+  data/sale_data.xml   records to load, in Odoo's format
+  i18n/fr.po           the app's texts in French
+```
+
+```mermaid
+flowchart LR
+    Open[database opened,<br>or app installed] --> New{app new to<br>this database?}
+    New -- yes --> Load[load its data files]
+    New -- no --> Older{stored version<br>older than app.json?}
+    Older -- no --> Done[nothing to do]
+    Older -- yes --> Steps[run App.Migrate steps<br>between the two versions]
+    Steps --> Load
+    Load --> Drop[records no longer in<br>the files are removed]
+    Drop --> Save[version stored in<br>ir.module.module]
+```
+
+### Data files
+
+The XML is Odoo's. Each record has an id; loading the file again finds the
+record through it and updates it, so nothing is made twice:
+
+```xml
+<odoo>
+    <record id="seq_sale_order" model="ir.sequence">
+        <field name="name">Sales Order</field>
+        <field name="code">sale.order</field>
+        <field name="prefix">S</field>
+        <field name="padding">5</field>
+        <field name="company_id" eval="False"/>
+    </record>
+    <record id="team_web" model="crm.team">
+        <field name="name">Website</field>
+        <field name="currency_id" ref="base.EUR"/>
+        <field name="member_ids" eval="[(6, 0, [ref('user_ada'), ref('user_bob')])]"/>
+    </record>
+</odoo>
+```
+
+| In a file | What it does |
+| --- | --- |
+| `<field name="x">text</field>` | the value, read as the field's type (number, date, true/false, text) |
+| `ref="app.id"` | another record, by its id (`id` alone: this app's) |
+| `eval="..."` | `True`, `False`, `None`, numbers, texts, `ref('id')`, lists, and the commands `(0, 0, {...})`, `(4, id)`, `(6, 0, [ids])`, `Command.link(...)` |
+| `<function model="m" name="method"/>` | calls a method of the model |
+| `<delete id="app.id"/>` | removes a record an older version made |
+| `data/res.partner.tag.csv` | a CSV file named after its model: a column per field, `id` for the record's id, `field/id` for links |
+
+In code, `Env().Ref("base.USD")` is the record with that id (Odoo's `env.ref`).
+A mistake in a file stops the install with the app, the file and the reason,
+and nothing of the app is left behind.
+
+Strata has no `noupdate`. A record that came from a file follows the file on
+every upgrade. What people are meant to change afterwards is made in code (an
+`App.OnInstall` hook), and `FIrModelData::Assign(Env, "app.id", Record)` gives
+such a record an id that upgrades leave alone.
+
+### Upgrades
+
+Raise `"version"` in `app.json`. The next time a database that has the app is
+opened, new fields get their columns, the steps between the two versions run,
+oldest first, and the data files load again:
+
+```cpp
+STRATA_APP()
+{
+	App.Register<FSaleOrder>();
+	App.Migrate("1.2", [](FEnv Env)
+	{
+		// runs once, on databases that had the app at a version before 1.2
+		FRecordset Old = Base::Search(Env["sale.order"], FDomain{{"state", ST_EQ, "sent"}});
+		Base::Write(Old, Env.Vals({{"state", "draft"}}));
+	});
+}
+```
+
+`strata serve ... --upgrade sale` (or `Host::Upgrade`) loads an app's data
+files again without a version change.
+
+### Sequences, scheduled jobs, system parameters
+
+```cpp
+Order.Name = FIrSequence::Next(Env(), "sale.order");     // "S00042"; each number is given once, with no gaps
+Cast<FIrConfigParameter>(Env()["ir.config_parameter"]).SetParam("web.base.url", "https://example.com");
+```
+
+A scheduled job is a record of `ir.cron` that names a model and a method
+(`<field name="model">sale.order</field><field name="method">_cron_remind</field>`),
+how often, and when next. `strata serve` runs the jobs that are due every
+minute, each in a transaction of its own; one that fails is undone and its
+error is kept on its record.
+
+### Translations
+
+Texts are done the way Unreal does them: the English in the code is the
+source, and each language is one table.
+
+```cpp
+#define LOCTEXT_NAMESPACE "Sale"
+
+throw FError(LOCTEXT("OverLimit", "The order is over the customer's credit limit"));
+std::string Text = FLocText::Format(LOCTEXT("LineCount", "Order {0} has {1} lines"), Name, Count);
+```
+
+```
+strata gather apps/sale build/apps
+```
+
+collects every `LOCTEXT` in the app's source, and the labels, help texts and
+choices of its models, into `i18n/sale.pot`, and brings each `i18n/<language>.po`
+in line with it: what is translated stays, new texts are added empty, and a
+text whose English changed is asked for again. Until it is translated again
+the English shows, never a translation of the old sentence.
+
+The language is the context value `lang` (`"context": {"lang": "fr_BE"}` on a
+request; `fr_BE` falls back to `fr`). Errors thrown with `LOCTEXT` and what
+`fields_get` returns come back in it.
+
+The base app ships the common currencies under Odoo's ids (`base.USD`,
+`base.EUR`, ...) and a first company (`base.main_company`).
 
 ## Use it from a host program
 
@@ -586,6 +715,7 @@ both from the rule files in this folder.
 ## Not built yet
 
 - Views (screens described by apps, which other apps can extend)
+- Translated field values (a product name per language); number and date formats per language
 - The web client (Vue)
 - Logins and access rules
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows

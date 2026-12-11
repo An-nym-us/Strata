@@ -36,6 +36,25 @@ namespace Strata::Base
 
 namespace Strata
 {
+	inline FRecordset FEnv::Ref(std::string_view ExternalId, bool bRaiseIfNotFound) const
+	{
+		const size_t Dot = ExternalId.find('.');
+		FRecordset Found;
+		if (Dot != std::string_view::npos)
+		{
+			Found = Base::Search((*this)["ir.model.data"], FDomain{{"module", ST_EQ, ExternalId.substr(0, Dot)}, {"name", ST_EQ, ExternalId.substr(Dot + 1)}});
+		}
+		if (Found.IsEmpty())
+		{
+			if (bRaiseIfNotFound)
+			{
+				throw FError("there is no record with the external id '" + std::string(ExternalId) + "'");
+			}
+			return Found;
+		}
+		return (*this)[Found.Get("model").AsStr()].Browse({Found.Get("res_id").AsInt()});
+	}
+
 	inline FRecordset FRecordset::Exists() const
 	{
 		if (!Rs.cache || !Rs.n)

@@ -2,5 +2,6 @@
   "name": "contacts",
   "version": "1.0",
   "summary": "People and companies",
-  "depends": []
+  "depends": [],
+  "data": ["data/res.partner.tag.csv"]
 }

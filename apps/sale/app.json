@@ -2,5 +2,6 @@
   "name": "sale",
   "version": "1.0",
   "summary": "Sales orders and customer credit",
-  "depends": ["contacts"]
+  "depends": ["contacts"],
+  "data": ["data/sale_data.xml"]
 }

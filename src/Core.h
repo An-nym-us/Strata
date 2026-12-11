@@ -157,6 +157,19 @@ namespace Strata::Core
 		std::vector<FHookDef> Hooks;
 		std::vector<FSubDef> Subs;
 		std::vector<std::pair<st_name, FVal>> Settings;
+		// What it ships besides code; the bytes live in the app's library.
+		struct FFile
+		{
+			std::string Name; // "data/sequences.xml"; for texts, the language
+			std::string_view Bytes;
+		};
+		std::vector<FFile> Data, Texts;
+		struct FMigration
+		{
+			std::string Version;
+			st_hook_fn Fn;
+		};
+		std::vector<FMigration> Migrations;
 		void* Lib = nullptr;
 	};
 
@@ -339,6 +352,18 @@ namespace Strata::Core
 		virtual void RelRemove(const FRelSpec& Rel, const std::vector<st_id>& Ids1, const std::vector<st_id>* Ids2) = 0;
 		// For one2many: (parent id, child id) of the rows of `Table` whose `Column` is one of `Parents`, sorted.
 		virtual FIdPairs Children(const std::string& Table, const std::string& Column, const std::vector<st_id>& Parents) = 0;
+		// Adds to a whole-number column of one row in one step; gives the value it had.
+		virtual int64_t Increment(const std::string& Table, const std::string& Column, st_id Id, int64_t By)
+		{
+			const std::vector<std::vector<FVal>> Rows = Read(Table, {Id}, {Column});
+			if (Rows.empty() || Rows[0].empty())
+			{
+				throw FError("the record does not exist");
+			}
+			const int64_t Was = Rows[0][0].IsNull() ? 0 : Rows[0][0].IntValue;
+			Update(Table, {Id}, FRow{{Column, FVal::OfInt(Was + By)}});
+			return Was;
+		}
 		// The installed apps, for stores that outlive the process.
 		virtual std::vector<std::string> LoadApps()
 		{
@@ -667,8 +692,24 @@ namespace Strata::Core
 	st_rs Browse(FEnv* Env, FCache* Cache, const st_id* Ids, uint32_t Count);
 	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot);
 	void Flush(FEnv* Env); // works out every stored computed value that is out of date; throws Strata::FError
+	struct FRuntime;
+	// The language of the work being done on this thread: the context value "lang" last set.
+	extern thread_local std::string GLang;
+	// Takes one language's .po file into the runtime's tables.
+	void AddTexts(FRuntime& Runtime, const std::string& Lang, std::string_view Po);
+	// The text kept for (namespace, key) in a language ("fr_BE" falls back to "fr"), if its source is still `Source`.
+	const std::string* TextFor(std::string_view Lang, std::string_view Namespace, std::string_view Key, std::string_view Source);
+	// Brings what is stored in line with the apps in `Order`: an app that is new to
+	// the database gets its data files loaded; one stored at an older version (or
+	// named in `Upgrade`) runs its migration steps and loads its data files again.
+	// One transaction: throws Strata::FError and changes nothing when a step fails.
+	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// After an app left: its data records in the models that stay go with it.
+	void DropAppData(FDatabase& Database, const std::string& App);
 	void DefineBaseApp(FAppDef& App);
-	void DefineBaseModels(FAppDef& App); // currencies, rates and companies
+	void DefineBaseModels(FAppDef& App); // currencies, companies, external ids, sequences and the rest
+	// What a new database gets that is not in a data file, because people change it: the first company, which currencies are in use.
+	void BaseFirstInstall(const Strata::FEnv& Env);
 	const char* TypeName(uint32_t Ftype);
 
 	// ---- the database and the process-wide runtime --------------------------------
@@ -703,6 +744,9 @@ namespace Strata::Core
 		// model classes it was opened with, and those never change.
 		std::shared_mutex Mu;
 		std::mutex SharedMu; // settings, and services shared between environments
+		// Texts per language, from the mounted apps' .po files: "Namespace,Key" to (source, text).
+		std::shared_mutex TextMu;
+		std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::string, std::string>>> Texts;
 
 		FRuntime();
 		~FRuntime();

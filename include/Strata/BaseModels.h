@@ -1,8 +1,10 @@
 // Strata/BaseModels.h
 //
 // The models every database has besides its apps' own: currencies, their
-// rates, and companies. They carry Odoo's names and fields. Include this to
-// use their classes:
+// rates and companies; the ids data files give records (ir.model.data), the
+// apps the database knows (ir.module.module), sequences, system parameters and
+// scheduled jobs. They carry Odoo's names and fields. Include this to use
+// their classes:
 //
 //   TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency");
 //   ...
@@ -56,6 +58,9 @@ namespace Strata
 		TOne2many<FResCurrencyRate> RateIds = One2many("rate_ids", "res.currency.rate", "currency_id").String("Rates");
 		// The rate in force for the company and day the work is being done for.
 		FFloat Rate = Float("rate").String("Current Rate").Compute("_compute_current_rate").Depends({"rate_ids.rate", "rate_ids.name", "rate_ids.company_id"}).DependsContext({"company_id", "date"}).Help("The rate of the currency to the currency of rate 1.");
+
+		FConstraint UniqueName = Unique("unique_name", {"name"}, "The currency code must be unique!");
+		FConstraint RoundingGtZero = Check("rounding_gt_zero", FDomain{{"rounding", ST_GT, 0.0}}, "The rounding factor must be greater than 0!");
 
 		// The rate in force on a day for a company: the newest one not after that
 		// day, the company's own before one shared by all; 1 when there is none.
@@ -161,6 +166,289 @@ namespace Strata
 		TMany2one<FResCompany> ParentId = Many2one("parent_id", "res.company").String("Parent Company").Index();
 		TOne2many<FResCompany> ChildIds = One2many("child_ids", "res.company", "parent_id").String("Branches");
 		TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency").String("Currency").Required();
+	};
+
+	// class IrModelData(models.Model):
+	//     _name = 'ir.model.data'
+	//
+	// The id a data file gives a record ("base.USD"): which record it is. Loading
+	// the file again finds the record through it and updates it. Env().Ref() reads it.
+	struct FIrModelData : TModel<FIrModelData>
+	{
+		static constexpr auto _name = "ir.model.data";
+		static constexpr auto _description = "Model Data";
+		static constexpr auto _order = "module, model, name";
+		static constexpr auto _rec_name = "complete_name";
+
+		FChar Name = Char("name").String("External Identifier").Required().Index();
+		FChar Module = Char("module").Required().Index();
+		FChar Model = Char("model").String("Model Name").Required().Index();
+		FInteger ResId = Integer("res_id").String("Record ID").Index();
+		FBoolean Noupdate = Boolean("noupdate").String("Non Updatable").Default(false).Help("Set on ids given from code (FIrModelData::Assign). A record a data file made follows its file on every upgrade.");
+		FChar CompleteName = Char("complete_name").String("Complete ID").Compute("_compute_complete_name").Depends({"module", "name"});
+
+		FConstraint NameUnique = Unique("module_name_uniq", {"module", "name"}, "Another record of this app already has that external id");
+
+		// Gives a record made in code (an install hook, say) an external id, so
+		// Env().Ref("sale.default_team") finds it. Data files never touch such a record.
+		static void Assign(const FEnv& Env, std::string_view ExternalId, const FRecordset& Record)
+		{
+			const size_t Dot = ExternalId.find('.');
+			if (Dot == std::string_view::npos || Record.Num() != 1)
+			{
+				throw FError("an external id is written 'app.name' and names one record");
+			}
+			const FRecordset Rows = Env["ir.model.data"];
+			const FVals Values = Env.Vals({{"module", ExternalId.substr(0, Dot)}, {"name", ExternalId.substr(Dot + 1)}, {"model", Record.Model()}, {"res_id", static_cast<int64_t>(Record.Id())}, {"noupdate", true}});
+			const FRecordset Had = Base::Search(Rows, FDomain{{"module", ST_EQ, ExternalId.substr(0, Dot)}, {"name", ST_EQ, ExternalId.substr(Dot + 1)}});
+			if (Had.IsEmpty())
+			{
+				Base::Create(Rows, Values);
+			}
+			else
+			{
+				Base::Write(Had, Values);
+			}
+		}
+
+		STRATA_METHOD("_compute_complete_name", ComputeCompleteName)
+		void ComputeCompleteName_Implementation()
+		{
+			for (FIrModelData& Row : *this)
+			{
+				Row.CompleteName = std::string(Row.Module) + "." + std::string(Row.Name);
+			}
+		}
+	};
+
+	// class Module(models.Model):
+	//     _name = 'ir.module.module'
+	//
+	// One row per app the database has met: whether it is installed, and at which
+	// version. An app whose version here is older than the one mounted is upgraded.
+	struct FIrModuleModule : TModel<FIrModuleModule>
+	{
+		static constexpr auto _name = "ir.module.module";
+		static constexpr auto _description = "Module";
+		static constexpr auto _order = "name";
+
+		FChar Name = Char("name").String("Technical Name").Required().Index().Readonly();
+		FChar Shortdesc = Char("shortdesc").String("Module Name").Readonly();
+		FChar Summary = Char("summary").Readonly();
+		FChar LatestVersion = Char("latest_version").String("Installed Version").Readonly();
+		FSelection State = Selection("state", {{"uninstallable", "Uninstallable"}, {"uninstalled", "Not Installed"}, {"installed", "Installed"}, {"to upgrade", "To be upgraded"}, {"to remove", "To be removed"}, {"to install", "To be installed"}}).String("Status").Default("uninstalled").Readonly().Index();
+
+		FConstraint NameUnique = Unique("name_uniq", {"name"}, "The name of the module must be unique!");
+	};
+
+	namespace Detail
+	{
+		// A sequence's prefix or suffix, with %(year)s and its like filled in.
+		inline std::string SequenceText(std::string_view Pattern)
+		{
+			if (Pattern.find("%(") == std::string_view::npos)
+			{
+				return std::string(Pattern);
+			}
+			const FDatetimeValue Moment = Now();
+			const FDateValue Day{Moment.Micros / MicrosPerDay};
+			const int64_t Seconds = (Moment.Micros - Day.Days * MicrosPerDay) / 1000000;
+			const auto Digits = [](int64_t Number, int Width)
+			{
+				char Buffer[24];
+				std::snprintf(Buffer, sizeof(Buffer), "%0*lld", Width, static_cast<long long>(Number));
+				return std::string(Buffer);
+			};
+			std::string Out;
+			for (size_t At = 0; At < Pattern.size();)
+			{
+				const size_t Close = Pattern.compare(At, 2, "%(") == 0 ? Pattern.find(")s", At) : std::string_view::npos;
+				if (Close == std::string_view::npos)
+				{
+					Out += Pattern[At++];
+					continue;
+				}
+				const std::string_view Name = Pattern.substr(At + 2, Close - At - 2);
+				if (Name == "year")
+				{
+					Out += std::to_string(Day.Year());
+				}
+				else if (Name == "y")
+				{
+					Out += Digits(Day.Year() % 100, 2);
+				}
+				else if (Name == "month")
+				{
+					Out += Digits(Day.Month(), 2);
+				}
+				else if (Name == "day")
+				{
+					Out += Digits(Day.Day(), 2);
+				}
+				else if (Name == "doy")
+				{
+					Out += Digits(Day.Days - FDateValue::Of(Day.Year(), 1, 1).Days + 1, 3);
+				}
+				else if (Name == "h24")
+				{
+					Out += Digits(Seconds / 3600, 2);
+				}
+				else if (Name == "min")
+				{
+					Out += Digits(Seconds / 60 % 60, 2);
+				}
+				else if (Name == "sec")
+				{
+					Out += Digits(Seconds % 60, 2);
+				}
+				else
+				{
+					throw FError("a sequence has '%(" + std::string(Name) + ")s' in its prefix or suffix; it can be year, y, month, day, doy, h24, min or sec");
+				}
+				At = Close + 2;
+			}
+			return Out;
+		}
+	} // namespace Detail
+
+	// class IrSequence(models.Model):
+	//     _name = 'ir.sequence'
+	//
+	// Numbers given out one after another, for order and invoice names:
+	//   Order.Name = FIrSequence::Next(Env(), "sale.order");        // "S00042"
+	struct FIrSequence : TModel<FIrSequence>
+	{
+		static constexpr auto _name = "ir.sequence";
+		static constexpr auto _description = "Sequence";
+		static constexpr auto _order = "name";
+
+		FChar Name = Char("name").Required();
+		FChar Code = Char("code").String("Sequence Code").Index();
+		FSelection Implementation = Selection("implementation", {{"standard", "Standard"}, {"no_gap", "No gap"}}).Default("standard").Required().Help("Both give every number once and in order. Strata keeps the sequence's row locked until the transaction ends, so neither leaves gaps.");
+		FBoolean Active = Boolean("active").Default(true);
+		FChar Prefix = Char("prefix").Help("Text before the number. May hold %(year)s, %(y)s, %(month)s, %(day)s, %(doy)s, %(h24)s, %(min)s, %(sec)s.");
+		FChar Suffix = Char("suffix").Help("Text after the number.");
+		FInteger NumberNext = Integer("number_next").String("Next Number").Default(1).Required();
+		FInteger NumberIncrement = Integer("number_increment").String("Step").Default(1).Required();
+		FInteger Padding = Integer("padding").String("Sequence Size").Default(0).Required().Help("The number is filled with zeros on the left up to this many digits.");
+		FMany2one CompanyId = Many2one("company_id", "res.company").String("Company");
+
+		// The next name of this sequence: takes the number and moves the sequence on.
+		STRATA_METHOD("next_by_id", NextById)
+		std::string NextById_Implementation()
+		{
+			const FRecordset Self(*this);
+			Self.EnsureOne();
+			const int64_t Step = NumberIncrement;
+			std::string Number = std::to_string(Self.Increment("number_next", Step ? Step : 1));
+			const int64_t Width = Padding;
+			if (static_cast<int64_t>(Number.size()) < Width)
+			{
+				Number.insert(0, static_cast<size_t>(Width) - Number.size(), '0');
+			}
+			return Detail::SequenceText(std::string(Prefix)) + Number + Detail::SequenceText(std::string(Suffix));
+		}
+
+		// The next name of the sequence with this code: the one of the company the
+		// work is being done for, or else one shared by all. Empty when there is none.
+		STRATA_METHOD("next_by_code", NextByCode)
+		std::string NextByCode_Implementation(std::string_view SequenceCode)
+		{
+			const FRecordset Sequences = Env()["ir.sequence"];
+			const FRecordset Company = Env().Company();
+			FRecordset Found;
+			if (!Company.IsEmpty())
+			{
+				Found = Base::Search(Sequences, FDomain{{"code", ST_EQ, SequenceCode}, {"company_id", ST_EQ, FValue::Ref(Company.Id())}}.Limit(1));
+			}
+			if (Found.IsEmpty())
+			{
+				Found = Base::Search(Sequences, FDomain{{"code", ST_EQ, SequenceCode}, {"company_id", ST_EQ, FValue()}}.Limit(1));
+			}
+			return Found.IsEmpty() ? std::string() : Cast<FIrSequence>(Found).NextById();
+		}
+
+		// self.env['ir.sequence'].next_by_code(code), in one call.
+		static std::string Next(const FEnv& Env, std::string_view SequenceCode)
+		{
+			return Cast<FIrSequence>(Env["ir.sequence"]).NextByCode(SequenceCode);
+		}
+	};
+
+	// class IrConfigParameter(models.Model):
+	//     _name = 'ir.config_parameter'
+	//
+	// Settings kept in the database, by key.
+	struct FIrConfigParameter : TModel<FIrConfigParameter>
+	{
+		static constexpr auto _name = "ir.config_parameter";
+		static constexpr auto _description = "System Parameter";
+		static constexpr auto _rec_name = "key";
+		static constexpr auto _order = "key";
+
+		FChar Key = Char("key").Required().Index();
+		Strata::FText Value = Text("value").Required();
+
+		FConstraint KeyUnique = Unique("key_uniq", {"key"}, "Key must be unique.");
+
+		STRATA_METHOD("get_param", GetParam)
+		std::string GetParam_Implementation(std::string_view ParamKey, std::string_view Default)
+		{
+			const FRecordset Found = Base::Search(Env()["ir.config_parameter"], FDomain{{"key", ST_EQ, ParamKey}}.Limit(1));
+			return Found.IsEmpty() ? std::string(Default) : std::string(Found.Get("value").AsStr());
+		}
+
+		// Sets a parameter; an empty value removes it. True if it had a value before.
+		STRATA_METHOD("set_param", SetParam)
+		bool SetParam_Implementation(std::string_view ParamKey, std::string_view NewValue)
+		{
+			const FRecordset Parameters = Env()["ir.config_parameter"];
+			const FRecordset Found = Base::Search(Parameters, FDomain{{"key", ST_EQ, ParamKey}}.Limit(1));
+			if (Found.IsEmpty())
+			{
+				if (!NewValue.empty())
+				{
+					Base::Create(Parameters, Env().Vals({{"key", ParamKey}, {"value", NewValue}}));
+				}
+				return false;
+			}
+			if (NewValue.empty())
+			{
+				Base::Unlink(Found);
+			}
+			else
+			{
+				Base::Write(Found, Env().Vals({{"value", NewValue}}));
+			}
+			return true;
+		}
+	};
+
+	// class IrCron(models.Model):
+	//     _name = 'ir.cron'
+	//
+	// A method to run again and again: `method` of `model`, called on the model
+	// (no records), every `interval_number` `interval_type`. Odoo keeps Python
+	// code here; Strata names a method. The server runs the jobs that are due.
+	struct FIrCron : TModel<FIrCron>
+	{
+		static constexpr auto _name = "ir.cron";
+		static constexpr auto _description = "Scheduled Actions";
+		static constexpr auto _order = "priority, id";
+
+		FChar Name = Char("name").Required();
+		FChar Model = Char("model").Required().Help("The model whose method is called, like 'sale.order'.");
+		FChar Method = Char("method").Required().Help("The method to call, like '_cron_send_reminders'. It takes nothing and is called on the model.");
+		FInteger IntervalNumber = Integer("interval_number").String("Repeat every").Default(1).Required();
+		FSelection IntervalType = Selection("interval_type", {{"minutes", "Minutes"}, {"hours", "Hours"}, {"days", "Days"}, {"weeks", "Weeks"}, {"months", "Months"}}).String("Interval Unit").Default("months").Required();
+		FDatetime Nextcall = Datetime("nextcall").String("Next Execution Date").Required().DefaultFrom("_default_now");
+		FDatetime Lastcall = Datetime("lastcall").String("Last Execution Date");
+		FBoolean Active = Boolean("active").Default(true);
+		FInteger Priority = Integer("priority").Default(5).Help("Jobs due at the same time run lowest number first.");
+		FInteger FailureCount = Integer("failure_count").Default(0).Help("How many times in a row the job failed.");
+		Strata::FText LastError = Text("last_error").Help("What went wrong the last time the job failed.");
+
+		FConstraint IntervalPositive = Check("check_strictly_positive_interval", FDomain{{"interval_number", ST_GT, 0}}, "The interval number must be a strictly positive number.");
 	};
 
 	inline double FResCurrency::RateOn(FDateValue Day, st_id Company) const

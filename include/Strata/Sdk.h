@@ -12,6 +12,7 @@
 
 #include "Abi.h"
 
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <initializer_list>
@@ -27,9 +28,109 @@ namespace Strata
 
 	inline const st_host_api* GApi = nullptr;
 
+	// ---- texts people read, the way Unreal does them ---------------------------
+	//
+	//   #define LOCTEXT_NAMESPACE "Sale"
+	//   ...
+	//   throw FError(LOCTEXT("OverLimit", "The order is over the customer's credit limit"));
+	//   FLocText::Format(LOCTEXT("LineCount", "Order {0} has {1} lines"), Name, Count)
+	//
+	// The text written in the code is the source, and what shows when there is
+	// nothing better. A language is one table: the file i18n/fr.po in the app's
+	// folder gives its text for each namespace and key. When the source has changed
+	// since it was translated, the source shows until the table catches up.
+	// The language is the context value "lang" of the work being done.
+	class FLocText
+	{
+		const char* Namespace = "";
+		const char* Key = "";
+		const char* Source = "";
+
+		template <class T>
+		static std::string Piece(const T& Value)
+		{
+			if constexpr (std::is_same_v<T, FLocText>)
+			{
+				return Value.ToString();
+			}
+			else if constexpr (std::is_convertible_v<const T&, std::string_view>)
+			{
+				return std::string(std::string_view(Value));
+			}
+			else if constexpr (std::is_floating_point_v<T>)
+			{
+				char Buffer[40];
+				std::snprintf(Buffer, sizeof(Buffer), "%.15g", static_cast<double>(Value));
+				return Buffer;
+			}
+			else
+			{
+				return std::to_string(Value);
+			}
+		}
+
+	public:
+		constexpr FLocText() = default;
+		constexpr FLocText(const char* InNamespace, const char* InKey, const char* InSource) : Namespace(InNamespace), Key(InKey), Source(InSource)
+		{
+		}
+		// The text in the language of the work being done.
+		std::string ToString() const
+		{
+			const st_str Text = GApi->translate(nullptr, Namespace, std::strlen(Namespace), Key, std::strlen(Key), Source, std::strlen(Source));
+			return std::string(Text.ptr, static_cast<size_t>(Text.len));
+		}
+		constexpr const char* GetNamespace() const
+		{
+			return Namespace;
+		}
+		constexpr const char* GetKey() const
+		{
+			return Key;
+		}
+		constexpr const char* GetSource() const
+		{
+			return Source;
+		}
+		// Puts values where the text has {0}, {1}, ...: texts, numbers or other FTexts.
+		template <class... A>
+		static std::string Format(const FLocText& Pattern, const A&... Args)
+		{
+			const std::string Pieces[] = {std::string(), Piece(Args)...};
+			const std::string Text = Pattern.ToString();
+			std::string Out;
+			for (size_t At = 0; At < Text.size(); ++At)
+			{
+				const size_t Close = Text[At] == '{' ? Text.find('}', At) : std::string::npos;
+				if (Close != std::string::npos && Close > At + 1 && Close - At <= 3)
+				{
+					size_t Index = 0;
+					bool bNumber = true;
+					for (size_t Digit = At + 1; Digit < Close; ++Digit)
+					{
+						bNumber = bNumber && Text[Digit] >= '0' && Text[Digit] <= '9';
+						Index = Index * 10 + static_cast<size_t>(Text[Digit] - '0');
+					}
+					if (bNumber && Index < sizeof...(Args))
+					{
+						Out += Pieces[Index + 1];
+						At = Close;
+						continue;
+					}
+				}
+				Out += Text[At];
+			}
+			return Out;
+		}
+	};
+
 	struct FError : std::runtime_error
 	{
 		using std::runtime_error::runtime_error;
+		// An error people read: thrown in the language of the work being done.
+		explicit FError(const FLocText& Text) : std::runtime_error(Text.ToString())
+		{
+		}
 	};
 
 	class FRecordset;
@@ -888,6 +989,17 @@ namespace Strata
 		// Many records in one go: the rows are sent to the database together, which
 		// is several times faster than one create after another.
 		FRecordset CreateMany(const std::vector<FVals>& Values) const;
+		// Adds to a whole-number field of this one record in a single step and gives
+		// the value it had. Safe when several do it at once: each gets its own number.
+		int64_t Increment(std::string_view Field, int64_t By = 1) const
+		{
+			int64_t Before = 0;
+			if (!GApi->increment(EnvPtr, Rs, Detail::Intern(Field), By, &Before))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return Before;
+		}
 		// Totals worked out by the database, without loading the records:
 		//   Orders.ReadGroup(FDomain(), {"partner_id", "date_order:month"}, {"amount_total:sum", "__count"})
 		// gives one row per group: the group's values, then the totals, in the order asked for.
@@ -1606,6 +1718,16 @@ namespace Strata
 		[[nodiscard]] FContextScope WithCompany(const FRecordset& Company) const
 		{
 			return WithContext({{"company_id", FValue(static_cast<int64_t>(Company.IsEmpty() ? 0 : Company.Id()))}});
+		}
+		// The record a data file made, by the id the file gave it, as Odoo's env.ref():
+		//   Env().Ref("base.USD")        "<app>.<id>"
+		// Throws when there is none, or gives an empty recordset if asked not to throw.
+		FRecordset Ref(std::string_view ExternalId, bool bRaiseIfNotFound = true) const;
+		// The language of the work being done ("fr", "fr_BE"); empty when none is set.
+		std::string Lang() const
+		{
+			const FValue Value = Context("lang");
+			return Value.IsNull() ? std::string() : std::string(Value.AsStr());
 		}
 		// The company the work is being done for: the one set with WithCompany, or
 		// else the first company there is. Empty when there are no companies.
@@ -2555,6 +2677,29 @@ namespace Strata
 			GApi->def_subscribe(Def, Detail::Intern(Event), &Detail::TEventTramp<F>::Fn, nullptr);
 			return *this;
 		}
+		// A step that runs once when a database that has this app at an older version
+		// meets this one: App.Migrate("1.2", [](FEnv Env) { ... }). Steps run oldest first,
+		// after the tables have their new columns and before the data files are loaded again.
+		template <class F>
+		FApp& Migrate(std::string_view Version, F)
+		{
+			GApi->def_migration(Def, Version.data(), Version.size(), &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		// A file of records to load when the app is installed or upgraded. The build
+		// does this for the files app.json lists under "data"; an app compiled into
+		// the host gives the text itself. `Bytes` must outlive the app.
+		FApp& Data(std::string_view Name, std::string_view Bytes)
+		{
+			GApi->def_data(Def, Name.data(), Name.size(), Bytes.data(), Bytes.size());
+			return *this;
+		}
+		// One language's texts, as a .po file. The build does this for i18n/*.po.
+		FApp& Texts(std::string_view Lang, std::string_view Bytes)
+		{
+			GApi->def_texts(Def, Lang.data(), Lang.size(), Bytes.data(), Bytes.size());
+			return *this;
+		}
 		// Model classes (see Model.h): App.Register<FSaleOrder, FSaleOrderLine>();
 		template <class... M>
 		FApp& Register();
@@ -2633,11 +2778,21 @@ namespace Strata
 // app.json through the build (see cmake/StrataApp.cmake).
 #define STRATA_APP()                                                                     \
 	static void StrataDefineApp(::Strata::FApp& App);                                    \
+	void StrataAppFiles(::Strata::FApp& App); /* written by the build: data and i18n */  \
+	static void StrataDefineAll(::Strata::FApp& App)                                     \
+	{                                                                                    \
+		StrataDefineApp(App);                                                            \
+		StrataAppFiles(App);                                                             \
+	}                                                                                    \
 	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void)       \
 	{                                                                                    \
 		static const st_app_info Info = ::Strata::Detail::MakeInfo(                      \
 			STRATA_APP_NAME, STRATA_APP_VERSION, STRATA_APP_DEPENDS, STRATA_APP_SUMMARY, \
-			&::Strata::Detail::TDefineTramp<&StrataDefineApp>::Fn);                      \
+			&::Strata::Detail::TDefineTramp<&StrataDefineAll>::Fn);                      \
 		return &Info;                                                                    \
 	}                                                                                    \
 	static void StrataDefineApp([[maybe_unused]] ::Strata::FApp& App)
+
+// Texts people read; see FLocText. LOCTEXT takes its namespace from LOCTEXT_NAMESPACE.
+#define NSLOCTEXT(Namespace, Key, Source) ::Strata::FLocText(Namespace, Key, Source)
+#define LOCTEXT(Key, Source) ::Strata::FLocText(LOCTEXT_NAMESPACE, Key, Source)

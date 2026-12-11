@@ -8,6 +8,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -23,8 +26,12 @@ namespace
 					 "  strata new <name> [folder]             create a new app (default folder: apps/<name>)\n"
 					 "  strata list <apps-folder>              mount every app library in a folder and list them\n"
 					 "  strata describe <apps-folder> <app>... install apps on a scratch database and show the result\n"
+					 "  strata gather <app-source-folder> [apps-folder]\n"
+					 "                                         collect the texts to translate into i18n/<app>.pot, and bring\n"
+					 "                                         every i18n/<language>.po in line with it\n"
 					 "  strata serve <apps-folder> [options]   answer JSON requests from this computer (http://127.0.0.1:8700/api)\n"
 					 "      --install <app>[,<app>...]         install these apps first\n"
+					 "      --upgrade <app>[,<app>...]         load these apps' data files again\n"
 					 "      --port <number>                    listen on another port\n"
 					 "      --db <storage>                     where records are kept, for example postgres:dbname=mydb\n"
 					 "                                         (or set STRATA_DATABASE, which keeps it off the command line)\n";
@@ -51,7 +58,8 @@ namespace
   "name": "@NAME@",
   "version": "1.0",
   "summary": "What this app does",
-  "depends": []
+  "depends": [],
+  "data": []
 }
 )";
 
@@ -145,7 +153,7 @@ STRATA_APP()
 			return 1;
 		}
 		std::cout << "created app '" << Name << "' in " << Dir.string() << "\n"
-				  << "  app.json        name, version and the apps it depends on\n"
+				  << "  app.json        name, version, the apps it depends on, and its data files\n"
 				  << "  " << Pascal << ".cpp   models, fields and methods\n"
 				  << "Inside the Strata tree it is built with everything else. To build it on its own, with any compiler:\n"
 				  << "  cmake -S " << Dir.string() << " -B <build folder> -DSTRATA_ROOT=<strata folder>\n";
@@ -208,6 +216,204 @@ STRATA_APP()
 		return 0;
 	}
 
+	// ---- strata gather: the texts of an app, for translators ----
+
+	std::string ReadFile(const Fs::path& Path)
+	{
+		std::ifstream In(Path, std::ios::binary);
+		std::ostringstream Text;
+		Text << In.rdbuf();
+		return Text.str();
+	}
+
+	// A text as a .po file writes it.
+	std::string PoQuote(const std::string& Text)
+	{
+		std::string Out = "\"";
+		for (char Ch : Text)
+		{
+			if (Ch == '"' || Ch == '\\')
+			{
+				Out += '\\';
+				Out += Ch;
+			}
+			else if (Ch == '\n')
+			{
+				Out += "\\n";
+			}
+			else
+			{
+				Out += Ch;
+			}
+		}
+		return Out + "\"";
+	}
+
+	// The other way: what a C++ or .po string literal stands for.
+	std::string Unquote(const std::string& Text)
+	{
+		std::string Out;
+		for (size_t At = 0; At < Text.size(); ++At)
+		{
+			if (Text[At] == '\\' && At + 1 < Text.size())
+			{
+				const char Next = Text[++At];
+				Out += Next == 'n' ? '\n' : Next == 't' ? '\t'
+				                                        : Next;
+			}
+			else
+			{
+				Out += Text[At];
+			}
+		}
+		return Out;
+	}
+
+	struct FGathered
+	{
+		std::string Context, Source, Where;
+	};
+
+	int CmdGather(const std::vector<std::string>& Args)
+	{
+		if (Args.empty())
+		{
+			return Usage();
+		}
+		const Fs::path Dir = Args[0];
+		const std::string Manifest = ReadFile(Dir / "app.json");
+		std::smatch Found;
+		if (!std::regex_search(Manifest, Found, std::regex("\"name\"\\s*:\\s*\"([^\"]+)\"")))
+		{
+			std::cerr << Dir.string() << " has no app.json with a name\n";
+			return 1;
+		}
+		const std::string App = Found[1];
+		std::vector<FGathered> Texts;
+		std::map<std::string, size_t> Seen;
+		const auto Add = [&](const std::string& Namespace, const std::string& Key, const std::string& Source, const std::string& Where)
+		{
+			const std::string Context = Namespace + "," + Key;
+			if (Seen.emplace(Context, Texts.size()).second)
+			{
+				Texts.push_back({Context, Source, Where});
+			}
+			else if (Texts[Seen[Context]].Source != Source)
+			{
+				std::cerr << "warning: " << Context << " has two different texts (" << Texts[Seen[Context]].Where << " and " << Where << "); the first is kept\n";
+			}
+		};
+		// LOCTEXT("Key", "Text") and NSLOCTEXT("Namespace", "Key", "Text") in the source files.
+		static const std::string Lit = "\"((?:[^\"\\\\]|\\\\.)*)\"";
+		const std::regex Pattern("#\\s*define\\s+LOCTEXT_NAMESPACE\\s+" + Lit + "|\\bNSLOCTEXT\\s*\\(\\s*" + Lit + "\\s*,\\s*" + Lit + "\\s*,\\s*" + Lit + "\\s*\\)|\\bLOCTEXT\\s*\\(\\s*" + Lit +
+		                         "\\s*,\\s*" + Lit + "\\s*\\)");
+		std::vector<Fs::path> Sources;
+		std::error_code Ec;
+		for (const auto& Entry : Fs::directory_iterator(Dir, Ec))
+		{
+			const std::string Ext = Entry.path().extension().string();
+			if (Ext == ".cpp" || Ext == ".h" || Ext == ".hpp")
+			{
+				Sources.push_back(Entry.path());
+			}
+		}
+		std::sort(Sources.begin(), Sources.end());
+		for (const Fs::path& Source : Sources)
+		{
+			const std::string Code = ReadFile(Source);
+			std::string Namespace;
+			for (std::sregex_iterator Match(Code.begin(), Code.end(), Pattern), End; Match != End; ++Match)
+			{
+				const std::smatch& Hit = *Match;
+				if (Hit[1].matched)
+				{
+					Namespace = Unquote(Hit[1]);
+				}
+				else if (Hit[2].matched)
+				{
+					Add(Unquote(Hit[2]), Unquote(Hit[3]), Unquote(Hit[4]), Source.filename().string());
+				}
+				else if (Namespace.empty())
+				{
+					std::cerr << "warning: " << Source.filename().string() << " uses LOCTEXT before #define LOCTEXT_NAMESPACE\n";
+				}
+				else
+				{
+					Add(Namespace, Unquote(Hit[5]), Unquote(Hit[6]), Source.filename().string());
+				}
+			}
+		}
+		// What its models show: labels, help, choices. That needs the built app.
+		if (Args.size() > 1)
+		{
+			Mount(Args[1]);
+			std::string Err;
+			if (!Host::Install({App}, Err))
+			{
+				std::cerr << "could not install '" << App << "' to read its models: " << Err << "\n";
+				return 1;
+			}
+			for (const Host::FTextInfo& Text : Host::ModelTexts(App))
+			{
+				Add(Text.Namespace, Text.Key, Text.Source, "model " + Text.Namespace);
+			}
+		}
+		else
+		{
+			std::cout << "only the texts in the source were collected; add the folder of built apps to include field labels\n";
+		}
+		Fs::create_directories(Dir / "i18n", Ec);
+		const std::string Head = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n";
+		std::string Template = "# Texts of the app '" + App + "'. Written by `strata gather`.\n# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.\n" + Head;
+		for (const FGathered& Text : Texts)
+		{
+			Template += "\n#: " + Text.Where + "\nmsgctxt " + PoQuote(Text.Context) + "\nmsgid " + PoQuote(Text.Source) + "\nmsgstr \"\"\n";
+		}
+		if (!WriteFile(Dir / "i18n" / (App + ".pot"), Template))
+		{
+			std::cerr << "could not write to " << (Dir / "i18n").string() << "\n";
+			return 1;
+		}
+		std::cout << Texts.size() << " texts in " << (Dir / "i18n" / (App + ".pot")).string() << "\n";
+		// Each language file is brought in line: what is translated stays, new texts
+		// are added empty, and a text whose source changed is asked for again.
+		static const std::regex Entry("msgctxt\\s+" + Lit + "\\s*msgid\\s+" + Lit + "\\s*msgstr\\s+" + Lit);
+		for (const auto& File : Fs::directory_iterator(Dir / "i18n", Ec))
+		{
+			if (File.path().extension() != ".po")
+			{
+				continue;
+			}
+			const std::string Had = ReadFile(File.path());
+			std::map<std::string, std::pair<std::string, std::string>> Known;
+			for (std::sregex_iterator Match(Had.begin(), Had.end(), Entry), End; Match != End; ++Match)
+			{
+				Known[Unquote((*Match)[1])] = {Unquote((*Match)[2]), Unquote((*Match)[3])};
+			}
+			std::string Out = "# Texts of the app '" + App + "' in '" + File.path().stem().string() + "'. Kept in line by `strata gather`.\n" + Head;
+			size_t Missing = 0;
+			for (const FGathered& Text : Texts)
+			{
+				const auto Old = Known.find(Text.Context);
+				std::string Translation;
+				Out += "\n#: " + Text.Where + "\n";
+				if (Old != Known.end() && Old->second.first == Text.Source)
+				{
+					Translation = Old->second.second;
+				}
+				else if (Old != Known.end() && !Old->second.second.empty())
+				{
+					Out += "# the text changed; it was " + PoQuote(Old->second.first) + " = " + PoQuote(Old->second.second) + "\n";
+				}
+				Missing += Translation.empty();
+				Out += "msgctxt " + PoQuote(Text.Context) + "\nmsgid " + PoQuote(Text.Source) + "\nmsgstr " + PoQuote(Translation) + "\n";
+			}
+			WriteFile(File.path(), Out);
+			std::cout << "  " << File.path().filename().string() << ": " << Missing << " to translate\n";
+		}
+		return 0;
+	}
+
 	Server::FServer* GServer = nullptr;
 	void OnStopSignal(int)
 	{
@@ -224,7 +430,7 @@ STRATA_APP()
 			return Usage();
 		}
 		std::string Storage, Err;
-		std::vector<std::string> Install;
+		std::vector<std::string> InstallList, Upgrade;
 		int Port = 8700;
 		if (const char* FromEnv = std::getenv("STRATA_DATABASE"))
 		{
@@ -246,8 +452,9 @@ STRATA_APP()
 			{
 				Storage = Args[++Index];
 			}
-			else if (Args[Index] == "--install" && bMore)
+			else if ((Args[Index] == "--install" || Args[Index] == "--upgrade") && bMore)
 			{
+				std::vector<std::string>& Install = Args[Index] == "--install" ? InstallList : Upgrade;
 				std::string Names = Args[++Index];
 				for (size_t At = 0; At <= Names.size();)
 				{
@@ -275,9 +482,14 @@ STRATA_APP()
 			std::cerr << "could not open the database: " << Err << "\n";
 			return 1;
 		}
-		if (!Install.empty() && !Host::Install(Install, Err))
+		if (!InstallList.empty() && !Host::Install(InstallList, Err))
 		{
 			std::cerr << "install failed: " << Err << "\n";
+			return 1;
+		}
+		if (!Upgrade.empty() && !Host::Upgrade(Upgrade, Err))
+		{
+			std::cerr << "upgrade failed: " << Err << "\n";
 			return 1;
 		}
 		Server::FServer Server;
@@ -286,6 +498,7 @@ STRATA_APP()
 			std::cerr << Err << "\n";
 			return 1;
 		}
+		Server.StartJobs(); // scheduled jobs (ir.cron), every minute
 		GServer = &Server;
 		std::signal(SIGINT, OnStopSignal);
 		std::signal(SIGTERM, OnStopSignal);
@@ -330,6 +543,10 @@ int main(int argc, char** argv)
 		if (Cmd == "serve")
 		{
 			return CmdServe(Args);
+		}
+		if (Cmd == "gather")
+		{
+			return CmdGather(Args);
 		}
 	}
 	catch (const std::exception& Exception)

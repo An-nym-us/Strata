@@ -332,6 +332,37 @@ namespace Strata::Core
 		{
 			A(AppDef)->Error.assign(Msg, static_cast<size_t>(Len));
 		}
+		void STRATA_CALL ApiDefData(st_appdef* AppDef, const char* Name, uint64_t NameLen, const char* Bytes, uint64_t Len)
+		{
+			A(AppDef)->Data.push_back({std::string(Name, static_cast<size_t>(NameLen)), std::string_view(Bytes, static_cast<size_t>(Len))});
+		}
+		void STRATA_CALL ApiDefTexts(st_appdef* AppDef, const char* Lang, uint64_t LangLen, const char* Bytes, uint64_t Len)
+		{
+			A(AppDef)->Texts.push_back({std::string(Lang, static_cast<size_t>(LangLen)), std::string_view(Bytes, static_cast<size_t>(Len))});
+		}
+		void STRATA_CALL ApiDefMigration(st_appdef* AppDef, const char* Version, uint64_t Len, st_hook_fn Fn)
+		{
+			A(AppDef)->Migrations.push_back({std::string(Version, static_cast<size_t>(Len)), Fn});
+		}
+		st_str STRATA_CALL ApiTranslate(st_env* RawEnv, const char* Namespace, uint64_t NamespaceLen, const char* Key, uint64_t KeyLen, const char* Source, uint64_t SourceLen)
+		{
+			static const st_name LangKey = Intern("lang");
+			std::string_view Lang = GLang;
+			if (RawEnv)
+			{
+				const FVal* Set = reinterpret_cast<FEnv*>(RawEnv)->Ctx(LangKey);
+				Lang = Set && Set->IsText() ? std::string_view(Set->StringValue) : std::string_view();
+			}
+			if (!Lang.empty())
+			{
+				if (const std::string* Text = TextFor(Lang, std::string_view(Namespace, static_cast<size_t>(NamespaceLen)), std::string_view(Key, static_cast<size_t>(KeyLen)),
+				                                       std::string_view(Source, static_cast<size_t>(SourceLen))))
+				{
+					return st_str{Text->data(), Text->size()};
+				}
+			}
+			return st_str{Source, SourceLen};
+		}
 
 		// ---- host functions: services, events, settings ---------------------------------------
 
@@ -488,6 +519,10 @@ namespace Strata::Core
 		Api.def_subscribe = &ApiDefSubscribe;
 		Api.def_setting = &ApiDefSetting;
 		Api.def_fail = &ApiDefFail;
+		Api.def_data = &ApiDefData;
+		Api.def_texts = &ApiDefTexts;
+		Api.def_migration = &ApiDefMigration;
+		Api.translate = &ApiTranslate;
 		Api.service = &ApiService;
 		Api.emit = &ApiEmit;
 		Api.setting_get = &ApiSettingGet;
@@ -568,6 +603,10 @@ namespace Strata::Core
 			return false;
 		}
 		ByName[AppDef.Name] = &AppDef;
+		for (const FAppDef::FFile& Table : AppDef.Texts)
+		{
+			AddTexts(*this, Table.Name, Table.Bytes);
+		}
 		return true;
 	}
 
@@ -629,6 +668,7 @@ namespace Strata::Core
 			Fresh->Store = MakeMemoryStore();
 			Fresh->Rebuild({"base"});
 			Database = std::move(Fresh);
+			SyncApps(*Database, Order({"base"}), {});
 		}
 		return *Database;
 	}
@@ -933,6 +973,15 @@ namespace Strata::Host
 			Database.Rebuild(Want);
 			FillNewComputed(Database, ClassesBefore);
 			std::vector<FAppDef*> All = Runtime.Order(Want), Fresh;
+			try
+			{
+				SyncApps(Database, All, {}); // the new apps' data files
+			}
+			catch (...)
+			{
+				Database.Rebuild(Before); // the app does not stay half installed
+				throw;
+			}
 			for (FAppDef* AppDef : All)
 			{
 				if (!Before.count(AppDef->Name))
@@ -977,7 +1026,8 @@ namespace Strata::Host
 			RunHooks(Database, {Runtime.ByName[App]}, ST_HOOK_UNINSTALL, Err);
 			std::set<std::string> Want = Database.Installed;
 			Want.erase(App);
-			Database.Rebuild(Want); // stored data is kept; only the models and behaviour go away
+			Database.Rebuild(Want);     // stored data is kept; only the models and behaviour go away
+			DropAppData(Database, App); // but what its data files put in models that stay goes with it
 			return Err.empty();
 		}
 		catch (const std::exception& Exception)
@@ -985,6 +1035,171 @@ namespace Strata::Host
 			Err = Exception.what();
 			return false;
 		}
+	}
+
+	bool Upgrade(const std::vector<std::string>& Names, std::string& Err)
+	{
+		try
+		{
+			FRuntime& Runtime = Rt();
+			std::unique_lock Lock(Runtime.Mu);
+			FDatabase& Database = Runtime.Db();
+			for (const std::string& Name : Names)
+			{
+				if (!Database.Installed.count(Name))
+				{
+					throw FError("app '" + Name + "' is not installed");
+				}
+			}
+			SyncApps(Database, Runtime.Order(Database.Installed), std::set<std::string>(Names.begin(), Names.end()));
+			return true;
+		}
+		catch (const std::exception& Exception)
+		{
+			Err = Exception.what();
+			return false;
+		}
+	}
+
+	std::string Translate(const std::string& Lang, const std::string& Namespace, const std::string& Key, const std::string& Source)
+	{
+		const std::string* Text = Core::TextFor(Lang, Namespace, Key, Source);
+		return Text ? *Text : Source;
+	}
+
+	std::vector<FTextInfo> ModelTexts(const std::string& App)
+	{
+		FRuntime& Runtime = Rt();
+		std::unique_lock Lock(Runtime.Mu);
+		std::vector<FTextInfo> Out;
+		for (const auto& Model : Runtime.Db().Reg->Models)
+		{
+			// The model's own description belongs to the app that first declared it.
+			for (const FNode& Node : Model->Mro)
+			{
+				if (Node.Def && !Node.Def->bExtends && Node.Def->Name == Model->Name && Node.Def->App->Name == App && !Model->Description.empty())
+				{
+					Out.push_back({Model->NameS, "model", Model->Description});
+				}
+			}
+			for (const Core::FField& Field : Model->Fields)
+			{
+				if (std::find(Field.Apps.begin(), Field.Apps.end(), App) == Field.Apps.end() || Field.bInherited)
+				{
+					continue;
+				}
+				const std::string Name = NameOf(Field.Name);
+				if (!Field.Label.empty())
+				{
+					Out.push_back({Model->NameS, "field." + Name, Field.Label});
+				}
+				if (!Field.Help.empty())
+				{
+					Out.push_back({Model->NameS, "help." + Name, Field.Help});
+				}
+				for (const auto& [Value, Label] : Field.Selection)
+				{
+					Out.push_back({Model->NameS, "selection." + Name + "." + Value, Label});
+				}
+			}
+		}
+		return Out;
+	}
+
+	std::vector<std::string> Languages()
+	{
+		FRuntime& Runtime = Rt();
+		std::shared_lock Lock(Runtime.TextMu);
+		std::vector<std::string> Out;
+		for (const auto& Table : Runtime.Texts)
+		{
+			Out.push_back(Table.first);
+		}
+		std::sort(Out.begin(), Out.end());
+		return Out;
+	}
+
+	// A moment some calendar months later, on the same day of the month where there is one.
+	static FDatetimeValue AddMonths(FDatetimeValue Moment, int64_t Months)
+	{
+		const FDateValue Day{Moment.Micros / Detail::MicrosPerDay};
+		const int64_t Rest = Moment.Micros - Day.Days * Detail::MicrosPerDay;
+		const int64_t Month = static_cast<int64_t>(Day.Year()) * 12 + (Day.Month() - 1) + Months;
+		const int Year = static_cast<int>(Month / 12), InYear = static_cast<int>(Month % 12) + 1;
+		const int64_t First = FDateValue::Of(Year, InYear, 1).Days;
+		const int64_t Length = FDateValue::Of(InYear == 12 ? Year + 1 : Year, InYear == 12 ? 1 : InYear + 1, 1).Days - First;
+		return FDatetimeValue{(First + std::min<int64_t>(Day.Day(), Length) - 1) * Detail::MicrosPerDay + Rest};
+	}
+
+	int RunDueJobs(std::string& Err)
+	{
+		std::vector<st_id> Due;
+		try
+		{
+			FEnvPtr Handle = NewEnv();
+			const Strata::FEnv Env(Handle.get());
+			Due = Base::Search(Env["ir.cron"], FDomain{{"nextcall", ST_LE, FValue(Now())}}.OrderBy("priority, id")).Ids();
+		}
+		catch (const std::exception& Exception)
+		{
+			Err = Exception.what();
+			return 0;
+		}
+		int Ran = 0;
+		for (const st_id Id : Due)
+		{
+			try
+			{
+				FEnvPtr Handle = NewEnv();
+				const Strata::FEnv Env(Handle.get());
+				const FRecordset Job = Env["ir.cron"].Browse({Id});
+				const std::string Name(Job.Get("name").AsStr()), Model(Job.Get("model").AsStr()), Method(Job.Get("method").AsStr()), Unit(Job.Get("interval_type").AsStr());
+				const int64_t Every = std::max<int64_t>(1, Job.Get("interval_number").AsInt()), Failures = Job.Get("failure_count").AsInt();
+				FDatetimeValue Next = Job.Get("nextcall").AsDatetime();
+				std::string Problem;
+				try
+				{
+					Env[Model].CallDynamic(Method);
+					Env.Commit();
+				}
+				catch (const std::exception& Exception)
+				{
+					Problem = Exception.what();
+					Env.Rollback();
+				}
+				// When it runs next: the first time after now, in its own rhythm.
+				const FDatetimeValue Moment = Now();
+				if (Unit == "months")
+				{
+					do
+					{
+						Next = AddMonths(Next, Every);
+					} while (Next.Micros <= Moment.Micros);
+				}
+				else
+				{
+					const int64_t Step = Every * (Unit == "minutes" ? 60 : Unit == "hours" ? 3600
+					                                                   : Unit == "weeks"   ? 604800
+					                                                                       : 86400) *
+					                     1000000LL;
+					Next.Micros += ((Moment.Micros - Next.Micros) / Step + 1) * Step;
+				}
+				FVals Values = Env.Vals({{"lastcall", FValue(Moment)}, {"nextcall", FValue(Next)}, {"failure_count", Problem.empty() ? int64_t(0) : Failures + 1}});
+				if (!Problem.empty())
+				{
+					Values.Set("last_error", Problem);
+					Err += (Err.empty() ? "" : "\n") + ("scheduled job '" + Name + "': " + Problem);
+				}
+				Base::Write(Env["ir.cron"].Browse({Id}), Values);
+				Env.Commit();
+				++Ran;
+			}
+			catch (const std::exception& Exception)
+			{
+				Err += (Err.empty() ? "" : "\n") + std::string(Exception.what());
+			}
+		}
+		return Ran;
 	}
 
 	// "postgres:<settings>", "postgres[<schema>]:<settings>", or a postgres:// address.
@@ -1050,6 +1265,15 @@ namespace Strata::Host
 			}
 			Fresh->Rebuild(Want);
 			Runtime.Database = std::move(Fresh);
+			try
+			{ // apps new to this database get their data; apps whose version moved on are upgraded
+				SyncApps(*Runtime.Database, Runtime.Order(Want), {});
+			}
+			catch (...)
+			{
+				Runtime.Database.reset();
+				throw;
+			}
 			return true;
 		}
 		catch (const std::exception& Exception)

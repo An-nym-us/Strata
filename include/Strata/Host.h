@@ -54,6 +54,25 @@ namespace Strata::Host
 	bool Close(std::string& Err); // refused while environments are open
 	bool Install(const std::vector<std::string>& Apps, std::string& Err);
 	bool Uninstall(const std::string& App, std::string& Err);
+	// Loads the data files of installed apps again, and runs the migration steps
+	// of any whose stored version is older than the one mounted. Opening the
+	// database does this by itself for every app whose version changed.
+	bool Upgrade(const std::vector<std::string>& Apps, std::string& Err);
+	// Runs the scheduled jobs (ir.cron) that are due, each in a transaction of its
+	// own, and says how many ran. A job that fails is undone and noted on its
+	// record; what went wrong is added to Err. The server calls this every minute.
+	int RunDueJobs(std::string& Err);
+	// A text in a language: the translation the mounted apps give for (namespace,
+	// key) if its source is still `Source`, or else `Source`.
+	std::string Translate(const std::string& Lang, const std::string& Namespace, const std::string& Key, const std::string& Source);
+	std::vector<std::string> Languages(); // those the mounted apps have texts for
+	// The texts the models of an installed app show people, for a translator:
+	// field labels and help, selection choices, model descriptions.
+	struct FTextInfo
+	{
+		std::string Namespace, Key, Source;
+	};
+	std::vector<FTextInfo> ModelTexts(const std::string& App);
 	std::vector<std::string> Installed();
 	FEnvPtr NewEnv();
 
