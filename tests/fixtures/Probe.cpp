@@ -1,8 +1,12 @@
 // Breaks one safety rule on purpose, the one named on the command line, so that a check can see the
-// build stop it (tools/check.mjs: protect and sanitize). It is built with the same switches as the
-// host. When nothing stops it, it says so and ends normally (0).
+// build stop it (tools/check.mjs: protect and sanitize). strata_probe is built with the same switches
+// as the host, strata_probe_bare with none. When nothing stops it, it says so and ends normally (0).
 //
-//   strata_probe stack      writes past a buffer on the stack           stopped by /GS, -fstack-protector
+//   strata_probe stack      writes 4 bytes past a buffer on the stack   stopped by /GS, -fstack-protector
+//                           (onto the check value /GS puts there, short of the return address)
+//   strata_probe return     returns to another place than its caller    stopped by the shadow stack (cet);
+//                           ends 4 when the shadow stack is off in this process (no /CETCOMPAT, or
+//                           a processor or Windows without it)
 //   strata_probe stl        reads past the end of a std::vector         stopped by the hardened library
 //   strata_probe guard      calls into the middle of a function         stopped by control-flow guard
 //   strata_probe sdl        reads through a pointer after delete        stopped by /sdl (the pointer is spoiled)
@@ -15,6 +19,7 @@
 #include <string>
 #include <vector>
 #ifdef _WIN32
+#	include <intrin.h>
 #	include <windows.h>
 #	include <werapi.h>
 #endif
@@ -36,6 +41,36 @@ namespace
 		std::memcpy(Buffer, Text.data(), Text.size());
 		return Buffer[0] + Buffer[15];
 	}
+
+#ifdef _WIN32
+	// Where ReturnElsewhere lands when nothing stops it. It is entered by a return, not a call, so
+	// the stack is aligned wrongly for the C library: only plain system calls are used.
+	PROBE_NOINLINE void Landed()
+	{
+		static const char Text[] = "return: went through\n";
+		DWORD Written = 0;
+		WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Text, sizeof(Text) - 1, &Written, nullptr);
+		TerminateProcess(GetCurrentProcess(), 0);
+	}
+
+	// Overwrites its own return address, as a stack overrun aimed past /GS's check value would.
+	PROBE_NOINLINE int ReturnElsewhere(int One)
+	{
+		PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY Policy{};
+		if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessUserShadowStackPolicy, &Policy, sizeof(Policy)) || !Policy.EnableUserShadowStack)
+		{
+			std::printf("return: the shadow stack is off in this process\n");
+			std::fflush(stdout);
+			TerminateProcess(GetCurrentProcess(), 4);
+		}
+		void** Slot = static_cast<void**>(_AddressOfReturnAddress());
+		if (One)
+		{
+			*Slot = reinterpret_cast<void*>(&Landed);
+		}
+		return One;
+	}
+#endif
 
 	PROBE_NOINLINE int ReadPastVector(size_t Index)
 	{
@@ -89,8 +124,14 @@ int main(int ArgCount, char** Args)
 	int Result = 0;
 	if (Rule == "stack")
 	{
-		Result = OverrunStack(std::string(64 * One, 'x'));
+		Result = OverrunStack(std::string(20 * One, 'x'));
 	}
+#ifdef _WIN32
+	else if (Rule == "return")
+	{
+		Result = ReturnElsewhere(One);
+	}
+#endif
 	else if (Rule == "stl")
 	{
 		Result = ReadPastVector(10 * One);
@@ -113,7 +154,7 @@ int main(int ArgCount, char** Args)
 	}
 	else
 	{
-		std::printf("usage: strata_probe stack|stl|guard|sdl|heap|overflow\n");
+		std::printf("usage: strata_probe stack|return|stl|guard|sdl|heap|overflow\n");
 		return 2;
 	}
 	std::printf("%s: went through (%d)\n", Rule.c_str(), Result);

@@ -53,6 +53,17 @@ function Test([string]$Name, [string]$Exe, [string[]]$More) {
     return ($code -eq 0)
 }
 
+# Runs the tests on PostgreSQL: its programs on the path and the test database named, for this run only.
+function Test-Postgres([string]$Name, [string]$Exe) {
+    $before = $env:PATH
+    $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH"
+    $env:STRATA_TEST_POSTGRES = $database
+    $ok = Test $Name $Exe @()
+    $env:STRATA_TEST_POSTGRES = $null
+    $env:PATH = $before
+    return $ok
+}
+
 # A sanitizer must catch a planted bug, or the build only looks checked: strata_probe breaks the rule.
 function Probe([string]$Name, [string]$Exe, [string]$Rule, [string]$Pattern) {
     $out = & $Exe $Rule 2>&1 | ForEach-Object { "$_" }
@@ -83,12 +94,7 @@ if ($Sanitize) {
         }
         if (-not (Test "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") @())) { $failed = $true }
         if ($env:STRATA_PG_ROOT -and $database) {
-            $before = $env:PATH
-            $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH"
-            $env:STRATA_TEST_POSTGRES = $database
-            if (-not (Test "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe") @())) { $failed = $true }
-            $env:STRATA_TEST_POSTGRES = $null
-            $env:PATH = $before
+            if (-not (Test-Postgres "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe"))) { $failed = $true }
         }
         $patterns = @{ heap = "AddressSanitizer: heap-buffer-overflow"; overflow = "runtime error: signed integer overflow" }
         foreach ($rule in $set.Probes) {
@@ -111,12 +117,7 @@ if (Build $latest $root $build "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=
 if ($env:STRATA_PG_ROOT -and $database) {
     $pg = $env:STRATA_PG_ROOT -replace '\\', '/'
     if (Build $latest $root "$build-pg" "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl `"-DPostgreSQL_ROOT=$pg`"") {
-        $before = $env:PATH
-        $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH"
-        $env:STRATA_TEST_POSTGRES = $database
-        if (-not (Test "on PostgreSQL" (Join-Path "$build-pg" "strata_tests.exe") @())) { $failed = $true }
-        $env:STRATA_TEST_POSTGRES = $null
-        $env:PATH = $before
+        if (-not (Test-Postgres "on PostgreSQL" (Join-Path "$build-pg" "strata_tests.exe"))) { $failed = $true }
     } else {
         Write-Host "error: the build with PostgreSQL failed"
         $failed = $true
@@ -141,7 +142,8 @@ if ($Cross) {
         if (Test-Path $base) { Remove-Item -Recurse -Force $base }
         $ok = $true
         foreach ($app in Get-ChildItem (Join-Path $root "apps") -Directory | Where-Object { Test-Path (Join-Path $_.FullName "CMakeLists.txt") }) {
-            $more = "`"-DSTRATA_ROOT=$($root -replace '\\', '/')`" `"-DSTRATA_APPS_OUT=$((Join-Path $base 'apps') -replace '\\', '/')`""
+            # The sample apps are Strata's own: a warning stops them under every compiler.
+            $more = "`"-DSTRATA_ROOT=$($root -replace '\\', '/')`" `"-DSTRATA_APPS_OUT=$((Join-Path $base 'apps') -replace '\\', '/')`" -DSTRATA_WARNINGS_AS_ERRORS=ON"
             if (-not (Build $set.Studio $app.FullName (Join-Path $base $app.Name) "$($set.Options) $more")) {
                 Write-Host "error: $($app.Name) does not build with $($set.Name)"
                 $ok = $false

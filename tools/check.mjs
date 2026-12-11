@@ -22,12 +22,14 @@
 //              undefined behaviour with clang-cl), the whole suite run under each, and a planted
 //              bug caught by each (tools/test.ps1 -Sanitize)
 //   protect    the built programs and app libraries carry the protections in their file headers
-//              (dumpbin), and strata_probe, which breaks each rule on purpose, is stopped
+//              (dumpbin), every object file records the compiler's switches, and strata_probe,
+//              which breaks each rule on purpose, is stopped; each proof is first shown to fail
+//              on strata_probe_bare, built with no protection
 //
 // It also prints the biggest files and longest functions: nothing fails on size,
 // but that is where bloat shows first.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { cppSymbols, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
@@ -208,6 +210,28 @@ function toolsetBin() {
   return join(tools, newest, 'bin', 'Hostx64', 'x64')
 }
 
+// The @feat.00 value of a COFF object file, where cl records the safety switches it compiled with
+// (0x100 /GS, 0x200 /sdl, 0x800 /guard:cf, 0x4000 /guard:ehcont); undefined when there is none.
+// Reads the plain layout and the /bigobj one.
+function objectFeatures(path) {
+  const data = readFileSync(path)
+  const big = data.length > 56 && data.readUInt16LE(0) === 0 && data.readUInt16LE(2) === 0xffff
+  if (big && data.readUInt16LE(4) !== 2) {
+    return undefined
+  }
+  const table = data.readUInt32LE(big ? 48 : 8)
+  const count = data.readUInt32LE(big ? 52 : 12)
+  const size = big ? 20 : 18
+  for (let index = 0; index < count && table + (index + 1) * size <= data.length; index += 1) {
+    const at = table + index * size
+    if (data.toString('latin1', at, at + 8) === '@feat.00') {
+      return data.readUInt32LE(at + 8)
+    }
+    index += data[at + size - 1]
+  }
+  return undefined
+}
+
 // ---- format -----------------------------------------------------------------------------
 {
   const candidates = [process.env.CLANG_FORMAT, 'clang-format']
@@ -310,11 +334,19 @@ if (all) {
   }
 
   // ---- protect ----
-  // The proof is read from the built files, not from the build's settings. The file header shows
-  // control-flow guard, exception-continuation guard, shadow stack, address randomisation and
-  // no-execute; the stack check, /sdl and the hardened library leave no mark there, so strata_probe
-  // breaks each of those rules (and control-flow guard's) and must be stopped by Windows' fail-fast
-  // (0xC0000409), or for /sdl by the spoiled pointer it reads (0xC0000005).
+  // The proof is read from the built files, not from the build's settings, and every piece of it is
+  // first shown to tell the two apart: strata_probe_bare, built with no protection, must lack each
+  // mark and let each rule through, or that mark or rule proves nothing.
+  //   file headers (dumpbin): control-flow guard, exception-continuation guard, shadow stack, address
+  //     randomisation, no-execute, in every program and app library
+  //   object files: every one of every target (the static libraries strata_core and strata_server
+  //     included) was compiled with /GS, /sdl, /guard:cf and /guard:ehcont; the linker sets the
+  //     header's marks whatever its objects were compiled with
+  //   strata_probe: overruns a stack buffer onto /GS's check value, returns somewhere else (the
+  //     shadow stack), indexes past a vector (the hardened library, which leaves no other mark),
+  //     calls into the middle of a function (control-flow guard), reads through a deleted pointer
+  //     (/sdl spoils it); each must be stopped by Windows' fail-fast (0xC0000409), /sdl's by the
+  //     spoiled pointer (0xC0000005)
   {
     const problems = []
     let note = ''
@@ -327,27 +359,64 @@ if (all) {
     } else if (!existsSync(strata)) {
       note = 'skipped: nothing is built'
     } else {
-      const marks = ['Dynamic base', 'NX compatible', 'High Entropy Virtual Addresses', 'Control Flow Guard', 'CET compatible', 'CF instrumented', 'EH Continuation table present']
-      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))]
+      const bare = 'fixtures/strata_probe_bare.exe'
+      const marks = ['Dynamic base', 'NX compatible', 'High Entropy Virtual Addresses', 'Control Flow Guard', 'CET compatible', 'EH Continuation table present']
+      const header = (file) => spawnSync(dumpbin, ['/nologo', '/headers', '/loadconfig', join(builtDir, file)], { encoding: 'utf8' }).stdout || ''
+      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))].filter((file) => file !== bare)
+      if (!existsSync(join(builtDir, bare))) {
+        problems.push(`${bare} is not built`)
+      } else {
+        const unprotected = header(bare)
+        problems.push(...marks.filter((mark) => unprotected.includes(mark)).map((mark) => `"${mark}" is in ${bare} too: it does not show a protection`))
+      }
       for (const file of built) {
         if (!existsSync(join(builtDir, file))) {
           problems.push(`${file} is not built`)
           continue
         }
-        const header = spawnSync(dumpbin, ['/nologo', '/headers', '/loadconfig', join(builtDir, file)], { encoding: 'utf8' }).stdout || ''
-        const missing = marks.filter((mark) => !header.includes(mark))
+        const text = header(file)
+        const missing = marks.filter((mark) => !text.includes(mark))
         if (missing.length) {
           problems.push(`${file} lacks: ${missing.join(', ')}`)
         }
       }
-      const stops = { stack: 0xc0000409, stl: 0xc0000409, guard: 0xc0000409, sdl: 0xc0000005 }
-      for (const [rule, status] of Object.entries(stops)) {
-        const run = spawnSync(join(builtDir, 'fixtures', 'strata_probe.exe'), [rule], { encoding: 'utf8', timeout: 20000 })
-        if (run.status !== status) {
-          problems.push(`strata_probe ${rule} was not stopped (ended with ${run.status === null ? run.signal : `0x${(run.status >>> 0).toString(16)}`}, expected 0x${status.toString(16)})`)
+
+      const switches = { '/GS': 0x100, '/sdl': 0x200, '/guard:cf': 0x800, '/guard:ehcont': 0x4000 }
+      const objects = readdirSync(builtDir, { recursive: true })
+        .map((file) => file.replace(/\\/g, '/'))
+        .filter((file) => /\.obj$/.test(file) && /(^|\/)CMakeFiles\/[^/]+\.dir\//.test(file))
+      const lacking = {}
+      for (const file of objects) {
+        const target = /CMakeFiles\/([^/]+)\.dir\//.exec(file)[1]
+        const features = objectFeatures(join(builtDir, file))
+        const has = Object.entries(switches).filter(([, bit]) => features !== undefined && (features & bit) === bit).map(([name]) => name)
+        const wrong = target === 'strata_probe_bare' ? has : Object.keys(switches).filter((name) => !has.includes(name))
+        for (const name of wrong) {
+          const key = target === 'strata_probe_bare' ? `${name} is in ${target}'s objects too: it does not show a protection` : `${target} was compiled without ${name}`
+          ;(lacking[key] ??= []).push(file.split('/').pop())
         }
       }
-      note = `${built.length} files; ${Object.keys(stops).length} rules broken on purpose`
+      problems.push(...Object.entries(lacking).map(([key, names]) => `${key} (${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''})`))
+      if (!objects.some((file) => file.includes('/strata_core.dir/'))) {
+        problems.push('no object file of strata_core was found to read')
+      }
+
+      const stops = { stack: 0xc0000409, return: 0xc0000409, stl: 0xc0000409, guard: 0xc0000409, sdl: 0xc0000005 }
+      const ended = (run) => (run.status === null ? run.signal : `0x${(run.status >>> 0).toString(16)}`)
+      let enforced = true
+      for (const [rule, status] of Object.entries(stops)) {
+        const run = spawnSync(join(builtDir, 'fixtures', 'strata_probe.exe'), [rule], { encoding: 'utf8', timeout: 20000 })
+        if (rule === 'return' && run.status === 4) {
+          enforced = false
+        } else if (run.status !== status) {
+          problems.push(`strata_probe ${rule} was not stopped (ended with ${ended(run)}, expected 0x${status.toString(16)})`)
+        }
+        const loose = spawnSync(join(builtDir, bare), [rule], { encoding: 'utf8', timeout: 20000 })
+        if (loose.status === status) {
+          problems.push(`strata_probe_bare ${rule} was stopped too (${ended(loose)}): the probe does not show the protection`)
+        }
+      }
+      note = `${built.length} files, ${objects.length} object files; ${Object.keys(stops).length} rules broken on purpose${enforced ? '' : '; skipped return: this computer does not enforce the shadow stack'}`
     }
     report('protect', problems, note)
   }

@@ -15,12 +15,18 @@ include(CheckCXXSourceCompiles)
 #                              clang-cl use RelWithDebInfo.
 #   STRATA_PROTECT             the compiler and linker protections: all (the default), none, or a list
 #                              of guard ehcont cet stack sdl aslr stl (what each is: strata_target_flags)
-#   STRATA_WARNINGS_AS_ERRORS  ON: a compiler warning stops the build. An app that must build with a
-#                              newer compiler before its warnings are fixed writes
-#                              set(STRATA_WARNINGS_AS_ERRORS OFF) above strata_add_app().
+#   STRATA_WARNINGS_AS_ERRORS  ON: a compiler warning stops the build. ON in the host's own build (its
+#                              programs and the sample apps built with it). For an app built on its own
+#                              it is OFF until the owner answers whether a warning should stop an app
+#                              author's build (ROADMAP.md, "Night 1: blocked"): the warnings show, the
+#                              build goes on. An app may set it either way above strata_add_app().
 set(STRATA_SANITIZE "" CACHE STRING "Sanitizers: address, undefined, thread (a list), or empty")
 set(STRATA_PROTECT "all" CACHE STRING "Protections: all, none, or a list of guard ehcont cet stack sdl aslr stl")
-option(STRATA_WARNINGS_AS_ERRORS "A compiler warning stops the build" ON)
+if(PROJECT_NAME STREQUAL "strata")
+  option(STRATA_WARNINGS_AS_ERRORS "A compiler warning stops the build" ON)
+else()
+  option(STRATA_WARNINGS_AS_ERRORS "A compiler warning stops the build" OFF)
+endif()
 
 # Copies files next to a target's output after it is built: what a program loads at start
 # (OpenSSL's library, a sanitizer's runtime) is found there on Windows.
@@ -30,26 +36,35 @@ function(strata_copy_beside target)
   endforeach()
 endfunction()
 
-# Gives a target the warning level, sanitizers and protections the switches above ask for.
+# Gives a target the warning level, sanitizers and protections the switches above ask for;
+# `PROTECT <list>` replaces STRATA_PROTECT for this target alone (the checks' unprotected probe).
 # Windows (cl and clang-cl), each protection by its name in STRATA_PROTECT:
-#   guard   control-flow guard: a call through a pointer must land on a function start (/guard:cf)
+#   guard   control-flow guard: a call through a pointer must land on a function start (/guard:cf; needs aslr)
 #   ehcont  only listed places may be returned to from an exception (/guard:ehcont; needs guard)
-#   cet     the processor's shadow stack may check every return (/CETCOMPAT)
+#   cet     the processor's shadow stack checks every return (/CETCOMPAT)
 #   stack   a stack buffer overrun is caught before the function returns (/GS)
-#   sdl     extra checks of the compiler, unsafe C functions refused (/sdl)
+#   sdl     unsafe C functions and uninitialised reads refused; with cl also a deleted pointer
+#           spoiled, and stack turned on with it (/sdl). clang-cl ignores /sdl without a word, so
+#           it gets the refusals as errors and has nothing for the pointer.
 #   aslr    loaded at a random address, data never run as code (/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
 #   stl     the standard library checks indexes and sizes (_MSVC_STL_HARDENING, or
 #           _CONTAINER_DEBUG_LEVEL on toolsets before 14.44)
+# On Windows a name left out is switched off, also where the compiler would have it on by itself
+# (/GS-, /DYNAMICBASE:NO ...), so `none` is really none and each protection can be measured alone.
 # Linux (gcc and clang), the same names: guard and cet -fcf-protection; stack -fstack-protector-strong
 # -fstack-clash-protection; sdl -D_FORTIFY_SOURCE=3; aslr PIE, full RELRO, no executable stack;
 # stl _GLIBCXX_ASSERTIONS and libc++'s fast hardening mode; ehcont has none.
 function(strata_target_flags target)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "PROTECT")
   get_target_property(type ${target} TYPE)
   set(linked FALSE)
   if(type STREQUAL "EXECUTABLE" OR type STREQUAL "SHARED_LIBRARY" OR type STREQUAL "MODULE_LIBRARY")
     set(linked TRUE)
   endif()
   set(protect ${STRATA_PROTECT})
+  if(DEFINED arg_PROTECT)
+    set(protect ${arg_PROTECT})
+  endif()
   if(protect STREQUAL "all")
     set(protect guard ehcont cet stack sdl aslr stl)
   elseif(protect STREQUAL "none")
@@ -65,6 +80,11 @@ function(strata_target_flags target)
       list(APPEND compile /WX)
     endif()
     if("guard" IN_LIST protect)
+      # Windows checks the calls only in a file it may load at a random address: built without
+      # aslr, strata_probe's call into the middle of a function went through (2026-12-10).
+      if(NOT "aslr" IN_LIST protect)
+        message(FATAL_ERROR "Strata: the protection guard needs aslr beside it")
+      endif()
       list(APPEND compile /guard:cf)
       list(APPEND link /guard:cf)
     endif()
@@ -82,12 +102,30 @@ function(strata_target_flags target)
     endif()
     if("stack" IN_LIST protect)
       list(APPEND compile /GS)
+    elseif(NOT "sdl" IN_LIST protect OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      # cl's /sdl brings /GS with it and overrides /GS- (warning D9025).
+      list(APPEND compile /GS-)
     endif()
     if("sdl" IN_LIST protect)
-      list(APPEND compile /sdl)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(sdl -Werror=deprecated-declarations -Werror=uninitialized)
+      else()
+        set(sdl /sdl)
+      endif()
+      # Proven when the build folder is made: an unsafe C function must be refused, or the
+      # switch does nothing with this compiler (clang-cl takes /sdl and drops it).
+      list(JOIN sdl " " CMAKE_REQUIRED_FLAGS)
+      check_cxx_source_compiles("#include <cstring>\nint main() { char Buffer[4]; std::strcpy(Buffer, \"a\"); return Buffer[0]; }" STRATA_SDL_LETS_STRCPY_THROUGH)
+      unset(CMAKE_REQUIRED_FLAGS)
+      if(STRATA_SDL_LETS_STRCPY_THROUGH)
+        message(FATAL_ERROR "Strata: the protection sdl (${sdl}) does not refuse strcpy with ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+      endif()
+      list(APPEND compile ${sdl})
     endif()
     if("aslr" IN_LIST protect)
       list(APPEND link /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT)
+    else()
+      list(APPEND link /DYNAMICBASE:NO /HIGHENTROPYVA:NO /NXCOMPAT:NO)
     endif()
     if("stl" IN_LIST protect)
       # Toolset 14.44 renamed the switch and refuses the old name; 14.38 knows only the old one.
