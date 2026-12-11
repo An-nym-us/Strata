@@ -2,8 +2,8 @@
 //
 // The models every database has besides its apps' own: currencies, their
 // rates and companies; the ids data files give records (ir.model.data), the
-// apps the database knows (ir.module.module), sequences, system parameters and
-// scheduled jobs. They carry Odoo's names and fields. Include this to use
+// apps the database knows (ir.module.module), sequences, system parameters,
+// scheduled jobs, and what a client draws: views, window actions and menus. They carry Odoo's names and fields. Include this to use
 // their classes:
 //
 //   TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency");
@@ -449,6 +449,129 @@ namespace Strata
 		Strata::FText LastError = Text("last_error").Help("What went wrong the last time the job failed.");
 
 		FConstraint IntervalPositive = Check("check_strictly_positive_interval", FDomain{{"interval_number", ST_GT, 0}}, "The interval number must be a strictly positive number.");
+	};
+
+	namespace Detail
+	{
+		// The name of the outermost element of an XML text: "form" for "<form string=...>".
+		inline std::string RootTag(std::string_view Xml)
+		{
+			for (size_t At = Xml.find('<'); At != std::string_view::npos; At = Xml.find('<', At + 1))
+			{
+				if (At + 1 < Xml.size() && (Xml[At + 1] == '?' || Xml[At + 1] == '!'))
+				{
+					continue; // <?xml ...?> and comments
+				}
+				size_t End = At + 1;
+				while (End < Xml.size() && Xml[End] != ' ' && Xml[End] != '>' && Xml[End] != '/' && Xml[End] != '\n' && Xml[End] != '\t' && Xml[End] != '\r')
+				{
+					++End;
+				}
+				return std::string(Xml.substr(At + 1, End - At - 1));
+			}
+			return std::string();
+		}
+	} // namespace Detail
+
+	// class View(models.Model):
+	//     _name = 'ir.ui.view'
+	//
+	// A screen, written in Odoo's XML: a form, a list, a search panel, a kanban
+	// board. A view with `inherit_id` changes another one, with <xpath> or by
+	// naming the element; any app can change any view that way. What a client
+	// gets is the view with every such change applied (Base::GetView).
+	struct FIrUiView : TModel<FIrUiView>
+	{
+		static constexpr auto _name = "ir.ui.view";
+		static constexpr auto _description = "View";
+		static constexpr auto _order = "priority, name, id";
+
+		FChar Name = Char("name").String("View Name").Required();
+		FChar Model = Char("model").Index();
+		FChar Key = Char("key").Index();
+		FInteger Priority = Integer("priority").String("Sequence").Default(16).Required();
+		FSelection Type = Selection("type", {{"list", "List"}, {"form", "Form"}, {"search", "Search"}, {"kanban", "Kanban"}, {"graph", "Graph"}, {"pivot", "Pivot"}, {"calendar", "Calendar"}, {"activity", "Activity"}, {"qweb", "QWeb"}}).String("View Type").Help("Taken from the view's outermost element when it is not given.");
+		Strata::FText ArchDb = Text("arch_db").String("Arch Blob");
+		// What data files and people write; it is kept in arch_db.
+		Strata::FText Arch = Text("arch").String("View Architecture").Compute("_compute_arch").Inverse("_inverse_arch").Depends({"arch_db"});
+		TMany2one<FIrUiView> InheritId = Many2one("inherit_id", "ir.ui.view").String("Inherited View").OnDelete(Restrict).Index();
+		TOne2many<FIrUiView> InheritChildrenIds = One2many("inherit_children_ids", "ir.ui.view", "inherit_id").String("Views which inherit from this one");
+		FSelection Mode = Selection("mode", {{"primary", "Base view"}, {"extension", "Extension View"}}).String("View inheritance mode").Help("Left empty, a view with an inherited view changes that view (extension), and one without stands on its own (primary). 'primary' on a view with an inherited view makes a new view of its own out of the other.");
+		FBoolean Active = Boolean("active").Default(true);
+
+		STRATA_METHOD("_compute_arch", ComputeArch)
+		void ComputeArch_Implementation()
+		{
+			for (FIrUiView& View : *this)
+			{
+				View.Arch = std::string(View.ArchDb);
+			}
+		}
+
+		STRATA_METHOD("_inverse_arch", InverseArch)
+		void InverseArch_Implementation()
+		{
+			for (FIrUiView& View : *this)
+			{
+				const std::string Xml = View.Arch;
+				View.ArchDb = Xml;
+				if (std::string(View.Type).empty() && FRecordset(View).Get("inherit_id").IsNull())
+				{
+					const std::string Root = Detail::RootTag(Xml);
+					View.Type = Root == "tree" ? std::string("list") : Root; // Odoo called lists trees until version 17
+				}
+			}
+		}
+
+		// Whether this view changes another one, rather than standing on its own.
+		bool IsExtension() const
+		{
+			const std::string Said = Mode;
+			return Said.empty() ? !FRecordset(*this).Get("inherit_id").IsNull() : Said == "extension";
+		}
+	};
+
+	// class IrActionsActWindow(models.Model):
+	//     _name = 'ir.actions.act_window'
+	//
+	// "Open these records": what a menu entry or a button leads to.
+	struct FIrActionsActWindow : TModel<FIrActionsActWindow>
+	{
+		static constexpr auto _name = "ir.actions.act_window";
+		static constexpr auto _description = "Action Window";
+		static constexpr auto _table = "ir_act_window";
+		static constexpr auto _order = "name";
+
+		FChar Name = Char("name").String("Action Name").Required();
+		FChar Type = Char("type").Default("ir.actions.act_window").Required();
+		FChar ResModel = Char("res_model").String("Destination Model").Required().Help("Model name of the object to open in the view window");
+		FChar ViewMode = Char("view_mode").Default("list,form").Required().Help("The kinds of view to offer, first one first, separated by commas: list,form,kanban");
+		TMany2one<FIrUiView> ViewId = Many2one("view_id", "ir.ui.view").String("View Ref.").OnDelete(SetNull);
+		TMany2one<FIrUiView> SearchViewId = Many2one("search_view_id", "ir.ui.view").String("Search View Ref.").OnDelete(SetNull);
+		FChar Domain = Char("domain").String("Domain Value").Help("Which records to show, written as in Odoo: [('state', '=', 'draft')]");
+		FChar Context = Char("context").String("Context Value").Default("{}").Required().Help("Context values for the views, written as in Odoo: {'default_state': 'draft'}");
+		FInteger ResId = Integer("res_id").String("Record ID").Help("The record to open when the action shows a form only");
+		FSelection Target = Selection("target", {{"current", "Current Window"}, {"new", "New Window"}, {"fullscreen", "Full Screen"}, {"main", "Main action of Current Window"}}).String("Target Window").Default("current");
+		FInteger Limit = Integer("limit").Default(80).Help("Default limit for the list view");
+		FHtml Help = Html("help").String("Action Description").Help("What the screen shows when there is nothing to list yet");
+	};
+
+	// class IrUiMenu(models.Model):
+	//     _name = 'ir.ui.menu'
+	struct FIrUiMenu : TModel<FIrUiMenu>
+	{
+		static constexpr auto _name = "ir.ui.menu";
+		static constexpr auto _description = "Menu";
+		static constexpr auto _order = "sequence, id";
+
+		FChar Name = Char("name").String("Menu").Required();
+		FBoolean Active = Boolean("active").Default(true);
+		FInteger Sequence = Integer("sequence").Default(10);
+		TMany2one<FIrUiMenu> ParentId = Many2one("parent_id", "ir.ui.menu").String("Parent Menu").Index().OnDelete(Restrict);
+		TOne2many<FIrUiMenu> ChildId = One2many("child_id", "ir.ui.menu", "parent_id").String("Child IDs");
+		FChar WebIcon = Char("web_icon").String("Web Icon File");
+		// What the entry opens, written as Odoo keeps it: "ir.actions.act_window,12".
+		FChar Action = Char("action");
 	};
 
 	inline double FResCurrency::RateOn(FDateValue Day, st_id Company) const

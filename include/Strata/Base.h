@@ -27,6 +27,13 @@ namespace Strata::Base
 	// run, and what the record then holds comes back. Nothing is saved.
 	inline TMethod<FVals(FVals, std::string_view)> Onchange{"onchange"};
 
+	// The screen a client shows for this model, as Odoo's get_view(): the XML of
+	// the view with every app's changes to it applied. Asked with a view's id, or
+	// 0 and a type ("form", "list", "search", "kanban") for the model's own view
+	// of that type; a model without one gets a plain view made from its fields.
+	// Gives {"arch", "id" (0 for a made-up view), "type", "model"}.
+	inline TMethod<FVals(int64_t, std::string_view)> GetView{"get_view"};
+
 	// Defaults any field can take: Date("day").DefaultFrom("_default_today").
 	inline TMethod<FValue()> DefaultToday{"_default_today"};     // today's date
 	inline TMethod<FValue()> DefaultNow{"_default_now"};         // this moment

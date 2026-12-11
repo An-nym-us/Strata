@@ -2,5 +2,6 @@
   "name": "loyalty",
   "version": "1.0",
   "summary": "Loyalty cards",
-  "depends": ["contacts"]
+  "depends": ["contacts"],
+  "data": ["views/loyalty_views.xml"]
 }

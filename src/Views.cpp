@@ -1,0 +1,627 @@
+// Strata: views. A screen is XML kept in ir.ui.view, and any app can change
+// any other app's screen with a view that inherits from it. What a client gets
+// is the view with every such change applied, as in Odoo.
+#include "Core.h"
+
+#include <Strata/BaseModels.h>
+#include <pugixml.hpp>
+
+#include <algorithm>
+#include <functional>
+#include <sstream>
+
+namespace Strata::Core
+{
+	namespace
+	{
+		// Checks a view when it is saved: well-formed, its changes find their place, its fields exist.
+		TMethod<void()> CheckXml{"_check_xml"};
+
+		std::string Print(const pugi::xml_node& Node)
+		{
+			std::ostringstream Out;
+			Node.print(Out, "", pugi::format_raw);
+			return Out.str();
+		}
+
+		// An element as it was written, for a message: <xpath expr="//group" position="inside">.
+		std::string Describe(const pugi::xml_node& Node)
+		{
+			std::string Out = std::string("<") + Node.name();
+			for (const pugi::xml_attribute& Attribute : Node.attributes())
+			{
+				Out += std::string(" ") + Attribute.name() + "=\"" + Attribute.value() + "\"";
+			}
+			return Out + ">";
+		}
+
+		[[noreturn]] void ViewFail(const FRecordset& View, const std::string& Why)
+		{
+			throw FError("view '" + std::string(View.Get("name").AsStr()) + "': " + Why);
+		}
+
+		void Parse(const FRecordset& View, pugi::xml_document& Doc)
+		{
+			const std::string Xml(View.Get("arch_db").AsStr());
+			const pugi::xml_parse_result Parsed = Doc.load_buffer(Xml.data(), Xml.size());
+			if (!Parsed)
+			{
+				ViewFail(View, std::string("its XML is not well-formed: ") + Parsed.description());
+			}
+			if (!Doc.document_element())
+			{
+				ViewFail(View, "it has no XML");
+			}
+		}
+
+		bool IsExtension(const FRecordset& View)
+		{
+			const FValue Mode = View.Get("mode");
+			return Mode.IsNull() || Mode.AsStr().empty() ? !View.Get("inherit_id").IsNull() : Mode.AsStr() == "extension";
+		}
+
+		// The view that stands on its own which this one (through others, maybe) changes.
+		FRecordset RootOf(FRecordset View)
+		{
+			for (int Depth = 0; IsExtension(View); ++Depth)
+			{
+				const FRecordset Parent = View.Related("inherit_id");
+				if (Parent.IsEmpty() || Depth > 50)
+				{
+					ViewFail(View, Parent.IsEmpty() ? "it is an extension, but of no view" : "views inherit from each other in a circle");
+				}
+				View = Parent;
+			}
+			return View;
+		}
+
+		// Odoo's hasclass('a') is not XPath; this is what it stands for.
+		std::string PlainXPath(std::string Expression)
+		{
+			for (size_t At = Expression.find("hasclass("); At != std::string::npos; At = Expression.find("hasclass(", At + 1))
+			{
+				const size_t Open = Expression.find_first_of("'\"", At), Close = Open == std::string::npos ? Open : Expression.find(Expression[Open], Open + 1);
+				const size_t End = Close == std::string::npos ? Close : Expression.find(')', Close);
+				if (End == std::string::npos)
+				{
+					break;
+				}
+				const std::string Class = Expression.substr(Open + 1, Close - Open - 1);
+				Expression.replace(At, End - At + 1, "contains(concat(' ', normalize-space(@class), ' '), ' " + Class + " ')");
+			}
+			return Expression;
+		}
+
+		// The element of the view that a change names: by XPath, or by writing the
+		// element itself (<field name="email" position="after">: the first <field>
+		// whose name is "email").
+		pugi::xml_node Locate(const pugi::xml_document& Doc, const pugi::xml_node& Spec)
+		{
+			if (std::string_view(Spec.name()) == "xpath")
+			{
+				try
+				{
+					return Doc.select_node(PlainXPath(Spec.attribute("expr").value()).c_str()).node();
+				}
+				catch (const pugi::xpath_exception& Problem)
+				{
+					throw FError(std::string("'") + Spec.attribute("expr").value() + "' is not an XPath expression: " + Problem.what());
+				}
+			}
+			struct FFinder : pugi::xml_tree_walker
+			{
+				const pugi::xml_node* Spec = nullptr;
+				pugi::xml_node Found;
+				bool for_each(pugi::xml_node& Node) override
+				{
+					if (Node.type() != pugi::node_element || std::string_view(Node.name()) != Spec->name())
+					{
+						return true;
+					}
+					for (const pugi::xml_attribute& Wanted : Spec->attributes())
+					{
+						const std::string_view Name = Wanted.name();
+						if (Name != "position" && Name != "version" && std::string_view(Node.attribute(Wanted.name()).value()) != Wanted.value())
+						{
+							return true;
+						}
+					}
+					Found = Node;
+					return false;
+				}
+			} Finder;
+			Finder.Spec = &Spec;
+			pugi::xml_node(Doc).traverse(Finder);
+			return Finder.Found;
+		}
+
+		enum class EWhere
+		{
+			Inside,
+			Before,
+			After
+		};
+
+		// Puts what a change holds at a place in the view. A child written
+		// <xpath expr="..." position="move"/> is not copied: the element it names
+		// is taken from where it is and put there.
+		void Place(pugi::xml_document& Doc, pugi::xml_node Target, const pugi::xml_node& Spec, EWhere Where)
+		{
+			pugi::xml_node Last = Target;
+			for (const pugi::xml_node& Child : Spec.children())
+			{
+				pugi::xml_node Moved;
+				if (Child.type() == pugi::node_element && std::string_view(Child.attribute("position").value()) == "move")
+				{
+					Moved = Locate(Doc, Child);
+					if (!Moved)
+					{
+						throw FError("the element to move, " + Describe(Child) + ", was not found");
+					}
+				}
+				if (Where == EWhere::Inside)
+				{
+					Moved ? Target.append_move(Moved) : Target.append_copy(Child);
+				}
+				else if (Where == EWhere::Before)
+				{
+					Moved ? Target.parent().insert_move_before(Moved, Target) : Target.parent().insert_copy_before(Child, Target);
+				}
+				else
+				{
+					Last = Moved ? Last.parent().insert_move_after(Moved, Last) : Last.parent().insert_copy_after(Child, Last);
+				}
+			}
+		}
+
+		std::vector<std::string> Pieces(std::string_view Text, std::string_view Separator)
+		{
+			std::vector<std::string> Out;
+			for (size_t At = 0; At <= Text.size();)
+			{
+				const size_t End = std::min(Text.find(Separator, At), Text.size());
+				std::string_view One = Text.substr(At, End - At);
+				while (!One.empty() && One.front() == ' ')
+				{
+					One.remove_prefix(1);
+				}
+				while (!One.empty() && One.back() == ' ')
+				{
+					One.remove_suffix(1);
+				}
+				if (!One.empty())
+				{
+					Out.emplace_back(One);
+				}
+				At = End + Separator.size();
+			}
+			return Out;
+		}
+
+		void ApplySpec(pugi::xml_document& Doc, const pugi::xml_node& Spec)
+		{
+			pugi::xml_node Target = Locate(Doc, Spec);
+			if (!Target)
+			{
+				throw FError("the element " + Describe(Spec) + " was not found in the view it changes");
+			}
+			const std::string_view Position = Spec.attribute("position").as_string("inside");
+			if (Position == "inside")
+			{
+				Place(Doc, Target, Spec, EWhere::Inside);
+			}
+			else if (Position == "after")
+			{
+				Place(Doc, Target, Spec, EWhere::After);
+			}
+			else if (Position == "before")
+			{
+				Place(Doc, Target, Spec, EWhere::Before);
+			}
+			else if (Position == "replace")
+			{
+				Place(Doc, Target, Spec, EWhere::Before);
+				Target.parent().remove_child(Target);
+			}
+			else if (Position == "attributes")
+			{
+				for (const pugi::xml_node& Change : Spec.children("attribute"))
+				{
+					const char* Name = Change.attribute("name").value();
+					std::string Value = Change.text().get();
+					pugi::xml_attribute Had = Target.attribute(Name);
+					if (Change.attribute("add") || Change.attribute("remove"))
+					{ // a list of words, like class="a b": some go, some come
+						const std::string Separator = Change.attribute("separator").as_string(",");
+						std::vector<std::string> Items = Pieces(Had.value(), Separator);
+						for (const std::string& Gone : Pieces(Change.attribute("remove").value(), Separator))
+						{
+							Items.erase(std::remove(Items.begin(), Items.end(), Gone), Items.end());
+						}
+						for (const std::string& Added : Pieces(Change.attribute("add").value(), Separator))
+						{
+							if (std::find(Items.begin(), Items.end(), Added) == Items.end())
+							{
+								Items.push_back(Added);
+							}
+						}
+						Value.clear();
+						for (const std::string& Item : Items)
+						{
+							Value += (Value.empty() ? "" : Separator) + Item;
+						}
+					}
+					if (Value.empty())
+					{
+						Target.remove_attribute(Name);
+					}
+					else
+					{
+						(Had ? Had : Target.append_attribute(Name)).set_value(Value.c_str());
+					}
+				}
+			}
+			else
+			{
+				throw FError("position=\"" + std::string(Position) + "\" is not known; it can be inside, after, before, replace or attributes");
+			}
+		}
+
+		// Applies the changes one inheriting view holds.
+		void ApplySpecs(pugi::xml_document& Doc, const FRecordset& View)
+		{
+			pugi::xml_document Specs;
+			Parse(View, Specs);
+			const pugi::xml_node Root = Specs.document_element();
+			try
+			{
+				if (std::string_view(Root.name()) != "data")
+				{
+					ApplySpec(Doc, Root);
+					return;
+				}
+				for (const pugi::xml_node& Spec : Root.children())
+				{
+					if (Spec.type() == pugi::node_element)
+					{
+						ApplySpec(Doc, Spec);
+					}
+				}
+			}
+			catch (const FError& Problem)
+			{
+				ViewFail(View, Problem.what());
+			}
+		}
+
+		// The views that change `View`, lowest priority number first, each followed by those that change it.
+		void Extend(const Strata::FEnv& Env, const FRecordset& View, pugi::xml_document& Doc, int Depth)
+		{
+			if (Depth > 50)
+			{
+				ViewFail(View, "views inherit from each other in a circle");
+			}
+			const FRecordset Children = Base::Search(Env["ir.ui.view"], FDomain{{"inherit_id", ST_EQ, FValue::Ref(View.Id())}}.OrderBy("priority, id"));
+			for (uint32_t Index = 0; Index < Children.Num(); ++Index)
+			{
+				const FRecordset Child = Children[Index];
+				if (IsExtension(Child) && !Child.Get("arch_db").IsNull() && !Child.Get("arch_db").AsStr().empty())
+				{
+					ApplySpecs(Doc, Child);
+					Extend(Env, Child, Doc, Depth + 1);
+				}
+			}
+		}
+
+		// The whole of a view that stands on its own.
+		void Combine(const Strata::FEnv& Env, const FRecordset& Primary, pugi::xml_document& Doc, int Depth)
+		{
+			const FRecordset Parent = Primary.Related("inherit_id");
+			if (Parent.IsEmpty())
+			{
+				Parse(Primary, Doc);
+			}
+			else
+			{ // a view of its own made out of another: that one in full, then this one's changes
+				if (Depth > 50)
+				{
+					ViewFail(Primary, "views inherit from each other in a circle");
+				}
+				Combine(Env, RootOf(Parent), Doc, Depth + 1);
+				ApplySpecs(Doc, Primary);
+			}
+			Extend(Env, Primary, Doc, Depth);
+		}
+
+		bool IsSubview(std::string_view Tag)
+		{
+			return Tag == "list" || Tag == "tree" || Tag == "form" || Tag == "kanban" || Tag == "graph" || Tag == "pivot" || Tag == "calendar" || Tag == "search";
+		}
+
+		// Every <field> names a field of the model; inside a field that lists records, of that other model.
+		void CheckFields(const FRecordset& View, const pugi::xml_node& Node, const FModelClass* Model)
+		{
+			for (const pugi::xml_node& Child : Node.children())
+			{
+				if (Child.type() != pugi::node_element)
+				{
+					continue;
+				}
+				if (std::string_view(Child.name()) != "field")
+				{
+					CheckFields(View, Child, Model);
+					continue;
+				}
+				const char* Name = Child.attribute("name").value();
+				const int Slot = Model->Find(Intern(Name));
+				if (Slot < 0)
+				{
+					ViewFail(View, "model '" + Model->NameS + "' has no field '" + Name + "'");
+				}
+				const FModelClass* Other = Model->Fields[static_cast<size_t>(Slot)].Co;
+				for (const pugi::xml_node& Inner : Child.children())
+				{
+					if (Other && Inner.type() == pugi::node_element && IsSubview(Inner.name()))
+					{
+						CheckFields(View, Inner, Other);
+					}
+				}
+			}
+		}
+
+		FEnv* CoreEnv(const FRecordset& Records)
+		{
+			return reinterpret_cast<FCache*>(Records.Raw().cache)->Env;
+		}
+
+		void CheckViews(TCall<void()>& Self)
+		{
+			const Strata::FEnv Env = Self.Env();
+			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+			{
+				const FRecordset View = Self[Index];
+				if (View.Get("arch_db").IsNull() || View.Get("arch_db").AsStr().empty())
+				{
+					continue; // nothing to draw yet
+				}
+				const FRecordset Root = RootOf(View);
+				pugi::xml_document Doc;
+				Combine(Env, Root, Doc, 0);
+				const std::string ModelName = Root.Get("model").IsNull() ? std::string() : std::string(Root.Get("model").AsStr());
+				const std::string Type = Root.Get("type").IsNull() ? std::string() : std::string(Root.Get("type").AsStr());
+				const std::string_view Tag = Doc.document_element().name();
+				if (!Type.empty() && Type != "qweb" && Tag != Type && !(Type == "list" && Tag == "tree"))
+				{
+					ViewFail(View, "it is a <" + std::string(Tag) + ">, but its type says '" + Type + "'");
+				}
+				if (ModelName.empty() || Type == "qweb")
+				{
+					continue;
+				}
+				const FModelClass* Model = CoreEnv(Self)->Reg->Get(Intern(ModelName));
+				if (!Model)
+				{
+					ViewFail(View, "there is no model '" + ModelName + "' (is the app that has it in \"depends\"?)");
+				}
+				CheckFields(View, Doc.document_element(), Model);
+			}
+		}
+
+		// ---- what a client gets ----------------------------------------------------------
+
+		// A model nobody wrote a view for still shows: its fields, plainly.
+		std::string DefaultArch(const FModelClass* Model, const std::string& Type)
+		{
+			const auto Plain = [&](const FField& Field)
+			{
+				return static_cast<int>(Field.Slot) != Model->CreateDateSlot && static_cast<int>(Field.Slot) != Model->WriteDateSlot && NameOf(Field.Name) != "id";
+			};
+			const std::string Named = Model->RecName ? NameOf(Model->RecName) : Model->Find(Intern("name")) >= 0 ? "name"
+			                                                                                                     : std::string();
+			std::string Out;
+			if (Type == "list")
+			{
+				int Shown = 0;
+				Out = "<list>";
+				if (!Named.empty())
+				{
+					Out += "<field name=\"" + Named + "\"/>";
+					++Shown;
+				}
+				for (const FField& Field : Model->Fields)
+				{
+					const bool bFits = Field.Type != ST_F_BINARY && Field.Type != ST_F_HTML && Field.Type != ST_F_TEXT && Field.Type != ST_F_JSON && !IsMany(Field.Type);
+					if (Shown < 8 && bFits && Plain(Field) && NameOf(Field.Name) != Named && static_cast<int>(Field.Slot) != Model->ActiveSlot)
+					{
+						Out += "<field name=\"" + NameOf(Field.Name) + "\"/>";
+						++Shown;
+					}
+				}
+				return Out + "</list>";
+			}
+			if (Type == "form")
+			{
+				Out = "<form><sheet><group>";
+				for (const FField& Field : Model->Fields)
+				{
+					if (Plain(Field) && !IsMany(Field.Type))
+					{
+						Out += "<field name=\"" + NameOf(Field.Name) + "\"/>";
+					}
+				}
+				Out += "</group>";
+				for (const FField& Field : Model->Fields)
+				{
+					if (IsMany(Field.Type))
+					{
+						Out += "<group><field name=\"" + NameOf(Field.Name) + "\"/></group>";
+					}
+				}
+				return Out + "</sheet></form>";
+			}
+			if (Type == "search")
+			{
+				return Named.empty() ? "<search/>" : "<search><field name=\"" + Named + "\"/></search>";
+			}
+			throw FError("model '" + Model->NameS + "' has no " + Type + " view");
+		}
+
+		// What only the host can do for a client: conditions and contexts written
+		// as Python lists are also given as JSON (domain-json, context-json), and
+		// the texts people read come in the language of the request.
+		void Finish(pugi::xml_node Node, const FModelClass* Model)
+		{
+			if (Node.type() != pugi::node_element)
+			{
+				return;
+			}
+			if (std::string_view(Node.name()) == "tree")
+			{
+				Node.set_name("list");
+			}
+			for (const char* Name : {"domain", "context", "filter_domain"})
+			{
+				const pugi::xml_attribute Written = Node.attribute(Name);
+				std::string Json;
+				if (Written && PythonToJson(Written.value(), Json))
+				{
+					const std::string Twin = std::string(Name) + "-json";
+					(Node.attribute(Twin.c_str()) ? Node.attribute(Twin.c_str()) : Node.append_attribute(Twin.c_str())).set_value(Json.c_str());
+				}
+			}
+			if (!GLang.empty())
+			{
+				for (const char* Name : {"string", "placeholder", "help", "confirm"})
+				{
+					pugi::xml_attribute Shown = Node.attribute(Name);
+					const std::string* Text = Shown ? TextFor(GLang, Model->NameS, std::string("view.") + Shown.value(), Shown.value()) : nullptr;
+					if (Text)
+					{
+						Shown.set_value(Text->c_str());
+					}
+				}
+			}
+			for (pugi::xml_node Child : Node.children())
+			{
+				Finish(Child, Model);
+			}
+		}
+
+		FVals ViewOf(TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view AskedType)
+		{
+			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
+			const Strata::FEnv Env = Self.Env();
+			const FRecordset Views = Env["ir.ui.view"];
+			std::string Type(AskedType == "tree" ? std::string_view("list") : AskedType);
+			FRecordset View;
+			if (ViewId)
+			{
+				View = Views.Browse({static_cast<st_id>(ViewId)}).Exists();
+				if (View.IsEmpty())
+				{
+					throw FError("there is no view with id " + std::to_string(ViewId));
+				}
+				View = RootOf(View);
+				if (View.Get("model").IsNull() || View.Get("model").AsStr() != Model->NameS)
+				{
+					ViewFail(View, "it is not a view of " + Model->NameS);
+				}
+				Type = std::string(View.Get("type").AsStr());
+			}
+			else
+			{
+				if (Type.empty())
+				{
+					Type = "form";
+				}
+				const FRecordset Found = Base::Search(Views, FDomain{{"model", ST_EQ, Model->NameS}, {"type", ST_EQ, Type}}.OrderBy("priority, id"));
+				for (uint32_t Index = 0; Index < Found.Num() && View.IsEmpty(); ++Index)
+				{
+					if (!IsExtension(Found[Index]))
+					{
+						View = Found[Index];
+					}
+				}
+			}
+			pugi::xml_document Doc;
+			if (View.IsEmpty())
+			{
+				const std::string Made = DefaultArch(Model, Type);
+				Doc.load_buffer(Made.data(), Made.size());
+			}
+			else
+			{
+				Combine(Env, View, Doc, 0);
+			}
+			Finish(Doc.document_element(), Model);
+			return Env.Vals({{"arch", Print(Doc.document_element())}, {"id", static_cast<int64_t>(View.IsEmpty() ? 0 : View.Id())}, {"type", Type}, {"model", Model->NameS}});
+		}
+
+	} // namespace
+
+	void ScreenTexts(FDatabase& Database, const std::string& App, std::vector<std::array<std::string, 3>>& Out)
+	{
+		FEnv Core(&Database);
+		const Strata::FEnv Env(&Core.Abi);
+		const FRecordset Rows = Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, App}}.OrderBy("id"));
+		const std::function<void(const pugi::xml_node&, const std::string&)> Walk = [&](const pugi::xml_node& Node, const std::string& Model)
+		{
+			for (const char* Name : {"string", "placeholder", "help", "confirm"})
+			{
+				if (const pugi::xml_attribute Shown = Node.attribute(Name))
+				{
+					Out.push_back({Model, std::string("view.") + Shown.value(), Shown.value()});
+				}
+			}
+			for (const pugi::xml_node& Child : Node.children())
+			{
+				Walk(Child, Model);
+			}
+		};
+		for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
+		{
+			const std::string Model(Rows[Index].Get("model").AsStr()), Key = App + "." + std::string(Rows[Index].Get("name").AsStr());
+			if (Model != "ir.ui.menu" && Model != "ir.actions.act_window" && Model != "ir.ui.view")
+			{
+				continue;
+			}
+			const FRecordset Record = Env[Model].Browse({static_cast<st_id>(Rows[Index].Get("res_id").AsInt())}).Exists();
+			if (Record.IsEmpty())
+			{
+				continue;
+			}
+			if (Model != "ir.ui.view")
+			{
+				Out.push_back({Model, Key, std::string(Record.Get("name").AsStr())});
+				continue;
+			}
+			pugi::xml_document Doc;
+			const std::string Xml = Record.Get("arch_db").IsNull() ? std::string() : std::string(Record.Get("arch_db").AsStr());
+			const FRecordset Root = RootOf(Record);
+			if (Doc.load_buffer(Xml.data(), Xml.size()) && !Root.Get("model").IsNull())
+			{
+				Walk(Doc.document_element(), std::string(Root.Get("model").AsStr()));
+			}
+		}
+	}
+
+	void DefineViewMethods(FAppDef& App)
+	{
+		for (FModelDef& ModelDef : App.Models)
+		{
+			if (ModelDef.Name == Intern("base"))
+			{
+				FModelBuilder(reinterpret_cast<st_modeldef*>(&ModelDef)).Method(Base::GetView, [](TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view Type)
+				{ return ViewOf(Self, ViewId, Type); });
+			}
+			else if (ModelDef.Name == Intern("ir.ui.view"))
+			{
+				FModelBuilder(reinterpret_cast<st_modeldef*>(&ModelDef))
+					.Method(CheckXml, [](TCall<void()>& Self)
+				{ CheckViews(Self); })
+					.Constrains("_check_xml", {"arch_db", "inherit_id", "model", "type", "mode", "active"});
+			}
+		}
+	}
+
+} // namespace Strata::Core

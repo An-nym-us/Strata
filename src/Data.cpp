@@ -442,6 +442,10 @@ namespace Strata::Core
 					Out.Items = Sequence(')');
 					if (Name == "ref")
 					{
+						if (!Load.Env)
+						{
+							Bad("ref() is for data files");
+						}
 						if (Out.Items.size() != 1 || Out.Items[0].Kind != FPy::Str)
 						{
 							Bad("ref takes one external id in quotes");
@@ -772,6 +776,52 @@ namespace Strata::Core
 			Apply(Load, Model, Id, Values);
 		}
 
+		// <menuitem id="menu_orders" name="Orders" parent="menu_sale_root" action="action_orders" sequence="10"/>
+		// A menu entry written inside another is its child.
+		void LoadMenu(FLoad& Load, const pugi::xml_node& Node, const std::string& Outer)
+		{
+			const std::string Id = Node.attribute("id").value();
+			const FModelClass* Model = ModelOf(Load, "ir.ui.menu", "<menuitem id=\"" + Id + "\">");
+			FVals Values = Load.Sdk.Vals();
+			std::string Name = Node.attribute("name").value();
+			if (const pugi::xml_attribute Action = Node.attribute("action"))
+			{
+				const st_id ActionId = RefId(Load, Action.value());
+				const std::string ActionModel = Load.Known[FullId(Load, Action.value())].first;
+				Values.Set("action", ActionModel + "," + std::to_string(ActionId));
+				if (Name.empty())
+				{ // an entry without a name takes its action's
+					Name = std::string(Load.Sdk[ActionModel].Browse({ActionId}).Get("name").AsStr());
+				}
+			}
+			if (!Name.empty())
+			{
+				Values.Set("name", Name);
+			}
+			const std::string Parent = Node.attribute("parent") ? std::string(Node.attribute("parent").value()) : Outer;
+			if (!Parent.empty())
+			{
+				Values.Set("parent_id", FValue::Ref(RefId(Load, Parent)));
+			}
+			if (const pugi::xml_attribute Sequence = Node.attribute("sequence"))
+			{
+				Values.Set("sequence", TextValue(Load, Model, FieldOf(Load, Model, "sequence"), Sequence.value()));
+			}
+			if (const pugi::xml_attribute Icon = Node.attribute("web_icon"))
+			{
+				Values.Set("web_icon", FValue(Load.Sdk.Hold(Icon.value())));
+			}
+			if (const pugi::xml_attribute Active = Node.attribute("active"))
+			{
+				Values.Set("active", TextValue(Load, Model, FieldOf(Load, Model, "active"), Active.value()));
+			}
+			Apply(Load, Model, Id, Values);
+			for (const pugi::xml_node& Child : Node.children("menuitem"))
+			{
+				LoadMenu(Load, Child, Id);
+			}
+		}
+
 		void LoadNodes(FLoad& Load, const pugi::xml_node& Parent)
 		{
 			for (const pugi::xml_node& Node : Parent.children())
@@ -788,6 +838,10 @@ namespace Strata::Core
 				else if (Tag == "record")
 				{
 					LoadRecord(Load, Node);
+				}
+				else if (Tag == "menuitem")
+				{
+					LoadMenu(Load, Node, std::string());
 				}
 				else if (Tag == "function")
 				{
@@ -816,7 +870,7 @@ namespace Strata::Core
 				}
 				else
 				{
-					Load.Fail("<" + std::string(Tag) + "> is not something a data file can hold (record, function, delete, data)");
+					Load.Fail("<" + std::string(Tag) + "> is not something a data file can hold (record, menuitem, function, delete, data)");
 				}
 			}
 		}
@@ -983,16 +1037,90 @@ namespace Strata::Core
 			{
 				Load.File = File.Name;
 				const bool bCsv = File.Name.size() > 4 && File.Name.compare(File.Name.size() - 4, 4, ".csv") == 0;
-				if (bCsv)
+				try
 				{
-					LoadCsv(Load, File.Bytes);
+					if (bCsv)
+					{
+						LoadCsv(Load, File.Bytes);
+					}
+					else
+					{
+						LoadXml(Load, File.Bytes);
+					}
 				}
-				else
-				{
-					LoadXml(Load, File.Bytes);
+				catch (const FError& Problem)
+				{ // what a model refused (a required field, a rule, a view that does not fit) is said with the file it came from
+					const std::string Why = Problem.what();
+					if (Why.rfind("app '", 0) == 0)
+					{
+						throw;
+					}
+					Load.Fail(Why);
 				}
 			}
 			Load.File.clear();
+		}
+
+		std::string JsonText(const std::string& Text)
+		{
+			std::string Out = "\"";
+			for (const char Ch : Text)
+			{
+				if (Ch == '"' || Ch == '\\')
+				{
+					Out += '\\';
+					Out += Ch;
+				}
+				else if (static_cast<unsigned char>(Ch) < 0x20)
+				{
+					char Code[8];
+					std::snprintf(Code, sizeof(Code), "\\u%04x", static_cast<unsigned>(Ch));
+					Out += Code;
+				}
+				else
+				{
+					Out += Ch;
+				}
+			}
+			return Out + "\"";
+		}
+
+		std::string PyJson(const FPy& Py)
+		{
+			std::string Out;
+			char Number[40];
+			switch (Py.Kind)
+			{
+				case FPy::None:
+					return "null";
+				case FPy::Bool:
+					return Py.Number ? "true" : "false";
+				case FPy::Int:
+					return std::to_string(Py.Number);
+				case FPy::Float:
+					std::snprintf(Number, sizeof(Number), "%.17g", Py.Real);
+					return Number;
+				case FPy::Str:
+					return JsonText(Py.Text);
+				case FPy::List:
+					for (const FPy& Item : Py.Items)
+					{
+						Out += (Out.empty() ? "" : ",") + PyJson(Item);
+					}
+					return "[" + Out + "]";
+				case FPy::Dict:
+					for (size_t Index = 0; Index + 1 < Py.Items.size(); Index += 2)
+					{
+						if (Py.Items[Index].Kind != FPy::Str)
+						{
+							throw FError("a key is not a text");
+						}
+						Out += (Out.empty() ? "" : ",") + JsonText(Py.Items[Index].Text) + ":" + PyJson(Py.Items[Index + 1]);
+					}
+					return "{" + Out + "}";
+				default:
+					throw FError("not a plain value");
+			}
 		}
 
 		// The records an app's files gave before and give no more go away, newest
@@ -1072,6 +1200,20 @@ namespace Strata::Core
 		}
 
 	} // namespace
+
+	bool PythonToJson(std::string_view Source, std::string& Json)
+	{
+		FLoad Nobody{nullptr, Strata::FEnv(nullptr), std::string(), std::string(), {}, {}};
+		try
+		{
+			Json = PyJson(FPyReader(Nobody, Source).Whole());
+			return true;
+		}
+		catch (const FError&)
+		{
+			return false; // it names things only a client knows (uid, today), or is not Python
+		}
+	}
 
 	void AddTexts(FRuntime& Runtime, const std::string& Lang, std::string_view Po)
 	{

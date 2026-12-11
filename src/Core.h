@@ -5,6 +5,7 @@
 #include "Strata/Host.h"
 #include "Strata/Sdk.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -704,6 +705,13 @@ namespace Strata::Core
 	// named in `Upgrade`) runs its migration steps and loads its data files again.
 	// One transaction: throws Strata::FError and changes nothing when a step fails.
 	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// A value written as Python in a view or an action ("[('state', '=', 'draft')]",
+	// "{'default_type': 'out'}") as JSON text; false when it is more than plain values.
+	bool PythonToJson(std::string_view Source, std::string& Json);
+	// The texts an app's menus, window actions and views show, as (namespace, key, source): for translators.
+	void ScreenTexts(FDatabase& Database, const std::string& App, std::vector<std::array<std::string, 3>>& Out);
+	// get_view on every model, and the check a view goes through when it is saved.
+	void DefineViewMethods(FAppDef& App);
 	// After an app left: its data records in the models that stay go with it.
 	void DropAppData(FDatabase& Database, const std::string& App);
 	void DefineBaseApp(FAppDef& App);

@@ -1,0 +1,115 @@
+# Texts of the app 'contacts'. Written by `strata gather`.
+# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: model res.partner.tag
+msgctxt "res.partner.tag,model"
+msgid "Contact tag"
+msgstr ""
+
+#: model res.partner.tag
+msgctxt "res.partner.tag,field.name"
+msgid "Name"
+msgstr ""
+
+#: model res.partner.tag
+msgctxt "res.partner.tag,field.partner_ids"
+msgid "Partner Ids"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,model"
+msgid "Contact"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.name"
+msgid "Name"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.email"
+msgid "Email"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.kind"
+msgid "Kind"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,selection.kind.person"
+msgid "Person"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,selection.kind.company"
+msgid "Company"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.tag_ids"
+msgid "Tag Ids"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Contact"
+msgid "Contact"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.e.g. Ada Lovelace"
+msgid "e.g. Ada Lovelace"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.name@example.com"
+msgid "name@example.com"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.People"
+msgid "People"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Companies"
+msgid "Companies"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Kind"
+msgid "Kind"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,contacts.action_partners"
+msgid "Contacts"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,contacts.action_partner_tags"
+msgid "Contact Tags"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,contacts.menu_contacts_root"
+msgid "Contacts"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,contacts.menu_contacts"
+msgid "Contacts"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,contacts.menu_contacts_config"
+msgid "Configuration"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,contacts.menu_partner_tags"
+msgid "Contact Tags"
+msgstr ""

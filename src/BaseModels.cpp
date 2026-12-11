@@ -280,7 +280,8 @@ namespace Strata::Core
 			}
 		}
 		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
-		Sdk.Register<FResCurrency, FResCurrencyRate, FResCompany, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron>();
+		Sdk.Register<FResCurrency, FResCurrencyRate, FResCompany, FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		DefineViewMethods(App);
 		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
 	}
 

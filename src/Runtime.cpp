@@ -356,7 +356,7 @@ namespace Strata::Core
 			if (!Lang.empty())
 			{
 				if (const std::string* Text = TextFor(Lang, std::string_view(Namespace, static_cast<size_t>(NamespaceLen)), std::string_view(Key, static_cast<size_t>(KeyLen)),
-				                                       std::string_view(Source, static_cast<size_t>(SourceLen))))
+				                                      std::string_view(Source, static_cast<size_t>(SourceLen))))
 				{
 					return st_str{Text->data(), Text->size()};
 				}
@@ -1102,6 +1102,12 @@ namespace Strata::Host
 					Out.push_back({Model->NameS, "selection." + Name + "." + Value, Label});
 				}
 			}
+		}
+		std::vector<std::array<std::string, 3>> Screens;
+		ScreenTexts(Runtime.Db(), App, Screens);
+		for (const auto& Text : Screens)
+		{
+			Out.push_back({Text[0], Text[1], Text[2]});
 		}
 		return Out;
 	}

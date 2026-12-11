@@ -881,7 +881,82 @@ msgstr "Invite"
 msgctxt "t.team,model"
 msgid "Team"
 msgstr "Equipe"
+
+msgctxt "ir.ui.menu,tdata.menu_root"
+msgid "Teams"
+msgstr "Equipes"
+
+msgctxt "ir.actions.act_window,tdata.action_teams"
+msgid "Teams"
+msgstr "Les equipes"
+
+msgctxt "t.team,view.Remote"
+msgid "Remote"
+msgstr "A distance"
 )po";
+
+static constexpr std::string_view TDataViews = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+	<record id="team_form" model="ir.ui.view">
+		<field name="name">t.team.form</field>
+		<field name="model">t.team</field>
+		<field name="arch" type="xml">
+			<form string="Team">
+				<sheet>
+					<group name="main">
+						<field name="name" placeholder="Team name"/>
+						<field name="code"/>
+						<field name="kind"/>
+					</group>
+					<notebook>
+						<page string="Members" name="members">
+							<field name="member_ids">
+								<list editable="bottom">
+									<field name="name"/>
+									<field name="badge"/>
+								</list>
+							</field>
+						</page>
+					</notebook>
+				</sheet>
+			</form>
+		</field>
+	</record>
+	<record id="team_list" model="ir.ui.view">
+		<field name="name">t.team.list</field>
+		<field name="model">t.team</field>
+		<field name="arch" type="xml">
+			<tree>
+				<field name="name"/>
+				<field name="size"/>
+			</tree>
+		</field>
+	</record>
+	<record id="team_search" model="ir.ui.view">
+		<field name="name">t.team.search</field>
+		<field name="model">t.team</field>
+		<field name="arch" type="xml">
+			<search>
+				<field name="name"/>
+				<filter name="remote" string="Remote" domain="[('remote', '=', True)]"/>
+				<filter name="mine" string="Mine" domain="[('size', '=', uid)]"/>
+				<filter name="by_kind" string="Kind" context="{'group_by': 'kind'}"/>
+			</search>
+		</field>
+	</record>
+	<record id="action_teams" model="ir.actions.act_window">
+		<field name="name">Teams</field>
+		<field name="res_model">t.team</field>
+		<field name="view_mode">tree,form</field>
+		<field name="domain">[('size', '&gt;', 0)]</field>
+		<field name="context">{'default_kind': 'core'}</field>
+	</record>
+	<menuitem id="menu_root" name="Teams" sequence="5">
+		<menuitem id="menu_teams" action="action_teams" sequence="1"/>
+		<menuitem id="menu_config" name="Configuration" sequence="90"/>
+	</menuitem>
+</odoo>
+)xml";
 
 // Notes which migration steps ran, in order, in a system parameter.
 static void TDataStep(const FEnv& Env, const char* Version)
@@ -892,7 +967,7 @@ static void TDataStep(const FEnv& Env, const char* Version)
 STRATA_STATIC_APP(AppTdata, "tdata", "2.0", "")
 {
 	App.Register<FTSkill, FTMember, FTTeam>();
-	App.Data("data/teams.xml", TDataTeams).Data("data/t.member.csv", TDataMembers).Data("data/t.team.csv", TDataTeamsCsv);
+	App.Data("data/teams.xml", TDataTeams).Data("data/t.member.csv", TDataMembers).Data("data/t.team.csv", TDataTeamsCsv).Data("views/team_views.xml", TDataViews);
 	App.Texts("fr", TDataFrench);
 	App.Migrate("3.0", [](FEnv Env)
 	{ TDataStep(Env, "3.0"); }); // newer than this version: never runs
@@ -928,12 +1003,89 @@ STRATA_STATIC_APP(AppTdatabad4, "tdatabad4", "1.0", "tdata")
 	App.Data("data/eval.xml", R"(<odoo><record id="a" model="t.team"><field name="name">A</field><field name="size" eval="1 +"/></record></odoo>)");
 }
 
+// Another app changes the first one's screens.
+STRATA_STATIC_APP(AppTview, "tview", "1.0", "tdata")
+{
+	App.Data("views/team_views.xml", R"xml(<odoo>
+	<record id="team_form_budget" model="ir.ui.view">
+		<field name="name">t.team.form.budget</field>
+		<field name="model">t.team</field>
+		<field name="inherit_id" ref="tdata.team_form"/>
+		<field name="arch" type="xml">
+			<data>
+				<field name="code" position="after">
+					<field name="budget"/>
+				</field>
+				<xpath expr="//page[@name='members']" position="before">
+					<page string="Notes" name="notes">
+						<field name="notes"/>
+					</page>
+				</xpath>
+				<xpath expr="//field[@name='kind']" position="attributes">
+					<attribute name="readonly">1</attribute>
+					<attribute name="class" add="wide tall" separator=" "/>
+				</xpath>
+				<xpath expr="//field[@name='member_ids']/list" position="inside">
+					<field name="team_id"/>
+				</xpath>
+				<xpath expr="//group[@name='main']" position="inside">
+					<xpath expr="//field[@name='name']" position="move"/>
+				</xpath>
+			</data>
+		</field>
+	</record>
+	<record id="team_form_late" model="ir.ui.view">
+		<field name="name">t.team.form.late</field>
+		<field name="model">t.team</field>
+		<field name="inherit_id" ref="tdata.team_form"/>
+		<field name="priority">99</field>
+		<field name="arch" type="xml">
+			<field name="budget" position="replace">
+				<field name="budget" widget="monetary"/>
+				<field name="founded"/>
+			</field>
+		</field>
+	</record>
+	<record id="team_list_code" model="ir.ui.view">
+		<field name="name">t.team.list.code</field>
+		<field name="model">t.team</field>
+		<field name="inherit_id" ref="tdata.team_list"/>
+		<field name="arch" type="xml">
+			<field name="size" position="before">
+				<field name="code"/>
+			</field>
+		</field>
+	</record>
+</odoo>)xml");
+}
+STRATA_STATIC_APP(AppTviewbad1, "tviewbad1", "1.0", "tdata")
+{
+	App.Data("views/bad.xml", R"xml(<odoo><record id="v" model="ir.ui.view">
+		<field name="name">t.team.form.bad</field><field name="model">t.team</field><field name="inherit_id" ref="tdata.team_form"/>
+		<field name="arch" type="xml"><xpath expr="//field[@name='nope']" position="after"><field name="size"/></xpath></field>
+	</record></odoo>)xml");
+}
+STRATA_STATIC_APP(AppTviewbad2, "tviewbad2", "1.0", "tdata")
+{
+	App.Data("views/bad.xml", R"xml(<odoo><record id="v" model="ir.ui.view">
+		<field name="name">t.team.kanban</field><field name="model">t.team</field>
+		<field name="arch" type="xml"><kanban><field name="colour"/></kanban></field>
+	</record></odoo>)xml");
+}
+STRATA_STATIC_APP(AppTviewbad3, "tviewbad3", "1.0", "tdata")
+{
+	App.Data("views/bad.xml", R"xml(<odoo><record id="v" model="ir.ui.view">
+		<field name="name">t.team.form.members</field><field name="model">t.team</field><field name="inherit_id" ref="tdata.team_form"/>
+		<field name="arch" type="xml"><xpath expr="//field[@name='member_ids']/list" position="inside"><field name="size"/></xpath></field>
+	</record></odoo>)xml");
+}
+
 static void StaticTests()
 {
 	for (st_entry_fn Entry : {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3,
 	                          &AppTtree, &AppTdel, &AppTdelbad, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep,
 	                          &AppTbadrel, &AppTremote, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2, &AppTtypes, &AppTbadtypes, &AppTbaddefault, &AppTbadinverse, &AppTbadlist, &AppTbadrule, &AppTdoc,
-	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4})
+	                          &AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -1345,7 +1497,7 @@ static void LibraryTests(const std::string& AppsDir, const std::string& Postgres
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
-		CHECK_EQ(Host::Apps().size(), size_t(42)); // base + 38 built in + 3 mounted
+		CHECK_EQ(Host::Apps().size(), size_t(46)); // base + 42 built in + 3 mounted
 	});
 
 	Run("with only the contacts app installed, the libraries give the plain contact", [&]
@@ -3488,6 +3640,155 @@ static void DataTests(const std::string& Postgres)
 	});
 }
 
+static void ViewTests(const std::string& Postgres)
+{
+	auto Storage = [&](const char* Name)
+	{ return Postgres.empty() ? std::string("memory") : FreshSchema(Postgres, Name); };
+	const auto ArchOf = [](const FRecordset& Model, int64_t ViewId, const char* Type)
+	{ return std::string(Base::GetView(Model, ViewId, Type).Get("arch").AsStr()); };
+	const std::string Members = R"(<page string="Members" name="members"><field name="member_ids"><list editable="bottom"><field name="name"/><field name="badge"/>)";
+	const std::string Changed = R"(<form string="Team"><sheet><group name="main"><field name="code"/><field name="budget" widget="monetary"/><field name="founded"/>)"
+	                            R"(<field name="kind" readonly="1" class="wide tall"/><field name="name" placeholder="Team name"/></group><notebook>)"
+	                            R"(<page string="Notes" name="notes"><field name="notes"/></page>)" +
+	                            Members + R"(<field name="team_id"/></list></field></page></notebook></sheet></form>)";
+
+	Run("views: a client gets a screen with every app's changes to it applied", [&]
+	{
+		CHECK(Start(Storage("views")));
+		CHECK(Install({"tdata"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Teams = Env["t.team"];
+			const FVals Form = Base::GetView(Teams, 0, "form");
+			CHECK_EQ(std::string(Form.Get("arch").AsStr()),
+			         R"(<form string="Team"><sheet><group name="main"><field name="name" placeholder="Team name"/><field name="code"/><field name="kind"/></group><notebook>)" + Members +
+			             "</list></field></page></notebook></sheet></form>");
+			CHECK(Form.Get("id").AsInt() == Env.Ref("tdata.team_form").Id() && Form.Get("type").AsStr() == "form" && Form.Get("model").AsStr() == "t.team");
+			CHECK(Env.Ref("tdata.team_list").Get("type").AsStr() == "list"); // written <tree>, the way Odoo did until 17
+			CHECK_EQ(ArchOf(Teams, 0, "tree"), std::string(R"(<list><field name="name"/><field name="size"/></list>)"));
+			// Conditions written as Python lists also come as JSON, where they are plain values.
+			const std::string Search = ArchOf(Teams, 0, "search");
+			CHECK(Has(Search, R"(domain-json="[[&quot;remote&quot;,&quot;=&quot;,true]]")") && Has(Search, R"(context-json="{&quot;group_by&quot;:&quot;kind&quot;}")"));
+			CHECK(Has(Search, R"(<filter name="mine" string="Mine" domain="[('size', '=', uid)]"/>)")); // names something only a client knows: left as it is
+			// A model nobody wrote a view for still shows.
+			const FVals Made = Base::GetView(Env["t.skill"], 0, "list");
+			CHECK(Made.Get("arch").AsStr() == R"(<list><field name="name"/></list>)" && Made.Get("id").AsInt() == 0);
+			CHECK_EQ(ArchOf(Env["t.member"], 0, "form"), std::string(R"(<form><sheet><group><field name="name"/><field name="badge"/><field name="team_id"/></group></sheet></form>)"));
+			CHECK_EQ(ArchOf(Env["t.member"], 0, "search"), std::string(R"(<search><field name="name"/></search>)"));
+			CHECK_ERROR("model 't.skill' has no kanban view", Base::GetView(Env["t.skill"], 0, "kanban"));
+			CHECK_ERROR("view 't.team.form': it is not a view of t.skill", Base::GetView(Env["t.skill"], Env.Ref("tdata.team_form").Id(), ""));
+			CHECK_ERROR("there is no view with id 9999", Base::GetView(Teams, 9999, ""));
+		}
+		CHECK(Install({"tview"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Teams = Env["t.team"];
+			CHECK_EQ(ArchOf(Teams, 0, "form"), Changed);
+			CHECK_EQ(ArchOf(Teams, 0, "list"), std::string(R"(<list><field name="name"/><field name="code"/><field name="size"/></list>)"));
+			CHECK_EQ(ArchOf(Teams, Env.Ref("tview.team_form_budget").Id(), ""), Changed); // asked by a view that changes another: the whole screen
+			CHECK(Cast<FIrUiView>(Env.Ref("tview.team_form_budget")).IsExtension() && !Cast<FIrUiView>(Env.Ref("tdata.team_form")).IsExtension());
+			Base::Write(Env.Ref("tview.team_form_late"), Env.Vals({{"active", false}})); // switched off: its changes are left out
+			CHECK(Has(ArchOf(Teams, 0, "form"), R"(<field name="code"/><field name="budget"/><field name="kind")"));
+			Env.Rollback();
+			// A view of its own made out of another one: that one in full, then its own changes.
+			FIrUiView Short = Cast<FIrUiView>(Env["ir.ui.view"]).Create({{"name", "t.team.form.short"}, {"model", "t.team"}, {"type", "form"}, {"mode", "primary"}, {"priority", 99}, {"inherit_id", FValue::Ref(Env.Ref("tdata.team_form").Id())}, {"arch", R"(<xpath expr="//notebook" position="replace"/>)"}});
+			const std::string Shorter = ArchOf(Teams, Short.Id(), "");
+			CHECK(!Has(Shorter, "<notebook>") && Has(Shorter, R"(widget="monetary")"));
+			CHECK_EQ(ArchOf(Teams, 0, "form"), Changed); // and the first one is as it was
+			Env.Rollback();
+		}
+	});
+
+	Run("views are checked when they are saved: well-formed, changes that find their place, fields that exist", [&]
+	{
+		std::string Why;
+		CHECK(!Install({"tviewbad1"}, &Why));
+		CHECK(Has(Why, "views/bad.xml") && Has(Why, R"(view 't.team.form.bad': the element <xpath expr="//field[@name='nope']" position="after"> was not found in the view it changes)"));
+		CHECK(!Install({"tviewbad2"}, &Why) && Has(Why, "view 't.team.kanban': model 't.team' has no field 'colour'"));
+		CHECK(!Install({"tviewbad3"}, &Why) && Has(Why, "view 't.team.form.members': model 't.member' has no field 'size'"));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "tdata", "tview"}));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FIrUiView Views = Cast<FIrUiView>(Env["ir.ui.view"]);
+		const FValue Form = FValue::Ref(Env.Ref("tdata.team_form").Id());
+		CHECK_ERROR("view 'torn': its XML is not well-formed", Env.Atomic([&]
+		{ Views.Create({{"name", "torn"}, {"model", "t.team"}, {"arch", "<form><group></form>"}}); }));
+		CHECK_ERROR("it is a <list>, but its type says 'form'", Env.Atomic([&]
+		{ Views.Create({{"name", "mixed"}, {"model", "t.team"}, {"type", "form"}, {"arch", "<list/>"}}); }));
+		CHECK_ERROR("there is no model 't.nothing'", Env.Atomic([&]
+		{ Views.Create({{"name", "lost"}, {"model", "t.nothing"}, {"arch", "<form/>"}}); }));
+		CHECK_ERROR("position=\"under\" is not known", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<field name="code" position="under"/>)"}}); }));
+		CHECK_ERROR("is not an XPath expression", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"inherit_id", Form}, {"arch", R"(<xpath expr="//[" position="inside"/>)"}}); }));
+		// A view others build on cannot be changed so that their changes no longer fit.
+		CHECK_ERROR("view 't.team.form.budget': the element <field name=\"code\" position=\"after\"> was not found", Env.Atomic([&]
+		{ Base::Write(Env.Ref("tdata.team_form"), Env.Vals({{"arch", R"(<form><field name="name"/></form>)"}})); }));
+		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>)"}}).Type == "kanban");
+		Env.Rollback();
+	});
+
+	Run("menus and window actions: where a client starts", [&]
+	{
+		st_id ActionId = 0, FormId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			ActionId = Env.Ref("tdata.action_teams").Id();
+			FormId = Env.Ref("tdata.team_form").Id();
+			FIrUiMenu Teams = Cast<FIrUiMenu>(Env.Ref("tdata.menu_teams"));
+			CHECK(Teams.Name == "Teams" && Teams.ParentId->Name == "Teams" && Teams.Action == "ir.actions.act_window," + std::to_string(ActionId)); // named after its action
+		}
+		const FRemote Menus = Get("/api/menus");
+		CHECK(Menus.Status == 200 && Menus.Body.size() == 1 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
+		const FJsonDoc Below = Menus.Body[0]["children"];
+		CHECK(Below.size() == 2 && Below[0]["name"] == "Teams" && Below[1]["name"] == "Configuration" && Below[1]["children"].empty());
+		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}}));
+		const FRemote Action = Get("/api/actions/" + std::to_string(ActionId));
+		CHECK(Action.Status == 200 && Action.Body["name"] == "Teams" && Action.Body["res_model"] == "t.team" && Action.Body["target"] == "current" && Action.Body["limit"] == 80);
+		CHECK(Action.Body["view_mode"] == J(R"(["list", "form"])") && Action.Body["views"] == J(R"([[null, "list"], [null, "form"]])"));
+		CHECK(Action.Body["domain"] == J(R"([["size", ">", 0]])") && Action.Body["context"] == J(R"({"default_kind": "core"})") && Action.Body["domain_text"] == "[('size', '>', 0)]");
+		CHECK(Get("/api/actions/9999").Status == 404);
+		// A model's screens and fields in one request.
+		const FRemote Screens = Post("/api/models/t.team/get_views", J(R"({"views": [[false, "list"], [false, "form"]]})"));
+		CHECK(Screens.Status == 200 && Screens.Body["model"] == "t.team" && Screens.Body["views"].size() == 2 && Screens.Body["fields"].size() > 10);
+		CHECK(Screens.Body["views"]["list"]["arch"] == R"(<list><field name="name"/><field name="code"/><field name="size"/></list>)");
+		CHECK(Screens.Body["views"]["form"]["arch"] == Changed && Screens.Body["views"]["form"]["id"] == FormId);
+		const FRemote Usual = Post("/api/models/t.skill/get_views");
+		CHECK(Usual.Body["views"].size() == 3 && Usual.Body["views"]["search"]["id"].is_null() && Usual.Body["views"]["form"]["arch"] == R"(<form><sheet><group><field name="name"/></group></sheet></form>)");
+		REFUSED("/api/models/t.team/get_views", R"({"views": "form"})", 400, "\"views\" is a list of [view id or false, type]");
+		REFUSED("/api/models/t.team/get_views", R"({"views": [[false, "kanban"]]})", 422, "model 't.team' has no kanban view");
+		// In another language.
+		const FJsonDoc French = J(R"({"context": {"lang": "fr"}})");
+		CHECK(Post("/api/menus", French).Body[0]["name"] == "Equipes" && Post("/api/menus", French).Body[0]["children"][1]["name"] == "Configuration");
+		CHECK(Post("/api/actions/" + std::to_string(ActionId), French).Body["name"] == "Les equipes");
+		FJsonDoc Asked = J(R"({"views": [[false, "search"]], "context": {"lang": "fr"}})");
+		CHECK(Has(Post("/api/models/t.team/get_views", Asked).Body["views"]["search"]["arch"].get<std::string>(), R"(<filter name="remote" string="A distance")"));
+		CHECK(Has(Get("/api/menus").Body.dump(), "\"Teams\"")); // and the next request is not French because that one was
+		// For translators: the texts of the app's screens.
+		bool bMenu = false, bView = false;
+		for (const Host::FTextInfo& Text : Host::ModelTexts("tdata"))
+		{
+			bMenu = bMenu || (Text.Namespace == "ir.ui.menu" && Text.Key == "tdata.menu_root" && Text.Source == "Teams");
+			bView = bView || (Text.Namespace == "t.team" && Text.Key == "view.Team name" && Text.Source == "Team name");
+		}
+		CHECK(bMenu && bView);
+	});
+
+	Run("an app that leaves takes its changes to other apps' screens with it", [&]
+	{
+		std::string Err;
+		CHECK(Host::Uninstall("tview", Err));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		CHECK_EQ(ArchOf(Env["t.team"], 0, "list"), std::string(R"(<list><field name="name"/><field name="size"/></list>)"));
+		CHECK(!Has(ArchOf(Env["t.team"], 0, "form"), "budget"));
+		CHECK_EQ(Base::SearchCount(Env["ir.ui.view"], FDomain{{"model", ST_EQ, "t.team"}}), int64_t(3));
+	});
+}
+
 int main(int argc, char** argv)
 {
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
@@ -3515,6 +3816,7 @@ int main(int argc, char** argv)
 	FieldTests(Postgres);
 	ModelTests(Postgres);
 	DataTests(Postgres);
+	ViewTests(Postgres);
 	if (!Postgres.empty())
 	{
 		PostgresTests(Postgres);

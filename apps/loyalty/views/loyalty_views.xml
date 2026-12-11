@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- No views are written for loyalty.card: it shows with the ones Strata makes from its fields. -->
+    <record id="action_cards" model="ir.actions.act_window">
+        <field name="name">Loyalty Cards</field>
+        <field name="res_model">loyalty.card</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <menuitem id="menu_cards" action="action_cards" parent="contacts.menu_contacts_root" sequence="5"/>
+</odoo>

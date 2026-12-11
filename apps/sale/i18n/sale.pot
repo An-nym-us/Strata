@@ -118,3 +118,63 @@ msgstr ""
 msgctxt "sale.order,field.partner_email"
 msgid "Partner Email"
 msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Orders"
+msgid "Orders"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Sales Order"
+msgid "Sales Order"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Confirm"
+msgid "Confirm"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Order Lines"
+msgid "Order Lines"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Draft"
+msgid "Draft"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Confirmed"
+msgid "Confirmed"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Customer"
+msgid "Customer"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Status"
+msgid "Status"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,sale.action_orders"
+msgid "Orders"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,sale.menu_sale_root"
+msgid "Sales"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,sale.menu_orders"
+msgid "Orders"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,sale.menu_customers"
+msgid "Customers"
+msgstr ""

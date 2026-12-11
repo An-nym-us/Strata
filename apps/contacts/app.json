@@ -3,5 +3,5 @@
   "version": "1.0",
   "summary": "People and companies",
   "depends": [],
-  "data": ["data/res.partner.tag.csv"]
+  "data": ["data/res.partner.tag.csv", "views/partner_views.xml"]
 }

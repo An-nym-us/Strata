@@ -462,6 +462,108 @@ request; `fr_BE` falls back to `fr`). Errors thrown with `LOCTEXT` and what
 The base app ships the common currencies under Odoo's ids (`base.USD`,
 `base.EUR`, ...) and a first company (`base.main_company`).
 
+## Views, actions and menus
+
+Screens are Odoo's XML, kept in `ir.ui.view` and shipped as data files. A view
+names its model; the kind of view is its outermost element.
+
+```xml
+<record id="view_order_form" model="ir.ui.view">
+    <field name="name">sale.order.form</field>
+    <field name="model">sale.order</field>
+    <field name="arch" type="xml">
+        <form string="Sales Order">
+            <header>
+                <button name="confirm" string="Confirm" type="object" invisible="state != 'draft'"/>
+                <field name="state" widget="statusbar"/>
+            </header>
+            <sheet>
+                <group name="order">
+                    <field name="name" readonly="1"/>
+                    <field name="partner_id"/>
+                </group>
+                <notebook>
+                    <page string="Order Lines" name="lines">
+                        <field name="line_ids">
+                            <list editable="bottom"><field name="name"/><field name="price"/></list>
+                        </field>
+                    </page>
+                </notebook>
+            </sheet>
+        </form>
+    </field>
+</record>
+
+<record id="action_orders" model="ir.actions.act_window">
+    <field name="name">Orders</field>
+    <field name="res_model">sale.order</field>
+    <field name="view_mode">list,form</field>
+</record>
+
+<menuitem id="menu_sale_root" name="Sales" sequence="20">
+    <menuitem id="menu_orders" action="action_orders"/>
+</menuitem>
+```
+
+Any app can change any other app's screen. A view with `inherit_id` holds
+changes, each naming a place in the other view:
+
+```xml
+<record id="view_partner_form_sale" model="ir.ui.view">
+    <field name="name">res.partner.form.sale</field>
+    <field name="model">res.partner</field>
+    <field name="inherit_id" ref="contacts.view_partner_form"/>
+    <field name="arch" type="xml">
+        <data>
+            <xpath expr="//group[@name='contact']" position="inside">
+                <field name="credit_limit"/>
+            </xpath>
+            <field name="kind" position="after">
+                <field name="revenue"/>
+            </field>
+        </data>
+    </field>
+</record>
+```
+
+```mermaid
+flowchart LR
+    Base["contacts: view_partner_form"] --> Combine
+    Sale["sale: adds credit_limit, an Orders page"] --> Combine
+    Other["any other app's changes,<br>lowest priority number first"] --> Combine
+    Combine["get_view: one XML,<br>every change applied"] --> Client["what the client draws"]
+```
+
+| `position` | What happens at the place named |
+| --- | --- |
+| `inside` (the default) | what the change holds is added at the end, inside |
+| `after`, `before` | it is put next to it |
+| `replace` | it takes its place (nothing inside: the element is removed) |
+| `attributes` | `<attribute name="readonly">1</attribute>` sets one; `add=` and `remove=` change a list like `class` |
+| `move` | on an element inside a change: the element it names is moved there instead of copied |
+
+A view is checked when it is saved, which for a data file means at install:
+well-formed XML, every change finds its place, every `<field>` is a field of
+the model (inside a list of lines, of the lines' model). A mistake stops the
+install with the view's name and the reason. Changing a view so that another
+app's changes no longer fit is refused the same way. When an app is
+uninstalled, its changes to other apps' screens go with it.
+
+A model nobody wrote a view for still shows: `get_view` makes a plain list,
+form and search from its fields.
+
+| For a client | |
+| --- | --- |
+| `GET /api/menus` | the menu as a tree; each entry has its action's model and id |
+| `GET /api/actions/<id>` | a window action: model, kinds of view, conditions and context as JSON |
+| `POST /api/models/<model>/get_views` | `{"views": [[false, "list"], [false, "form"], [false, "search"]]}` gives each view's XML, combined, and the model's fields |
+
+In C++, `Base::GetView(Env["sale.order"], 0, "form")` gives the same. Add
+`"context": {"lang": "fr"}` (POST) for menus, action names, labels and the
+texts in views in another language; `strata gather` collects all of them.
+Conditions written the Odoo way (`domain="[('state', '=', 'draft')]"`) are kept
+and, where they are plain values, also given as JSON in `domain-json`.
+
 ## Use it from a host program
 
 ```cpp
@@ -714,7 +816,7 @@ both from the rule files in this folder.
 
 ## Not built yet
 
-- Views (screens described by apps, which other apps can extend)
+- Graph, pivot and calendar views; reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
 - The web client (Vue)
 - Logins and access rules
