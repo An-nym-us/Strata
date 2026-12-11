@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <random>
 
 namespace Strata::Core
@@ -350,7 +351,8 @@ namespace Strata::Core
 		return Ptr;
 	}
 
-	FCache::FCache(FEnv* RawEnv, FModelClass* Other) : Env(RawEnv), Cls(Other)
+	FCache::FCache(FEnv* RawEnv, FModelClass* Other)
+		: Env(RawEnv), Cls(Other)
 	{
 		Abi.model = &Other->Abi;
 		Cells.resize(Other->Fields.size());
@@ -375,6 +377,7 @@ namespace Strata::Core
 		uint32_t Row = static_cast<uint32_t>(Ids.size());
 		Ids.push_back(Id);
 		Gone.push_back(0);
+		Seen.push_back(0);
 		for (size_t Index = 0; Index < Cells.size(); ++Index)
 		{
 			Cells[Index].push_back(st_cell{});
@@ -503,7 +506,8 @@ namespace Strata::Core
 		return FVal::From(CellValue(Cls->Fields[Slot], Cells[Slot][Row], States[Slot][Row]));
 	}
 
-	FEnv::FEnv(FDatabase* Database) : Db(Database), Reg(Database->Reg)
+	FEnv::FEnv(FDatabase* Database)
+		: Db(Database), Reg(Database->Reg)
 	{
 		++Db->OpenEnvs;
 		Caches.resize(Reg->Models.size());
@@ -623,6 +627,12 @@ namespace Strata::Core
 	void FEnv::Commit()
 	{
 		Flush(this); // if a value cannot be worked out, nothing is committed and the transaction stays open
+		const bool bAccess = bWroteAccess;
+		bWroteAccess = false;
+		if (bAccess)
+		{
+			Plan.reset();
+		}
 		try
 		{
 			Finish(this, true);
@@ -632,6 +642,10 @@ namespace Strata::Core
 			Forget();
 			throw;
 		}
+		if (bAccess)
+		{ // every user's access is worked out again, from what is stored now
+			++Db->AccessGen;
+		}
 	}
 
 	void FEnv::Rollback()
@@ -639,7 +653,18 @@ namespace Strata::Core
 		Todo.clear();
 		Computed.clear();
 		const bool bChanged = bInTx;
+		const bool bAccess = bWroteAccess;
+		if (bAccess)
+		{ // the change to the access tables is gone with the rest
+			bWroteAccess = false;
+			Plan.reset();
+			++SeenEpoch;
+		}
 		Finish(this, false);
+		if (bAccess)
+		{ // a store that lets others read what is not committed (the one in memory) may have shown it to them
+			++Db->AccessGen;
+		}
 		if (bChanged)
 		{
 			Forget();
@@ -668,6 +693,11 @@ namespace Strata::Core
 		if (!bKeep)
 		{
 			Conn->RollbackTo(Name);
+			if (bWroteAccess)
+			{
+				Plan.reset(); // it may have been worked out from what was just taken back
+				++Db->AccessGen;
+			}
 			Todo.clear();
 			Computed.clear();
 			Forget();
@@ -678,6 +708,7 @@ namespace Strata::Core
 	// Record sets handed out earlier stay usable: rows keep their place, only their values go.
 	void FEnv::Forget()
 	{
+		++SeenEpoch; // what storage said about the user's reach is asked again as well
 		for (auto& Cache : Caches)
 		{
 			if (!Cache)
@@ -756,9 +787,190 @@ namespace Strata::Core
 	// A read of one row brings its neighbours along, but not a whole table: this many rows at most.
 	constexpr size_t PrefetchRows = 50000;
 
+	// Checks are skipped while one of these lives: the framework's own work for a request (settling
+	// stored values, deleting what goes with a record), which is not the user's to be refused.
+	struct FAsSystem
+	{
+		FEnv* Env;
+		bool bWas;
+		explicit FAsSystem(FEnv* Env)
+			: Env(Env), bWas(Env->bSu)
+		{
+			Env->bSu = true;
+		}
+		~FAsSystem()
+		{
+			Env->bSu = bWas;
+		}
+		FAsSystem(const FAsSystem&) = delete;
+		FAsSystem& operator=(const FAsSystem&) = delete;
+	};
+
+	// A savepoint a checked create is made inside: kept once the new record passes its check, and
+	// otherwise everything since goes, so a refused create leaves nothing behind.
+	struct FUndo
+	{
+		FEnv* Env;
+		uint32_t Mark;
+		FUndo(FEnv* Env, bool bNeeded)
+			: Env(Env), Mark(bNeeded ? Env->Savepoint() : 0)
+		{
+		}
+		void Keep()
+		{
+			if (Mark)
+			{
+				const uint32_t Mine = Mark;
+				Mark = 0;
+				Env->SavepointEnd(Mine, true);
+			}
+		}
+		~FUndo()
+		{
+			if (Mark)
+			{
+				try
+				{
+					Env->SavepointEnd(Mark, false);
+				}
+				catch (const std::exception&)
+				{ // the transaction itself is lost; the caller learns the first reason
+				}
+			}
+		}
+		FUndo(const FUndo&) = delete;
+		FUndo& operator=(const FUndo&) = delete;
+	};
+
+	// The Seen marks of a cache hold for one state of the user's access: after a change they start again.
+	static void SyncSeen(FEnv* Env, FCache* Cache)
+	{
+		if (Cache->SeenEpoch != Env->SeenEpoch)
+		{
+			std::fill(Cache->Seen.begin(), Cache->Seen.end(), uint8_t(0));
+			Cache->SeenEpoch = Env->SeenEpoch;
+		}
+	}
+
+	// For a user whose reading of the model the record rules narrow: drops the rows they may not
+	// read. Rows not asked about yet are settled with one query; a record that does not exist is
+	// out of reach like a hidden one. Stored values that are out of date are settled first (Flush).
+	static void KeepReadable(FEnv* Env, FCache* Cache, std::vector<uint32_t>& Rows)
+	{
+		std::vector<FStoreTerm> Terms = RuleTerms(Env, Cache->Cls, ST_PERM_READ);
+		SyncSeen(Env, Cache);
+		FStoreTerm Among;
+		Among.Column = "id";
+		Among.Op = ST_IN;
+		for (const uint32_t Row : Rows)
+		{
+			if (Cache->Seen[Row] == 0)
+			{
+				Among.Ids.push_back(Cache->Ids[Row]);
+				Cache->Seen[Row] = 2;
+			}
+		}
+		if (!Among.Ids.empty())
+		{
+			Terms.push_back(std::move(Among));
+			// speed: a query of its own before the read that follows it. The rules could go into
+			// that read (SearchRead) so that a load under rules is one query, not two.
+			// access: this is the check: the read rules, asked of storage for exactly these records
+			for (const st_id Id : Env->Store().Search(Cache->Cls->Table, Terms, FStorePage{}))
+			{
+				Cache->Seen[Cache->Row(Id)] = 1;
+			}
+		}
+		Rows.erase(std::remove_if(Rows.begin(), Rows.end(), [Cache](uint32_t Row)
+		{ return Cache->Seen[Row] != 1; }),
+		           Rows.end());
+	}
+
+	// Records a search under the rules found are known to be readable: reading them asks nothing more.
+	static void MarkSeen(FEnv* Env, FCache* Cache, const st_rs& Records)
+	{
+		if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+		{
+			return;
+		}
+		SyncSeen(Env, Cache);
+		for (uint32_t Index = 0; Index < Records.n; ++Index)
+		{
+			Cache->Seen[Records.rows[Index]] = 1;
+		}
+	}
+
+	// Whether a checked user may read this one record: the model right, then the rules. False
+	// with the refusal left pending.
+	static bool MayRead(FEnv* Env, FCache* Cache, uint32_t Row)
+	{
+		try
+		{
+			RequireRight(Env, Cache->Cls, ST_PERM_READ);
+			if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+			{
+				return true;
+			}
+			Flush(Env);
+			std::vector<uint32_t> Rows{Row};
+			KeepReadable(Env, Cache, Rows);
+			if (Rows.empty())
+			{
+				throw FAccessError(OutOfReach(Cache->Cls, ST_PERM_READ, {Cache->Ids[Row]}));
+			}
+			return true;
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->Fail(Exception);
+			return false;
+		}
+	}
+
+	// The records of a list a user under record rules may read, in the list's order: what
+	// following a link to many records gives them.
+	static std::vector<st_id> ReadableOf(FEnv* Env, FModelClass* Co, const std::vector<st_id>& Ids)
+	{
+		FCache* Cache = Env->Cache(Co);
+		Flush(Env);
+		std::vector<uint32_t> Rows;
+		for (const st_id Id : Ids)
+		{
+			if (Id > 0)
+			{
+				Rows.push_back(Cache->Row(Id));
+			}
+		}
+		KeepReadable(Env, Cache, Rows);
+		std::vector<st_id> Mine;
+		for (const uint32_t Row : Rows)
+		{
+			Mine.push_back(Cache->Ids[Row]);
+		}
+		return Mine;
+	}
+
 	static bool Prefetch(FEnv* Env, FCache* Cache, uint32_t Slot, uint32_t Around = UINT32_MAX)
 	{
 		const FField& Field = Cache->Cls->Fields[Slot];
+		bool bRuled = false;
+		if (!Env->bSu)
+		{ // a user's read: the right to read the model first; the rules narrow the rows below
+			try
+			{
+				RequireRight(Env, Cache->Cls, ST_PERM_READ);
+				bRuled = Ruled(Env, Cache->Cls, ST_PERM_READ);
+				if (bRuled)
+				{
+					Flush(Env); // a rule may read a stored value that is out of date
+				}
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+				return false;
+			}
+		}
 		std::vector<st_id> Ids;
 		std::vector<uint32_t> Rows;
 		// A stored computed value that is out of date is not worth reading back.
@@ -781,6 +993,23 @@ namespace Strata::Core
 				Rows.push_back(Row);
 			}
 		}
+		if (bRuled && !Rows.empty())
+		{ // only what the user may read is loaded: the rest stays unread, and reading it is refused (CellGet)
+			try
+			{
+				KeepReadable(Env, Cache, Rows);
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+				return false;
+			}
+			Ids.clear();
+			for (const uint32_t Row : Rows)
+			{
+				Ids.push_back(Cache->Ids[Row]);
+			}
+		}
 		if (Ids.empty())
 		{
 			return true;
@@ -801,6 +1030,7 @@ namespace Strata::Core
 		{ // one store call lists the related records of every waiting row
 			try
 			{
+				// access: the rows were narrowed to what the user may read above; the list itself is narrowed when it is followed (RelGet)
 				FIdPairs Pairs = Field.Type == ST_F_ONE2MANY
 				                     ? Env->Store().Children(Field.Co->Table, Field.Co->Fields[Field.Co->Find(Field.Inverse)].Column, Ids)
 				                     : Env->Store().RelRead(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids);
@@ -831,6 +1061,9 @@ namespace Strata::Core
 		}
 		try
 		{
+			// speed: one query per field. Reading five fields of the same records asks storage five
+			// times; Odoo reads every plain stored column of the model in one query at the first read.
+			// access: the rows were narrowed to what the user may read above
 			auto Data = Env->Store().Read(Cache->Cls->Table, Ids, {Field.Column});
 			for (size_t Index = 0; Index < Rows.size(); ++Index)
 			{
@@ -881,15 +1114,30 @@ namespace Strata::Core
 			}
 			FModelClass* Pm = Env->Reg->Get(Field.ParentModel);
 			FCache* Pc = Env->Cache(Pm);
+			// The part kept on the parent is the record's own: once the record itself was read, it
+			// is read as Odoo reads a related field, without asking again.
+			const FAsSystem Own(Env);
 			return CellGet(Env, Pc, Pc->Row(Link.u.i), static_cast<uint32_t>(Pm->Find(Field.Name)), Out);
 		}
-		if (Cache->States[Slot][Row] == 0 && !(Field.Computed() ? ComputeCell(Env, Cache, Row, Slot) : Prefetch(Env, Cache, Slot, Row)))
+		if (Cache->States[Slot][Row] == 0)
 		{
-			return false;
+			if (!Env->bSu && Field.Computed() && !MayRead(Env, Cache, Row))
+			{ // nothing is worked out for a record the user may not read
+				return false;
+			}
+			if (!(Field.Computed() ? ComputeCell(Env, Cache, Row, Slot) : Prefetch(Env, Cache, Slot, Row)))
+			{
+				return false;
+			}
 		}
 		if (Cache->Gone[Row])
 		{
 			Env->SetError("record " + Cache->Cls->NameS + "(" + std::to_string(Cache->Ids[Row]) + ") does not exist");
+			return false;
+		}
+		if (Cache->States[Slot][Row] == 0 && !Env->bSu)
+		{ // not loaded: the rules keep the record from this user, or it is gone, which reads the same
+			Env->SetError(OutOfReach(Cache->Cls, ST_PERM_READ, {Cache->Ids[Row]}), ST_ERROR_ACCESS);
 			return false;
 		}
 		*Out = CellValue(Field, Cache->Cells[Slot][Row], Cache->States[Slot][Row]);
@@ -939,7 +1187,21 @@ namespace Strata::Core
 		}
 		if (Value.type == ST_IDS)
 		{
-			return Browse(Env, Cc, Value.u.ids, Value.len);
+			const std::vector<st_id> All(Value.u.ids, Value.u.ids + Value.len);
+			try
+			{
+				if (Ruled(Env, Field.Co, ST_PERM_READ))
+				{ // a list shows the records the user may read
+					const std::vector<st_id> Mine = ReadableOf(Env, Field.Co, All);
+					return Browse(Env, Cc, Mine.data(), static_cast<uint32_t>(Mine.size()));
+				}
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+				return st_rs{};
+			}
+			return Browse(Env, Cc, All.data(), static_cast<uint32_t>(All.size()));
 		}
 		return st_rs{&Cc->Abi, nullptr, 0, 0};
 	}
@@ -1142,6 +1404,7 @@ namespace Strata::Core
 				Value.type = ST_IDS;
 				Value.len = static_cast<uint32_t>(Ids.size());
 				Value.u.ids = Ids.data();
+				// access: none, the framework finds every record whose stored value depends on the change, also ones the user cannot see
 				Stale(Env, Trigger->Target, Trigger->Slot, Env->Store().Search(Trigger->Target->Table, {SearchTerm(Trigger->Target, Trigger->Path, ST_IN, Value)}, {}));
 			}
 		}
@@ -1237,9 +1500,16 @@ namespace Strata::Core
 				return;
 			}
 
+			// A stored value is the same for everyone, so it is worked out with everything in reach
+			// (Odoo's compute_sudo), and so is a related one (related_sudo). Others run as the caller.
+			std::optional<FAsSystem> Framework;
+			if (Field.Stored() || !Field.Related.empty())
+			{
+				Framework.emplace(Env);
+			}
 			Env->Computing.push_back(FEnv::FComputing{Cls, Field.Compute, Slot, {}});
 			std::string Failed;
-			bool bFault = false; // the method failed with a bug, not a refusal
+			uint32_t Kind = ST_ERROR_REFUSAL; // what the method failed with: a refusal, an access refusal, or a bug
 			try
 			{
 				if (!Field.Related.empty())
@@ -1291,7 +1561,7 @@ namespace Strata::Core
 				{
 					Failed = "a compute method failed";
 				}
-				bFault = Detail::IsFault(&Exception);
+				Kind = Detail::KindOf(&Exception);
 			}
 			const std::map<uint32_t, std::vector<st_id>> Assigned = std::move(Env->Computing.back().Assigned);
 			Env->Computing.pop_back();
@@ -1309,11 +1579,7 @@ namespace Strata::Core
 						Env->Todo[{Cls->Abi.index, Slot}].insert(Cache->Ids[Row]);
 					}
 				}
-				if (bFault)
-				{
-					throw FFault(Failed);
-				}
-				throw FError(Failed);
+				Detail::Throw(Kind, Failed);
 			}
 			WriteComputed(Env);
 			for (const auto& [Slot, Changed] : Assigned)
@@ -1494,6 +1760,18 @@ namespace Strata::Core
 		st_id CompanyOf(FEnv* Env)
 		{
 			static const st_name Key = Intern("company_id"), ModelName = Intern("res.company");
+			if (!Env->Who.bSystem && !Env->bPlanning)
+			{ // a user: a company the context names must be one of theirs, and without one it is their own
+				const FAccessPlan& Plan = PlanOf(Env);
+				if (!Env->bSu && Env->Ctx(Key))
+				{
+					return UserCompany(Env, Plan);
+				}
+				if (!Env->Ctx(Key) && Plan.Company)
+				{
+					return Plan.Company;
+				}
+			}
 			if (const FVal* Set = Env->Ctx(Key))
 			{
 				return Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
@@ -1511,6 +1789,7 @@ namespace Strata::Core
 					FStorePage Page;
 					Page.Order = {{"sequence", false}, {"id", false}};
 					Page.Limit = 1;
+					// access: none, the framework's own lookup of the first company, for the system
 					const std::vector<st_id> Found = Env->Store().Search(Companies->Table, {Active}, Page);
 					Env->DefaultCompany = Found.empty() ? 0 : Found[0];
 				}
@@ -1648,6 +1927,15 @@ namespace Strata::Core
 					throw FError("create needs a set of values");
 				}
 				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
+				RequireRight(Env, Model, ST_PERM_CREATE);
+				// Under record rules the new record is checked once it is stored (a rule may read
+				// anything of it), and taken back if it is not the user's to make. A form being
+				// filled in is not checked: nothing of it is kept.
+				// speed: under rules each single create costs a savepoint, its release and a query;
+				// CreateMany pays once for the whole batch. Rules that read only the new record's own
+				// columns could be judged from the values, with no query at all.
+				const bool bRuled = !Env->bDraft && Ruled(Env, Model, ST_PERM_CREATE);
+				FUndo Undo(Env, bRuled && !Env->CreatedInBatch);
 
 				std::vector<const st_value*> Own(Model->Fields.size(), nullptr);
 				std::vector<std::pair<st_name, st_value>> Afterwards;
@@ -1854,6 +2142,22 @@ namespace Strata::Core
 				{
 					RunChecks(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
 				}
+				if (bRuled)
+				{
+					if (Env->CreatedInBatch)
+					{ // a batch checks everything it made at its end, with one query
+						(*Env->CreatedInBatch)[Model].push_back(Id);
+					}
+					else
+					{
+						RequireRows(Env, Model, ST_PERM_CREATE, {Id});
+					}
+				}
+				Undo.Keep();
+				if (Model->bAccessTable)
+				{
+					Env->AccessWritten();
+				}
 				return Env->Rows(Cache, {RowIndex});
 			}
 			catch (const std::exception& Exception)
@@ -1879,6 +2183,19 @@ namespace Strata::Core
 					return 1;
 				}
 				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
+				RequireRight(Env, Model, ST_PERM_WRITE);
+				// Under record rules the records are checked before the change, as in Odoo, and not
+				// after it (the owner's decision, 2026-12-11): a user may change a record into one
+				// they could not have changed, and it is out of their reach from then on.
+				if (!Env->bDraft && Ruled(Env, Model, ST_PERM_WRITE))
+				{
+					std::vector<st_id> Changing;
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						Changing.push_back(Cache->Ids[Call->self.rows[Index]]);
+					}
+					RequireRows(Env, Model, ST_PERM_WRITE, Changing);
+				}
 
 				FRow Stored;
 				std::vector<std::pair<uint32_t, FVal>> Own;
@@ -2181,6 +2498,17 @@ namespace Strata::Core
 				{
 					RunChecks(Env, Cache, Call->self, &Written);
 				}
+				if (Cache->SeenEpoch == Env->SeenEpoch)
+				{ // whether the user may read these is asked again: the change may have moved them out of reach
+					for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+					{
+						Cache->Seen[Call->self.rows[Index]] = 0;
+					}
+				}
+				if (Model->bAccessTable && (Model->AccessSlots.empty() || std::find_first_of(Written.begin(), Written.end(), Model->AccessSlots.begin(), Model->AccessSlots.end()) != Written.end()))
+				{
+					Env->AccessWritten();
+				}
 				return 1;
 			}
 			catch (const std::exception& Exception)
@@ -2215,6 +2543,15 @@ namespace Strata::Core
 			{
 				if (!Ids.empty())
 				{
+					RequireRight(Env, Model, ST_PERM_UNLINK);
+					RequireRows(Env, Model, ST_PERM_UNLINK, Ids);
+					// From here it is the framework's work: what goes with these records, or lets go of
+					// them, is not the user's to be refused (in Odoo the database does it).
+					const FAsSystem Framework(Env);
+					if (Model->bAccessTable)
+					{
+						Env->AccessWritten();
+					}
 					IStore& Store = Env->Store();
 					// Records elsewhere that point at these: refuse, delete them too, or clear their link.
 					struct FHit
@@ -2227,6 +2564,7 @@ namespace Strata::Core
 					for (const auto& [Owner, Slot] : Model->Referrers)
 					{
 						FHit Hit{Owner, &Owner->Fields[Slot], {}};
+						// access: none, the framework finds everything that points at the records being deleted
 						for (const auto& [Target, Pointing] : Store.Children(Owner->Table, Hit.Field->Column, Ids))
 						{
 							if (!Env->Deleting.count({Owner->Abi.index, Pointing}))
@@ -2391,6 +2729,7 @@ namespace Strata::Core
 					Below.Column = Tree->Fields[Parent].Column;
 					Below.Op = ST_IN;
 					Below.Ids = Frontier;
+					// access: none, the whole tree is walked; the search the ids go into is narrowed by the rules
 					Next = Env->Store().Search(Tree->Table, {Below}, FStorePage{});
 				}
 				else
@@ -2553,6 +2892,14 @@ namespace Strata::Core
 						Link->Terms.push_back(std::move(In));
 					}
 				}
+				if (FEnv* Env = GSearching; Env && !Env->bSu)
+				{ // a user cannot find out about linked records they may not read: those do not count
+					RequireRight(Env, Field.Co, ST_PERM_READ);
+					for (FStoreTerm& Rule : RuleTerms(Env, Field.Co, ST_PERM_READ))
+					{
+						Link->Terms.push_back(std::move(Rule));
+					}
+				}
 				Term.Link = std::move(Link);
 				return Term;
 			}
@@ -2586,6 +2933,11 @@ namespace Strata::Core
 			if (Model->bAbstract)
 			{
 				throw FError("model '" + Model->NameS + "' is abstract and cannot be searched");
+			}
+			const bool bChecked = Env && !Env->bSu; // a user's search: the right to read, and the record rules
+			if (bChecked)
+			{
+				RequireRight(Env, Model, ST_PERM_READ);
 			}
 			struct FSearchingFor
 			{
@@ -2704,6 +3056,15 @@ namespace Strata::Core
 				Off.Ids = Model->OffRecords;
 				Terms.push_back(std::move(Off));
 			}
+			if (bChecked)
+			{
+				// speed: the rules are turned into store conditions again at every search; per
+				// environment they change only with the user's access or the context's company.
+				for (FStoreTerm& Rule : RuleTerms(Env, Model, ST_PERM_READ))
+				{
+					Terms.push_back(std::move(Rule));
+				}
+			}
 			return Terms;
 		}
 
@@ -2746,9 +3107,12 @@ namespace Strata::Core
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				const FStorePage Page = SearchPage(Model, Domain);
 				Flush(Env); // stored computed values that are out of date are settled first
+				// access: SearchTerms added the record rules
 				std::vector<st_id> Ids = Env->Store().Search(Model->Table, Terms, Page);
 				Env->CheckMemory(Ids.size() * (Cache->Cells.size() * (sizeof(st_cell) + 1) + 64));
-				return Browse(Env, Cache, Ids.data(), static_cast<uint32_t>(Ids.size()));
+				const st_rs Found = Browse(Env, Cache, Ids.data(), static_cast<uint32_t>(Ids.size()));
+				MarkSeen(Env, Cache, Found);
+				return Found;
 			}
 			catch (const std::exception& Exception)
 			{
@@ -2765,6 +3129,7 @@ namespace Strata::Core
 				FModelClass* Model = C(Call->self.cache)->Cls;
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				Flush(Env);
+				// access: SearchTerms added the record rules
 				return Env->Store().Count(Model->Table, Terms);
 			}
 			catch (const std::exception& Exception)
@@ -2824,9 +3189,36 @@ namespace Strata::Core
 		{
 			return Browse(Enter(Env), C(Cache), Ids, Count);
 		}
-		int STRATA_CALL ApiCellGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot, st_value* Out)
+		int STRATA_CALL ApiCellGet(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value* Out)
 		{
-			return CellGet(Enter(Env), C(Cache), Row, Slot, Out) ? 1 : 0;
+			const FEntry Env = Enter(RawEnv);
+			FCache* Cache = C(RawCache);
+			if (!CellGet(Env, Cache, Row, Slot, Out))
+			{
+				return 0;
+			}
+			const FField& Field = Cache->Cls->Fields[Slot];
+			if (Out->type != ST_IDS || Out->len == 0 || !IsMany(Field.Type) || !Field.Co)
+			{
+				return 1;
+			}
+			try
+			{ // a list read as ids shows the records the user may read, as following it does (RelGet)
+				if (Ruled(Env, Field.Co, ST_PERM_READ))
+				{
+					const std::vector<st_id> Mine = ReadableOf(Env, Field.Co, std::vector<st_id>(Out->u.ids, Out->u.ids + Out->len));
+					auto* Kept = static_cast<st_id*>(Env->Arena.Alloc(std::max<size_t>(Mine.size(), 1) * sizeof(st_id)));
+					std::copy(Mine.begin(), Mine.end(), Kept);
+					Out->u.ids = Kept;
+					Out->len = static_cast<uint32_t>(Mine.size());
+				}
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+			}
+			return 0;
 		}
 		int STRATA_CALL ApiEnsureLoaded(st_env* Env, st_cache* Cache, uint32_t Slot)
 		{
@@ -3029,13 +3421,17 @@ namespace Strata::Core
 		// A context value changes: what was worked out from it is worked out again when next read.
 		void ContextChanged(FEnv* Env, const std::vector<std::pair<st_name, FVal>>& Frame)
 		{
-			static const st_name Lang = Intern("lang");
+			static const st_name Lang = Intern("lang"), Company = Intern("company_id");
 			for (const auto& [Key, Value] : Frame)
 			{
 				if (Key == Lang)
 				{
 					const FVal* Now = Env->Ctx(Lang);
 					GLang = Now && Now->IsText() ? Now->StringValue : std::string();
+				}
+				if (Key == Company)
+				{ // rules that name the user's company now choose other records
+					++Env->SeenEpoch;
 				}
 				auto Found = Env->Reg->ContextDependents.find(Key);
 				if (Found != Env->Reg->ContextDependents.end())
@@ -3050,6 +3446,10 @@ namespace Strata::Core
 			static const st_name Company = Intern("company_id");
 			try
 			{
+				if (Key == Company && !Env->bSu && Env->Ctx(Key))
+				{ // a company the context names must be one of the user's (throws otherwise)
+					UserCompany(Env, PlanOf(Env));
+				}
 				if (const FVal* Set = Env->Ctx(Key))
 				{
 					*Out = Set->View();
@@ -3063,6 +3463,10 @@ namespace Strata::Core
 						return 1;
 					}
 				}
+			}
+			catch (const FAccessError& Refused)
+			{ // a company that is not the user's: the caller is told, not given an empty answer
+				Env->Fail(Refused);
 			}
 			catch (const std::exception&)
 			{ // no storage to ask: as if not set
@@ -3109,6 +3513,8 @@ namespace Strata::Core
 				{
 					throw FError("increment takes one record and a stored whole-number field of its model");
 				}
+				RequireRight(Env, Model, ST_PERM_WRITE);
+				RequireRows(Env, Model, ST_PERM_WRITE, {Cache->Ids[Record.rows[0]]});
 				WriteComputed(Env); // what waits goes first, so the order of changes holds
 				const int64_t Was = Env->Store().Increment(Model->Table, Model->Fields[Slot].Column, Cache->Ids[Record.rows[0]], By);
 				Cache->Set(Record.rows[0], static_cast<uint32_t>(Slot), FVal::OfInt(Was + By));
@@ -3132,6 +3538,24 @@ namespace Strata::Core
 				std::vector<uint32_t> Rows;
 				Rows.reserve(Count);
 				const uint32_t Mark = Env->Savepoint(); // all of them, or none
+				// What record rules say of the new records is asked once, at the end, per model.
+				std::map<FModelClass*, std::vector<st_id>> Made;
+				struct FCollect
+				{
+					FEnv* Env;
+					bool bMine;
+					~FCollect()
+					{
+						if (bMine)
+						{
+							Env->CreatedInBatch = nullptr;
+						}
+					}
+				} Collect{Env, !Env->CreatedInBatch};
+				if (Collect.bMine)
+				{
+					Env->CreatedInBatch = &Made;
+				}
 				IStore& Store = Env->Store();
 				Store.BeginBatch();
 				try
@@ -3157,6 +3581,18 @@ namespace Strata::Core
 				{
 					Env->SavepointEnd(Mark, false);
 					Explain(Cache->Cls, Problem);
+				}
+				try
+				{
+					for (const auto& [Model, Ids] : Made)
+					{
+						RequireRows(Env, Model, ST_PERM_CREATE, Ids);
+					}
+				}
+				catch (...)
+				{
+					Env->SavepointEnd(Mark, false);
+					throw;
 				}
 				Env->SavepointEnd(Mark, true);
 				return Env->Rows(Cache, Rows);
@@ -3255,6 +3691,7 @@ namespace Strata::Core
 				Page.Limit = Domain->limit;
 				Page.Offset = Domain->offset;
 				Flush(Env);
+				// access: SearchTerms added the record rules
 				const std::vector<std::vector<FVal>> Found = Env->Store().Group(Model->Table, Terms, By, Totals, Page);
 				const size_t Width = Types.size();
 				auto* Out = static_cast<st_value*>(Env->Arena.Alloc(sizeof(st_value) * std::max<size_t>(1, Found.size() * Width)));
@@ -3317,7 +3754,8 @@ namespace Strata::Core
 					{ // the connection, and so the transaction, goes to the batch's environment and comes back
 						FEnv* Owner;
 						FEnv* Borrower;
-						FLoan(FEnv* From, FEnv* To) : Owner(From), Borrower(To)
+						FLoan(FEnv* From, FEnv* To)
+							: Owner(From), Borrower(To)
 						{
 							Borrower->Conn = std::move(Owner->Conn);
 							Borrower->bInTx = true;
@@ -3326,6 +3764,8 @@ namespace Strata::Core
 							Borrower->NextSavepoint = Owner->NextSavepoint;
 							Borrower->SetWho(Owner->Who); // the same user, checked the same way
 							Borrower->bSu = Owner->bSu;
+							Borrower->Plan = Owner->Plan;
+							Borrower->bWroteAccess = Owner->bWroteAccess;
 							Borrower->bDraft = Owner->bDraft;
 							Owner->bLent = true;
 						}
@@ -3337,6 +3777,10 @@ namespace Strata::Core
 							Borrower->bInTx = false;
 							Borrower->Savepoints.clear();
 							Owner->NextSavepoint = Borrower->NextSavepoint;
+							if (Borrower->bWroteAccess && !Owner->bWroteAccess)
+							{ // a batch changed an access table: the transaction is the owner's to commit
+								Owner->AccessWritten();
+							}
 							Owner->bLent = false;
 						}
 					} Loan(Env, &Child);
@@ -3356,6 +3800,7 @@ namespace Strata::Core
 					{
 						Columns.push_back(Model->Fields[Slot].Column);
 					}
+					// access: SearchTerms added the record rules
 					Child.Store().SearchRead(Model->Table, Terms, Page, Columns, Ids, Values);
 					if (Ids.empty())
 					{
@@ -3365,6 +3810,7 @@ namespace Strata::Core
 					bMore = Ids.size() == Batch;
 					FCache* Batched = Child.Cache(Model);
 					const st_rs Records = Browse(&Child, Batched, Ids.data(), static_cast<uint32_t>(Ids.size()));
+					MarkSeen(&Child, Batched, Records);
 					for (uint32_t Index = 0; Index < Records.n && !Warm.empty(); ++Index)
 					{
 						for (size_t Column = 0; Column < Warm.size() && Column < Values[Index].size(); ++Column)
@@ -3527,12 +3973,31 @@ namespace Strata::Core
 			}
 			else
 			{
+				bool bRuled = false;
+				if (!Env->bSu)
+				{ // nothing is worked out for records the user may not read
+					RequireRight(Env, Cache->Cls, ST_PERM_READ);
+					bRuled = Ruled(Env, Cache->Cls, ST_PERM_READ);
+					if (bRuled)
+					{
+						Flush(Env);
+					}
+				}
+				std::vector<uint32_t> Rows;
 				for (uint32_t Row = 0; Row < Cache->Ids.size(); ++Row)
 				{
 					if (Cache->States[Slot][Row] == 0 && !Cache->Gone[Row])
 					{
-						Ids.push_back(Cache->Ids[Row]);
+						Rows.push_back(Row);
 					}
+				}
+				if (bRuled)
+				{
+					KeepReadable(Env, Cache, Rows);
+				}
+				for (const uint32_t Row : Rows)
+				{
+					Ids.push_back(Cache->Ids[Row]);
 				}
 			}
 			Recompute(Env, Cache->Cls, Slot, Ids);

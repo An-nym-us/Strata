@@ -269,7 +269,7 @@ namespace Strata::Core
 			{
 				return;
 			}
-			const FValue Contact = Partners.Env()["res.users"].Browse({1}).Get("partner_id");
+			const FValue Contact = Partners.Env().Sudo()["res.users"].Browse({1}).Get("partner_id");
 			if (Contact.AsBool() && Partners.Contains(static_cast<st_id>(Contact.AsInt())))
 			{
 				RequireSystemForRoot(Partners.RawEnv());
@@ -374,11 +374,17 @@ namespace Strata::Core
         <field name="comment">Administers the database: roles, what they may do, and every setting.</field>
         <field name="implied_ids" eval="[Command.link(ref('group_erp_manager'))]"/>
     </record>
+    <record id="group_partner_manager" model="res.groups">
+        <field name="name">Contact Creation</field>
+        <field name="comment">Makes, changes and deletes contacts.</field>
+        <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
+    </record>
 </odoo>
 )xml";
 
-	// What base's roles may do with base's own access models. API keys and sessions have no
-	// rows: they are reached through the session routes only.
+	// What base's roles may do with base's own models, as Odoo's base gives it. A model with no
+	// row here is the administrators' alone (views, settings, scheduled jobs, external ids, the
+	// app list); API keys and sessions are reached through the session routes only.
 	static constexpr std::string_view BaseAccess = R"csv(id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_res_users_group_user,res_users group_user,model_res_users,group_user,1,0,0,0
 access_res_users_group_erp_manager,res_users group_erp_manager,model_res_users,group_erp_manager,1,1,1,1
@@ -390,6 +396,22 @@ access_ir_rule_group_user,ir_rule group_user,model_ir_rule,group_user,1,0,0,0
 access_ir_rule_group_system,ir_rule group_system,model_ir_rule,group_system,1,1,1,1
 access_ir_model_group_user,ir_model group_user,model_ir_model,group_user,1,0,0,0
 access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1,1,1,1
+access_res_partner_group_user,res_partner group_user,model_res_partner,group_user,1,0,0,0
+access_res_partner_group_partner_manager,res_partner group_partner_manager,model_res_partner,group_partner_manager,1,1,1,1
+access_res_company_group_user,res_company group_user,model_res_company,group_user,1,0,0,0
+access_res_company_group_erp_manager,res_company group_erp_manager,model_res_company,group_erp_manager,1,1,1,1
+access_res_currency_group_user,res_currency group_user,model_res_currency,group_user,1,0,0,0
+access_res_currency_group_system,res_currency group_system,model_res_currency,group_system,1,1,1,1
+access_res_currency_rate_group_user,res_currency_rate group_user,model_res_currency_rate,group_user,1,0,0,0
+access_res_currency_rate_group_system,res_currency_rate group_system,model_res_currency_rate,group_system,1,1,1,1
+access_res_groups_privilege_group_user,res_groups_privilege group_user,model_res_groups_privilege,group_user,1,0,0,0
+access_res_groups_privilege_group_system,res_groups_privilege group_system,model_res_groups_privilege,group_system,1,1,1,1
+access_ir_sequence_group_user,ir_sequence group_user,model_ir_sequence,group_user,1,0,0,0
+access_ir_sequence_group_system,ir_sequence group_system,model_ir_sequence,group_system,1,1,1,1
+access_ir_ui_menu_group_user,ir_ui_menu group_user,model_ir_ui_menu,group_user,1,0,0,0
+access_ir_ui_menu_group_system,ir_ui_menu group_system,model_ir_ui_menu,group_system,1,1,1,1
+access_ir_actions_act_window_group_user,ir_actions_act_window group_user,model_ir_actions_act_window,group_user,1,0,0,0
+access_ir_actions_act_window_group_system,ir_actions_act_window group_system,model_ir_actions_act_window,group_system,1,1,1,1
 )csv";
 
 	st_modeldef* ModelDefOf(FAppDef& App, std::string_view Model)
@@ -502,7 +524,7 @@ access_ir_model_group_system,ir_model group_system,model_ir_model,group_system,1
 		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}, {"company_id", FValue::Ref(Company)}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
 		Env.SetWho(FPrincipal{}); // from here on, what is made is made by the system user
 		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}, {"company_id", FValue::Ref(Company)}}),
-		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id()})}}));
+		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id(), Sdk.Ref("base.group_partner_manager").Id()})}}));
 	}
 
 } // namespace Strata::Core

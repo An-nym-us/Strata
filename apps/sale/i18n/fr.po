@@ -4,6 +4,36 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
 #: Sale.h
+msgctxt "Sale,RuleLinePersonal"
+msgid "Lines of orders where the user is the salesperson, or nobody is"
+msgstr "Lignes des commandes dont l'utilisateur est le vendeur, ou sans vendeur"
+
+#: Sale.h
+msgctxt "Sale,RuleLineAll"
+msgid "Every order line"
+msgstr "Toutes les lignes de commande"
+
+#: Sale.h
+msgctxt "Sale,RuleCompany"
+msgid "Orders of the companies the user works in"
+msgstr "Commandes des sociétés où travaille l'utilisateur"
+
+#: Sale.h
+msgctxt "Sale,RulePersonal"
+msgid "Orders where the user is the salesperson, or nobody is"
+msgstr "Commandes dont l'utilisateur est le vendeur, ou sans vendeur"
+
+#: Sale.h
+msgctxt "Sale,RuleAll"
+msgid "Every order"
+msgstr "Toutes les commandes"
+
+#: Sale.h
+msgctxt "Sale,RuleConfirmed"
+msgid "Confirmed orders"
+msgstr "Commandes confirmées"
+
+#: Sale.h
 msgctxt "Sale,OverLimit"
 msgid "order {0} is over the customer's credit limit"
 msgstr "la commande {0} dépasse la limite de crédit du client"
@@ -112,6 +142,16 @@ msgstr "Total"
 msgctxt "sale.order,field.partner_email"
 msgid "Partner Email"
 msgstr "E-mail du client"
+
+#: model sale.order
+msgctxt "sale.order,field.user_id"
+msgid "Salesperson"
+msgstr "Vendeur"
+
+#: model sale.order
+msgctxt "sale.order,field.company_id"
+msgid "Company"
+msgstr "Société"
 
 #: model res.partner
 msgctxt "res.partner,view.Orders"

@@ -49,7 +49,8 @@ namespace Strata
 		FRecordset Found;
 		if (Dot != std::string_view::npos)
 		{
-			Found = Base::Search((*this)["ir.model.data"], FDomain{{"module", ST_EQ, ExternalId.substr(0, Dot)}, {"name", ST_EQ, ExternalId.substr(Dot + 1)}});
+			// Looked up under sudo, as Odoo's env.ref does: what an external id names is no secret, and the record is handed over unread.
+			Found = Base::Search(Sudo()["ir.model.data"], FDomain{{"module", ST_EQ, ExternalId.substr(0, Dot)}, {"name", ST_EQ, ExternalId.substr(Dot + 1)}});
 		}
 		if (Found.IsEmpty())
 		{

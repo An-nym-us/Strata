@@ -45,6 +45,12 @@ struct FSaleOrderLine : Strata::TModel<FSaleOrderLine>
 	Strata::FChar Name = Char("name").Required();
 	Strata::FMany2one OrderId = Many2one("order_id", "sale.order").Required().String("Order").OnDelete(Strata::Cascade); // lines go with their order
 	Strata::FFloat Price = Float("price").Default(0.0);
+
+	// A line is seen with its order (Odoo's sale_order_line_personal_rule and its see-all twin).
+	Strata::FRecordRule PersonalRule = Rule("sale_order_line_personal_rule", LOCTEXT("RuleLinePersonal", "Lines of orders where the user is the salesperson, or nobody is"),
+	                                        Strata::FDomain{{"order_id.user_id", ST_EQ, Strata::UserId}} || Strata::FDomain{{"order_id.user_id", ST_EQ, Strata::FValue()}})
+	                                       .OnFor({"sale.group_sale_salesman"});
+	Strata::FRecordRule SeeAllRule = Rule("sale_order_line_see_all", LOCTEXT("RuleLineAll", "Every order line"), Strata::FDomain()).OnFor({"sale.group_sale_salesman_all_leads"});
 };
 
 // class ResPartner(models.Model):
@@ -101,6 +107,29 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	// Kept up to date whenever a line is added, removed, moved or repriced; stored, so it can be searched.
 	Strata::FFloat TotalAmount = Float("total_amount").Compute("sale_compute_total").Depends({"line_ids.price"}).Store();
 	Strata::FChar PartnerEmail = Char("partner_email").Related("partner_id.email");
+	// Who sells it, and for which company: what the record rules below choose by.
+	Strata::FMany2one UserId = Many2one("user_id", "res.users").String("Salesperson").DefaultFrom("sale_default_user");
+	Strata::FMany2one CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company");
+
+	// The ir.rule rows of sale.order, with Odoo's ids (sale.<key>). The sentence is what an
+	// administrator reads when switching a rule on for a role or forbidding it to one.
+	Strata::FRecordRule CompanyRule = Rule("sale_order_comp_rule", LOCTEXT("RuleCompany", "Orders of the companies the user works in"),
+	                                       Strata::FDomain{{"company_id", ST_IN, Strata::UserCompanies}})
+	                                      .Global();
+	Strata::FRecordRule PersonalRule = Rule("sale_order_personal_rule", LOCTEXT("RulePersonal", "Orders where the user is the salesperson, or nobody is"),
+	                                        Strata::FDomain{{"user_id", ST_EQ, Strata::UserId}} || Strata::FDomain{{"user_id", ST_EQ, Strata::FValue()}})
+	                                       .OnFor({"sale.group_sale_salesman"});
+	Strata::FRecordRule SeeAllRule = Rule("sale_order_see_all", LOCTEXT("RuleAll", "Every order"), Strata::FDomain()).OnFor({"sale.group_sale_salesman_all_leads"});
+	// Switched on for no role: an administrator forbids it to a role whose holders may not touch confirmed orders.
+	Strata::FRecordRule ConfirmedRule = Rule("sale_order_confirmed", LOCTEXT("RuleConfirmed", "Confirmed orders"), Strata::FDomain{{"state", ST_EQ, "sale"}})
+	                                        .Perms(Strata::EPerm::Write | Strata::EPerm::Unlink);
+
+	// A new order is its maker's; one the system makes is nobody's.
+	STRATA_METHOD("sale_default_user", DefaultUser)
+	Strata::FValue DefaultUser_Implementation()
+	{
+		return Env().Uid() > 1 ? Strata::FValue::Ref(Env().Uid()) : Strata::FValue();
+	}
 
 	STRATA_METHOD("sale_compute_total", ComputeTotal)
 	void ComputeTotal_Implementation()

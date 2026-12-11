@@ -28,7 +28,8 @@ node tools/check.mjs --all --cross     also builds everything and runs every tes
 ```
 
 The quick checks: the index is current, no file names the computer it was written on, the documents agree
-with the code and have not lost a section, every app's files are listed and translated, no block of code
+with the code and have not lost a section, every app's files are listed and translated, host code reads
+storage directly only where a comment starting `// access:` says which access check covers it, no block of code
 is written twice, the C++ is formatted, the client's unit tests pass. `--all` adds the client build, the
 C++ build and tests (in memory, on PostgreSQL when `STRATA_PG_ROOT` and `STRATA_TEST_POSTGRES` are set),
 that the translation files hold the texts the code has now, the whole suite again under the address and
@@ -44,4 +45,5 @@ The index files are never edited by hand.
 
 They do not prove the code is safe. The sanitizers only see what the tests run and the fuzzers only what
 their targets read, and see "Security" in [ROADMAP.md](ROADMAP.md): fuzzing of requests and static analysis
-are still to do, and there are no logins or access rules yet.
+are still to do, and there are no logins yet: the access rules are enforced for a user's environment, but
+every request to the server still works as the system.

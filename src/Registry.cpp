@@ -1212,10 +1212,22 @@ namespace Strata::Core
 	// for the user, so a field, a path or a stand-in that does not fit fails the install, naming the rule.
 	void FRegistry::SetupRecordRules()
 	{
+		// The tables a user's access is worked out from. Of a user only these fields count, so that
+		// a login or a changed name does not make everyone's access be worked out again.
+		static const std::set<std::string> AccessTables = {"res.users", "res.groups", "ir.model.access", "ir.rule", "ir.model", "ir.model.data"};
 		std::map<std::string, std::string> Taken; // external id -> the model that declares it
 		for (auto& Up : Models)
 		{
 			FModelClass* Model = Up.get();
+			Model->bAccessTable = AccessTables.count(Model->NameS) != 0;
+			Model->AccessSlots.clear();
+			for (const char* Name : {"active", "partner_id", "company_id", "company_ids", "group_ids"})
+			{
+				if (const int Slot = Model->NameS == "res.users" ? Model->Find(Intern(Name)) : -1; Slot >= 0)
+				{
+					Model->AccessSlots.push_back(static_cast<uint32_t>(Slot));
+				}
+			}
 			Model->RecordRules.clear();
 			for (const FModelDef* Def : Model->Defs)
 			{

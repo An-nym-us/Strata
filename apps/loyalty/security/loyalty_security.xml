@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Which cards a role sees is said by the record rules next to the card's fields (Loyalty.cpp). -->
+    <record id="group_loyalty_user" model="res.groups">
+        <field name="name">Loyalty: Own Cards</field>
+        <field name="comment">Hands out cards and sees the ones they handed out.</field>
+        <field name="implied_ids" eval="[Command.link(ref('base.group_user'))]"/>
+    </record>
+    <record id="group_loyalty_manager" model="res.groups">
+        <field name="name">Loyalty: Administrator</field>
+        <field name="comment">Sees and changes every card.</field>
+        <field name="implied_ids" eval="[Command.link(ref('group_loyalty_user'))]"/>
+        <!-- The administrator holds it from the start, as in Odoo. -->
+        <field name="user_ids" eval="[Command.link(ref('base.user_admin'))]"/>
+    </record>
+</odoo>

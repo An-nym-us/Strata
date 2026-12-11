@@ -745,6 +745,7 @@ namespace Strata::Core
 				One.Value = FVal::OfStr(App);
 				OffApps.Parts.push_back(std::move(One));
 			}
+			// access: none, the system reads which records switched-off apps made
 			for (const std::vector<FVal>& Row : Store->Read(ExternalIds->Table, Store->Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
 			{
 				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next->Get(Intern(Row[0].Text())) : nullptr;
@@ -766,6 +767,7 @@ namespace Strata::Core
 		Kept.insert(Off.begin(), Off.end());
 		Store->SaveApps(Kept);
 		Reg = std::move(Next);
+		++AccessGen; // the models and the rules apps declare changed: every user's access is worked out again
 		Installed = Want;
 		std::lock_guard Lock(Rt().SharedMu);
 		for (FAppDef* AppDef : Order)
@@ -961,6 +963,7 @@ namespace Strata::Host
 				{
 					continue;
 				}
+				// access: none, an upgrade settles a changed stored field for every record
 				std::vector<st_id> Ids = Env.Store().Search(Model->Table, {}, {});
 				if (!Ids.empty())
 				{

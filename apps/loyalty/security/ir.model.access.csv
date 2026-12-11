@@ -1,0 +1,4 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_loyalty_card_user,loyalty.card user,model_loyalty_card,group_loyalty_user,1,1,1,0
+access_loyalty_card_manager,loyalty.card manager,model_loyalty_card,group_loyalty_manager,1,1,1,1
+access_res_partner_loyalty_user,res.partner loyalty user,base.model_res_partner,group_loyalty_user,1,1,1,0

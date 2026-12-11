@@ -595,8 +595,10 @@ namespace Strata
 		{
 			const FRecordset Self(*this);
 			Self.EnsureOne();
+			// As Odoo: whoever may read a sequence may take its next number; the counting itself is the system's.
+			Self.CheckAccess(EPerm::Read);
 			const int64_t Step = NumberIncrement;
-			std::string Number = std::to_string(Self.Increment("number_next", Step ? Step : 1));
+			std::string Number = std::to_string(Self.Sudo().Increment("number_next", Step ? Step : 1));
 			const int64_t Width = Padding;
 			if (static_cast<int64_t>(Number.size()) < Width)
 			{

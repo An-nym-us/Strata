@@ -325,6 +325,7 @@ namespace Strata::Core
 		{
 			return Stored; // a new database: its tables are not there yet
 		}
+		// access: none, the system reads which apps are installed and the choices kept about them, before any user exists
 		const std::vector<st_id> Modules = Store.Search("ir_module_module", {}, {});
 		for (const std::vector<FVal>& Row : Store.Read("ir_module_module", Modules, {"name", "state", "latest_version"}))
 		{
@@ -333,6 +334,7 @@ namespace Strata::Core
 				Stored.Versions[Row[0].Text()] = Row[2].IsNull() ? "" : Row[2].Text();
 			}
 		}
+		// access: none, as above
 		const std::vector<st_id> Parameters = Store.Search("ir_config_parameter", {}, {});
 		for (const std::vector<FVal>& Row : Store.Read("ir_config_parameter", Parameters, {"key", "value"}))
 		{
@@ -479,6 +481,7 @@ namespace Strata::Host
 			Term.Column = "key";
 			Term.Op = ST_EQ;
 			Term.Value = FVal::OfStr(ChoicePrefix + App);
+			// access: none, the system keeps an administrator's choice about an app
 			const std::vector<st_id> Ids = Store.Search("ir_config_parameter", {Term}, {});
 			if (Value.empty())
 			{

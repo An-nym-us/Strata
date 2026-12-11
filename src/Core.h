@@ -598,6 +598,11 @@ namespace Strata::Core
 		// Records a switched-off app's data files made: kept, but no search finds them, so its
 		// screens, menus and jobs do not show or run (filled by FDatabase::Rebuild).
 		std::vector<st_id> OffRecords;
+		// One of the tables access is worked out from (users, roles, their rights, record rules):
+		// a change to it makes every user's access be worked out again (FDatabase::AccessGen).
+		// With AccessSlots, only a write naming one of those fields does.
+		bool bAccessTable = false;
+		std::vector<uint32_t> AccessSlots;
 
 		std::vector<FField> Fields;
 		std::unordered_map<st_name, uint32_t> FieldIndex;
@@ -670,6 +675,10 @@ namespace Strata::Core
 		std::vector<std::vector<uint8_t>> States;
 		std::vector<st_id> Ids;
 		std::vector<uint8_t> Gone;
+		// Whether the environment's user may read the row, where record rules choose: 0 not asked
+		// yet, 1 yes, 2 no. Only remembers what storage answered; it holds while SeenEpoch is the environment's.
+		std::vector<uint8_t> Seen;
+		uint64_t SeenEpoch = 0;
 		std::unordered_map<st_id, uint32_t> RowOf;
 
 		FCache(FEnv* Env, FModelClass* Other);
@@ -695,6 +704,33 @@ namespace Strata::Core
 		bool bSystem = true; // the system's environment: everything is allowed (Odoo's uid 1, always su)
 	};
 
+	// What one user may do, worked out once from the access tables (Access.cpp) and shared by the
+	// user's environments until one of those tables changes. Indexed by a model's place in the registry.
+	struct FAccessPlan
+	{
+		uint64_t Gen = 0; // FDatabase::AccessGen when it was worked out
+		const FRegistry* Reg = nullptr;
+		st_id Partner = 0;            // the user's contact
+		st_id Company = 0;            // the company they work for unless the context names another
+		std::vector<st_id> Companies; // the companies they may work in
+		std::vector<uint8_t> Allow;   // operations (st_perm bits) the user's roles allow on the model
+		std::vector<uint8_t> Forbid;  // and those a role forbids, which no allow overrides
+		std::vector<uint8_t> Ruled;   // operations a record rule narrows for this user
+		struct FRule
+		{
+			enum EHow
+			{
+				Global, // holds for everyone
+				Allow,  // switched on for a role the user holds: one of these is enough
+				Forbid  // forbidden to a role the user holds: its records are out
+			} How = Global;
+			uint32_t Perms = 0;
+			const FRecordRuleDef* Def = nullptr; // none: a rule no installed app declares, which chooses no record
+			st_id Id = 0;                        // its ir.rule row
+		};
+		std::vector<std::vector<FRule>> Rules; // the rules that hold for this user
+	};
+
 	struct FEnv
 	{
 		st_env Abi{}; // must stay first
@@ -704,6 +740,14 @@ namespace Strata::Core
 		st_env SudoAbi{};
 		FPrincipal Who;
 		bool bSu = true; // checks are skipped for the call being answered: set by Enter, else bSystem
+		// The user's access, once needed (PlanOf). While this transaction has changed an access
+		// table itself (bWroteAccess) the plan is its own, read through its own transaction.
+		std::shared_ptr<const FAccessPlan> Plan;
+		bool bWroteAccess = false;
+		bool bPlanning = false; // the plan is being worked out right now
+		uint64_t SeenEpoch = 1; // goes up whenever what the user may read can have changed (FCache::Seen)
+		// Records made by a batch create, by model, whose create rules are checked once at its end.
+		std::map<FModelClass*, std::vector<st_id>>* CreatedInBatch = nullptr;
 		FDatabase* Db;
 		std::shared_ptr<FRegistry> Reg;
 		FArena Arena;
@@ -777,6 +821,14 @@ namespace Strata::Core
 		uint32_t Savepoint();
 		void SavepointEnd(uint32_t Savepoint, bool bKeep);
 		void Forget(); // drops every cached value, so the next read asks storage again
+		// This transaction changed an access table: its own plan is worked out again, and
+		// everyone's once it commits.
+		void AccessWritten()
+		{
+			bWroteAccess = true;
+			Plan.reset();
+			++SeenEpoch;
+		}
 		FCache* Cache(FModelClass* Cls);
 		const st_blob* Blob(std::string_view Text);
 		// An error is left pending for the caller: its text, and its kind (st_error_kind).
@@ -812,7 +864,8 @@ namespace Strata::Core
 		bool bWas;
 
 	public:
-		explicit FEntry(st_env* Raw) : Env(Owner(Raw)), bWas(Env->bSu)
+		explicit FEntry(st_env* Raw)
+			: Env(Owner(Raw)), bWas(Env->bSu)
 		{
 			Env->bSu = IsSuperuser(Raw);
 		}
@@ -926,6 +979,23 @@ namespace Strata::Core
 	// user holds say (Odoo's check_access_rights, with Strata's remove and forbid; see src/Access.cpp).
 	// Passes at once while checks are skipped (sudo, the system).
 	void RequireRight(FEnv* Env, const FModelClass* Model, uint32_t Perm);
+	// What the environment's user may do (never asked for the system). Worked out under sudo on
+	// first use, then kept until an access table changes.
+	const FAccessPlan& PlanOf(FEnv* Env);
+	// Whether a record rule narrows `Perm` on the model for the environment's user. False under sudo.
+	bool Ruled(FEnv* Env, const FModelClass* Model, uint32_t Perm);
+	// The record rules as conditions for the store, all to hold: every global rule, one of the
+	// rules switched on for the user's roles (if any is), and none of those forbidden to them.
+	// Empty under sudo and where no rule covers the operation. Rules inside are compiled with rules off.
+	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm);
+	// The company the user works for now: the context's, which must be one of theirs (else an
+	// FAccessError), or their own.
+	st_id UserCompany(FEnv* Env, const FAccessPlan& Plan);
+	// Throws an FAccessError unless the user may do `Perm` to every one of these records by the
+	// record rules: one query. A record that is missing and one that is out of reach read the same.
+	void RequireRows(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
+	// What a user is told about records the rules keep from them, and about ones that do not exist.
+	std::string OutOfReach(const FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is
 	// part of it (its contact, the roles it holds) are changed by the system only.
 	void RequireSystemForRoot(const st_env* Env);
@@ -956,6 +1026,11 @@ namespace Strata::Core
 		std::set<std::string> Off; // installed, but switched off by the admin: kept out of the classes
 		std::atomic<int> OpenEnvs{0};
 		std::shared_ptr<FRegistry> Reg;
+		// Goes up when a committed transaction changed an access table or the apps changed: plans
+		// worked out before are not used again. Plans: the latest one per user, guarded by PlanMu.
+		std::atomic<uint64_t> AccessGen{1};
+		std::mutex PlanMu;
+		std::unordered_map<st_id, std::shared_ptr<const FAccessPlan>> Plans;
 		std::unordered_map<st_name, FVal> Settings;                              // guarded by Runtime::SharedMu
 		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by Runtime::SharedMu
 		// Connections that environments are not using at the moment.

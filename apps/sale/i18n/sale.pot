@@ -5,6 +5,36 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
 #: Sale.h
+msgctxt "Sale,RuleLinePersonal"
+msgid "Lines of orders where the user is the salesperson, or nobody is"
+msgstr ""
+
+#: Sale.h
+msgctxt "Sale,RuleLineAll"
+msgid "Every order line"
+msgstr ""
+
+#: Sale.h
+msgctxt "Sale,RuleCompany"
+msgid "Orders of the companies the user works in"
+msgstr ""
+
+#: Sale.h
+msgctxt "Sale,RulePersonal"
+msgid "Orders where the user is the salesperson, or nobody is"
+msgstr ""
+
+#: Sale.h
+msgctxt "Sale,RuleAll"
+msgid "Every order"
+msgstr ""
+
+#: Sale.h
+msgctxt "Sale,RuleConfirmed"
+msgid "Confirmed orders"
+msgstr ""
+
+#: Sale.h
 msgctxt "Sale,OverLimit"
 msgid "order {0} is over the customer's credit limit"
 msgstr ""
@@ -112,6 +142,16 @@ msgstr ""
 #: model sale.order
 msgctxt "sale.order,field.partner_email"
 msgid "Partner Email"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.user_id"
+msgid "Salesperson"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.company_id"
+msgid "Company"
 msgstr ""
 
 #: model res.partner

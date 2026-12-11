@@ -11,6 +11,8 @@
 //              and the sections that must never be lost are there
 //   comments   every source file opens by saying what it is for (that sentence is its index entry)
 //   apps       every app's manifest names files that exist; translations are complete
+//   access     the host reads storage only where a comment says which access check covers it;
+//              lists the models no access row names (administrators only)
 //   repeats    no block of code is written twice
 //   format     the C++ is formatted as .clang-format says
 //   client     the web client's unit tests pass
@@ -29,7 +31,7 @@
 //              (tools/fuzz.ps1), starting from every input kept for it; a find fails the check
 //
 // It also prints the biggest files and longest functions: nothing fails on size,
-// but that is where bloat shows first.
+// but that is where bloat shows first. And where the code is marked as worth making faster.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -142,6 +144,47 @@ const report = (name, problems, note = '') => {
     }
   }
   report('apps', problems, `${texts} translated texts`)
+}
+
+// ---- access -----------------------------------------------------------------------------
+// The host's code outside the stores reads storage only through the checked paths. Every direct
+// read says, in a comment starting "access:" on its line or one of the three above, which check
+// covers it or why none applies, so a new read cannot slip in unseen.
+const unmarkedReads = (file, text) => {
+  const lines = text.split('\n')
+  const found = []
+  lines.forEach((line, at) => {
+    if (/\bStore(\(\))?(\.|->)(Read|Search|SearchRead|Count|Group|Children|RelRead)\(/.test(line) && !lines.slice(Math.max(0, at - 3), at + 1).some((near) => /\/\/ access:/.test(near))) {
+      found.push(`${file}:${at + 1} reads storage directly without an "// access:" comment saying which check covers it`)
+    }
+  })
+  return found
+}
+{
+  const problems = []
+  const host = files.filter((file) => /^src\/[^/]+\.cpp$/.test(file) && !/^src\/Store/.test(file))
+  let reads = 0
+  for (const file of host) {
+    const text = read(file)
+    reads += (text.match(/\/\/ access:/g) || []).length
+    problems.push(...unmarkedReads(file, text))
+  }
+  // The rule is shown to work: a read with no comment is caught, the same read with one is not.
+  const probe = 'void F()\n{\n\tauto Rows = Env->Store().Read(Table, Ids, Columns);\n}'
+  if (unmarkedReads('probe', probe).length !== 1 || unmarkedReads('probe', probe.replace('\tauto', '\t// access: none, a probe\n\tauto')).length !== 0) {
+    problems.push('the rule on direct storage reads does not catch its own probe')
+  }
+  // Models no access row names are the administrators' alone: listed, so that one left out by mistake shows.
+  const models = new Set()
+  for (const file of files.filter((name) => /^apps\/.*\.(h|cpp)$/.test(name) || name === 'include/Strata/BaseModels.h')) {
+    for (const hit of read(file).matchAll(/auto _name = "([a-z0-9_.]+)"/g)) {
+      models.add(hit[1])
+    }
+  }
+  const rows = files.filter((name) => /^apps\/[^/]+\/security\/ir\.model\.access\.csv$/.test(name)).map(read).join('\n') + read('src/BaseModels.cpp')
+  const given = new Set([...rows.matchAll(/[,.]model_([a-z0-9_]+),/g)].map((hit) => hit[1]))
+  const bare = [...models].filter((name) => !given.has(name.replace(/\./g, '_'))).sort()
+  report('access', problems, `${reads} direct reads marked; administrators only, no access rows: ${bare.join(', ') || 'none'}`)
 }
 
 // ---- repeats ----------------------------------------------------------------------------
@@ -476,6 +519,9 @@ const total = sizes.reduce((sum, entry) => sum + entry.lines, 0)
 console.log(`\nsize: ${total.toLocaleString('en')} lines of code in ${sizes.length} files (tests included)`)
 console.log(`  biggest files:     ${sizes.slice(0, 5).map((entry) => `${entry.file} ${entry.lines}`).join(', ')}`)
 console.log(`  longest functions: ${longest.slice(0, 5).map((entry) => `${entry.name} ${entry.lines}`).join(', ')}`)
+// Places marked as worth making faster (a comment starting "speed:"), by file: listed in ROADMAP.md, "Speed".
+const marks = files.filter(isCpp).map((file) => ({ file, count: (read(file).match(/\/\/ speed:/g) || []).length })).filter((entry) => entry.count)
+console.log(`  marked for speed:  ${marks.map((entry) => `${entry.file} ${entry.count}`).join(', ') || 'none'}`)
 const failed = results.filter((result) => !result.ok)
 console.log(failed.length ? `\n${failed.length} check(s) failed: ${failed.map((result) => result.name).join(', ')}` : '\nall checks passed')
 process.exit(failed.length ? 1 : 0)

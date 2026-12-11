@@ -71,7 +71,8 @@ namespace Strata
 
 	public:
 		constexpr FLocText() = default;
-		constexpr FLocText(const char* InNamespace, const char* InKey, const char* InSource) : Namespace(InNamespace), Key(InKey), Source(InSource)
+		constexpr FLocText(const char* InNamespace, const char* InKey, const char* InSource)
+			: Namespace(InNamespace), Key(InKey), Source(InSource)
 		{
 		}
 		// The text in the language of the work being done.
@@ -128,7 +129,8 @@ namespace Strata
 	{
 		using std::runtime_error::runtime_error;
 		// An error people read: thrown in the language of the work being done.
-		explicit FError(const FLocText& Text) : std::runtime_error(Text.ToString())
+		explicit FError(const FLocText& Text)
+			: std::runtime_error(Text.ToString())
 		{
 		}
 	};
@@ -176,7 +178,8 @@ namespace Strata
 			static FKey* Head = nullptr;
 			return Head;
 		}
-		inline FKey::FKey() : Next(KeyHead())
+		inline FKey::FKey()
+			: Next(KeyHead())
 		{
 			KeyHead() = this;
 		}
@@ -265,7 +268,8 @@ namespace Strata
 	{
 		const char* Text;
 		st_name Id = 0;
-		explicit FName(const char* Str) : Text(Str)
+		explicit FName(const char* Str)
+			: Text(Str)
 		{
 		}
 		void Bind() override
@@ -563,7 +567,8 @@ namespace Strata
 	{
 		st_value Raw{};
 		FValue() = default;
-		FValue(st_value Value) : Raw(Value)
+		FValue(st_value Value)
+			: Raw(Value)
 		{
 		}
 		FValue(bool bValue)
@@ -592,10 +597,12 @@ namespace Strata
 			Raw.len = static_cast<uint32_t>(Text.size());
 			Raw.u.s = Text.data();
 		}
-		FValue(const char* Text) : FValue(std::string_view(Text))
+		FValue(const char* Text)
+			: FValue(std::string_view(Text))
 		{
 		}
-		FValue(const std::string& Text) : FValue(std::string_view(Text))
+		FValue(const std::string& Text)
+			: FValue(std::string_view(Text))
 		{
 		}
 		FValue(FDateValue Date)
@@ -831,7 +838,8 @@ namespace Strata
 	{
 		const char* Text;
 		st_name Name = 0;
-		explicit TField(const char* Str) : Text(Str)
+		explicit TField(const char* Str)
+			: Text(Str)
 		{
 		}
 		void Bind() override
@@ -895,7 +903,8 @@ namespace Strata
 
 	public:
 		FRecordset() = default;
-		FRecordset(st_env* Env, st_rs Rs) : EnvPtr(Env), Rs(Rs)
+		FRecordset(st_env* Env, st_rs Rs)
+			: EnvPtr(Env), Rs(Rs)
 		{
 		}
 
@@ -1057,11 +1066,20 @@ namespace Strata
 			{
 				Detail::Raise(EnvPtr);
 			}
-			const st_cell* Cells = Rs.cache->cols[Fs->slot].cells;
+			const st_column& Col = Rs.cache->cols[Fs->slot];
 			double Acc = 0;
 			for (uint32_t Index = 0; Index < Rs.n; ++Index)
 			{
-				Acc += Cells[Rs.rows[Index]].f;
+				const uint32_t Row = Rs.rows[Index];
+				if (Col.state[Row] == 0)
+				{ // not loaded: a record the user may not read, which reading one value says (or it is gone)
+					st_value Value{};
+					if (!GApi->cell_get(EnvPtr, Rs.cache, Row, Fs->slot, &Value))
+					{
+						Detail::Raise(EnvPtr);
+					}
+				}
+				Acc += Col.cells[Row].f;
 			}
 			return Acc;
 		}
@@ -1387,7 +1405,8 @@ namespace Strata
 
 	public:
 		FVals() = default;
-		explicit FVals(st_vals* Vals) : Ptr(Vals)
+		explicit FVals(st_vals* Vals)
+			: Ptr(Vals)
 		{
 		}
 		FVals& Set(std::string_view Field, const FValue& Value)
@@ -1713,10 +1732,12 @@ namespace Strata
 		uint32_t Pushed;
 
 	public:
-		FContextScope(st_env* RawEnv, uint32_t Token) : Env(RawEnv), Pushed(Token)
+		FContextScope(st_env* RawEnv, uint32_t Token)
+			: Env(RawEnv), Pushed(Token)
 		{
 		}
-		FContextScope(FContextScope&& Other) noexcept : Env(Other.Env), Pushed(Other.Pushed)
+		FContextScope(FContextScope&& Other) noexcept
+			: Env(Other.Env), Pushed(Other.Pushed)
 		{
 			Other.Env = nullptr;
 		}
@@ -1736,7 +1757,8 @@ namespace Strata
 		st_env* Ptr;
 
 	public:
-		explicit FEnv(st_env* Env) : Ptr(Env)
+		explicit FEnv(st_env* Env)
+			: Ptr(Env)
 		{
 		}
 
@@ -1808,7 +1830,10 @@ namespace Strata
 		FValue Context(std::string_view Key) const
 		{
 			st_value Value{};
-			GApi->context_get(Ptr, Detail::Intern(Key), &Value);
+			if (!GApi->context_get(Ptr, Detail::Intern(Key), &Value) && Ptr->main->error)
+			{ // refused, not unset: a company the context names that is not one of the user's
+				Detail::Raise(Ptr);
+			}
 			return FValue(Value);
 		}
 		// Sets context values for as long as the result is kept:
@@ -2160,7 +2185,8 @@ namespace Strata
 		const char* Text;
 		st_name Name = 0;
 		uint32_t Id = 0;
-		explicit TMethod(const char* Str) : Text(Str)
+		explicit TMethod(const char* Str)
+			: Text(Str)
 		{
 		}
 
@@ -2215,7 +2241,8 @@ namespace Strata
 	struct TCall<R(A...)> : FRecordset
 	{
 		st_call* Frame;
-		explicit TCall(st_call* Call) : FRecordset(Call->env, Call->self), Frame(Call)
+		explicit TCall(st_call* Call)
+			: FRecordset(Call->env, Call->self), Frame(Call)
 		{
 		}
 
@@ -2401,7 +2428,8 @@ namespace Strata
 		std::vector<std::pair<std::string, FValue>> Attrs;
 		std::deque<std::string> Owned;
 
-		explicit FFieldSpec(uint32_t Kind) : Type(Kind)
+		explicit FFieldSpec(uint32_t Kind)
+			: Type(Kind)
 		{
 		}
 		FFieldSpec(FFieldSpec&&) = default;
@@ -2666,7 +2694,8 @@ namespace Strata
 		st_modeldef* Def;
 
 	public:
-		explicit FModelBuilder(st_modeldef* ModelDef) : Def(ModelDef)
+		explicit FModelBuilder(st_modeldef* ModelDef)
+			: Def(ModelDef)
 		{
 		}
 
@@ -2801,7 +2830,8 @@ namespace Strata
 		st_appdef* Def;
 
 	public:
-		explicit FApp(st_appdef* AppDef) : Def(AppDef)
+		explicit FApp(st_appdef* AppDef)
+			: Def(AppDef)
 		{
 		}
 

@@ -31,6 +31,11 @@ struct FLoyaltyCard : TModel<FLoyaltyCard>
 	// "name" is kept on the linked contact; the label follows it there as well.
 	FChar Label = Char("label").Compute("loyalty_compute_label").Depends({"name", "points"}).Store();
 
+	// The ir.rule rows of loyalty.card: who handed a card out sees it, a loyalty administrator sees all.
+	FRecordRule OwnRule = Rule("loyalty_card_own_rule", NSLOCTEXT("Loyalty", "RuleOwn", "Cards the user handed out"), FDomain{{"create_uid", ST_EQ, Strata::UserId}})
+	                          .OnFor({"loyalty.group_loyalty_user"});
+	FRecordRule AllRule = Rule("loyalty_card_all_rule", NSLOCTEXT("Loyalty", "RuleAll", "Every card"), FDomain()).OnFor({"loyalty.group_loyalty_manager"});
+
 	STRATA_METHOD("loyalty_compute_label", ComputeLabel)
 	void ComputeLabel_Implementation()
 	{

@@ -3,5 +3,5 @@
   "version": "1.0",
   "summary": "Sales orders and customer credit",
   "depends": ["contacts"],
-  "data": ["data/sale_data.xml", "views/sale_views.xml"]
+  "data": ["security/sale_security.xml", "security/ir.model.access.csv", "data/sale_data.xml", "views/sale_views.xml"]
 }

@@ -360,7 +360,12 @@ system itself: archived, without a password, it never logs in; it cannot be dele
 made active, and only the system changes it, its contact (`base.partner_root`) and the
 roles it holds, from either side of the link. `base.user_admin`
 (id 2) starts with the password `admin` and `must_change_password` set. Base ships
-the roles Internal User, Access Rights (built on it) and Settings (built on that).
+the roles Internal User, Access Rights (built on it), Settings (built on that) and
+Contact Creation, and says what they may do with base's own models as Odoo's base
+does: an internal user reads users, roles, contacts, companies, currencies, sequences,
+menus and actions; Access Rights changes users, roles and companies; Contact Creation
+changes contacts; Settings changes the rest. Views, settings, scheduled jobs, external
+ids and the app list have no row, so they are the administrators' alone.
 
 A role built on others (`implied_ids`) has what they have, and its own access rows
 say what it changes: `mode` allow (Odoo's), remove (takes back an allow of a base,
@@ -375,7 +380,7 @@ Outside the system, external ids are made only in modules no app can have (start
 with `__`, as Odoo's `__export__`; an app named so is not mounted), and `ir.model`,
 `ir.module.module` and `ir.rule` are not written at all. What the context gives as a
 default (`default_password`, `default_group_id`, `default_module`) is checked like a
-value given. Logins, and access rights actually being enforced, are not built yet.
+value given. Logins are not built yet; what a user may do and see is enforced (below).
 
 | Odoo | Strata |
 | --- | --- |
@@ -401,11 +406,64 @@ A rule under an app's name that its code does not declare (one an Odoo database
 brought) is left alone at an upgrade. An install fails if a rule names an unknown
 field or role or uses a stand-in where it cannot. The stand-ins are refused everywhere
 but a rule. A rule's sentence is translated under its `LOCTEXT` key.
-`CheckAccess` checks the rights of the user's roles on the model (rules come next)
+`CheckAccess` checks the rights of the user's roles on the model
 and throws `FAccessError` (Odoo's AccessError, answered with status 403); archived
 access rows never count, whatever the context says;
 a `Secret()` field (the password, API keys, session tokens, and what reads one
 through a link) is flagged for the server to keep from clients.
+
+### What a user may do and see
+
+An environment made for a user (`Host::NewEnvAs(uid)`) is checked at every read,
+search, create, write and delete, in the core, so no app can forget it. The system's
+environment (`Host::NewEnv()`, user 1) and anything done through `Sudo()` are not
+checked. The server does not log anyone in yet, so its requests still work as the
+system; that is the next piece.
+
+**The model.** A user may do an operation on a model if a role they hold allows it, or a
+row with no role does, or nobody is given anything on the model and the user is an
+administrator (Settings); and no role they hold forbids it. A forbid wins over every
+allow, an administrator's too. A user that is archived may do nothing.
+
+**The records.** The record rules that hold for the user become one condition the store
+applies: every global rule, and one of the rules switched on for the roles they hold
+(if any is; Odoo's rule), and none of the rules forbidden to a role they hold. A rule's
+own conditions are read with rules off, as in Odoo. A rule row no installed app
+declares (one a database import left) chooses no record.
+
+| Where | What is checked |
+| --- | --- |
+| search, count, read_group, name_search, `ForEachBatch` | the right to read; the rules are added to the search, so hidden records are in no result, count or sum |
+| a search through a link (`order_ids.amount`) | the right to read the linked model, and its rules: a hidden linked record does not count |
+| reading a value | the right to read; only rows the rules let through are loaded. Holding a record (browse) refuses nothing; reading a hidden one is refused with the same words as one that does not exist, and `Exists()` leaves both out |
+| following a list (`partner.order_ids`) | the list shows the records the user may read |
+| following a link to one record | gives the record's id; reading it is refused if it is hidden (`Sudo()` is how code shows its name) |
+| create | the right to create; the new record must pass the create rules once stored, or it is taken back. A batch (`CreateMany`) is checked once at its end |
+| write | the right to write, and the rules, before the change (Odoo's order). What the record is after the change is not checked: a salesperson can hand their order to a colleague, and no longer sees it then |
+| delete | the right to delete, and the rules. What goes with the record (its lines), or lets go of it, is then the framework's work and not checked |
+| `Increment` | the right to write, and the rules |
+
+A stored computed value is the same for everyone, so it is worked out with everything in
+reach (Odoo's `compute_sudo`), and so is a related field and the part of a record kept
+on a delegated parent; other computed fields run as the user. A company the context
+names (`WithCompany`, `company_id`) must be one of the user's, or whatever asks for it
+is refused; without one the user's own company is used. `UserCompanies` in a rule is
+every company the user works in.
+
+What `Sudo()` read stays in the request's cache, as in Odoo: the same request's code
+may read that value again without sudo. Nothing carries into the next request.
+
+A user's access is worked out once from the tables and shared by their requests. A
+committed change to a user's roles or companies, a role, an access row or a rule makes
+everyone's be worked out again, so it reaches requests already open; a change not yet
+committed counts for the transaction that made it only.
+
+The sample apps ship Odoo's sales roles (Own Documents Only, All Documents,
+Administrator) with the rules "orders of the user's companies" (everyone), "orders
+where the user is the salesperson, or nobody is" and "every order", and a rule
+"confirmed orders" switched on for nobody, for an administrator to forbid to a role.
+`node tools/check.mjs` fails if host code reads storage directly without a comment
+saying which check covers it, and lists the models no access row names.
 
 ## Rules, copies, forms and lists
 
@@ -1037,7 +1095,8 @@ the database commits once.
 
 ### Who may ask
 
-There are no logins yet, so the server only listens on this computer and
+There are no logins yet: every request works as the system, with nothing of the
+access rules above applied, so the server only listens on this computer and
 refuses anything a web page of another site could make a browser send
 (requests addressed to another name, from another origin, or not sent as
 JSON). A request body is 32 MB at most and nested 64 deep at most. Pages served from this computer, such as a web client under
@@ -1101,7 +1160,8 @@ both from the rule files in this folder.
 - Graph, pivot and calendar views; reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
-- Logins, and access rights and record rules being enforced (the users, roles and their tables are there)
+- Logins, sessions and API keys: the server works as the system, so access rights and record rules, enforced for every user's environment, do not reach its requests yet
+- Field-level limits (`groups=` on a field); menus and actions filtered by role; "why can this user not see this record"
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods
