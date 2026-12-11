@@ -1,16 +1,21 @@
 <script>
 // The frame around every screen: the bar with the current app's menu, the
-// language, and the message bar.
+// language, who is logged in, and the message bar. Before anyone is logged in,
+// or while the server wants a new password, its place is taken by those screens.
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { session } from '../api.js'
-import { menuRoute, setLanguage, setTheme, start, state } from '../store.js'
+import { attempt, begin, logOut, menuRoute, setLanguage, setTheme, state } from '../store.js'
+import Login from './Login.vue'
+import Password from './Password.vue'
 
 export default {
   name: 'App',
+  components: { Login, Password },
   setup() {
     const route = useRoute()
+    const router = useRouter()
     const problem = ref('')
     const root = computed(() => state.menus.find((menu) => String(menu.id) === String(route.query.m)) || null)
     const isCurrent = (menu) => {
@@ -19,7 +24,7 @@ export default {
     }
     onMounted(async () => {
       try {
-        await start()
+        await begin()
       } catch (failure) {
         problem.value = failure.message
       }
@@ -33,13 +38,29 @@ export default {
     }
     const onHome = computed(() => route.name === 'home')
     const switchTheme = () => setTheme(session.theme === 'dark' ? 'light' : 'dark')
-    return { state, session, root, problem, onHome, isCurrent, chooseLanguage, switchTheme, menuRoute }
+    const screen = computed(() => {
+      if (session.asked && !session.user) {
+        return 'login'
+      }
+      return session.user && (session.user.must_change_password || session.changing) ? 'password' : 'shell'
+    })
+    // Whoever logs in next starts at the home screen, not where this user was.
+    const leave = () =>
+      attempt(async () => {
+        await logOut()
+        await router.push({ name: 'home' })
+      })
+    return { state, session, root, problem, onHome, screen, isCurrent, chooseLanguage, switchTheme, leave, menuRoute }
   },
 }
 </script>
 
 <template>
-<div class="shell" :class="{ 'on-home': onHome }">
+<div v-if="screen !== 'shell'" class="shell on-home entry-page">
+  <Login v-if="screen === 'login'" />
+  <Password v-else />
+</div>
+<div v-else class="shell" :class="{ 'on-home': onHome }">
   <header class="bar">
     <router-link class="bar-apps" :to="{ name: 'home' }" :title="t('Apps')" :aria-label="t('Apps')">
       <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><g fill="currentColor">
@@ -72,6 +93,13 @@ export default {
         <option v-for="lang in state.languages" :key="lang" :value="lang">{{ lang }}</option>
       </select>
     </label>
+    <div v-if="session.user" class="bar-drop bar-user">
+      <button class="bar-link" type="button">{{ session.user.name }} ▾</button>
+      <div class="bar-drop-list">
+        <button class="bar-drop-item" type="button" @click="session.changing = true">{{ t('Change password') }}</button>
+        <button class="bar-drop-item" type="button" @click="leave">{{ t('Log out') }}</button>
+      </div>
+    </div>
   </header>
   <div v-if="state.message" class="message" :class="state.message.kind" role="status" @click="state.message = null">{{ state.message.text }}</div>
   <main class="page">

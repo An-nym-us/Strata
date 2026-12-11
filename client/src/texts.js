@@ -36,7 +36,36 @@ const TEXTS = {
     'Group By': 'Regrouper par',
     'Switch to light': 'Passer au thème clair',
     'Switch to dark': 'Passer au thème sombre',
+    Login: 'Identifiant',
+    Password: 'Mot de passe',
+    'Log in': 'Se connecter',
+    'Log out': 'Se déconnecter',
+    'Checking...': 'Vérification...',
+    'Wrong login or password.': 'Identifiant ou mot de passe incorrect.',
+    'Too many attempts are waiting. Try again in a moment.': 'Trop de tentatives en attente. Réessayez dans un instant.',
+    'That password is wrong.': 'Ce mot de passe est incorrect.',
+    'Choose a new password': 'Choisissez un nouveau mot de passe',
+    'Before anything else, choose a password of your own.': "Avant toute chose, choisissez un mot de passe qui vous est propre.",
+    'Current password': 'Mot de passe actuel',
+    'New password': 'Nouveau mot de passe',
+    'New password, again': 'Nouveau mot de passe, encore',
+    '8 characters or more.': '8 caractères ou plus.',
+    'The two new passwords are not the same.': 'Les deux nouveaux mots de passe ne sont pas identiques.',
+    'Change password': 'Changer le mot de passe',
+    'Password changed': 'Mot de passe changé',
   },
+}
+
+// What the server's word for a refused login or password reads as. Its own sentence stands for the rest
+// (why a new password is too weak, say).
+const PROBLEMS = {
+  wrong_login: 'Wrong login or password.',
+  busy: 'Too many attempts are waiting. Try again in a moment.',
+  wrong_password: 'That password is wrong.',
+}
+
+export function problemText(failure) {
+  return PROBLEMS[failure.code] ? t(PROBLEMS[failure.code]) : failure.message || String(failure)
 }
 
 export function t(source, ...args) {

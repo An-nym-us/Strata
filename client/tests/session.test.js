@@ -1,0 +1,144 @@
+// Unit tests of how the client follows the server's sessions: who is logged in, what each
+// refusal means for the screens, and that nothing of a session is kept in the browser.
+// The server is played by a function; there is no browser.
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+// What the client keeps in the browser, to see that no password or session ever goes there.
+const kept = new Map()
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: { getItem: (key) => (kept.has(key) ? kept.get(key) : null), setItem: (key, value) => kept.set(key, String(value)) },
+})
+
+let server = () => [500, null] // (method, path, body) -> [status, answer]
+const asked = []
+globalThis.fetch = async (url, options) => {
+  asked.push(`${options.method} ${url}`)
+  const [status, data] = server(options.method, url, options.body ? JSON.parse(options.body) : undefined)
+  return { ok: status >= 200 && status < 300, status, json: async () => data }
+}
+
+const { api, session } = await import('../src/api.js')
+const { begin, changePassword, logIn, logOut, state } = await import('../src/store.js')
+const { problemText } = await import('../src/texts.js')
+
+const refusal = (status, code, message = 'refused') => [status, { error: { message, code } }]
+// A server with one user, ada, whose password is "correct horse".
+function oneUser({ mustChange = false } = {}) {
+  let inside = false
+  let must = mustChange
+  return (method, path, body) => {
+    if (path === '/api/session/login') {
+      inside = body.login === 'ada' && body.password === 'correct horse'
+      return inside ? [200, { uid: 7, must_change_password: must }] : refusal(401, 'wrong_login', 'Wrong login or password')
+    }
+    if (path === '/api/session/logout') {
+      inside = false
+      return [200, {}]
+    }
+    if (!inside) {
+      return refusal(401, 'login_required')
+    }
+    if (path === '/api/session') {
+      return [200, { uid: 7, login: 'ada', name: 'Ada', must_change_password: must }]
+    }
+    if (path === '/api/session/password') {
+      if (body.old !== 'correct horse') {
+        return refusal(422, 'wrong_password')
+      }
+      if (body.new.length < 8) {
+        return refusal(422, 'weak_password', 'a password has 8 characters or more')
+      }
+      must = false
+      return [200, { uid: 7, must_change_password: false }]
+    }
+    if (must) {
+      return refusal(403, 'password_change_required')
+    }
+    return path === '/api' ? [200, { languages: ['fr'] }] : path === '/api/menus' ? [200, [{ id: 1, name: 'Sales', children: [] }]] : [200, { ids: [] }]
+  }
+}
+
+test('with no one logged in the client asks who it is and nothing more', async () => {
+  server = oneUser()
+  await begin()
+  assert.equal(session.asked, true)
+  assert.equal(session.user, null)
+  assert.equal(state.ready, false)
+  assert.deepEqual(asked, ['GET /api/session'])
+})
+
+test('a wrong password logs no one in, and the reason reads in the language chosen', async () => {
+  server = oneUser()
+  const failure = await logIn('ada', 'a guess').then(
+    () => null,
+    (problem) => problem,
+  )
+  assert.equal(failure.status, 401)
+  assert.equal(failure.code, 'wrong_login')
+  assert.equal(session.user, null)
+  assert.equal(problemText(failure), 'Wrong login or password.')
+  session.lang = 'fr'
+  assert.equal(problemText(failure), 'Identifiant ou mot de passe incorrect.')
+  assert.equal(problemText({ code: 'busy', message: 'x' }), 'Trop de tentatives en attente. Réessayez dans un instant.')
+  session.lang = ''
+  // A reason the client has no words for is the server's own sentence.
+  assert.equal(problemText({ code: 'weak_password', message: 'a password has 8 characters or more' }), 'a password has 8 characters or more')
+})
+
+test('a login reads who it is and the menu, and keeps nothing of it in the browser', async () => {
+  server = oneUser()
+  asked.length = 0
+  await logIn('ada', 'correct horse')
+  assert.equal(session.user.name, 'Ada')
+  assert.equal(state.ready, true)
+  assert.equal(state.menus.length, 1)
+  assert.deepEqual(asked, ['POST /api/session/login', 'GET /api/session', 'GET /api', 'GET /api/menus'])
+  assert.ok(!asked.join(' ').includes('correct')) // the password travels in the body, never in an address
+  assert.ok(![...kept.keys(), ...kept.values()].some((text) => /correct|session|ada/i.test(text)))
+})
+
+test('a session that ended brings the login screen back', async () => {
+  server = () => refusal(401, 'login_required')
+  await assert.rejects(api.model('res.partner', 'search', {}), { status: 401, code: 'login_required' })
+  assert.equal(session.user, null)
+})
+
+test('a user who must choose a new password sees no menu until they have', async () => {
+  server = oneUser({ mustChange: true })
+  asked.length = 0
+  await logIn('ada', 'correct horse')
+  assert.equal(session.user.must_change_password, true)
+  assert.equal(state.ready, false)
+  assert.ok(!asked.includes('GET /api/menus'))
+  await assert.rejects(changePassword('not it', 'long enough now'), { code: 'wrong_password' })
+  await assert.rejects(changePassword('correct horse', 'short'), { code: 'weak_password' })
+  assert.equal(state.ready, false)
+  await changePassword('correct horse', 'long enough now')
+  assert.equal(session.user.must_change_password, false)
+  assert.equal(state.ready, true)
+})
+
+test('the server asking for a new password in the middle of work shows that screen', async () => {
+  assert.equal(session.user.must_change_password, false)
+  server = () => refusal(403, 'password_change_required')
+  await assert.rejects(api.model('res.partner', 'search', {}), { status: 403 })
+  assert.equal(session.user.must_change_password, true)
+  // Any other refusal (a record the user may not see) changes nothing about the session.
+  session.user.must_change_password = false
+  server = () => refusal(403, '')
+  await assert.rejects(api.model('res.partner', 'read', { ids: [1] }), { status: 403 })
+  assert.equal(session.user.must_change_password, false)
+})
+
+test('logging out forgets what was read for the user', async () => {
+  server = oneUser()
+  await logIn('ada', 'correct horse')
+  state.names = { 'res.partner': { 4: 'Someone' } }
+  await logOut()
+  assert.equal(session.user, null)
+  assert.equal(state.ready, false)
+  assert.deepEqual(state.menus, [])
+  assert.deepEqual(state.names, {})
+})

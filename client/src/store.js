@@ -34,6 +34,55 @@ export async function attempt(work) {
   }
 }
 
+// Everything asked of the server so far belonged to whoever was logged in then.
+function forget() {
+  actions.clear()
+  screens.clear()
+  state.names = {}
+  state.lists = {}
+  state.menus = []
+  state.ready = false
+}
+
+// Someone is logged in: the server says who, and unless it wants a new password first, the menu is read.
+async function entered() {
+  forget()
+  session.user = await api.whoami()
+  session.changing = false
+  if (!session.user.must_change_password) {
+    await start()
+  }
+}
+
+// The first thing the client does: ask who is logged in. No one is not a failure; the login screen shows.
+export async function begin() {
+  try {
+    await entered()
+  } catch (problem) {
+    if (problem.status !== 401) {
+      throw problem
+    }
+  } finally {
+    session.asked = true
+  }
+}
+
+export async function logIn(login, password) {
+  await api.login(login, password)
+  await entered()
+}
+
+export async function changePassword(old, fresh) {
+  await api.changePassword(old, fresh)
+  await entered()
+}
+
+export async function logOut() {
+  await api.logout()
+  session.user = null
+  forget()
+}
+
 export async function start() {
   const info = await api.info()
   state.languages = info.languages || []

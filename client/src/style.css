@@ -169,6 +169,76 @@ body {
   background: var(--ground);
 }
 
+.bar-user .bar-drop-list {
+  left: auto;
+  right: 0;
+}
+
+button.bar-link,
+button.bar-drop-item {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* The login and new-password screens: one card in the middle of the page. */
+.entry-page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.entry {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(340px, 100%);
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.entry-brand,
+.entry-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.entry-hint {
+  margin: 0;
+  color: var(--ink-soft);
+}
+
+.entry-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.entry-problem {
+  margin: 0;
+  color: var(--danger);
+}
+
+.entry-go {
+  justify-content: center;
+  height: 34px;
+}
+
+.entry-leave {
+  align-self: center;
+}
+
 .bar-space,
 .toolbar-space {
   flex: 1;
