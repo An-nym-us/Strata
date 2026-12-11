@@ -1087,6 +1087,181 @@ button.bar-drop-item {
   }
 }
 
+/* ---- settings: a user's roles, what a role may do, passwords and keys ---- */
+.roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.roles-line {
+  display: grid;
+  grid-template-columns: minmax(110px, 34%) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: start;
+}
+
+.roles-line > .f-label {
+  padding-top: 5px;
+}
+
+.roles-line small,
+.roles-tick small {
+  display: block;
+}
+
+.roles-ticks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 5px;
+}
+
+.roles-tick {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 8px;
+  align-items: center;
+}
+
+.roles-tick small {
+  grid-column: 2;
+}
+
+.rights-table {
+  max-width: 720px;
+}
+
+.rights-row {
+  cursor: default;
+}
+
+.grid .rights-mark {
+  width: 84px;
+  text-align: center;
+}
+
+.rights-mark.yes {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rights-mark.no {
+  color: var(--ink-soft);
+}
+
+.rights-mark.never,
+.rights-rules .never {
+  color: var(--danger);
+}
+
+.rights-rules {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rights-rules li {
+  display: grid;
+  grid-template-columns: minmax(110px, 24%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.rights-model {
+  color: var(--ink-soft);
+}
+
+.access {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 40px;
+}
+
+.access-part > .btn {
+  margin-right: 10px;
+}
+
+.access-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 18px 10px 0;
+}
+
+.access-fields {
+  max-width: 460px;
+}
+
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.keys-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.keys-name {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What the server says once: a new key, a password it made up. */
+.once {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.once-hint {
+  margin: 0 0 6px;
+}
+
+.once-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.once-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Cascadia Mono', Menlo, monospace;
+  font-size: 15px;
+  user-select: all;
+}
+
+.account .f-sheet {
+  max-width: 760px;
+}
+
+.account-gap {
+  margin-top: 22px;
+}
+
+.account-make {
+  max-width: 520px;
+  margin-top: 14px;
+}
+
+@media (max-width: 760px) {
+  .access {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ---- motion ----
    Every movement of the client is here, so that a screen moves by using these classes and
    never by rules of its own. Which way a screen comes in is said by motion.js (data-slide). */
@@ -1204,7 +1379,9 @@ button.bar-drop-item {
 }
 
 .record-row,
-.group-row {
+.group-row,
+.roles-line,
+.keys-row {
   animation: rise var(--dur-base) var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 1ms);
   transition: background-color var(--dur-fast);
@@ -1214,6 +1391,10 @@ button.bar-drop-item {
 .tab-page,
 .entry {
   animation: rise var(--dur-base) var(--ease-out);
+}
+
+.once {
+  animation: pop var(--dur-slow) var(--ease-pop);
 }
 
 /* What opens over the screen. */

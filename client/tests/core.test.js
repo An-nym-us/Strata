@@ -5,8 +5,9 @@ import { test } from 'node:test'
 
 import { and, or, single, textSearch } from '../src/domain.js'
 import { formatValue, sameValue, toServer } from '../src/format.js'
+import { broughtBy, levelOf, roleLines, withLevel, withRole } from '../src/roles.js'
 import { evaluate, holds } from '../src/pyexpr.js'
-import { fieldNames, listColumns, searchParts } from '../src/views.js'
+import { fieldNames, listColumns, offered, searchParts } from '../src/views.js'
 import { findAll, parseXml } from '../src/xml.js'
 
 test('a view is read into a tree', () => {
@@ -182,4 +183,82 @@ test('motion: a place counts on from the number last drawn there, and only the l
     remember(`q${at}`, at)
   }
   assert.equal(recall('p150'), 7)
+})
+
+// The roles a database could have: two apps with levels, one role under no heading that the
+// levels are built on, and one more that is ticked by itself.
+const ROLES = [
+  { id: 1, name: 'Internal User', privilege_id: null, sequence: 0, implied_ids: [] },
+  { id: 2, name: 'Access Rights', privilege_id: { id: 9, name: 'Administration' }, sequence: 10, implied_ids: [1] },
+  { id: 3, name: 'Settings', privilege_id: { id: 9, name: 'Administration' }, sequence: 20, implied_ids: [2] },
+  { id: 4, name: 'Contact Creation', privilege_id: null, sequence: 0, implied_ids: [1] },
+  { id: 7, name: 'Administrator', privilege_id: { id: 8, name: 'Sales' }, sequence: 30, implied_ids: [6] },
+  { id: 5, name: 'User: Own Documents Only', privilege_id: { id: 8, name: 'Sales' }, sequence: 10, implied_ids: [1] },
+  { id: 6, name: 'User: All Documents', privilege_id: { id: 8, name: 'Sales' }, sequence: 20, implied_ids: [5] },
+]
+const HEADINGS = [
+  { id: 9, name: 'Administration', sequence: 900 },
+  { id: 8, name: 'Sales', sequence: 20 },
+  { id: 3, name: 'Nothing under it', sequence: 1 },
+]
+
+test('roles: one line per heading with its levels from the lowest up, and the roles under no heading apart', () => {
+  const { lines, loose } = roleLines(ROLES, HEADINGS)
+  assert.deepEqual(lines.map((line) => line.name), ['Sales', 'Administration']) // a heading with no role has no line
+  assert.deepEqual(lines[0].levels.map((role) => role.id), [5, 6, 7])
+  assert.deepEqual(lines[1].levels.map((role) => role.id), [2, 3])
+  assert.deepEqual(loose.map((role) => role.name), ['Contact Creation', 'Internal User'])
+  // A role whose heading the server did not send is not lost: it can still be ticked.
+  assert.deepEqual(roleLines(ROLES, [HEADINGS[1]]).loose.map((role) => role.id), [2, 4, 1, 3])
+})
+
+test('roles: choosing a level leaves no other level of that app, and none takes them all away', () => {
+  const sales = roleLines(ROLES, HEADINGS).lines[0]
+  assert.equal(levelOf(sales, [4]), 0)
+  assert.equal(levelOf(sales, [5, 4]), 5)
+  assert.equal(levelOf(sales, [5, 7]), 7) // two were held (an older database): the highest shows
+  assert.deepEqual(withLevel(sales, [4, 5, 7, 2], 6), [4, 2, 6])
+  assert.deepEqual(withLevel(sales, [4, 6], 0), [4])
+  assert.deepEqual(withLevel(sales, [], 5), [5])
+  assert.deepEqual(withRole([5], 4, true), [5, 4])
+  assert.deepEqual(withRole([5, 4], 4, true), [5, 4]) // ticked twice is held once
+  assert.deepEqual(withRole([5, 4], 4, false), [5])
+})
+
+test('roles: a role that comes with a held one says which brings it, and a held role is not one of them', () => {
+  const brought = broughtBy(ROLES, [7])
+  assert.deepEqual([...brought.keys()].sort(), [1, 5, 6])
+  assert.equal(brought.get(1).id, 7)
+  assert.equal(broughtBy(ROLES, [7, 5]).has(5), false)
+  assert.equal(broughtBy(ROLES, []).size, 0)
+  assert.equal(broughtBy(ROLES, [99]).size, 0) // a role the list does not have brings nothing
+  // Roles built on each other in a ring (the server refuses them) do not hang the screen.
+  const ring = [
+    { id: 1, name: 'a', implied_ids: [2] },
+    { id: 2, name: 'b', implied_ids: [1] },
+  ]
+  assert.deepEqual([...broughtBy(ring, [1]).keys()], [2])
+})
+
+test('a view offers no more than the user may do, and can leave out making, changing and deleting', () => {
+  const all = { create: true, write: true, unlink: true }
+  assert.deepEqual(offered(parseXml('<list/>'), all), all)
+  assert.deepEqual(offered(parseXml('<list create="0" delete="false"/>'), all), { create: false, write: true, unlink: false })
+  assert.deepEqual(offered(parseXml('<form edit="False"/>'), all), { create: true, write: false, unlink: true })
+  assert.deepEqual(offered(parseXml('<form create="1" delete="1"/>'), { create: false, write: true, unlink: false }), { create: false, write: true, unlink: false })
+  assert.deepEqual(offered(null, all), all)
+})
+
+test('a document field is the same when it says the same', () => {
+  const field = { type: 'json' }
+  assert.equal(sameValue({ models: [{ read: true }], rest: false }, JSON.parse('{"models":[{"read":true}],"rest":false}'), field), true)
+  assert.equal(sameValue({ rest: false }, { rest: true }, field), false)
+  assert.equal(sameValue(null, undefined, field), true)
+})
+
+test('motion: the account page is one step in from the home screen', async () => {
+  const { slideOf } = await import('../src/motion.js')
+  assert.equal(slideOf({ name: 'home', params: {} }, { name: 'account', params: {} }), 'forward')
+  assert.equal(slideOf({ name: 'account', params: {} }, { name: 'home', params: {} }), 'back')
+  assert.equal(slideOf({ name: 'account', params: {} }, { name: 'action', params: { action: '3' } }), 'same')
 })

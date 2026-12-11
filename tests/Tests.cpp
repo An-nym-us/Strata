@@ -5433,7 +5433,8 @@ static void LoginTests(const std::string& Postgres)
 		CHECK(Names(MenusOf(Sal)) == (std::set<std::string>{"Contacts", "Sales"}));
 		CHECK(Under(MenusOf(Sal), "Contacts") == (std::set<std::string>{"Contacts"})); // Configuration is the administrators'
 		CHECK(Under(MenusOf(Sal), "Sales") == (std::set<std::string>{"Orders", "Customers"}));
-		CHECK(Names(MenusOf(Eva)) == (std::set<std::string>{"Contacts"})); // reads contacts, sells nothing
+		CHECK(Names(MenusOf(Eva)) == (std::set<std::string>{"Contacts", "Settings"})); // reads contacts, manages users, sells nothing
+		CHECK(Under(MenusOf(Eva), "Settings") == (std::set<std::string>{"Users", "Roles"}));
 		CHECK(MenusOf(Nia).is_array() && MenusOf(Nia).empty());
 		CHECK(Under(MenusOf(Admin), "Contacts") == (std::set<std::string>{"Contacts", "Configuration"}));
 		CHECK(!Has(MenusOf(Sal).dump(), "group")); // which roles a menu is for is not sent
@@ -5525,6 +5526,125 @@ static void LoginTests(const std::string& Postgres)
 		CHECK_EQ(AskAs(Eva, "GET", "/api/actions/" + std::to_string(Orders)).Status, 200);
 		Holds("sale.group_sale_salesman", ST_IDS_REMOVE);
 		CHECK(!FieldsOf(Eva).count("revenue") && !Names(MenusOf(Eva)).count("Sales") && !Has(Screen(Eva), "revenue"));
+	});
+
+	Run("settings: roles read under their heading, what a role may do, a user's keys and a made-up password, for who manages users (S1)", [&]
+	{
+		OwnClock();
+		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw);
+		st_id Salesman = 0, Manager = 0, Internal = 0, System = 0, Intern = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Salesman = Env.Ref("sale.group_sale_salesman").Id();
+			Manager = Env.Ref("sale.group_sale_manager").Id();
+			Internal = Env.Ref("base.group_user").Id();
+			System = Env.Ref("base.group_system").Id();
+			// A role of the database's own, built on the salesperson's, that forbids deleting order lines.
+			Intern = Base::Create(Env["res.groups"], Env.Vals({{"name", "Intern"}, {"implied_ids", FValue::Ids({Salesman})}})).Id();
+			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "intern lines"}, {"model_id", FValue::Ref(Env.Ref("sale.model_sale_order_line").Id())}, {"group_id", FValue::Ref(Intern)}, {"perm_unlink", true}, {"mode", "forbid"}}));
+			Env.Commit();
+		});
+		const auto Role = [&](st_id Id, const char* Field)
+		{ return On(Eva, "res.groups", "read", JF(R"({"ids": [#], "fields": ["full_name", "access_summary"]})", {Id})).Body["records"][0][Field]; };
+		const auto Line = [](const FJsonDoc& Summary, const char* Model)
+		{
+			for (const FJsonDoc& One : Summary["models"])
+			{
+				if (One["model"] == Model)
+				{
+					return One;
+				}
+			}
+			return FJsonDoc(FJsonDoc::object());
+		};
+		const auto Does = [&](const FJsonDoc& Summary, const char* Model)
+		{
+			const FJsonDoc One = Line(Summary, Model);
+			return std::string(One.value("read", false) ? "r" : "-") + (One.value("write", false) ? "w" : "-") + (One.value("create", false) ? "c" : "-") + (One.value("unlink", false) ? "d" : "-");
+		};
+
+		// A role reads under its heading, as Odoo 19 names it; a role with no heading by its name alone.
+		CHECK_EQ(Role(Manager, "full_name").dump(), std::string(R"("Sales / Administrator")"));
+		CHECK_EQ(Role(Salesman, "full_name").dump(), std::string(R"("Sales / User: Own Documents Only")"));
+		CHECK_EQ(Role(System, "full_name").dump(), std::string(R"("Administration / Settings")"));
+		CHECK_EQ(Role(Internal, "full_name").dump(), std::string(R"("Internal User")"));
+		CHECK_EQ(On(Eva, "res.groups", "name_search", J(R"({"name": "Sales /"})")).Body["result"].size(), size_t(3)); // found by the heading too
+
+		// What a role may do counts the roles it is built on, less what is forbidden.
+		const FJsonDoc Own = Role(Salesman, "access_summary"), All = Role(Manager, "access_summary"), Kept = Role(Intern, "access_summary");
+		CHECK_EQ(Does(Own, "sale.order"), std::string("rwc-"));
+		CHECK_EQ(Does(All, "sale.order"), std::string("rwcd")); // deleting orders is the administrator's own row
+		CHECK_EQ(Does(Own, "sale.order.line"), std::string("rwcd"));
+		CHECK_EQ(Does(Own, "res.partner"), std::string("rwc-"));
+		CHECK_EQ(Does(Role(Internal, "access_summary"), "res.partner"), std::string("r---"));
+		CHECK_EQ(Does(Own, "ir.rule"), std::string("----")); // not a salesperson's: no line at all
+		CHECK(Line(Own, "ir.rule").empty() && Line(Own, "sale.order")["name"] == "Sales order" && Line(Own, "sale.order")["never"].empty());
+		CHECK_EQ(Does(Kept, "sale.order.line"), std::string("rwc-")); // the forbid takes deleting away
+		CHECK_EQ(Line(Kept, "sale.order.line")["never"].dump(), std::string(R"(["unlink"])"));
+		CHECK_EQ(Does(Kept, "sale.order"), std::string("rwc-")); // and it has what the salesperson has
+		CHECK(Own["rest"] == false && All["rest"] == false && Role(System, "access_summary")["rest"] == true);
+		const auto Reaches = [](const FJsonDoc& Summary, const char* Text)
+		{
+			return std::any_of(Summary["rules"].begin(), Summary["rules"].end(), [&](const FJsonDoc& Rule)
+			{ return Rule["text"] == Text && Rule["forbid"] == false && Rule["model"] == "Sales order"; });
+		};
+		CHECK(Reaches(Own, "Orders where the user is the salesperson, or nobody is") && !Reaches(Own, "Every order"));
+		CHECK(Reaches(All, "Orders where the user is the salesperson, or nobody is") && Reaches(All, "Every order"));
+		// Nobody writes it, and it is not there for someone who does not manage users.
+		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"access_summary": {"models": []}}})", {Intern})).Status, 422);
+		CHECK_EQ(On(Sal, "res.groups", "read", JF(R"({"ids": [#], "fields": ["access_summary"]})", {Salesman})).Status, 404);
+
+		// The screens: for who manages users, with the client's widgets named and no New or Delete on roles.
+		const auto Screen = [&](const char* Model, const char* Kind)
+		{ return On(Eva, Model, "get_views", FJsonDoc{{"views", FJsonDoc::array({FJsonDoc::array({false, Kind})})}}).Body["views"][Kind].value("arch", std::string()); };
+		CHECK(Has(Screen("res.users", "form"), R"(widget="roles")") && Has(Screen("res.users", "form"), R"(<widget name="user_access")"));
+		CHECK(Has(Screen("res.groups", "form"), R"(widget="role_rights")") && Has(Screen("res.groups", "form"), R"(create="0")") && Has(Screen("res.groups", "list"), R"(delete="0")"));
+
+		// A new user is made from the screen's values; who holds a role is changed from the role's side too.
+		const FRemote Made = On(Eva, "res.users", "create", JF(R"({"values": {"name": "Tom Reyes", "login": "tom", "group_ids": [#]}})", {Salesman}));
+		CHECK_EQ(Made.Status, 200);
+		const st_id Tom = Made.Body.value("id", int64_t(0));
+		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"user_ids": {"add": [#]}}})", {Intern, Tom})).Status, 200);
+		CHECK(Has(On(Eva, "res.users", "read", JF(R"({"ids": [#], "fields": ["group_ids"]})", {Tom})).Body["records"][0]["group_ids"].dump(), std::to_string(Intern).c_str()));
+
+		// A password the server makes up: said once, 16 characters, to be changed at the first login.
+		const char* Give = "/api/session/password/give";
+		CHECK_EQ(AskAs(Sal, "POST", Give, FJsonDoc{{"id", Tom}, {"password", SalPw}}).Status, 403);
+		CHECK_EQ(AskAs(Eva, "POST", Give, FJsonDoc{{"id", Tom}, {"password", "not eva's"}}).Status, 422);
+		const FRemote Given = AskAs(Eva, "POST", Give, FJsonDoc{{"id", Tom}, {"password", EvaPw}});
+		const std::string First = Given.Body.value("password", std::string());
+		CHECK(Given.Status == 200 && First.size() == 16);
+		const FRemote Again = AskAs(Eva, "POST", Give, FJsonDoc{{"id", Tom}, {"password", EvaPw}});
+		CHECK(Again.Status == 200 && Again.Body.value("password", std::string()).size() == 16 && Again.Body.value("password", std::string()) != First); // another one each time
+		CHECK_EQ(In("tom", First).Status, 401);                                                                                                         // the one before is gone
+		const Server::FReply TomIn = In("tom", Again.Body.value("password", std::string()));
+		CHECK(TomIn.Status == 200 && FJsonDoc::parse(TomIn.Body)["must_change_password"] == true);
+		const FRemote Typed = AskAs(Eva, "POST", Give, FJsonDoc{{"id", Tom}, {"new", "tom's typed password"}, {"password", EvaPw}});
+		CHECK(Typed.Status == 200 && !Typed.Body.contains("password"));                                          // one that was typed is not said back
+		CHECK_EQ(AskAs(Eva, "POST", Give, FJsonDoc{{"id", Tom}, {"new", ""}, {"password", EvaPw}}).Status, 422); // an empty one is not "make one up"
+
+		// A user's keys, for who may take them away: which there are, never the keys.
+		const char* Of = "/api/session/apikeys/of";
+		const FRemote Key = AskAs(Sal, "POST", "/api/session/apikeys", FJsonDoc{{"name", "stock sync"}, {"password", SalPw}});
+		CHECK_EQ(Key.Status, 200);
+		const FRemote Seen = AskAs(Eva, "POST", Of, FJsonDoc{{"id", W.Sal}});
+		CHECK(Seen.Status == 200 && Seen.Body.size() == 1 && Seen.Body[0]["name"] == "stock sync" && Seen.Body[0]["id"] == Key.Body["id"]);
+		CHECK(!Has(Seen.Body.dump(), Key.Body.value("key", std::string("?")).c_str()) && (Seen.Body.empty() || !Seen.Body[0].contains("key")));
+		CHECK_EQ(AskAs(Eva, "POST", Of, FJsonDoc{{"id", W.Nia}}).Body.dump(), std::string("[]"));
+		CHECK_EQ(AskAs(Sal, "POST", Of, FJsonDoc{{"id", W.Sal}}).Status, 403); // his own are under /api/session/apikeys
+		CHECK_EQ(AskAs(Nia, "POST", Of, FJsonDoc{{"id", W.Sal}}).Status, 403);
+		CHECK_EQ(AskAs(Eva, "POST", Of, J("{}")).Status, 422);
+		CHECK_EQ(AskAs(Eva, "GET", Of).Status, 405);
+		CHECK_EQ(AskAs(Server::FHeaders{{"Authorization", "Bearer " + Key.Body.value("key", std::string())}}, "POST", Of, FJsonDoc{{"id", W.Sal}}).Status, 403); // not with a key
+		CHECK_EQ(AskAs(Eva, "POST", "/api/session/apikeys/revoke", FJsonDoc{{"id", Key.Body["id"]}}).Status, 200);
+		CHECK_EQ(AskAs(Eva, "POST", Of, FJsonDoc{{"id", W.Sal}}).Body.dump(), std::string("[]"));
+
+		AsSystem([&](FEnv& Env) { // the world is left as it was found
+			Base::Unlink(Env["res.users"].Browse({Tom}));
+			Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(Intern)}}));
+			Base::Unlink(Env["res.groups"].Browse({Intern}));
+			Env.Commit();
+		});
 	});
 
 	Run("logins: a password set from the console is held to the same rules, logs the user in and ends their open sessions", [&]
@@ -7038,7 +7158,9 @@ static void ViewTests(const std::string& Postgres)
 			CHECK(Teams.Name == "Teams" && Teams.ParentId->Name == "Teams" && Teams.Action == "ir.actions.act_window," + std::to_string(ActionId)); // named after its action
 		}
 		const FRemote Menus = Get("/api/menus");
-		CHECK(Menus.Status == 200 && Menus.Body.size() == 1 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
+		// Base's own Settings comes last; the app's menu is the first.
+		CHECK(Menus.Status == 200 && Menus.Body.size() == 2 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
+		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 2);
 		const FJsonDoc Below = Menus.Body[0]["children"];
 		CHECK(Below.size() == 1 && Below[0]["name"] == "Teams"); // "Configuration" opens nothing and holds nothing: not sent
 		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}}));

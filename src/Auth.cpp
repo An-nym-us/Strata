@@ -461,6 +461,11 @@ namespace Strata::Core::Auth
 		return Settled(Out);
 	}
 
+	std::string MadeUpPassword()
+	{
+		return Crypto::Hex(Crypto::RandomBytes(8));
+	}
+
 	bool SetPassword(std::string_view Login, std::string_view New, std::string& Err)
 	{
 		FSystem Sys;

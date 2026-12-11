@@ -8,7 +8,7 @@ import { api } from '../api.js'
 import { isMany, sameValue, toServer } from '../format.js'
 import { attempt, flashSaved, notify, state } from '../store.js'
 import { t } from '../texts.js'
-import { fieldNames } from '../views.js'
+import { fieldNames, offered } from '../views.js'
 
 const copy = (value) => JSON.parse(JSON.stringify(value))
 
@@ -22,11 +22,16 @@ export default {
     const fields = props.screens.fields
     const arch = props.screens.form
     const names = fieldNames(arch).filter((name) => fields[name])
+    // A model whose records can be archived: the form reads `active` too, for its Archive button.
+    const archivable = Boolean(fields.active) && fields.active.type === 'boolean'
+    if (archivable && !names.includes('active')) {
+      names.push('active')
+    }
     const version = ref(0) // the form is drawn afresh after each load
     const missing = ref(false)
     let original = {}
     let leaving = false
-    const may = props.screens.may // what the user may do with these records
+    const may = offered(arch, props.screens.may) // what the user may do with these records, and the form offers
 
     // What the fields and buttons inside the form work with.
     const form = reactive({
@@ -57,9 +62,10 @@ export default {
       }
       return Object.keys(form.lines).some((name) => lineCommands(name).length > 0)
     })
+    // What the record is called: its name, or else the first text the form shows of it.
     const title = computed(() => {
-      const shown = form.values.name || form.values.display_name
-      return typeof shown === 'string' && shown ? shown : form.id ? `#${form.id}` : t('New')
+      const texts = ['name', 'display_name', ...names.filter((name) => fields[name].type === 'char')].map((name) => form.values[name])
+      return texts.find((text) => typeof text === 'string' && text) || (form.id ? `#${form.id}` : t('New'))
     })
 
     function isOne2many(name) {
@@ -205,6 +211,24 @@ export default {
       }
     }
 
+    // Archived records leave the lists but are kept; the same button brings one back.
+    async function archive() {
+      const hide = form.values.active !== false
+      if (hide && !window.confirm(t('Archive this record? It leaves the lists and can be brought back.'))) {
+        return
+      }
+      const done = await attempt(async () => {
+        await api.model(model, 'write', { ids: [form.id], values: { active: !hide } })
+        return true
+      })
+      if (done && hide) {
+        leaving = true
+        back()
+      } else if (done) {
+        await load()
+      }
+    }
+
     // A button of the view: <button name="confirm" type="object"/> calls the model's method on this record.
     async function press(node) {
       if (node.attrs.confirm && !window.confirm(node.attrs.confirm)) {
@@ -253,7 +277,7 @@ export default {
     // A new record asked for by its address, by someone who may not make one: back to the list.
     onMounted(() => (!form.id && !may.create ? back() : load()))
 
-    return { arch, form, version, missing, dirty, title, may, state, save, discard, remove, back, another }
+    return { arch, form, version, missing, dirty, title, may, state, archivable, save, discard, remove, archive, back, another }
   },
 }
 </script>
@@ -272,6 +296,7 @@ export default {
     <span v-if="state.saved && !dirty" class="saved-tick" role="status">✓ {{ t('Saved') }}</span>
     </div>
     <div class="cp-right">
+    <button v-if="form.id && !missing && archivable && may.write && !dirty" class="btn quiet" :disabled="form.busy" @click="archive">{{ form.values.active === false ? t('Unarchive') : t('Archive') }}</button>
     <button v-if="form.id && !missing && may.unlink" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
     </div>
   </div>

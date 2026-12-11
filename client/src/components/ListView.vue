@@ -11,7 +11,7 @@ import { digitsOf, formatValue, isMany, isNumber } from '../format.js'
 import { staggerOf } from '../motion.js'
 import { attempt, nameOf, state } from '../store.js'
 import { t } from '../texts.js'
-import { listColumns, searchParts } from '../views.js'
+import { listColumns, offered, searchParts } from '../views.js'
 
 const GROUP_PAGE = 80 // records shown when a group is opened
 
@@ -35,7 +35,7 @@ export default {
     state.lists[props.action.id] = view
     const data = reactive({ records: [], count: 0, groups: [], sums: {}, loading: true, typed: view.text, panel: false })
     const selected = reactive(new Set())
-    const may = props.screens.may // what the user may do here: no button for the rest
+    const may = offered(props.screens.list, props.screens.may) // what the user may do here and the list offers: no button for the rest
 
     const domain = () => {
       const chosen = parts.filters.filter((filter) => view.filters.includes(filter.name)).map((filter) => filter.domain)

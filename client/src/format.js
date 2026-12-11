@@ -71,6 +71,9 @@ export function sameValue(left, right, field) {
     const ids = (value) => (Array.isArray(value) ? value : [])
     return ids(left).length === ids(right).length && ids(left).every((id, index) => id === ids(right)[index])
   }
+  if (field.type === 'json') {
+    return JSON.stringify(left ?? null) === JSON.stringify(right ?? null) // a document, compared by what it says
+  }
   const empty = (value) => (value === undefined || value === '' || value === false ? null : value)
   return empty(left) === empty(right)
 }

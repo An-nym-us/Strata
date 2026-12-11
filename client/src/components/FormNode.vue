@@ -7,6 +7,8 @@ import { computed, inject } from 'vue'
 import { holds } from '../pyexpr.js'
 
 const HTML = new Set(['div', 'span', 'p', 'h1', 'h2', 'h3', 'h4', 'b', 'i', 'u', 'strong', 'em', 'small', 'ul', 'ol', 'li', 'hr', 'br'])
+// <widget name="..."/>: a part of a form that is no field, by the component that draws it.
+const WIDGETS = { user_access: 'user-access' }
 
 export default {
   name: 'FormNode',
@@ -30,7 +32,7 @@ export default {
     const showPage = (candidate) => (form.tabs[tabKey] = pageKey(candidate))
     const labelFor = computed(() => (node.tag === 'label' && attrs.for && form.fields[attrs.for] ? form.fields[attrs.for].label : ''))
     const style = (attrs.class || '').includes('btn-primary') || (attrs.class || '').includes('oe_highlight') ? 'primary' : ''
-    return { form, attrs, hidden, field, required, outer, wide, pages, page, pageKey, showPage, labelFor, style, HTML }
+    return { form, attrs, hidden, field, required, outer, wide, pages, page, pageKey, showPage, labelFor, style, HTML, WIDGETS }
   },
 }
 </script>
@@ -73,6 +75,7 @@ export default {
 </template>
 <button v-else-if="node.tag === 'button'" class="btn" :class="style" :disabled="form.busy || attrs.type !== 'object'" :title="attrs.help || null" @click="form.press(node)">{{ attrs.string || attrs.name }}</button>
 <div v-else-if="node.tag === 'separator'" class="f-separator">{{ attrs.string }}</div>
+<component v-else-if="node.tag === 'widget' && WIDGETS[attrs.name]" :is="WIDGETS[attrs.name]"></component>
 <label v-else-if="node.tag === 'label'" class="f-label">{{ attrs.string || labelFor }}</label>
 <component v-else-if="HTML.has(node.tag)" :is="node.tag" :class="attrs.class || null">
   <form-node v-for="(child, at) in node.children" :key="at" :node="child"></form-node>

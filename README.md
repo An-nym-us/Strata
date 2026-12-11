@@ -496,6 +496,17 @@ committed change to a user's roles or companies, a role, an access row or a rule
 everyone's be worked out again, so it reaches requests already open; a change not yet
 committed counts for the transaction that made it only.
 
+A role can stand under a heading (`privilege_id`, Odoo 19's `res.groups.privilege`:
+"Sales", "Administration") and is then called by both, "Sales / Administrator"
+(`full_name`, which is also what it is found and shown by); `sequence` orders the
+levels under a heading from the lowest up. `access_summary` on a role is what it may
+do, counted with the roles it is built on and less what is forbidden, as a JSON
+document for the Settings screen: `models` (each with `read`, `write`, `create`,
+`unlink` and `never`, the operations forbidden), `rules` (the record rules switched
+on for it, by their sentences) and `rest` (true for an administrator, who also has
+every model no role is given). It is worked out when read, from the same working-out
+a user's access is built from, and nobody writes it.
+
 The sample apps ship Odoo's sales roles (Own Documents Only, All Documents,
 Administrator) with the rules "orders of the user's companies" (everyone), "orders
 where the user is the salesperson, or nobody is" and "every order", and a rule
@@ -933,6 +944,30 @@ flowchart LR
 | List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
 | Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
+| Settings | for whoever manages users (Access Rights): Users and Roles, below |
+| My account | from the user menu, for everyone: a new password, and the person's own API keys (made with the password given again, shown once, taken away) |
+
+**Settings** is base's own app, drawn from base's views like any other. A user's form
+has their name, login and companies, their roles, and a page to give them a password
+(typed, or made up by the server and shown once; they choose their own at the next
+login) and to see and take away their API keys. Roles are chosen one line per app, as
+in Odoo: "Sales: None / User: Own Documents Only / User: All Documents / Administrator",
+so two levels of one app are never held together; a role under no heading is a tick
+box, and a role that comes with a held one shows as held and says which role brings
+it. A role's page is for looking and assigning (the owner's decision): it shows what
+the role is for, what it is built on, who holds it (which can be changed there), and
+what it may do, counted with the roles it is built on: a line per kind of record with
+see, change, make and delete, then the rules that say which records it reaches. What
+a role may do comes from the apps, so the list and the form offer no New and no
+Delete. A form of a model with an `active` field has an Archive button, and the
+user list a filter for the archived.
+
+A view can leave out what its screen offers: `create="0"`, `edit="0"` and `delete="0"`
+on a `<list>` or `<form>`, as in Odoo. That takes buttons away and never adds any: the
+server decides what a user may do. `<widget name="..."/>` in a form places a part that
+is no field; the client has `user_access` (a user's password and keys), and the field
+widgets `roles` (on a many2many of roles) and `role_rights` (on a role's
+`access_summary`).
 
 It is dark by default; the button in the bar switches to light. The language
 box lists the languages the apps have texts for.
@@ -960,7 +995,8 @@ counted by the database, so it stays usable on tables with millions of rows.
 
 Its own pieces live in `client/src`: `xml.js` reads a view, `pyexpr.js` works
 out conditions such as `state != 'draft'`, `domain.js` joins search
-conditions, `motion.js` holds how the client moves, and `components/` holds the screens as `.vue` files. `npm test`
+conditions, `motion.js` holds how the client moves, `roles.js` works out the lines a user's roles
+are chosen on, and `components/` holds the screens as `.vue` files. `npm test`
 runs their tests.
 
 The pages are served with a content policy: the browser runs only the scripts
@@ -1231,10 +1267,11 @@ ones a user logs in and out through.
 | `POST /api/session/logout` | ends the session |
 | `GET /api/session` | who the request is for: uid, login, name, companies, roles, `is_admin`, `must_change_password` |
 | `POST /api/session/password` `{"old", "new"}` | a user changes their own password. Their other sessions end, and this one gets a new cookie |
-| `POST /api/session/password/give` `{"id", "new", "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login |
+| `POST /api/session/password/give` `{"id", "new"?, "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login. With no `"new"` the server makes the password up (8 random bytes as 16 characters) and answers it this once as `"password"` |
 | `GET /api/session/apikeys` | the user's own API keys, without the keys |
 | `POST /api/session/apikeys` `{"name", "password", "expiration"?}` | makes a key and shows it this once |
 | `POST /api/session/apikeys/revoke` `{"id"}` | takes a key away: one's own, or anyone's for someone who manages users |
+| `POST /api/session/apikeys/of` `{"id"}` | for someone who manages users: the API keys of user `id`, without the keys |
 
 **Sessions.** The cookie (`session_id`) is for `/api` only, hidden from scripts
 (`HttpOnly`) and never sent for another site's page (`SameSite=Strict`). Its value is 32
@@ -1352,7 +1389,7 @@ both from the rule files in this folder.
 - Translated field values (a product name per language); number and date formats per language
 - In the web client: kanban, calendar and chart screens; lists edited in place; app icons
 - Encrypted connections (HTTPS), without which the server answers this computer only
-- In the web client: a Settings app for users and roles, with API keys and giving a user a password (the server has all of them; no screens yet)
+- In the web client: making a role of one's own on screen (roles are looked at and assigned; what they may do comes from the apps)
 - Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods

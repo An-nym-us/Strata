@@ -72,6 +72,15 @@ export const api = {
   login: (login, password) => send('POST', '/session/login', { login, password }),
   logout: () => send('POST', '/session/logout', {}),
   changePassword: (old, fresh) => send('POST', '/session/password', { old, new: fresh }),
+  // Someone who manages users gives user `id` a password, giving their own again. With `fresh`
+  // null the server makes one up and answers it once as `password`.
+  givePassword: (id, own, fresh) => send('POST', '/session/password/give', fresh === null ? { id, password: own } : { id, password: own, new: fresh }),
+  // API keys, never the keys themselves: one's own, or (for who manages users) those of user `id`.
+  keys: () => send('GET', '/session/apikeys'),
+  keysOf: (id) => send('POST', '/session/apikeys/of', { id }),
+  // Makes a key of one's own; the answer's `key` is shown this once. `expiration` is '' or a moment to come.
+  makeKey: (name, password, expiration) => send('POST', '/session/apikeys', expiration ? { name, password, expiration } : { name, password }),
+  revokeKey: (id) => send('POST', '/session/apikeys/revoke', { id }),
   info: () => send('GET', ''),
   menus: () => (session.lang ? send('POST', '/menus', spoken()) : send('GET', '/menus')),
   action: (id) => (session.lang ? send('POST', `/actions/${id}`, spoken()) : send('GET', `/actions/${id}`)),

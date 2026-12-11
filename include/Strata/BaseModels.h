@@ -286,9 +286,12 @@ namespace Strata
 	{
 		static constexpr auto _name = "res.groups";
 		static constexpr auto _description = "Access Groups";
-		static constexpr auto _order = "name";
+		static constexpr auto _order = "full_name, id";
+		static constexpr auto _rec_name = "full_name";
 
 		FChar Name = Char("name").Required();
+		// The name under its heading, as Odoo 19 shows a role: "Sales / Administrator".
+		FChar FullName = Char("full_name").String("Role").Compute("_compute_full_name").Depends({"name", "privilege_id.name"}).Store();
 		Strata::FText Comment = Text("comment");
 		FBoolean Share = Boolean("share").String("Share Group").Default(false).Help("Group created to set access rights for sharing data with some users.");
 		FInteger Sequence = Integer("sequence");
@@ -302,6 +305,21 @@ namespace Strata
 		FMany2many RuleGroups = Many2many("rule_groups", "ir.rule").Relation("rule_group_rel", "group_id", "rule_group_id").String("Rules");
 		FMany2many ForbidRuleIds = Many2many("forbid_rule_ids", "ir.rule").Relation("rule_group_forbid_rel", "group_id", "rule_group_id").String("Forbidding Rules");
 		FMany2many RemoveRuleIds = Many2many("remove_rule_ids", "ir.rule").Relation("rule_group_remove_rel", "group_id", "rule_group_id").String("Removed Rules");
+		// What the role may do, counted with the roles it is built on, for the Settings screen: a
+		// JSON document {"models": [{"model", "name", "read", "write", "create", "unlink", "never": [...]}],
+		// "rules": [{"model", "text", "forbid"}], "rest": whether it also has every model no role is
+		// given}. Worked out when read, never stored (src/Access.cpp, RoleSummary).
+		FJson AccessSummary = Json("access_summary").String("What it may do").Compute("_compute_access_summary");
+
+		STRATA_METHOD("_compute_full_name", ComputeFullName)
+		void ComputeFullName_Implementation()
+		{
+			for (FResGroups& Role : *this)
+			{
+				const FRecordset Heading = Role.Related("privilege_id");
+				Role.FullName = Heading.IsEmpty() ? std::string(Role.Name) : std::string(Heading.Get("name").AsStr()) + " / " + std::string(Role.Name);
+			}
+		}
 	};
 
 	// class IrModelAccess(models.Model):

@@ -10,22 +10,26 @@
 
 #include <Strata/BaseModels.h>
 
+#include <json.hpp>
+
 #include <algorithm>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace Strata::Core
 {
 	namespace
 	{
 		// The checks, as methods run when the fields they watch are written (Odoo's @api.constrains).
-		TMethod<void()> CheckRoles{"_check_role"};                 // res.groups: its own rule switches
-		TMethod<void()> CheckBases{"_check_implied_ids"};          // res.groups: what it is built on, for it and every role built on it
-		TMethod<void()> CheckBuiltOnThis{"_check_implied_by_ids"}; // res.groups: roles newly built on it
-		TMethod<void()> CheckAccessRows{"_check_access_rows"};     // ir.model.access: the roles of its rows
-		TMethod<void()> CheckRuleRoles{"_check_rule_roles"};       // ir.rule: the roles it is switched on for
+		TMethod<void()> CheckRoles{"_check_role"};                       // res.groups: its own rule switches
+		TMethod<void()> CheckBases{"_check_implied_ids"};                // res.groups: what it is built on, for it and every role built on it
+		TMethod<void()> CheckBuiltOnThis{"_check_implied_by_ids"};       // res.groups: roles newly built on it
+		TMethod<void()> CheckAccessRows{"_check_access_rows"};           // ir.model.access: the roles of its rows
+		TMethod<void()> CheckRuleRoles{"_check_rule_roles"};             // ir.rule: the roles it is switched on for
+		TMethod<void()> ComputeAccessSummary{"_compute_access_summary"}; // res.groups: what the role may do, to show
 
 		// One thing a role can allow, remove or forbid: an operation on a model (by its
 		// ir.model id), or a record rule (Operation 0, by its ir.rule id).
@@ -1109,10 +1113,98 @@ namespace Strata::Core
 		}
 	}
 
+	namespace
+	{
+		// What a role may do, as the Settings screen shows it (res.groups' access_summary): for each
+		// model what the role and the roles it is built on allow, less what they forbid, and the record
+		// rules switched on for it. It is the working-out a user's access is built from (RoleRights),
+		// for this role alone; what holds for everyone whatever their roles is not a role's and is left out.
+		std::string RoleSummary(const Strata::FEnv& Su, st_id Role)
+		{
+			std::map<st_id, FRoleRights> Memo;
+			std::set<st_id> Busy;
+			const FRoleRights Rights = RoleRights(Su, Role, Memo, Busy);
+			struct FLine
+			{
+				uint8_t Allow = 0, Forbid = 0;
+			};
+			std::map<st_id, FLine> Lines;
+			std::set<std::tuple<std::string, bool, std::string>> RuleLines; // by model, the allowing ones first, then by sentence
+			for (const auto& [Items, bForbid] : {std::pair{&Rights.Allow, false}, std::pair{&Rights.Forbid, true}})
+			{
+				for (const FItem& Item : *Items)
+				{
+					if (!Item.Operation)
+					{
+						const FRecordset Rule = Su["ir.rule"].Browse({Item.Target}).Exists();
+						if (!Rule.IsEmpty())
+						{
+							RuleLines.insert({std::string(Rule.Related("model_id").Get("name").AsStr()), bForbid, RuleSentence(Owner(Su.Raw()), Item.Target)});
+						}
+						continue;
+					}
+					for (uint32_t Which = 0; Which < 4; ++Which)
+					{
+						if (Operations[Which].second == Item.Operation)
+						{
+							(bForbid ? Lines[Item.Target].Forbid : Lines[Item.Target].Allow) |= static_cast<uint8_t>(1u << Which);
+						}
+					}
+				}
+			}
+			std::map<std::pair<std::string, std::string>, nlohmann::ordered_json> ByName; // in the order of the models' names
+			for (const auto& [ModelRow, Line] : Lines)
+			{
+				const FRecordset Model = Su["ir.model"].Browse({ModelRow}).Exists();
+				if (Model.IsEmpty())
+				{
+					continue;
+				}
+				const std::string Technical(Model.Get("model").AsStr()), Label(Model.Get("name").AsStr());
+				nlohmann::ordered_json One = {{"model", Technical}, {"name", Label}};
+				nlohmann::ordered_json Never = nlohmann::ordered_json::array();
+				for (uint32_t Which = 0; Which < 4; ++Which)
+				{
+					const uint8_t Bit = static_cast<uint8_t>(1u << Which);
+					One[Operations[Which].second] = (Line.Allow & Bit) != 0 && (Line.Forbid & Bit) == 0;
+					if (Line.Forbid & Bit)
+					{
+						Never.push_back(Operations[Which].second);
+					}
+				}
+				One["never"] = std::move(Never);
+				ByName[{Label, Technical}] = std::move(One);
+			}
+			nlohmann::ordered_json Rules = nlohmann::ordered_json::array();
+			for (const auto& [Model, bForbid, Sentence] : RuleLines)
+			{
+				Rules.push_back({{"model", Model}, {"text", Sentence}, {"forbid", bForbid}});
+			}
+			nlohmann::ordered_json Models = nlohmann::ordered_json::array();
+			for (auto& [Key, One] : ByName)
+			{
+				Models.push_back(std::move(One));
+			}
+			// An administrator also has every model no role is given anything on.
+			const FRecordset Settings = Su.Ref("base.group_system", false);
+			std::vector<st_id> Held = BasesOf(Su, Role);
+			Held.push_back(Role);
+			const bool bRest = !Settings.IsEmpty() && std::find(Held.begin(), Held.end(), Settings.Id()) != Held.end();
+			return nlohmann::ordered_json{{"models", std::move(Models)}, {"rules", std::move(Rules)}, {"rest", bRest}}.dump();
+		}
+	} // namespace
+
 	void DefineAccessMethods(FAppDef& App)
 	{
 		FModelBuilder(ModelDefOf(App, "res.groups"))
-			.Method(CheckRoles, [](TCall<void()>& Self)
+			.Method(ComputeAccessSummary, [](TCall<void()>& Self)
+		{
+			const Strata::FEnv Su = Self.Env().Sudo();
+			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+			{
+				Self[Index].Set("access_summary", FValue(RoleSummary(Su, Self.Id(Index))));
+			}
+		}).Method(CheckRoles, [](TCall<void()>& Self)
 		{ CheckSaved(Self.Env(), Self.Ids()); })
 			.Constrains("_check_role", {"rule_groups", "forbid_rule_ids", "remove_rule_ids"})
 			// A new base reaches every role built on this one too: each is checked against its bases as they are now.

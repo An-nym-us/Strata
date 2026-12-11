@@ -7,10 +7,10 @@ export function reducedMotion() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-// How deep a screen is: the home grid 0, an action's list 1, one record 2.
+// How deep a screen is: the home grid 0, an action's list or the person's account 1, one record 2.
 export function depthOf(route) {
   if (!route || route.name !== 'action') {
-    return 0
+    return route && route.name === 'account' ? 1 : 0
   }
   return route.params && route.params.record ? 2 : 1
 }

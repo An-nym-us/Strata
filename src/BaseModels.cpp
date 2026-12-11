@@ -377,6 +377,10 @@ namespace Strata::Core
 	// The roles base ships, with Odoo's ids. A role built on another has what that one has.
 	static constexpr std::string_view BaseGroups = R"xml(<?xml version="1.0" encoding="utf-8"?>
 <odoo>
+    <record id="res_groups_privilege_administration" model="res.groups.privilege">
+        <field name="name">Administration</field>
+        <field name="sequence">900</field>
+    </record>
     <record id="group_user" model="res.groups">
         <field name="name">Internal User</field>
         <field name="comment">Someone who works in the database: the role most others are built on.</field>
@@ -384,11 +388,15 @@ namespace Strata::Core
     <record id="group_erp_manager" model="res.groups">
         <field name="name">Access Rights</field>
         <field name="comment">Manages users and the roles they hold.</field>
+        <field name="privilege_id" ref="res_groups_privilege_administration"/>
+        <field name="sequence">10</field>
         <field name="implied_ids" eval="[Command.link(ref('group_user'))]"/>
     </record>
     <record id="group_system" model="res.groups">
         <field name="name">Settings</field>
         <field name="comment">Administers the database: roles, what they may do, and every setting.</field>
+        <field name="privilege_id" ref="res_groups_privilege_administration"/>
+        <field name="sequence">20</field>
         <field name="implied_ids" eval="[Command.link(ref('group_erp_manager'))]"/>
     </record>
     <record id="group_partner_manager" model="res.groups">
@@ -431,6 +439,134 @@ access_ir_sequence_group_system,ir_sequence group_system,model_ir_sequence,group
 access_ir_ui_menu_group_system,ir_ui_menu group_system,model_ir_ui_menu,group_system,1,1,1,1
 access_ir_actions_act_window_group_system,ir_actions_act_window group_system,model_ir_actions_act_window,group_system,1,1,1,1
 )csv";
+
+	// The Settings app: the screens for users and for roles, for whoever manages users (Access Rights).
+	// A role is looked at and given to people here; what it may do comes from the apps (the owner,
+	// 2026-12-11: "Look and assign"), so its list and form offer no New and no Delete, and everything
+	// but who holds it is read-only. Three parts are the web client's own widgets: `roles` (a user's
+	// roles, one line per heading), `user_access` (give a password, the user's API keys) and
+	// `role_rights` (the access_summary as a table).
+	static constexpr std::string_view BaseViews = R"xml(<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_users_form" model="ir.ui.view">
+        <field name="name">res.users.form</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <form string="User">
+                <sheet>
+                    <group>
+                        <group name="who">
+                            <field name="name" placeholder="Ada Lovelace" required="1"/>
+                            <field name="login" placeholder="ada"/>
+                            <field name="email" placeholder="name@example.com"/>
+                        </group>
+                        <group name="where">
+                            <field name="company_id"/>
+                            <field name="company_ids" widget="many2many_tags"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Roles" name="roles">
+                            <field name="group_ids" widget="roles" nolabel="1"/>
+                        </page>
+                        <page string="Password and keys" name="access">
+                            <widget name="user_access"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_users_list" model="ir.ui.view">
+        <field name="name">res.users.list</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="login"/>
+                <field name="email"/>
+                <field name="group_ids" widget="many2many_tags" string="Roles"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_users_search" model="ir.ui.view">
+        <field name="name">res.users.search</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="login"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_groups_form" model="ir.ui.view">
+        <field name="name">res.groups.form</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <form string="Role" create="0" delete="0">
+                <sheet>
+                    <group>
+                        <group name="what">
+                            <field name="full_name"/>
+                            <field name="comment" string="What it is for" readonly="1"/>
+                            <field name="implied_ids" widget="many2many_tags" string="Built on" readonly="1"/>
+                        </group>
+                        <group name="who">
+                            <field name="user_ids" widget="many2many_tags" string="People who hold it"/>
+                        </group>
+                    </group>
+                    <separator string="What it may do"/>
+                    <field name="access_summary" widget="role_rights" nolabel="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_groups_list" model="ir.ui.view">
+        <field name="name">res.groups.list</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <list create="0" delete="0">
+                <field name="full_name"/>
+                <field name="comment" string="What it is for"/>
+                <field name="user_ids" widget="many2many_tags" string="People who hold it"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_groups_search" model="ir.ui.view">
+        <field name="name">res.groups.search</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="full_name"/>
+                <filter name="by_heading" string="App" context="{'group_by': 'privilege_id'}"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_res_users" model="ir.actions.act_window">
+        <field name="name">Users</field>
+        <field name="res_model">res.users</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="action_res_groups" model="ir.actions.act_window">
+        <field name="name">Roles</field>
+        <field name="res_model">res.groups</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <menuitem id="menu_administration" name="Settings" sequence="900" groups="base.group_erp_manager">
+        <menuitem id="menu_action_res_users" action="action_res_users" sequence="1"/>
+        <menuitem id="menu_action_res_groups" action="action_res_groups" sequence="2"/>
+    </menuitem>
+</odoo>
+)xml";
 
 	st_modeldef* ModelDefOf(FAppDef& App, std::string_view Model)
 	{
@@ -478,6 +614,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
 		App.Data.push_back({"security/base_groups.xml", BaseGroups});
 		App.Data.push_back({"security/ir.model.access.csv", BaseAccess});
+		App.Data.push_back({"views/base_views.xml", BaseViews});
 	}
 
 	void BaseFirstInstall(const Strata::FEnv& Env)

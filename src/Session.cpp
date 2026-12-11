@@ -201,9 +201,9 @@ namespace Strata::Server::Session
 		                                              : Parts.size() == 4   ? Parts[2] + "/" + Parts[3]
 		                                                                    : "?";
 		const bool bReads = What.empty() || What == "apikeys";
-		if (What != "" && What != "login" && What != "logout" && What != "password" && What != "apikeys" && What != "apikeys/revoke" && What != "password/give")
+		if (What != "" && What != "login" && What != "logout" && What != "password" && What != "apikeys" && What != "apikeys/revoke" && What != "apikeys/of" && What != "password/give")
 		{
-			return Refuse(404, "under /api/session there are login, logout, password, password/give, apikeys and apikeys/revoke");
+			return Refuse(404, "under /api/session there are login, logout, password, password/give, apikeys, apikeys/of and apikeys/revoke");
 		}
 		if (!bPost && !(bGet && bReads))
 		{
@@ -293,7 +293,11 @@ namespace Strata::Server::Session
 			{
 				return Refuse(422, "say whose: {\"id\": <the user's id>, \"new\": ..., \"password\": <your own>}");
 			}
-			const Auth::FChange Done = Auth::GivePassword(Who.Uid, TextOf(Given, "password"), Given["id"].get<st_id>(), TextOf(Given, "new"));
+			// With no "new" the server makes the password up and says it this once, to pass on; the
+			// user has to choose their own at the next login either way.
+			const bool bMade = !Given.contains("new");
+			const std::string New = bMade ? Auth::MadeUpPassword() : TextOf(Given, "new");
+			const Auth::FChange Done = Auth::GivePassword(Who.Uid, TextOf(Given, "password"), Given["id"].get<st_id>(), New);
 			switch (Done.Result)
 			{
 				case Auth::EResult::Busy:
@@ -303,8 +307,31 @@ namespace Strata::Server::Session
 				case Auth::EResult::Refused:
 					return Refuse(422, Done.Why, "weak_password");
 				default:
-					return Answer(FJson::object());
+					break;
 			}
+			FJson Out = FJson::object();
+			if (bMade)
+			{
+				Out["password"] = New;
+			}
+			return Answer(Out);
+		}
+		if (What == "apikeys/of")
+		{ // another user's keys, never the keys themselves: whoever may take them away may see which there are
+			if (!bManages)
+			{
+				return Refuse(403, "only someone who manages users (Access Rights) sees another user's keys");
+			}
+			if (!Given.contains("id") || !Given["id"].is_number_integer())
+			{
+				return Refuse(422, "say whose: {\"id\": <the user's id>}");
+			}
+			FJson Out = FJson::array();
+			for (const Auth::FKey& Key : Auth::Keys(Given["id"].get<st_id>()))
+			{
+				Out.push_back(KeyJson(Key));
+			}
+			return Answer(Out);
 		}
 		if (What == "apikeys")
 		{

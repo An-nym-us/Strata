@@ -75,6 +75,9 @@ namespace Strata::Core::Auth
 	// forgotten). They give their own password again, and the user must choose a new one at
 	// their next login. Whether `ByUid` may do this is the caller's to check.
 	FChange GivePassword(st_id ByUid, std::string_view OwnPassword, st_id UserId, std::string_view New);
+	// A password made up to give to a user: 8 random bytes written as 16 characters. It is said once
+	// to whoever gives it, and the user has to choose their own at the next login.
+	std::string MadeUpPassword();
 	// Why a text is not acceptable as a user's new password; empty when it is.
 	std::string PasswordProblem(std::string_view Login, std::string_view New);
 	// Sets a user's password from the console (strata passwd). False, with Err, when there is

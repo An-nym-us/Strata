@@ -30,6 +30,14 @@ export function listColumns(arch, fields) {
   return columns
 }
 
+// What a list or form offers of what the user may do: a view can leave out making, changing or
+// deleting (`create="0"`, `edit="0"`, `delete="0"`, as Odoo's views do) and never adds to it.
+export function offered(arch, may) {
+  const off = (value) => value === '0' || value === 'false' || value === 'False'
+  const attrs = (arch && arch.attrs) || {}
+  return { create: may.create && !off(attrs.create), write: may.write && !off(attrs.edit), unlink: may.unlink && !off(attrs.delete) }
+}
+
 function jsonAttr(node, name) {
   const text = node.attrs[`${name}-json`]
   if (!text) {

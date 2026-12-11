@@ -50,7 +50,8 @@ export default {
         await logOut()
         await router.push({ name: 'home' })
       })
-    return { state, session, root, problem, onHome, screen, isCurrent, chooseLanguage, switchTheme, leave, menuRoute }
+    const account = () => router.push({ name: 'account' })
+    return { state, session, root, problem, onHome, screen, isCurrent, chooseLanguage, switchTheme, leave, account, menuRoute }
   },
 }
 </script>
@@ -97,6 +98,7 @@ export default {
     <div v-if="session.user" class="bar-drop bar-user">
       <button class="bar-link" type="button">{{ session.user.name }} ▾</button>
       <div class="bar-drop-list">
+        <button class="bar-drop-item" type="button" @click="account">{{ t('My account') }}</button>
         <button class="bar-drop-item" type="button" @click="session.changing = true">{{ t('Change password') }}</button>
         <button class="bar-drop-item" type="button" @click="leave">{{ t('Log out') }}</button>
       </div>
