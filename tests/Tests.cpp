@@ -4022,6 +4022,18 @@ STRATA_STATIC_APP(AppDbad7, "dbad7", "1.0", "dbad7")
 STRATA_STATIC_APP(AppDbad8, "Dbad8", "1.0", "")
 {
 }
+STRATA_STATIC_APP(AppDbad9, "dbad9", "1.0", "dq @")
+{
+}
+STRATA_STATIC_APP(AppDbad10, "dbad10", "1.0", "dq, =")
+{
+}
+STRATA_STATIC_APP(AppDbad11, "dbad11", "1.0", "dq 99999999999999999999999999999999999.0")
+{
+}
+STRATA_STATIC_APP(AppDodd, "dodd", "1.0", " , dq  01.0 ,,") // empty entries, two spaces and a leading zero are fine
+{
+}
 
 static bool HasProblem(const std::vector<Host::FAppProblem>& Problems, Host::FAppProblem::EKind Kind, const std::string& App, const char* Part)
 {
@@ -4064,7 +4076,7 @@ static std::string WhoOfQ()
 
 static void DependencyTests(const std::string& Postgres)
 {
-	for (st_entry_fn Entry : {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame})
+	for (st_entry_fn Entry : {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame, &AppDodd})
 	{
 		std::string Err;
 		if (!Host::RegisterStatic(Entry, Err))
@@ -4076,7 +4088,7 @@ static void DependencyTests(const std::string& Postgres)
 	Run("app dependencies are read as the library writes them, and refused when they are not", []
 	{
 		std::string Err;
-		for (st_entry_fn Bad : {&AppDbad1, &AppDbad2, &AppDbad3, &AppDbad4, &AppDbad5, &AppDbad6, &AppDbad7})
+		for (st_entry_fn Bad : {&AppDbad1, &AppDbad2, &AppDbad3, &AppDbad4, &AppDbad5, &AppDbad6, &AppDbad7, &AppDbad9, &AppDbad10, &AppDbad11})
 		{
 			Err.clear();
 			CHECK(!Host::RegisterStatic(Bad, Err) && Has(Err, "its dependencies are not written as Strata reads them"));
@@ -4090,6 +4102,10 @@ static void DependencyTests(const std::string& Postgres)
 				CHECK_EQ(Info.Needs, (FStrings{"dq 1.0 @1.0:00000000000000aa"}));
 				CHECK_EQ(Info.Depends, (FStrings{"dq"}));
 				CHECK_EQ(Info.Interface, std::string("00000000000000cc"));
+			}
+			if (Info.Name == "dodd")
+			{
+				CHECK_EQ(Info.Needs, (FStrings{"dq 01.0"}));
 			}
 			if (Info.Name == "da")
 			{
@@ -4138,7 +4154,7 @@ static void DependencyTests(const std::string& Postgres)
 		CHECK(!Install({"dold"}, &Why) && Has(Why, "app 'dold' needs dq 1.5 or newer, below 2.0, and dq 1.0 is mounted"));
 		CHECK(!Install({"dmajor"}, &Why) && Has(Why, "app 'dmajor' needs dq 0.5 or newer, below 1.0, and dq 1.0 is mounted"));
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq"}));
-		CHECK(Install({"dok"}));
+		CHECK(Install({"dok", "dodd"}));
 	});
 
 	Run("a library built against another major version is refused; one built against other code of the same major warns", []
@@ -4296,6 +4312,24 @@ static void DependencyTests(const std::string& Postgres)
 		Shut();
 		CHECK_EQ(Choose(Storage, "dz", "on"), std::string());
 		CHECK_EQ(Choose(Storage, "ddrift", "on"), std::string());
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
+		// A choice written by hand, without the apps that need it: they are kept out with it, and said so.
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Cast<FIrConfigParameter>(Env["ir.config_parameter"]).SetParam("strata.apps.dq", "off");
+			Env.Commit();
+		}
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		const std::vector<Host::FAppProblem> Found2 = Problems();
+		CHECK(HasProblem(Found2, Host::FAppProblem::Note, "dz", "app 'dz' is switched off too: it needs 'dq', which is switched off"));
+		CHECK(HasProblem(Found2, Host::FAppProblem::Note, "ddrift", "switched off too"));
+		Shut();
+		FStrings Changed;
+		CHECK_EQ(Choose(Storage, "dq", "on", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"dq"}));
 		CHECK(Reopen());
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
 		Shut();
