@@ -35,7 +35,7 @@ export default {
   <h1 class="entry-brand"><span class="brand-mark"></span>Strata</h1>
   <label class="entry-field">
     <span>{{ t('Login') }}</span>
-    <input v-model="login" class="f-input" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+    <input v-model="login" class="f-input" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" v-focus required>
   </label>
   <label class="entry-field">
     <span>{{ t('Password') }}</span>

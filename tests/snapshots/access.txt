@@ -1,0 +1,61 @@
+field   res.partner.revenue for [sale.group_sale_salesman]
+field   res.users.apikeys.key is never sent
+field   res.users.password is never sent
+field   res.users.session.token_hash is never sent
+right   ir.actions.act_window: base.group_system allow read write create unlink
+right   ir.model.access: base.group_erp_manager allow read
+right   ir.model.access: base.group_system allow read write create unlink
+right   ir.model: base.group_erp_manager allow read
+right   ir.model: base.group_system allow read write create unlink
+right   ir.rule: base.group_erp_manager allow read
+right   ir.rule: base.group_system allow read write create unlink
+right   ir.sequence: base.group_system allow read write create unlink
+right   ir.sequence: base.group_user allow read
+right   ir.ui.menu: base.group_system allow read write create unlink
+right   loyalty.card: loyalty.group_loyalty_manager allow read write create unlink
+right   loyalty.card: loyalty.group_loyalty_user allow read write create
+right   res.company: base.group_erp_manager allow read write create unlink
+right   res.company: base.group_user allow read
+right   res.currency.rate: base.group_system allow read write create unlink
+right   res.currency.rate: base.group_user allow read
+right   res.currency: base.group_system allow read write create unlink
+right   res.currency: base.group_user allow read
+right   res.groups.privilege: base.group_erp_manager allow read
+right   res.groups.privilege: base.group_system allow read write create unlink
+right   res.groups: base.group_erp_manager allow read write create unlink
+right   res.partner.tag: base.group_partner_manager allow read write create unlink
+right   res.partner.tag: base.group_user allow read
+right   res.partner: base.group_partner_manager allow read write create unlink
+right   res.partner: base.group_user allow read
+right   res.partner: loyalty.group_loyalty_user allow read write create
+right   res.partner: sale.group_sale_salesman allow read write create
+right   res.users: base.group_erp_manager allow read write create unlink
+right   res.users: base.group_user allow read
+right   sale.order.line: sale.group_sale_salesman allow read write create unlink
+right   sale.order: sale.group_sale_manager allow read write create unlink
+right   sale.order: sale.group_sale_salesman allow read write create
+role    base.group_erp_manager includes [base.group_partner_manager, base.group_user] held by []
+role    base.group_partner_manager includes [base.group_user] held by [base.user_admin]
+role    base.group_system includes [base.group_erp_manager] held by [base.user_admin]
+role    base.group_user includes [] held by []
+role    loyalty.group_loyalty_manager includes [loyalty.group_loyalty_user] held by [base.user_admin]
+role    loyalty.group_loyalty_user includes [base.group_user] held by []
+role    sale.group_sale_manager includes [sale.group_sale_salesman_all_leads] held by [base.user_admin]
+role    sale.group_sale_salesman includes [base.group_user] held by []
+role    sale.group_sale_salesman_all_leads includes [sale.group_sale_salesman] held by []
+rule    loyalty.card: loyalty.loyalty_card_all_rule for [loyalty.group_loyalty_manager] read write create unlink where []
+rule    loyalty.card: loyalty.loyalty_card_own_rule for [loyalty.group_loyalty_user] read write create unlink where [('create_uid', '=', user.id)]
+rule    res.company: base.res_company_rule_employee for [base.group_user] read write create unlink where [('id', 'in', company_ids)]
+rule    res.company: base.res_company_rule_erp_manager for [base.group_erp_manager] read write create unlink where []
+rule    res.partner: base.res_partner_rule for [] read write create unlink where ['|', ('company_ids', '=', False), ('company_ids', 'in', company_ids)]
+rule    sale.order.line: sale.sale_order_line_comp_rule for [] read write create unlink where [('order_id.company_id', 'in', company_ids)]
+rule    sale.order.line: sale.sale_order_line_personal_rule for [sale.group_sale_salesman] read write create unlink where ['|', ('order_id.user_id', '=', user.id), ('order_id.user_id', '=', False)]
+rule    sale.order.line: sale.sale_order_line_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []
+rule    sale.order: sale.sale_order_comp_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    sale.order: sale.sale_order_confirmed for [] write unlink where [('state', '=', 'sale')]
+rule    sale.order: sale.sale_order_personal_rule for [sale.group_sale_salesman] read write create unlink where ['|', ('user_id', '=', user.id), ('user_id', '=', False)]
+rule    sale.order: sale.sale_order_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []
+shown   a part of sale.view_partner_list_sale to [sale.group_sale_salesman]
+shown   base.menu_administration to [base.group_erp_manager]
+shown   contacts.menu_contacts_config to [base.group_system]
+shown   sale.menu_sale_root to [sale.group_sale_salesman]

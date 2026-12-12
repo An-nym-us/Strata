@@ -5,6 +5,11 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
 #: Sale.h
+msgctxt "Sale,RuleLineCompany"
+msgid "Lines of orders of the companies the user works in"
+msgstr ""
+
+#: Sale.h
 msgctxt "Sale,RuleLinePersonal"
 msgid "Lines of orders where the user is the salesperson, or nobody is"
 msgstr ""

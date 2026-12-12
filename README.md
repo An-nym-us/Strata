@@ -21,12 +21,18 @@ node tools/check.mjs                   # the quick checks: index, documents, rep
 node tools/check.mjs --all --cross     # also builds everything and runs every test (Windows)
 ```
 
+In Visual Studio (2022 or newer): put a PostgreSQL for Windows (its `bin`, `include` and `lib` folders) in
+`local/pgsql`, build the client once (`npm run build` in `client/`), then *File > Open > Folder* on this folder.
+[CMakePresets.json](CMakePresets.json) gives two builds, `debug` and `release`. Choose "Strata server" in the list beside
+the green arrow ([launch.vs.json](launch.vs.json)) and press F5: http://127.0.0.1:8700, records in memory. `main` is at the
+end of `src/Cli.cpp`; a request arrives in `Server::Handle` (`src/Server.cpp`), a good place for a first breakpoint.
+
 By hand:
 
 ```
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-build/strata_tests
+node tools/tests.mjs build/strata_tests   # every test in a process of its own, many at a time
 build/strata_bench
 python bench/compare_python.py   # the same measurements in Python, for comparison
 # bench/odoo: the million-row run done by a real Odoo 19, see "Beside Odoo 19"
@@ -1342,7 +1348,7 @@ ones a user logs in and out through.
 | `POST /api/session/logout` | ends the session |
 | `GET /api/session` | who the request is for: uid, login, name, their companies by name (`companies`) and the ones being worked in (`allowed_company_ids`, the current one first), roles, `is_admin`, `must_change_password` |
 | `POST /api/session/companies` `{"ids": [...]}` | the companies to work in from now on, the current one first; kept with the session. One that is not the user's is refused in the same words as one that does not exist |
-| `POST /api/session/password` `{"old", "new"}` | a user changes their own password. Their other sessions end, and this one gets a new cookie |
+| `POST /api/session/password` `{"old", "new"}` | a user changes their own password. Their other sessions end, and this one gets a new cookie. `"old"` is not wanted while `must_change_password` is set: they logged in with it a moment ago, and the session reaches nothing else |
 | `POST /api/session/password/give` `{"id", "new"?, "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login. With no `"new"` the server makes the password up (8 random bytes as 16 characters) and answers it this once as `"password"` |
 | `GET /api/session/apikeys` | the user's own API keys, without the keys |
 | `POST /api/session/apikeys` `{"name", "password", "expiration"?}` | makes a key and shows it this once |
@@ -1425,9 +1431,15 @@ environment sees another's uncommitted changes.
 
 To run the whole test suite with records in PostgreSQL, set
 `STRATA_TEST_POSTGRES` to libpq connection settings before running
-`strata_tests`, for example `host=127.0.0.1 dbname=strata_test user=postgres`.
+the tests, for example `host=127.0.0.1 dbname=strata_test user=postgres`.
 Each run creates fresh schemas named `strata_test_<time>_...` in that database
 and leaves them there, so use a throwaway database.
+
+The tests are one file per area in `tests/`. Three kinds keep themselves up to date: those made from the lists of
+paths, models, fields and users (`tests/EveryModelTests.cpp`), the snapshots of every right and every stored
+column (`tests/snapshots/`, accepted with `tools\test.ps1 -Accept` after reading them), and the walk of every
+screen in a browser (`node tools/screens.mjs <build folder>`). `node tools/noticed.mjs` breaks every changed line
+of C++ on purpose and fails when no test notices; [CLAUDE.md](CLAUDE.md) has the rules.
 
 Each model gets a table (`res.partner` becomes `res_partner`) with a `bigserial`
 id; installing an app adds its columns. The installed apps are kept in the

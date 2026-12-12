@@ -59,6 +59,10 @@ namespace Strata::Server
 	// for no one is answered 401, except the session routes (POST /api/session/login).
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In = {});
 
+	// Every path Handle() answers, with <model>, <id> and <method> where a name goes, made from the
+	// lists requests are matched against: a path that is not here is answered 404.
+	std::vector<std::string> Paths();
+
 	// Searches return at most this many records unless the request sets "limit".
 	inline constexpr unsigned DefaultLimit = 100;
 

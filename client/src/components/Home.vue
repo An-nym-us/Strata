@@ -37,7 +37,7 @@ export default {
 
 <template>
 <div v-if="all.length" class="home">
-  <input class="home-search" type="search" v-model="typed" :placeholder="t('Search...')" :aria-label="t('Search...')" autofocus @keyup.enter="openFirst">
+  <input class="home-search" type="search" v-model="typed" :placeholder="t('Search...')" :aria-label="t('Search...')" v-focus @keyup.enter="openFirst">
   <div class="home-grid">
     <router-link v-for="(app, at) in apps" :key="app.menu.id" class="home-app" :style="{ '--i': staggerOf(at, 45) }" :to="app.to">
       <span class="home-icon" :style="{ background: app.color }">{{ app.menu.name.slice(0, 1) }}</span>

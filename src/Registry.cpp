@@ -431,7 +431,10 @@ namespace Strata::Core
 			{
 				if (Field.bInherited)
 				{
-					continue; // lives on the delegated parent, which is handled as itself
+					// The field lives on the delegated parent, which is handled as itself; here it only
+					// needs to know whose records it names: the access checks ask by that model.
+					Field.Co = Field.Comodel ? Get(Field.Comodel) : nullptr;
+					continue;
 				}
 				if (Field.Type == ST_F_MANY2ONE)
 				{

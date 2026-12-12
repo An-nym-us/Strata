@@ -45,6 +45,8 @@ setTheme(session.theme) // before anything is drawn
 
 const app = createApp(App)
 app.config.globalProperties.t = t
+// The field of a screen to type in first. HTML's own autofocus works only while a page loads.
+app.directive('focus', { mounted: (element, { value = true }) => value && element.focus() })
 // By name, as the screens are made of each other (a form holds lists, whose rows hold fields).
 app.component('CountUp', CountUp)
 app.component('FieldWidget', FieldWidget)

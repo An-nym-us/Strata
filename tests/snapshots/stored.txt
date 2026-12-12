@@ -1,0 +1,260 @@
+ir.actions.act_window.context char, required
+ir.actions.act_window.create_date datetime
+ir.actions.act_window.create_uid link to res.users, is cleared
+ir.actions.act_window.domain char
+ir.actions.act_window.help html
+ir.actions.act_window.limit integer
+ir.actions.act_window.name char, required
+ir.actions.act_window.res_id integer
+ir.actions.act_window.res_model char, required
+ir.actions.act_window.search_view_id link to ir.ui.view, is cleared
+ir.actions.act_window.target selection: current, new, fullscreen, main
+ir.actions.act_window.type char, required
+ir.actions.act_window.view_id link to ir.ui.view, is cleared
+ir.actions.act_window.view_mode char, required
+ir.actions.act_window.write_date datetime
+ir.actions.act_window.write_uid link to res.users, is cleared
+ir.config_parameter keeps the rule ir_config_parameter_key_uniq
+ir.config_parameter.create_date datetime
+ir.config_parameter.create_uid link to res.users, is cleared
+ir.config_parameter.key char, required, indexed
+ir.config_parameter.value text, required
+ir.config_parameter.write_date datetime
+ir.config_parameter.write_uid link to res.users, is cleared
+ir.cron keeps the rule ir_cron_check_strictly_positive_interval
+ir.cron.active boolean
+ir.cron.create_date datetime
+ir.cron.create_uid link to res.users, is cleared
+ir.cron.failure_count integer
+ir.cron.interval_number integer, required
+ir.cron.interval_type selection, required: minutes, hours, days, weeks, months
+ir.cron.last_error text
+ir.cron.lastcall datetime
+ir.cron.method char, required
+ir.cron.model char, required
+ir.cron.name char, required
+ir.cron.nextcall datetime, required
+ir.cron.priority integer
+ir.cron.write_date datetime
+ir.cron.write_uid link to res.users, is cleared
+ir.model keeps the rule ir_model_obj_name_uniq
+ir.model.access keeps the rule ir_model_access_allow_only_for_all
+ir.model.access.active boolean
+ir.model.access.create_date datetime
+ir.model.access.create_uid link to res.users, is cleared
+ir.model.access.group_id link to res.groups, keeps it from being deleted, indexed
+ir.model.access.mode selection, required: allow, remove, forbid
+ir.model.access.model_id link to ir.model, goes with it, required, indexed
+ir.model.access.name char, required, indexed
+ir.model.access.perm_create boolean
+ir.model.access.perm_read boolean
+ir.model.access.perm_unlink boolean
+ir.model.access.perm_write boolean
+ir.model.access.write_date datetime
+ir.model.access.write_uid link to res.users, is cleared
+ir.model.create_date datetime
+ir.model.create_uid link to res.users, is cleared
+ir.model.data keeps the rule ir_model_data_module_name_uniq
+ir.model.data.create_date datetime
+ir.model.data.create_uid link to res.users, is cleared
+ir.model.data.model char, required, indexed
+ir.model.data.module char, required, indexed
+ir.model.data.name char, required, indexed
+ir.model.data.noupdate boolean
+ir.model.data.res_id integer, indexed
+ir.model.data.write_date datetime
+ir.model.data.write_uid link to res.users, is cleared
+ir.model.info text
+ir.model.model char, required, indexed
+ir.model.name char, required
+ir.model.transient boolean
+ir.model.write_date datetime
+ir.model.write_uid link to res.users, is cleared
+ir.module.module keeps the rule ir_module_module_name_uniq
+ir.module.module.create_date datetime
+ir.module.module.create_uid link to res.users, is cleared
+ir.module.module.latest_version char
+ir.module.module.name char, required, indexed
+ir.module.module.shortdesc char
+ir.module.module.state selection, indexed: uninstallable, uninstalled, installed, to upgrade, to remove, to install
+ir.module.module.summary char
+ir.module.module.write_date datetime
+ir.module.module.write_uid link to res.users, is cleared
+ir.rule.active boolean
+ir.rule.create_date datetime
+ir.rule.create_uid link to res.users, is cleared
+ir.rule.domain_force text
+ir.rule.global boolean
+ir.rule.model_id link to ir.model, goes with it, required, indexed
+ir.rule.name char, indexed
+ir.rule.perm_create boolean
+ir.rule.perm_read boolean
+ir.rule.perm_unlink boolean
+ir.rule.perm_write boolean
+ir.rule.write_date datetime
+ir.rule.write_uid link to res.users, is cleared
+ir.sequence.active boolean
+ir.sequence.code char, indexed
+ir.sequence.company_id link to res.company, is cleared
+ir.sequence.create_date datetime
+ir.sequence.create_uid link to res.users, is cleared
+ir.sequence.implementation selection, required: standard, no_gap
+ir.sequence.name char, required
+ir.sequence.number_increment integer, required
+ir.sequence.number_next integer, required
+ir.sequence.padding integer, required
+ir.sequence.prefix char
+ir.sequence.suffix char
+ir.sequence.write_date datetime
+ir.sequence.write_uid link to res.users, is cleared
+ir.ui.menu.action char
+ir.ui.menu.active boolean
+ir.ui.menu.create_date datetime
+ir.ui.menu.create_uid link to res.users, is cleared
+ir.ui.menu.name char, required
+ir.ui.menu.parent_id link to ir.ui.menu, keeps it from being deleted, indexed
+ir.ui.menu.sequence integer
+ir.ui.menu.web_icon char
+ir.ui.menu.write_date datetime
+ir.ui.menu.write_uid link to res.users, is cleared
+ir.ui.view.active boolean
+ir.ui.view.arch_db text
+ir.ui.view.create_date datetime
+ir.ui.view.create_uid link to res.users, is cleared
+ir.ui.view.inherit_id link to ir.ui.view, keeps it from being deleted, indexed
+ir.ui.view.key char, indexed
+ir.ui.view.mode selection: primary, extension
+ir.ui.view.model char, indexed
+ir.ui.view.name char, required
+ir.ui.view.priority integer, required
+ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, activity, qweb
+ir.ui.view.write_date datetime
+ir.ui.view.write_uid link to res.users, is cleared
+loyalty.card.create_date datetime
+loyalty.card.create_uid link to res.users, is cleared
+loyalty.card.label char
+loyalty.card.partner_id link to res.partner, goes with it, required
+loyalty.card.points integer
+loyalty.card.write_date datetime
+loyalty.card.write_uid link to res.users, is cleared
+res.company.active boolean
+res.company.create_date datetime
+res.company.create_uid link to res.users, is cleared
+res.company.currency_id link to res.currency, keeps it from being deleted, required
+res.company.name char, required
+res.company.parent_id link to res.company, is cleared, indexed
+res.company.partner_id link to res.partner, keeps it from being deleted, required
+res.company.sequence integer
+res.company.write_date datetime
+res.company.write_uid link to res.users, is cleared
+res.currency keeps the rule res_currency_rounding_gt_zero
+res.currency keeps the rule res_currency_unique_name
+res.currency.active boolean
+res.currency.create_date datetime
+res.currency.create_uid link to res.users, is cleared
+res.currency.currency_subunit_label char
+res.currency.currency_unit_label char
+res.currency.decimal_places integer
+res.currency.full_name char
+res.currency.name char of 3, required
+res.currency.position selection: after, before
+res.currency.rate.company_id link to res.company, is cleared
+res.currency.rate.create_date datetime
+res.currency.rate.create_uid link to res.users, is cleared
+res.currency.rate.currency_id link to res.currency, goes with it, required
+res.currency.rate.name date, required, indexed
+res.currency.rate.rate float
+res.currency.rate.write_date datetime
+res.currency.rate.write_uid link to res.users, is cleared
+res.currency.rounding float
+res.currency.symbol char, required
+res.currency.write_date datetime
+res.currency.write_uid link to res.users, is cleared
+res.groups.comment text
+res.groups.create_date datetime
+res.groups.create_uid link to res.users, is cleared
+res.groups.full_name char
+res.groups.name char, required
+res.groups.privilege.create_date datetime
+res.groups.privilege.create_uid link to res.users, is cleared
+res.groups.privilege.description text
+res.groups.privilege.name char, required
+res.groups.privilege.sequence integer
+res.groups.privilege.write_date datetime
+res.groups.privilege.write_uid link to res.users, is cleared
+res.groups.privilege_id link to res.groups.privilege, is cleared, indexed
+res.groups.sequence integer
+res.groups.share boolean
+res.groups.write_date datetime
+res.groups.write_uid link to res.users, is cleared
+res.partner keeps the rule res_partner_check_name
+res.partner.active boolean
+res.partner.create_date datetime
+res.partner.create_uid link to res.users, is cleared
+res.partner.credit_limit float
+res.partner.email char
+res.partner.kind selection, required: person, company, reseller
+res.partner.lang char
+res.partner.name char, indexed
+res.partner.parent_id link to res.partner, is cleared, indexed
+res.partner.phone char
+res.partner.revenue float
+res.partner.tag.create_date datetime
+res.partner.tag.create_uid link to res.users, is cleared
+res.partner.tag.name char, required
+res.partner.tag.write_date datetime
+res.partner.tag.write_uid link to res.users, is cleared
+res.partner.type selection: contact, invoice, delivery, other
+res.partner.write_date datetime
+res.partner.write_uid link to res.users, is cleared
+res.users keeps the rule res_users_login_key
+res.users.active boolean
+res.users.apikeys.create_date datetime
+res.users.apikeys.create_uid link to res.users, is cleared
+res.users.apikeys.expiration_date datetime
+res.users.apikeys.index char of 8, required, indexed
+res.users.apikeys.key char, required
+res.users.apikeys.name char, required
+res.users.apikeys.scope char
+res.users.apikeys.user_id link to res.users, goes with it, required, indexed
+res.users.apikeys.write_date datetime
+res.users.apikeys.write_uid link to res.users, is cleared
+res.users.company_id link to res.company, keeps it from being deleted, required
+res.users.create_date datetime
+res.users.create_uid link to res.users, is cleared
+res.users.login char, required
+res.users.must_change_password boolean
+res.users.partner_id link to res.partner, keeps it from being deleted, required, indexed
+res.users.password char
+res.users.session keeps the rule res_users_session_token_hash_uniq
+res.users.session.companies json
+res.users.session.create_date datetime
+res.users.session.create_uid link to res.users, is cleared
+res.users.session.expires datetime, indexed
+res.users.session.kind selection, required: session, device
+res.users.session.last_seen datetime
+res.users.session.token_hash char, required
+res.users.session.user_id link to res.users, goes with it, required, indexed
+res.users.session.write_date datetime
+res.users.session.write_uid link to res.users, is cleared
+res.users.share boolean
+res.users.write_date datetime
+res.users.write_uid link to res.users, is cleared
+sale.order.amount float
+sale.order.company_id link to res.company, keeps it from being deleted, required
+sale.order.create_date datetime
+sale.order.create_uid link to res.users, is cleared
+sale.order.line.create_date datetime
+sale.order.line.create_uid link to res.users, is cleared
+sale.order.line.name char, required
+sale.order.line.order_id link to sale.order, goes with it, required
+sale.order.line.price float
+sale.order.line.write_date datetime
+sale.order.line.write_uid link to res.users, is cleared
+sale.order.name char, required
+sale.order.partner_id link to res.partner, keeps it from being deleted, required
+sale.order.state selection: draft, sale
+sale.order.total_amount float
+sale.order.user_id link to res.users, is cleared
+sale.order.write_date datetime
+sale.order.write_uid link to res.users, is cleared

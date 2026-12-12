@@ -1,0 +1,569 @@
+// Checks made from the lists themselves: every path the server answers, and every model and field
+// of every app there is, asked by a user of each kind. A new route, model or field is covered the
+// day it is added, with nothing to write here. A model none of whose records can be made from its
+// fields alone fails the test until MakeOne() is told how.
+#include "LoginWorld.h"
+
+namespace
+{
+	// Someone who asks, and what they answered to so far is checked against.
+	struct FWhoAsks
+	{
+		std::string Name;
+		Server::FHeaders Who;
+	};
+
+	// What the registry says of the installed models, kept for the length of a test.
+	struct FModelFacts
+	{
+		std::string Name;
+		bool bTransient = false;
+		std::vector<std::string> Methods; // those a request may name
+		struct FFieldFacts
+		{
+			std::string Name, Comodel;
+			uint32_t Type = 0;
+			bool bStored = false, bRequired = false, bMany = false;
+			bool bPart = false; // the record is a part of the one it links to, and goes with it
+		};
+		std::vector<FFieldFacts> Fields;
+	};
+	std::vector<FModelFacts> EveryModel()
+	{
+		std::vector<FModelFacts> Out;
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		for (const auto& Model : Core::Owner(Env.Raw())->Reg->Models)
+		{
+			if (Model->bAbstract)
+			{
+				continue;
+			}
+			FModelFacts Facts;
+			Facts.Name = Model->NameS;
+			Facts.bTransient = Model->bTransient;
+			for (const Core::FField& Field : Model->Fields)
+			{
+				Facts.Fields.push_back({Core::NameOf(Field.Name), Field.Comodel ? Core::NameOf(Field.Comodel) : "", Field.Type, Field.Stored() && !Field.bInherited, Field.Required(),
+				                        Field.Type == ST_F_ONE2MANY || Field.Type == ST_F_MANY2MANY, Field.Type == ST_F_MANY2ONE && Field.Required() && Field.Ondelete == ST_OD_CASCADE && !Field.bInherited});
+			}
+			Out.push_back(std::move(Facts));
+		}
+		return Out;
+	}
+
+	// Everything the database holds, as text: the same before and after means nothing was changed.
+	std::map<std::string, std::string> WholeDatabase()
+	{
+		std::map<std::string, std::string> Out;
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		Core::FEnv* Host = Core::Owner(Env.Raw());
+		for (const auto& Model : Host->Reg->Models)
+		{
+			if (Model->bAbstract)
+			{
+				continue;
+			}
+			std::vector<std::string> Columns;
+			for (const Core::FField& Field : Model->Fields)
+			{
+				const bool bColumn = !Field.Column.empty() && Field.Type != ST_F_ONE2MANY && Field.Type != ST_F_MANY2MANY && Field.Stored() && !Field.bInherited;
+				// Sessions and keys note when they were last used: that is not a change anyone asked for.
+				if (bColumn && Field.Column != "last_use" && Field.Column != "last_seen")
+				{
+					Columns.push_back(Field.Column);
+				}
+			}
+			const std::vector<st_id> Ids = Host->Store().Search(Model->Table, {}, {});
+			const std::vector<std::vector<Core::FVal>> Rows = Host->Store().Read(Model->Table, Ids, Columns);
+			for (size_t Row = 0; Row < Ids.size(); ++Row)
+			{
+				std::string& Text = Out[Model->NameS + "(" + std::to_string(Ids[Row]) + ")"];
+				for (size_t At = 0; At < Columns.size(); ++At)
+				{
+					Text += Columns[At] + "=" + (Rows[Row][At].IsNull() ? "-" : Rows[Row][At].Text()) + ";";
+				}
+			}
+			for (const Core::FField& Field : Model->Fields)
+			{
+				if (Field.Type != ST_F_MANY2MANY || Field.Computed() || Field.bInherited)
+				{
+					continue;
+				}
+				for (const auto& [One, Other] : Host->Store().RelRead({Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids))
+				{
+					Out[Model->NameS + "(" + std::to_string(One) + ")"] += Core::NameOf(Field.Name) + "+" + std::to_string(Other) + ";";
+				}
+			}
+		}
+		return Out;
+	}
+	// The first few records that differ between two of the above.
+	std::string Differences(const std::map<std::string, std::string>& Before, const std::map<std::string, std::string>& After)
+	{
+		std::string Out;
+		int Left = 4;
+		for (const auto& [Record, Text] : After)
+		{
+			const auto Was = Before.find(Record);
+			if ((Was == Before.end() || Was->second != Text) && Left-- > 0)
+			{
+				Out += Record + (Was == Before.end() ? " is new: " + Text : " was " + Was->second + " is " + Text) + "\n";
+			}
+		}
+		for (const auto& [Record, Text] : Before)
+		{
+			if (!After.count(Record) && Left-- > 0)
+			{
+				Out += Record + " is gone\n";
+			}
+		}
+		return Out;
+	}
+
+	// Makes one record of a model as the system, from what its fields need; `Nth` makes texts
+	// that must differ differ. Throws when the model wants more than that.
+	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth = 0);
+
+	// A value for a field that must have one.
+	FValue Needed(FEnv& Env, const FModelFacts::FFieldFacts& Field, const std::vector<std::pair<std::string, std::string>>& Choices, int Nth, int Depth)
+	{
+		static std::deque<std::string> Texts; // a value only points at its text
+		switch (Field.Type)
+		{
+			case ST_F_BOOL:
+				return FValue(true);
+			case ST_F_INT:
+				return FValue(int64_t(Nth + 1));
+			case ST_F_FLOAT:
+			case ST_F_MONETARY:
+				return FValue(Nth + 1.5);
+			case ST_F_SELECTION:
+				Texts.push_back(Choices.empty() ? "" : Choices.front().first);
+				return FValue(std::string_view(Texts.back()));
+			case ST_F_DATE:
+				return FValue(Today());
+			case ST_F_DATETIME:
+				return FValue(Now());
+			case ST_F_MANY2ONE:
+			{
+				const FRecordset There = Base::Search(Env[Field.Comodel], FDomain().Limit(1).OrderBy("id desc"));
+				return FValue::Ref(There.IsEmpty() ? MakeOne(Env, Field.Comodel, Nth, Depth + 1) : There.Id());
+			}
+			default:
+				Texts.push_back("every " + Field.Name + " " + std::to_string(Nth));
+				return FValue(std::string_view(Texts.back()));
+		}
+	}
+
+	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth)
+	{
+		if (Depth > 4)
+		{
+			throw FError("the models it needs need each other");
+		}
+		FVals Vals = Env.Vals({});
+		// What a model asks beyond its fields' own declarations. Add a line when a new model needs one.
+		static const std::map<std::string, std::vector<std::pair<std::string, std::string>>> Special = {
+			{"ir.ui.view", {{"arch", "<list><field name=\"name\"/></list>"}, {"type", "list"}, {"model", "res.partner"}}},
+			{"ir.actions.act_window", {{"res_model", "res.partner"}}},
+			{"ir.ui.menu", {}},
+		};
+		const auto Known = Special.find(Model);
+		if (Known != Special.end())
+		{
+			for (const auto& [Name, Text] : Known->second)
+			{
+				Vals.Set(Name, FValue(std::string_view(Text)));
+			}
+		}
+		Core::FEnv* Host = Core::Owner(Env.Raw());
+		const Core::FModelClass* Class = Host->Reg->Get(Core::Intern(Model));
+		for (const Core::FField& Field : Class->Fields)
+		{
+			const std::string Name = Core::NameOf(Field.Name);
+			const bool bWrites = !Field.Computed() && Field.Type != ST_F_ONE2MANY && Field.Type != ST_F_MANY2MANY;
+			const bool bName = Name == "name" || Name == "login";
+			if (!bWrites || Vals.Has(Name) || !((Field.Required() && !Field.bHasDefault && Field.DefaultMethod.empty()) || bName))
+			{
+				continue;
+			}
+			if (Field.bInherited && !Field.Required())
+			{
+				continue;
+			}
+			Vals.Set(Name, Needed(Env, {Name, Field.Comodel ? Core::NameOf(Field.Comodel) : "", Field.Type}, Field.Selection, Nth, Depth));
+		}
+		return Base::Create(Env[Model], Vals).Id();
+	}
+
+	// The ids in an answer's list of records or ids.
+	std::set<st_id> IdsOf(const FJsonDoc& List)
+	{
+		std::set<st_id> Out;
+		for (const FJsonDoc& One : List)
+		{
+			Out.insert(One.is_object() ? One["id"].get<st_id>() : One.is_array() ? One[0].get<st_id>()
+			                                                                     : One.get<st_id>());
+		}
+		return Out;
+	}
+	std::string Shorten(const std::string& Text)
+	{
+		return Text.size() > 300 ? Text.substr(0, 300) + "..." : Text;
+	}
+
+	// A check whose place is the model, user and way in, not the line.
+	void Hold(bool bHolds, const std::string& Where, const std::string& What)
+	{
+		++GChecks;
+		if (!bHolds)
+		{
+			Fail(__FILE__, __LINE__, Where + ": " + Shorten(What));
+		}
+	}
+
+	// A login world with every app there is installed, a second company with a salesperson of its
+	// own, someone who works in both, and at least two records of every model.
+	struct FEveryWorld : FLoginWorld
+	{
+		std::vector<FWhoAsks> People;
+		st_id South = 0;
+
+		FEveryWorld()
+		{
+			FStrings Apps = GMounted;
+			Apps.push_back("tvault");
+			CHECK(Install(Apps));
+			AsSystem([&](FEnv& Env)
+			{
+				South = Base::Create(Env["res.company"], Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
+				const st_id Salesman = Env.Ref("sale.group_sale_salesman").Id();
+				const auto User = [&](const char* Login, st_id Role, st_id Own, std::initializer_list<st_id> Companies)
+				{
+					return Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"password", SalPw}, {"group_ids", FValue::Ids({Role})}, {"company_id", FValue::Ref(Own)}, {"company_ids", FValue::Ids(Companies)}})).Id();
+				};
+				const st_id Bob = User("bob", Salesman, South, {South});
+				User("duo", Env.Ref("sale.group_sale_manager").Id(), Company, {Company, South});
+				const st_id Theirs = Base::Create(Env["res.partner"], Env.Vals({{"name", "South only"}, {"company_ids", FValue::Ids({South})}})).Id();
+				Base::Create(Env["sale.order"], Env.Vals({{"name", "O-south"}, {"partner_id", FValue::Ref(Theirs)}, {"user_id", FValue::Ref(Bob)}, {"company_id", FValue::Ref(South)}}));
+				Base::Create(Env["res.partner"], Env.Vals({{"name", "Archived"}, {"active", false}}));
+				Env.Commit();
+			});
+			for (const FModelFacts& Model : EveryModel())
+			{
+				AsSystem([&](FEnv& Env)
+				{
+					for (int Nth = 0; Nth < 2; ++Nth)
+					{
+						try
+						{
+							MakeOne(Env, Model.Name, Nth);
+							Env.Commit();
+						}
+						catch (const FError& Problem)
+						{
+							Env.Rollback();
+							const bool bEnough = Base::SearchCount(Env[Model.Name], FDomain().WithArchived()) > 1;
+							Hold(bEnough, Model.Name, std::string("no record of it could be made, so nothing is known of it; tell MakeOne() what it needs: ") + Problem.what());
+							break;
+						}
+					}
+				});
+			}
+			for (const auto& [Login, Password] : std::vector<std::pair<const char*, const char*>>{{"sal", SalPw}, {"bob", SalPw}, {"duo", SalPw}, {"nia", NiaPw}, {"eva", EvaPw}, {"admin", AdminPw}})
+			{
+				People.push_back({Login, LogIn(Login, Password)});
+				CHECK(!People.back().Who.empty());
+			}
+		}
+	};
+} // namespace
+
+static void EveryPathTests()
+{
+	Run("every path: without a session it answers 401, and while a password must be changed 403", [&]
+	{
+		FLoginWorld W;
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({W.Nia}), Env.Vals({{"must_change_password", true}}));
+			Env.Commit();
+		});
+		const Server::FHeaders Nia = LogIn("nia", NiaPw);
+		CHECK(!Nia.empty());
+		const std::set<std::string> Anyone{"/api/session/login", "/api/session/logout"}, Changing{"/api/session", "/api/session/login", "/api/session/logout", "/api/session/password"};
+		const FStrings All = Server::Paths();
+		for (const char* Path : {"/api", "/api/menus", "/api/actions/<id>", "/api/models/<model>", "/api/models/<model>/search", "/api/rpc/atomic", "/api/session", "/api/session/apikeys/of"})
+		{ // one of each kind: a list that lost some would walk past them
+			Hold(std::find(All.begin(), All.end(), Path) != All.end(), Path, "is not in the list of paths");
+		}
+		int Seen = 0;
+		for (std::string Path : All)
+		{
+			const bool bAnyone = Anyone.count(Path) > 0, bChanging = Changing.count(Path) > 0;
+			for (const auto& [What, With] : std::map<std::string, std::string>{{"<model>", "res.partner"}, {"<id>", "1"}, {"<method>", "display_name"}})
+			{
+				if (const size_t At = Path.find(What); At != std::string::npos)
+				{
+					Path.replace(At, What.size(), With);
+				}
+			}
+			for (const char* Method : {"GET", "POST"})
+			{
+				const FRemote No = AskAs({}, Method, Path, std::string(Method) == "POST" ? FJsonDoc::object() : FJsonDoc(nullptr));
+				if (No.Status == 405)
+				{
+					continue; // not asked this way
+				}
+				++Seen;
+				Hold(bAnyone || (No.Status == 401 && No.Body.size() == 1), Path, std::string(Method) + " without a session: " + std::to_string(No.Status) + " " + No.Body.dump());
+				if (!bChanging)
+				{
+					const FRemote First = AskAs(Nia, Method, Path, std::string(Method) == "POST" ? FJsonDoc::object() : FJsonDoc(nullptr));
+					Hold(First.Status == 403 && CodeOf(First) == "password_change_required", Path, std::string(Method) + " before the password is changed: " + std::to_string(First.Status) + " " + First.Body.dump());
+				}
+			}
+		}
+		CHECK(Seen > 25);
+	});
+}
+
+static void EveryModelTests()
+{
+	Run("every model: what a user may not read is in no answer, whichever way they ask", [&]
+	{
+		FEveryWorld W;
+		const std::vector<FModelFacts> Models = EveryModel();
+		std::map<std::string, std::vector<st_id>> Ids; // every record, archived ones too; of long tables some
+		AsSystem([&](FEnv& Env)
+		{
+			for (const FModelFacts& Model : Models)
+			{
+				std::vector<st_id> All = Base::Search(Env[Model.Name], FDomain().OrderBy("id").WithArchived()).Ids();
+				if (All.size() > 60)
+				{ // the first and the last made
+					All.erase(All.begin() + 30, All.end() - 30);
+				}
+				Ids[Model.Name] = All;
+			}
+		});
+		const FJsonDoc Archived{{"active_test", false}};
+		for (const FWhoAsks& One : W.People)
+		{
+			const auto Ask = [&](const std::string& Model, const std::string& Action, const FJsonDoc& Body)
+			{
+				FRemote Got = On(One.Who, Model, Action, Body);
+				Hold(Got.Status < 500, One.Name + " " + Model + "/" + Action, Body.dump() + " failed: " + Got.Body.dump());
+				return Got;
+			};
+			// What they may read is what reading it alone gives; every other way must agree with it.
+			std::map<std::string, std::set<st_id>> Reads;
+			std::map<std::string, std::set<std::string>> Fields; // by model, what they are told of; none: no such model for them
+			for (const FModelFacts& Model : Models)
+			{
+				const FRemote Told = Ask(Model.Name, "fields_get", FJsonDoc::object());
+				for (const FJsonDoc& Field : Told.Status == 200 ? Told.Body["fields"] : FJsonDoc::array())
+				{
+					Fields[Model.Name].insert(Field["name"].get<std::string>());
+				}
+				for (const st_id Id : Ids[Model.Name])
+				{
+					if (Ask(Model.Name, "read", {{"ids", {Id}}, {"fields", FJsonDoc::array()}}).Status == 200)
+					{
+						Reads[Model.Name].insert(Id);
+					}
+				}
+			}
+			for (const FModelFacts& Model : Models)
+			{
+				const std::string Where = One.Name + " " + Model.Name;
+				const std::set<st_id>& Mine = Reads[Model.Name];
+				const std::set<st_id> There(Ids[Model.Name].begin(), Ids[Model.Name].end());
+				const bool bReads = !Mine.empty();
+				const auto Only = [&](const char* Way, const std::set<st_id>& Given)
+				{
+					for (const st_id Id : Given)
+					{
+						Hold(Mine.count(Id) || !There.count(Id), Where, std::string(Way) + " gives record " + std::to_string(Id) + ", which they may not read");
+					}
+				};
+				if (Fields[Model.Name].empty())
+				{ // not there for them: as a model that does not exist, whatever is asked of it
+					Hold(Mine.empty(), Where, "is not described to them, and yet read");
+					for (const std::string& Path : Server::Paths())
+					{
+						const std::string Begins = "/api/models/<model>/";
+						if (Path.rfind(Begins, 0) == 0 && Path.find('<', Begins.size()) == std::string::npos)
+						{
+							SameAnswer(One.Who, "POST", "/api/models/@/" + Path.substr(Begins.size()), R"({"ids": [#]})", Model.Name, "zz.zz", {1});
+						}
+					}
+					SameAnswer(One.Who, "GET", "/api/models/@", "", Model.Name, "zz.zz");
+					SameAnswer(One.Who, "POST", "/api/models/@/call/unlink", R"({"ids": [#]})", Model.Name, "zz.zz", {1});
+					continue;
+				}
+				const FRemote Found = Ask(Model.Name, "search", {{"active_test", false}, {"limit", 100000}});
+				const FRemote Counted = Ask(Model.Name, "count", Archived);
+				const FRemote Rows = Ask(Model.Name, "search_read", {{"active_test", false}, {"limit", 100000}});
+				const FRemote Named = Ask(Model.Name, "name_search", {{"name", ""}, {"limit", 100000}});
+				const FRemote Alive = Ask(Model.Name, "exists", {{"ids", Ids[Model.Name]}});
+				const FRemote Grouped = Ask(Model.Name, "read_group", {{"groupby", FJsonDoc::array()}, {"aggregates", {"__count"}}, {"context", {{"active_test", false}}}});
+				if (Found.Status != 200)
+				{
+					Hold(!bReads, Where, "reads records by id and may not search: " + Found.Body.dump());
+					Hold(Counted.Status != 200 && Rows.Status != 200 && Named.Status != 200 && Grouped.Status != 200, Where, "may not search, and is answered another way");
+					continue;
+				}
+				const std::set<st_id> Given = IdsOf(Found.Body["ids"]);
+				Only("search", Given);
+				for (const st_id Id : Mine)
+				{
+					Hold(Given.count(Id) > 0, Where, "search leaves out record " + std::to_string(Id) + ", which they may read");
+				}
+				Hold(Counted.Body["count"] == Given.size(), Where, "count says " + Counted.Body.dump() + ", search finds " + std::to_string(Given.size()));
+				if (Named.Status == 200)
+				{
+					Only("name_search", IdsOf(Named.Body["result"]));
+				}
+				Hold(Alive.Status != 200 || IdsOf(Alive.Body["ids"]) == Mine, Where, "exists says " + Alive.Body.dump());
+				if (Grouped.Status == 200 && Grouped.Body.contains("groups") && !Grouped.Body["groups"].empty())
+				{
+					Hold(Grouped.Body["groups"][0][0] == Given.size(), Where, "read_group counts " + Grouped.Body.dump() + ", search finds " + std::to_string(Given.size()));
+				}
+				for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+				{ // grouped by a link, the records add up and none is refused for what it links to
+					if (Field.Type != ST_F_MANY2ONE || !Field.bStored || !Fields[Model.Name].count(Field.Name))
+					{
+						continue;
+					}
+					const FRemote By = Ask(Model.Name, "read_group", {{"groupby", FJsonDoc::array({Field.Name})}, {"aggregates", {"__count"}}, {"context", {{"active_test", false}}}});
+					size_t Sum = 0;
+					for (const FJsonDoc& Line : By.Status == 200 ? By.Body["groups"] : FJsonDoc::array())
+					{
+						Sum += Line[1].get<size_t>();
+					}
+					Hold(Sum == Given.size(), Where, "grouped by " + Field.Name + " gives " + std::to_string(Sum) + " of " + std::to_string(Given.size()) + " records: " + By.Body.dump());
+				}
+				// Each record whole: the fields they are told of and no others, and in its lists only what they may read.
+				Hold(Rows.Status == 200 && Rows.Body["records"].size() == Given.size(), Where, "search_read: " + Rows.Body.dump());
+				for (const FJsonDoc& Row : Rows.Status == 200 ? Rows.Body["records"] : FJsonDoc::array())
+				{
+					std::set<std::string> Names;
+					for (auto Item = Row.begin(); Item != Row.end(); ++Item)
+					{
+						Names.insert(Item.key());
+					}
+					Names.erase("id");
+					std::set<std::string> Told = Fields[Model.Name];
+					Told.erase("id");
+					Hold(Names == Told, Where, "search_read sends other fields than fields_get tells of");
+					for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+					{
+						if (Field.bPart && Row.contains(Field.Name) && Row[Field.Name].is_object())
+						{ // the lines of an order are no way to read an order that is hidden
+							const st_id Whole = Row[Field.Name]["id"].get<st_id>();
+							const std::vector<st_id>& Other = Ids[Field.Comodel];
+							Hold(std::find(Other.begin(), Other.end(), Whole) == Other.end() || Reads[Field.Comodel].count(Whole), Where, "record " + Row["id"].dump() + " is read, and is a part of " + Field.Comodel + "(" + std::to_string(Whole) + "), which they may not read");
+						}
+						if (!Field.bMany || !Row.contains(Field.Name))
+						{
+							continue;
+						}
+						for (const FJsonDoc& Linked : Row[Field.Name])
+						{
+							const std::vector<st_id>& Other = Ids[Field.Comodel];
+							const bool bKnown = std::find(Other.begin(), Other.end(), Linked.get<st_id>()) != Other.end();
+							Hold(!bKnown || Reads[Field.Comodel].count(Linked.get<st_id>()), Where, "record " + Row["id"].dump() + " lists " + Field.Name + " " + Linked.dump() + " (" + Field.Comodel + "), which they may not read");
+						}
+					}
+				}
+				// A field kept from them is one that does not exist, in every place a field is named.
+				const FRemote Screens = Ask(Model.Name, "get_views", FJsonDoc::object());
+				for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+				{
+					if (Fields[Model.Name].count(Field.Name) || Field.Name == "id")
+					{
+						continue;
+					}
+					const st_id Any = bReads ? *Mine.begin() : 1;
+					for (const char* Body : {R"({"fields": ["@"]})", R"({"domain": [["@", "=", "x"]]})", R"({"domain": [["@", "!=", false]]})", R"({"order": "@ desc"})"})
+					{
+						SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/search", Body, Field.Name, "zz_none");
+					}
+					SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/read", R"({"ids": [#], "fields": ["@"]})", Field.Name, "zz_none", {Any});
+					SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/read_group", R"({"groupby": ["@"]})", Field.Name, "zz_none");
+					SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/read_group", R"({"groupby": [], "aggregates": ["@:max"]})", Field.Name, "zz_none");
+					SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/write", R"({"ids": [#], "values": {"@": "x"}})", Field.Name, "zz_none", {Any});
+					SameAnswer(One.Who, "POST", "/api/models/" + Model.Name + "/onchange", R"({"values": {"@": "x"}, "field": "@"})", Field.Name, "zz_none");
+					Hold(Screens.Status != 200 || !Has(Screens.Body.dump(), ("name=\\\"" + Field.Name + "\\\"").c_str()), Where, "a screen names " + Field.Name + ", which is kept from them");
+				}
+			}
+		}
+	});
+
+	Run("every model: what a user may not change stays as it is, whichever way they try", [&]
+	{
+		FEveryWorld W;
+		const std::vector<FModelFacts> Models = EveryModel();
+		std::map<std::string, st_id> Last;
+		AsSystem([&](FEnv& Env)
+		{
+			for (const FModelFacts& Model : Models)
+			{
+				Last[Model.Name] = Base::Search(Env[Model.Name], FDomain().OrderBy("id desc").Limit(1).WithArchived()).Id();
+			}
+		});
+		for (const FWhoAsks& One : W.People)
+		{
+			const std::map<std::string, std::string> Before = WholeDatabase();
+			int Tried = 0;
+			for (const FModelFacts& Model : Models)
+			{
+				const FRemote Told = AskAs(One.Who, "GET", "/api/models/" + Model.Name);
+				const FJsonDoc May = Told.Status == 200 ? Told.Body["may"] : FJsonDoc{{"create", false}, {"write", false}, {"unlink", false}};
+				const FJsonDoc Id = IdList({Last[Model.Name]}), Nothing = FJsonDoc::object();
+				const auto Refuse = [&](const std::string& Action, const FJsonDoc& Body)
+				{
+					++Tried;
+					const FRemote Got = On(One.Who, Model.Name, Action, Body);
+					Hold(Got.Status >= 400 && Got.Status < 500, One.Name + " " + Model.Name + "/" + Action, "may not, and is answered " + std::to_string(Got.Status) + " " + Got.Body.dump());
+				};
+				if (May["create"] == false)
+				{
+					Refuse("create", {{"values", Nothing}});
+					Refuse("create", {{"values", FJsonDoc::array({Nothing, Nothing})}});
+					Refuse("copy", {{"ids", Id}});
+					Refuse("call/create", {{"args", FJsonDoc::array({Nothing})}});
+				}
+				if (May["write"] == false)
+				{
+					for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+					{
+						if (Field.Type == ST_F_CHAR && Field.bStored)
+						{
+							Refuse("write", {{"ids", Id}, {"values", {{Field.Name, "taken over"}}}});
+							Refuse("call/write", {{"ids", Id}, {"args", FJsonDoc::array({{{Field.Name, "taken over"}}})}});
+							break;
+						}
+					}
+				}
+				if (May["unlink"] == false)
+				{
+					Refuse("unlink", {{"ids", Id}});
+					Refuse("call/unlink", {{"ids", Id}});
+				}
+			}
+			const std::string Changed = Differences(Before, WholeDatabase());
+			Hold(Changed.empty(), One.Name, "refused, and yet: " + Changed);
+			Hold(One.Name == "admin" || Tried > 50, One.Name, "only " + std::to_string(Tried) + " attempts were made");
+		}
+	});
+}
+
+static const FArea GArea("every", {}, []
+{
+	EveryPathTests();
+	EveryModelTests();
+});

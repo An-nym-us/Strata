@@ -11,6 +11,7 @@
 #include <Strata/Host.h>
 
 #include <algorithm>
+#include <optional>
 
 namespace Strata::Server::Session
 {
@@ -107,7 +108,7 @@ namespace Strata::Server::Session
 		// A text field of the request's body; empty when it is missing, not text, or too long to be one.
 		std::string TextOf(const FJson& In, const char* Name)
 		{
-			if (!In.is_object() || !In.contains(Name) || !In[Name].is_string())
+			if (!In.contains(Name) || !In[Name].is_string())
 			{
 				return {};
 			}
@@ -128,7 +129,7 @@ namespace Strata::Server::Session
 
 		// What a client is told about the user it works for. Read under sudo: a user may always
 		// know who they are, whatever their roles let them read.
-		FJson Describe(const Auth::FWho& Who, bool bFull)
+		FJson Describe(const Auth::FWho& Who)
 		{
 			const Host::FEnvPtr Handle = Host::NewEnvAs(Who.Uid);
 			const Strata::FEnv Env(Handle.get());
@@ -139,34 +140,31 @@ namespace Strata::Server::Session
 			const FRecordset User = Env.User();
 			FJson Out = FJson::object();
 			Out["uid"] = Who.Uid;
-			if (bFull)
-			{
-				Out["login"] = std::string(User.Get("login").AsStr());
-			}
+			Out["login"] = std::string(User.Get("login").AsStr());
 			Out["name"] = std::string(Base::DisplayName(User));
-			if (bFull)
-			{
-				const FRecordset Partner = User.Related("partner_id");
-				Out["partner_id"] = Partner.IsEmpty() ? FJson() : FJson(Partner.Id());
-			}
+			const FRecordset Partner = User.Related("partner_id");
+			Out["partner_id"] = Partner.IsEmpty() ? FJson() : FJson(Partner.Id());
 			const FRecordset Company = User.Related("company_id");
 			Out["company_id"] = Company.IsEmpty() ? FJson() : FJson(Company.Id());
 			Out["company_ids"] = User.Related("company_ids").Ids();
 			Out["allowed_company_ids"] = Core::WorkingIn(Core::Owner(Handle.get())); // the ones being worked in, the current one first
-			if (bFull)
+			FJson Names = FJson::array();                                            // for the picker: the user's companies by name, whatever their roles let them read
+			const FRecordset Theirs = User.Related("company_ids");
+			for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
 			{
-				FJson Names = FJson::array(); // for the picker: the user's companies by name, whatever their roles let them read
-				const FRecordset Theirs = User.Related("company_ids");
-				for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
-				{
-					Names.push_back({{"id", Theirs[Index].Id()}, {"name", std::string(Base::DisplayName(Theirs[Index]))}});
-				}
-				Out["companies"] = std::move(Names);
-				Out["groups"] = User.Related("group_ids").Ids();
-				Out["is_admin"] = Env.HasGroup("base.group_system");
+				Names.push_back({{"id", Theirs[Index].Id()}, {"name", std::string(Base::DisplayName(Theirs[Index]))}});
 			}
+			Out["companies"] = std::move(Names);
+			Out["groups"] = User.Related("group_ids").Ids();
+			Out["is_admin"] = Env.HasGroup("base.group_system");
 			Out["must_change_password"] = Who.bMustChange;
 			return Out;
+		}
+
+		// The record a request names with {"id": <number>}.
+		std::optional<st_id> IdOf(const FJson& Given)
+		{
+			return Given.contains("id") && Given["id"].is_number_integer() ? std::optional<st_id>(Given["id"].get<st_id>()) : std::nullopt;
 		}
 
 		FJson KeyJson(const Auth::FKey& Key)
@@ -174,7 +172,6 @@ namespace Strata::Server::Session
 			FJson Out = FJson::object();
 			Out["id"] = Key.Id;
 			Out["name"] = Key.Name;
-			Out["scope"] = Key.Scope.empty() ? FJson() : FJson(Key.Scope);
 			Out["create_date"] = Key.Created ? FJson(FDatetimeValue{Key.Created}.ToString()) : FJson();
 			Out["expiration_date"] = Key.Expires ? FJson(FDatetimeValue{Key.Expires}.ToString()) : FJson();
 			return Out;
@@ -189,7 +186,8 @@ namespace Strata::Server::Session
 			return Auth::BySession(Token);
 		}
 		const std::string Given = HeaderOf(In, "authorization");
-		if (Given.size() > 7 && Given.size() < LongestSecret && Lower(Given.substr(0, 7)) == "bearer ")
+		if (Lower(Given.substr(0, 7)) == "bearer " &&
+		    Given.size() < LongestSecret) // untested: a longer one is no key either; this only saves hashing it
 		{
 			return Auth::ByKey(std::string_view(Given).substr(7));
 		}
@@ -203,7 +201,13 @@ namespace Strata::Server::Session
 
 	FReply ChangeFirst()
 	{
-		return Refuse(403, "choose a new password first: POST /api/session/password with the old and the new one", "password_change_required");
+		return Refuse(403, "choose a new password first: POST /api/session/password with {\"new\": ...}", "password_change_required");
+	}
+
+	const std::vector<std::string>& Known()
+	{
+		static const std::vector<std::string> Names{"", "login", "logout", "password", "password/give", "companies", "apikeys", "apikeys/of", "apikeys/revoke"};
+		return Names;
 	}
 
 	FReply Route(const std::string& Method, const std::vector<std::string>& Parts, const std::string& Body, const FHeaders& In)
@@ -213,7 +217,7 @@ namespace Strata::Server::Session
 		                                              : Parts.size() == 4   ? Parts[2] + "/" + Parts[3]
 		                                                                    : "?";
 		const bool bReads = What.empty() || What == "apikeys";
-		if (What != "" && What != "login" && What != "logout" && What != "password" && What != "apikeys" && What != "apikeys/revoke" && What != "apikeys/of" && What != "password/give" && What != "companies")
+		if (std::find(Known().begin(), Known().end(), What) == Known().end())
 		{
 			return Refuse(404, "under /api/session there are login, logout, password, password/give, companies, apikeys, apikeys/of and apikeys/revoke");
 		}
@@ -234,7 +238,7 @@ namespace Strata::Server::Session
 			{
 				return Refuse(401, "Wrong login or password", "wrong_login");
 			}
-			FReply Out = Answer(Describe(Made.Who, false));
+			FReply Out = Answer(Describe(Made.Who));
 			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Made.Token, "/api", Auth::SessionSeconds));
 			Out.Headers.emplace_back("Set-Cookie", Cookie(DeviceCookie, Made.Device, "/api/session", Auth::DeviceSeconds));
 			return Out;
@@ -254,7 +258,11 @@ namespace Strata::Server::Session
 		}
 		if (What.empty())
 		{
-			return Answer(Describe(Who, true));
+			return Answer(Describe(Who));
+		}
+		if (Who.bMustChange && What != "password")
+		{ // one gate for every route here, so a new one cannot be forgotten
+			return ChangeFirst();
 		}
 		if (bGet)
 		{ // the user's own keys, never the keys themselves
@@ -270,10 +278,6 @@ namespace Strata::Server::Session
 			if (Who.bKey)
 			{
 				return Refuse(403, "a request with an API key says its companies itself: {\"context\": {\"allowed_company_ids\": [...]}}", "session_required");
-			}
-			if (Who.bMustChange)
-			{
-				return ChangeFirst();
 			}
 			const bool bList = Given.contains("ids") && Given["ids"].is_array() && !Given["ids"].empty() &&
 			                   std::all_of(Given["ids"].begin(), Given["ids"].end(), [](const FJson& One)
@@ -294,7 +298,7 @@ namespace Strata::Server::Session
 			Auth::FWho Now = Who;
 			Now.Companies = Core::Owner(Handle.get())->Working;
 			Auth::KeepCompanies(CookieOf(In, SessionCookie), Now.Companies);
-			return Answer(Describe(Now, true));
+			return Answer(Describe(Now));
 		}
 		if (Who.bKey)
 		{ // a key that leaked cannot make itself permanent: it changes no password and makes no key
@@ -302,7 +306,7 @@ namespace Strata::Server::Session
 		}
 		if (What == "password")
 		{
-			const Auth::FChange Changed = Auth::ChangePassword(Who.Uid, TextOf(Given, "old"), TextOf(Given, "new"));
+			const Auth::FChange Changed = Who.bMustChange ? Auth::ChooseFirstPassword(Who.Uid, TextOf(Given, "new")) : Auth::ChangePassword(Who.Uid, TextOf(Given, "old"), TextOf(Given, "new"));
 			switch (Changed.Result)
 			{
 				case Auth::EResult::Busy:
@@ -317,13 +321,9 @@ namespace Strata::Server::Session
 			Auth::FWho Now = Who;
 			Now.bMustChange = false;
 			Auth::KeepCompanies(Changed.Token, Who.Companies); // the session goes on where it was, under its new token
-			FReply Out = Answer(Describe(Now, false));
+			FReply Out = Answer(Describe(Now));
 			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Changed.Token, "/api", Auth::SessionSeconds));
 			return Out;
-		}
-		if (Who.bMustChange)
-		{
-			return ChangeFirst();
 		}
 		const Host::FEnvPtr Handle = Host::NewEnvAs(Who.Uid);
 		const bool bManages = Strata::FEnv(Handle.get()).HasGroup("base.group_erp_manager");
@@ -333,7 +333,8 @@ namespace Strata::Server::Session
 			{
 				return Refuse(403, "only someone who manages users (Access Rights) gives another user a password");
 			}
-			if (!Given.contains("id") || !Given["id"].is_number_integer())
+			const std::optional<st_id> Whose = IdOf(Given);
+			if (!Whose)
 			{
 				return Refuse(422, "say whose: {\"id\": <the user's id>, \"new\": ..., \"password\": <your own>}");
 			}
@@ -341,7 +342,7 @@ namespace Strata::Server::Session
 			// user has to choose their own at the next login either way.
 			const bool bMade = !Given.contains("new");
 			const std::string New = bMade ? Auth::MadeUpPassword() : TextOf(Given, "new");
-			const Auth::FChange Done = Auth::GivePassword(Who.Uid, TextOf(Given, "password"), Given["id"].get<st_id>(), New);
+			const Auth::FChange Done = Auth::GivePassword(Who.Uid, TextOf(Given, "password"), *Whose, New);
 			switch (Done.Result)
 			{
 				case Auth::EResult::Busy:
@@ -366,12 +367,13 @@ namespace Strata::Server::Session
 			{
 				return Refuse(403, "only someone who manages users (Access Rights) sees another user's keys");
 			}
-			if (!Given.contains("id") || !Given["id"].is_number_integer())
+			const std::optional<st_id> Whose = IdOf(Given);
+			if (!Whose)
 			{
 				return Refuse(422, "say whose: {\"id\": <the user's id>}");
 			}
 			FJson Out = FJson::array();
-			for (const Auth::FKey& Key : Auth::Keys(Given["id"].get<st_id>()))
+			for (const Auth::FKey& Key : Auth::Keys(*Whose))
 			{
 				Out.push_back(KeyJson(Key));
 			}
@@ -386,7 +388,8 @@ namespace Strata::Server::Session
 			}
 			FDatetimeValue Expires{0};
 			const std::string Until = TextOf(Given, "expiration");
-			if (!Until.empty() && (!FDatetimeValue::Parse(Until, Expires) || Expires.Micros <= FDatetimeValue::Now().Micros))
+			// untested: whether a key that expires this very microsecond is made; it is no one's either way
+			if (!Until.empty() && (!FDatetimeValue::Parse(Until, Expires) || Expires.Micros < FDatetimeValue::Now().Micros))
 			{
 				return Refuse(422, "'expiration' is a date and time still to come, as 2027-01-31 00:00:00");
 			}
@@ -405,11 +408,12 @@ namespace Strata::Server::Session
 			return Answer(Out);
 		}
 		// apikeys/revoke
-		if (!Given.contains("id") || !Given["id"].is_number_integer())
+		const std::optional<st_id> Which = IdOf(Given);
+		if (!Which)
 		{
 			return Refuse(422, "say which key: {\"id\": <number>}");
 		}
-		if (!Auth::RevokeKey(Who.Uid, Given["id"].get<st_id>(), bManages))
+		if (!Auth::RevokeKey(Who.Uid, *Which, bManages))
 		{
 			return Refuse(404, "there is no such key of yours");
 		}

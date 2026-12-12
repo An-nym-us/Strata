@@ -1,0 +1,397 @@
+// What every test file shares: the checks (CHECK, CHECK_EQ, CHECK_ERROR, CHECK_ACCESS), starting a
+// database, asking the server as someone, and the list of areas. Each test runs alone in a process
+// of its own (tools/tests.mjs), so it starts with nothing installed and sets up what it needs.
+#pragma once
+
+#include <contacts/Contacts.h>
+#include <sale/Sale.h>
+#include <Strata/Base.h>
+#include <Strata/BaseModels.h>
+#include <Strata/Model.h>
+#include <Strata/Host.h>
+#include <Strata/Sdk.h>
+#include <Strata/Server.h>
+
+#include <Auth.h>
+#include <Core.h>
+#include <Crypto.h>
+#include <json.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace Strata;
+
+// ---- checks and tests ----------------------------------------------------------
+
+inline int GChecks = 0, GFailed = 0;
+inline std::string GTest;                 // the test that runs
+inline std::string GPostgres;             // libpq connection settings; empty: records are kept in memory
+inline std::vector<std::string> GMounted; // the app libraries mounted from disk
+
+// One area's tests: a function that calls Run() for each, and the apps compiled into the area's
+// file, which every test may install. Made once per area, at file level.
+struct FArea
+{
+	FArea(const char* Name, std::vector<st_entry_fn> Apps, void (*Tests)());
+};
+// How many seconds this thread's own code has run, other programs' turns and the system's work left
+// out: a limit on it holds however busy the computer is.
+double Worked();
+// What a limit in seconds is multiplied by: the sanitizers look at every access to memory, and are
+// there to find wrong ones, not to say how fast the code is.
+#if defined(__SANITIZE_ADDRESS__)
+inline constexpr double Slower = 10;
+#elif defined(__has_feature)
+#	if __has_feature(address_sanitizer)
+inline constexpr double Slower = 10;
+#	else
+inline constexpr double Slower = 1;
+#	endif
+#else
+inline constexpr double Slower = 1;
+#endif
+// Says why a test does nothing here (it needs PostgreSQL, say); a test that checks nothing fails otherwise.
+void Skip(const char* Why);
+
+// Runs one test; `Name` says in a sentence what holds. Only the test this process was started for runs.
+void Run(const char* Name, const std::function<void()>& Body);
+
+inline void Fail(const char* File, int Line, const std::string& What)
+{
+	++GFailed;
+	std::cout << "  FAIL " << GTest << " (" << File << ":" << Line << "): " << What << "\n";
+}
+template <class T>
+inline std::string Show(const T& Value)
+{
+	std::ostringstream Out;
+	Out << Value;
+	return Out.str();
+}
+inline std::string Show(const std::vector<st_id>& Ids)
+{
+	std::string Text = "[";
+	for (st_id Id : Ids)
+	{
+		Text += (Text.size() > 1 ? ", " : "") + std::to_string(Id);
+	}
+	return Text + "]";
+}
+inline std::string Show(const std::vector<std::string>& List)
+{
+	std::string Text = "[";
+	for (const auto& Item : List)
+	{
+		Text += (Text.size() > 1 ? ", " : "") + Item;
+	}
+	return Text + "]";
+}
+#define CHECK(Condition)                          \
+	do                                            \
+	{                                             \
+		++GChecks;                                \
+		if (!(Condition))                         \
+			Fail(__FILE__, __LINE__, #Condition); \
+	} while (0)
+#define CHECK_EQ(Actual, Expected)                                                                                             \
+	do                                                                                                                         \
+	{                                                                                                                          \
+		++GChecks;                                                                                                             \
+		auto ActualValue = (Actual);                                                                                           \
+		decltype(ActualValue) ExpectedValue = (Expected);                                                                      \
+		if (!(ActualValue == ExpectedValue))                                                                                   \
+			Fail(__FILE__, __LINE__, std::string(#Actual) + " is " + Show(ActualValue) + ", expected " + Show(ExpectedValue)); \
+	} while (0)
+// The call must fail with an error whose message contains `Part`.
+#define CHECK_ERROR(Part, ...)                                                                    \
+	do                                                                                            \
+	{                                                                                             \
+		++GChecks;                                                                                \
+		try                                                                                       \
+		{                                                                                         \
+			__VA_ARGS__;                                                                          \
+			Fail(__FILE__, __LINE__, "expected an error containing '" + std::string(Part) + "'"); \
+		}                                                                                         \
+		catch (const FError& Caught)                                                              \
+		{                                                                                         \
+			if (std::string(Caught.what()).find(Part) == std::string::npos)                       \
+				Fail(__FILE__, __LINE__, std::string("wrong error: ") + Caught.what());           \
+		}                                                                                         \
+	} while (0)
+
+// The call must be refused as Odoo's AccessError (an FAccessError), with a message containing `Part`.
+#define CHECK_ACCESS(Part, ...)                                                                             \
+	do                                                                                                      \
+	{                                                                                                       \
+		++GChecks;                                                                                          \
+		try                                                                                                 \
+		{                                                                                                   \
+			__VA_ARGS__;                                                                                    \
+			Fail(__FILE__, __LINE__, "expected an access error containing '" + std::string(Part) + "'");    \
+		}                                                                                                   \
+		catch (const FAccessError& Caught)                                                                  \
+		{                                                                                                   \
+			if (std::string(Caught.what()).find(Part) == std::string::npos)                                 \
+				Fail(__FILE__, __LINE__, std::string("wrong access error: ") + Caught.what());              \
+		}                                                                                                   \
+		catch (const FError& Caught)                                                                        \
+		{                                                                                                   \
+			Fail(__FILE__, __LINE__, std::string("refused, but not as an access error: ") + Caught.what()); \
+		}                                                                                                   \
+	} while (0)
+
+// ---- databases -----------------------------------------------------------------
+
+using FStrings = std::vector<std::string>;
+inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
+{
+	std::string Err;
+	bool bOk = Host::Install(Apps, Err);
+	if (Why)
+	{
+		*Why = Err;
+	}
+	else if (!bOk)
+	{
+		std::cout << "    install: " << Err << "\n";
+	}
+	return bOk;
+}
+
+// Starts the database over on the given storage, with nothing installed.
+inline bool Start(const std::string& Storage)
+{
+	std::string Err;
+	Host::Close(Err); // it may not be open yet
+	Err.clear();
+	if (!Host::Open(Storage, Err))
+	{
+		std::cout << "    open: " << Err << "\n";
+		return false;
+	}
+	return true;
+}
+
+// An empty in-memory database with just these apps.
+inline bool Fresh(const FStrings& Apps, std::string* Why = nullptr)
+{
+	return Start("memory") && Install(Apps, Why);
+}
+
+// Storage in a schema no test and no earlier run has used: named by this process and a count.
+std::string FreshSchema(const char* Name);
+// Where a test keeps its records: in memory, or on PostgreSQL in a schema of its own.
+inline std::string Storage(const char* Name)
+{
+	return GPostgres.empty() ? std::string("memory") : FreshSchema(Name);
+}
+// A test's first line: a database of its own with these apps installed, or the test ends here.
+inline void Begin(const FStrings& Apps)
+{
+	std::string Why;
+	if (!Start(Storage("own")) || !Install(Apps, &Why))
+	{
+		throw FError("the test's database could not be set up: " + Why);
+	}
+}
+FStrings StoredColumns(const std::string& Storage, const std::string& Table);
+
+inline FStrings NamesOf(FRecordset Records)
+{
+	FStrings Out;
+	for (FRecordset Record : Records)
+	{
+		Out.emplace_back(Record.Get("name").AsStr());
+	}
+	return Out;
+}
+
+inline std::vector<st_id> Sorted(std::vector<st_id> Ids)
+{
+	std::sort(Ids.begin(), Ids.end());
+	return Ids;
+}
+
+// ---- the server, asked in this process ------------------------------------------
+
+using FJsonDoc = nlohmann::json;
+
+struct FRemote
+{
+	int Status;
+	FJsonDoc Body;
+	std::string Error() const
+	{
+		return Body.is_object() && Body.contains("error") ? Body["error"].value("message", std::string()) : std::string();
+	}
+};
+inline FJsonDoc J(const char* Text)
+{
+	return FJsonDoc::parse(Text);
+}
+inline FJsonDoc IdList(std::initializer_list<st_id> Ids)
+{
+	FJsonDoc Out = FJsonDoc::array();
+	for (st_id Id : Ids)
+	{
+		Out.push_back(Id);
+	}
+	return Out;
+}
+// The value of a cookie an answer sets; empty when it sets none of that name.
+inline std::string CookieSet(const Server::FReply& Reply, const std::string& Name)
+{
+	for (const auto& [Key, Value] : Reply.Headers)
+	{
+		if (Key == "Set-Cookie" && Value.rfind(Name + "=", 0) == 0)
+		{
+			return Value.substr(Name.size() + 1, Value.find(';') - Name.size() - 1);
+		}
+	}
+	return {};
+}
+// Logs in and gives the headers a request of that user carries. Empty when the login is refused.
+inline Server::FHeaders LogIn(const std::string& Login, const std::string& Password)
+{
+	const Server::FReply Reply = Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump());
+	const std::string Token = CookieSet(Reply, "session_id");
+	return Token.empty() ? Server::FHeaders{} : Server::FHeaders{{"Cookie", "session_id=" + Token}};
+}
+// The tests' own requests are the administrator's, logged in once per database: the system
+// gives admin a password of the tests' and takes the "must change it" mark off.
+inline const char* AdminPassword = "the tests' own admin password";
+inline Server::FHeaders GAdmin;
+inline Server::FReply Asked(const std::string& Method, const std::string& Path, const std::string& Body)
+{
+	Server::FReply Reply = Server::Handle(Method, Path, Body, GAdmin);
+	if (Reply.Status == 401 && Reply.Body.find("login_required") != std::string::npos)
+	{ // a new database since the last request: log in again
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPassword}, {"must_change_password", false}}));
+			Env.Commit();
+		}
+		GAdmin = LogIn("admin", AdminPassword);
+		Reply = Server::Handle(Method, Path, Body, GAdmin);
+	}
+	return Reply;
+}
+// The headers of the administrator's session, for requests sent over the network.
+inline Server::FHeaders AdminHeaders(const Server::FHeaders& More = {})
+{
+	Asked("GET", "/api", "");
+	Server::FHeaders All = GAdmin;
+	All.insert(All.end(), More.begin(), More.end());
+	return All;
+}
+// A request answered in this process, without the network.
+inline FRemote Remote(const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
+{
+	const Server::FReply Reply = Asked(Method, Path, Body.is_null() ? std::string() : Body.dump());
+	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body)};
+}
+inline FRemote Post(const std::string& Path, const FJsonDoc& Body = FJsonDoc::object())
+{
+	return Remote("POST", Path, Body);
+}
+inline FRemote Get(const std::string& Path)
+{
+	return Remote("GET", Path);
+}
+inline bool Has(const std::string& Text, const char* Part)
+{
+	return Text.find(Part) != std::string::npos;
+}
+
+// The request must be refused with this status and a message containing `Part`.
+#define REFUSED(Path, Body, Code, Part) Refused(__LINE__, Path, Body, Code, Part)
+inline void Refused(int Line, const std::string& Path, const char* Body, int Code, const char* Part)
+{
+	const Server::FReply Reply = Asked("POST", Path, Body);
+	const FRemote Remote{Reply.Status, FJsonDoc::parse(Reply.Body)};
+	++GChecks;
+	if (Remote.Status != Code || !Has(Remote.Error(), Part))
+	{
+		Fail(__FILE__, Line, std::string(Body) + " answered " + std::to_string(Remote.Status) + ": " + Remote.Error());
+	}
+}
+
+// A request as someone (the headers LogIn() gave), or as no one.
+inline FRemote AskAs(const Server::FHeaders& Who, const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
+{
+	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump(), Who);
+	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body, nullptr, false)};
+}
+inline std::string CodeOf(const FRemote& Answer)
+{
+	return Answer.Body.is_object() && Answer.Body.contains("error") ? Answer.Body["error"].value("code", std::string()) : std::string();
+}
+// JSON with each '#' replaced by the next id.
+inline FJsonDoc JF(const char* Text, std::initializer_list<st_id> Ids)
+{
+	std::string Out;
+	auto Next = Ids.begin();
+	for (const char* At = Text; *At; ++At)
+	{
+		if (*At == '#' && Next != Ids.end())
+		{
+			Out += std::to_string(*Next++);
+		}
+		else
+		{
+			Out += *At;
+		}
+	}
+	return FJsonDoc::parse(Out);
+}
+
+// Asks the same thing twice, once naming `Real` and once naming `Made` where the path or the body
+// has '@' ('#' in the body takes the next of `Ids`), and checks that the two answers are one, word
+// for word, the name itself aside: what is kept from someone is answered as what does not exist.
+// Gives the status both answers had.
+inline int SameAnswer(const Server::FHeaders& Who, const char* Method, const std::string& Path, const std::string& Body, const std::string& Real, const std::string& Made,
+                      std::initializer_list<st_id> Ids = {})
+{
+	const auto Told = [&](const std::string& Name)
+	{
+		const auto With = [&](std::string Text)
+		{
+			for (size_t At; (At = Text.find('@')) != std::string::npos;)
+			{
+				Text.replace(At, 1, Name);
+			}
+			return Text;
+		};
+		const FRemote Got = AskAs(Who, Method, With(Path), Body.empty() ? FJsonDoc(nullptr) : JF(With(Body).c_str(), Ids));
+		std::string Said = Got.Body.dump();
+		const auto InWord = [&](size_t At)
+		{ return At < Said.size() && (std::isalnum(static_cast<unsigned char>(Said[At])) || Said[At] == '_'); };
+		for (size_t At = 0; (At = Said.find(Name, At)) != std::string::npos; ++At)
+		{ // the name itself, not a longer one it is part of ("key" in "apikeys")
+			if (!InWord(At - 1) && !InWord(At + Name.size()))
+			{
+				Said.replace(At, Name.size(), "@");
+			}
+		}
+		return std::to_string(Got.Status) + " " + Said;
+	};
+	const std::string Kept = Told(Real), Missing = Told(Made);
+	CHECK_EQ(Kept, Missing);
+	return std::atoi(Kept.c_str());
+}

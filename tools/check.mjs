@@ -14,11 +14,15 @@
 //   access     the host reads storage only where a comment says which access check covers it;
 //              lists the models no access row names (administrators only)
 //   repeats    no block of code is written twice
+//   rights     says which lines of tests/snapshots (who may do what, what is stored) changed since the last commit
 //   format     the C++ is formatted as .clang-format says
 //   client     the web client's unit tests pass
 // With --all:
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
 //              when STRATA_TEST_POSTGRES and STRATA_PG_ROOT are set, on PostgreSQL
+//   noticed    every line of C++ changed since the last commit is broken in every way there is, and some
+//              test notices each time (tools/noticed.mjs): code without a test that watches it stops here
+//   screens    every screen of the web client, opened in a browser as each kind of user (tools/screens.mjs)
 //   texts      the translation files hold exactly the texts the code has now
 //   sanitize   host, apps and tests built with the sanitizers (address with cl; address and
 //              undefined behaviour with clang-cl), the whole suite run under each, and a planted
@@ -36,6 +40,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { probe } from './breaks.mjs'
 import { cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
 
 const all = process.argv.includes('--all')
@@ -290,6 +295,16 @@ function objectFeatures(path) {
   return undefined
 }
 
+// ---- rights -----------------------------------------------------------------------------
+// Nothing fails here: the tests compare the files with the product. This shows the person who commits
+// what was accepted, so that a right given away is read by somebody. Also: the tool that breaks the
+// code on purpose still reads it as it should.
+{
+  const diff = spawnSync('git', ['diff', '-U0', 'HEAD', '--', 'tests/snapshots'], { cwd: root, encoding: 'utf8' }).stdout || ''
+  const changed = diff.split('\n').filter((line) => /^[+-](?![+-]{2} )/.test(line))
+  report('rights', probe(), changed.length ? `changed since the last commit:\n${changed.map((line) => `        ${line}`).join('\n')}` : 'unchanged')
+}
+
 // ---- format -----------------------------------------------------------------------------
 {
   const candidates = [process.env.CLANG_FORMAT, 'clang-format']
@@ -347,6 +362,17 @@ if (all) {
   }
   report('build', problems, notes.join('; '))
 
+  // One of the checks that are programs of their own: their last line is the result.
+  const runTool = (name, args, env = process.env) => {
+    const run = spawnSync(process.execPath, [join(root, 'tools', `${name}.mjs`), ...args], { cwd: root, encoding: 'utf8', env, maxBuffer: 1 << 28 })
+    const lines = (run.stdout + run.stderr).split('\n').map((line) => line.trimEnd()).filter(Boolean)
+    const why = lines.filter((line) => /NOT NOTICED|FAIL|error/.test(line)).map((line) => line.trim())
+    report(name, run.status === 0 ? [] : why.length ? why : lines.slice(-10), run.status === 0 ? lines[lines.length - 1] : '')
+  }
+  if (process.platform === 'win32') {
+    runTool('noticed', [])
+  }
+
   // `strata gather` rewrites an app's template and keeps its .po files in line with it:
   // when that changes a file, a text was added or changed and nobody gathered since.
   const builtDir = process.env.STRATA_BUILD_DIR || join(root, 'build')
@@ -354,6 +380,7 @@ if (all) {
   const behind = []
   let gathered = 0
   if (existsSync(strata)) {
+    runTool('screens', [builtDir])
     for (const template of files.filter((file) => /^apps\/[^/]+\/i18n\/[^/]+\.pot$/.test(file))) {
       const folder = template.split('/').slice(0, 2).join('/')
       const mine = files.filter((file) => file.startsWith(`${folder}/i18n/`))

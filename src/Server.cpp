@@ -1530,14 +1530,8 @@ namespace Strata::Server
 					if (Cell.type == ST_REF && Column < Keys.size())
 					{ // a link: the record's id and its name, as a list shows it
 						const int Index = Model->Find(Intern(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
-						const FModelClass* Others = Index >= 0 ? Model->Fields[Index].Co : nullptr;
-						const st_id Id = Cell.u.i;
-						std::string Name;
-						if (Others)
-						{
-							Name = std::string(Base::DisplayName(FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(const_cast<FModelClass*>(Others)), &Id, 1))));
-						}
-						Line.push_back(FJson::array({Id, Name}));
+						FModelClass* Others = Index >= 0 ? Model->Fields[Index].Co : nullptr;
+						Line.push_back(FJson::array({Cell.u.i, Others ? DisplayName(Rq, Others, Cell.u.i) : std::string()}));
 						continue;
 					}
 					Line.push_back(Plain(Cell));
@@ -2207,6 +2201,14 @@ namespace Strata::Server
 			return Reply(bBatch ? Out : Out[0]);
 		}
 
+		// The first words after /api in the paths there are, besides /api/session, with what may follow.
+		const std::map<std::string, std::vector<std::string>>& Top()
+		{
+			static const std::map<std::string, std::vector<std::string>> Names{
+				{"actions", {"/<id>"}}, {"apps", {""}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}};
+			return Names;
+		}
+
 		FReply Route(const Core::Auth::FWho& Who, const std::string& Method, const std::string& Path, const std::string& Body)
 		{
 			const std::vector<std::string> Parts = SplitPath(Path);
@@ -2218,6 +2220,12 @@ namespace Strata::Server
 			if (!bGet && !bPost)
 			{
 				Fail(405, "use GET or POST");
+			}
+			// A path missing from Top() is never reached, so no path can be left off the list the tests walk.
+			// untested: the code below says the same of every path that is in neither
+			if (Parts.size() >= 2 && !Top().count(Parts[1]))
+			{
+				Fail(404, NoSuchPath(Parts[1])); // untested: as above
 			}
 			if (Parts.size() >= 2 && Parts[1] == "rpc")
 			{
@@ -2384,6 +2392,27 @@ namespace Strata::Server
 			}
 		}
 		return std::string();
+	}
+
+	std::vector<std::string> Paths()
+	{
+		std::vector<std::string> Out{"/api"};
+		for (const auto& [First, Rest] : Top())
+		{
+			for (const std::string& More : Rest)
+			{
+				Out.push_back("/api/" + First + More);
+			}
+		}
+		for (const std::string& Action : BuiltIn())
+		{
+			Out.push_back("/api/models/<model>/" + Action);
+		}
+		for (const std::string& More : Session::Known())
+		{
+			Out.push_back("/api/session" + (More.empty() ? "" : "/" + More));
+		}
+		return Out;
 	}
 
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)

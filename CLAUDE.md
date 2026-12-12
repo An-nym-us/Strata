@@ -19,11 +19,27 @@ Three rules keep this project from growing by repetition. They apply to every ch
 - C++ is in Unreal Engine style and formatted by `.clang-format`; the index reads the code line by line
   and depends on that formatting.
 
+## Tests: only those that notice something
+
+Nobody has to remember which tests a change needs: the checks refuse the change until they are right.
+
+- **A changed line of C++ no test watches fails** (`tools/noticed.mjs`): it breaks each changed line on purpose
+  and some test must fail. Write a test of the behaviour, at its edges (none, one too many, the wrong user,
+  the wrong company), not of the line. Where a break changes nothing a test could see, simplify the code, or
+  write the reason beside it: `// untested: <why>`.
+- **A new path, model, field or user role is tested by being there** (`tests/EveryModelTests.cpp`,
+  `tools/screens.mjs`): do not write by hand what those walks already ask of everything.
+- **Who may do what and what is stored are files** (`tests/snapshots/`). A change to either fails until it was
+  read and accepted with `tools\test.ps1 -Accept`; the quick check prints the changed lines. Say them to the owner.
+- A test that notices no break (`node tools/noticed.mjs --whole --tests`) is removed, not kept for its name.
+- Each test runs in a process of its own, in memory and on PostgreSQL, so none may lean on another.
+
 ## After writing: the project checks itself
 
 ```
 node tools/index.mjs                   rewrite the index
 node tools/check.mjs                   the quick checks, a few seconds: run after every change
+tools\test.ps1 -Quick [-Match <words>]  build and run the tests on both storages, one or two minutes
 node tools/check.mjs --all --cross     also builds everything and runs every test: run before every commit
 ```
 
@@ -33,7 +49,8 @@ storage directly only where a comment starting `// access:` says which access ch
 never make the system's environment (a request is always a user's), no block of code
 is written twice, the C++ is formatted, the client's unit tests pass. `--all` adds the client build, the
 C++ build and tests (in memory, on PostgreSQL when `STRATA_PG_ROOT` and `STRATA_TEST_POSTGRES` are set),
-that the translation files hold the texts the code has now, the whole suite again under the address and
+that some test notices every changed line of C++ being broken, every screen of the client opened in a real browser as
+each kind of user, that the translation files hold the texts the code has now, the whole suite again under the address and
 undefined-behaviour sanitizers, the protections read back from the built files, and 30 seconds of fuzzing
 per reader of outside text (tools/fuzz.ps1, Windows). `--cross` adds the sample apps built by the other
 compilers found. An input that made a fuzzer find something is kept in tests/fuzz/finds/ and replayed by

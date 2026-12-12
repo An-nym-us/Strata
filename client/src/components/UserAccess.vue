@@ -1,10 +1,11 @@
 <script>
-// On a user's form (`<widget name="user_access"/>`), for whoever manages users: give the user a
+// On a user's form (`<widget name="user_access"/>`), for whoever manages users: change the user's
 // password (typed, or made up by the server and shown once) and see or take away their API keys.
+// On their own form the person gets the screen everyone changes their own password on.
 // The server asks for the giver's own password and decides who may do any of it.
-import { inject, onMounted, reactive } from 'vue'
+import { computed, inject, onMounted, reactive } from 'vue'
 
-import { api } from '../api.js'
+import { api, session } from '../api.js'
 import { attempt, notify } from '../store.js'
 import { problemText, t } from '../texts.js'
 import KeyList from './KeyList.vue'
@@ -15,6 +16,8 @@ export default {
   components: { KeyList, ShownOnce },
   setup() {
     const form = inject('form')
+    const self = computed(() => Boolean(session.user) && session.user.uid === form.id)
+    const changeOwn = () => (session.changing = true)
     const give = reactive({ make: true, fresh: '', own: '', busy: false, problem: '', made: '', done: false })
     const data = reactive({ keys: [] })
     const loadKeys = () =>
@@ -53,7 +56,7 @@ export default {
       await loadKeys()
     }
     onMounted(() => (form.id ? loadKeys() : null))
-    return { form, give, data, submit, revoke }
+    return { form, self, changeOwn, give, data, submit, revoke }
   },
 }
 </script>
@@ -61,22 +64,26 @@ export default {
 <template>
 <p v-if="!form.id" class="muted">{{ t('Save the user first.') }}</p>
 <div v-else class="access">
-  <form class="access-part" @submit.prevent="submit">
-    <div class="f-separator">{{ t('Give a password') }}</div>
+  <div v-if="self" class="access-part">
+    <div class="f-separator">{{ t('Change password') }}</div>
+    <button class="btn primary" type="button" @click="changeOwn">{{ t('Change password') }}</button>
+  </div>
+  <form v-else class="access-part" @submit.prevent="submit">
+    <div class="f-separator">{{ t('Change password') }}</div>
     <p class="muted">{{ t('They choose their own at the next login.') }}</p>
     <label class="access-choice"><input v-model="give.make" type="radio" :value="true" name="give-how"> {{ t('Make one up') }}</label>
     <label class="access-choice"><input v-model="give.make" type="radio" :value="false" name="give-how"> {{ t('Type one') }}</label>
     <div class="g-leaf access-fields">
       <template v-if="!give.make">
-        <label class="f-label" for="give-fresh">{{ t('Password for this user') }}</label>
+        <label class="f-label" for="give-fresh">{{ t('New password') }}</label>
         <div class="f-value"><input id="give-fresh" v-model="give.fresh" class="f-input" type="password" autocomplete="new-password" @input="give.problem = ''"></div>
       </template>
       <label class="f-label required" for="give-own">{{ t('Your own password') }}</label>
       <div class="f-value"><input id="give-own" v-model="give.own" class="f-input" type="password" autocomplete="current-password" required @input="give.problem = ''"></div>
     </div>
     <p v-if="give.problem" class="entry-problem" role="alert">{{ give.problem }}</p>
-    <button class="btn primary" type="submit" :disabled="give.busy">{{ t('Give password') }}</button>
-    <span v-if="give.done && !give.made" class="saved-tick" role="status">✓ {{ t('Password given') }}</span>
+    <button class="btn primary" type="submit" :disabled="give.busy">{{ t('Change password') }}</button>
+    <span v-if="give.done && !give.made" class="saved-tick" role="status">✓ {{ t('Password changed') }}</span>
     <shown-once v-if="give.made" :text="give.made" :hint="t('Pass this on now. It is shown this once.')"></shown-once>
   </form>
   <div class="access-part">

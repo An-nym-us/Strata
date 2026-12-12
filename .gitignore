@@ -7,3 +7,5 @@ dist/
 .vs/
 # What fuzzing grows (tools/fuzz.ps1); the inputs worth keeping are in tests/fuzz/seeds and finds.
 tests/fuzz/corpus/
+# This computer's own programs: local/pgsql is the PostgreSQL the Visual Studio presets build with.
+local/

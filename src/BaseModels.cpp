@@ -454,7 +454,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 	// A role is looked at and given to people here; what it may do comes from the apps (the owner,
 	// 2026-12-11: "Look and assign"), so its list and form offer no New and no Delete, and everything
 	// but who holds it is read-only. Three parts are the web client's own widgets: `roles` (a user's
-	// roles, one line per heading), `user_access` (give a password, the user's API keys) and
+	// roles, one line per heading), `user_access` (change the user's password, their API keys) and
 	// `role_rights` (the access_summary as a table).
 	static constexpr std::string_view BaseViews = R"xml(<?xml version="1.0" encoding="utf-8"?>
 <odoo>

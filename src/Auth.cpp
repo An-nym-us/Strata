@@ -262,6 +262,16 @@ namespace Strata::Core::Auth
 			}
 			return Out;
 		}
+
+		// Keeps a password the user chose. Writing it ends every session of theirs (res.users'
+		// write), so the one at work starts anew under the token this leaves in Out.
+		void Renew(Strata::FEnv& Env, const FRecordset& User, std::string_view New, FChange& Out)
+		{
+			Base::Write(User, Env.Vals({{"password", New}, {"must_change_password", false}}));
+			Out.Token = Open(Env, User.Id(), "session", SessionSeconds);
+			Env.Commit();
+		}
+		constexpr const char* SameAsBefore = "the new password is the old one";
 	} // namespace
 
 	void SetClock(std::function<double()> NowFn, std::function<void(double)> SleepFn)
@@ -452,15 +462,38 @@ namespace Strata::Core::Auth
 		FChange Out;
 		Out.Result = WithOwnPassword(Uid, Old, [&](Strata::FEnv& Env, const FRecordset& User)
 		{
-			Out.Why = New == Old ? "the new password is the old one" : PasswordProblem(User.Get("login").AsStr(), New);
+			Out.Why = New == Old ? SameAsBefore : PasswordProblem(User.Get("login").AsStr(), New);
 			if (Out.Why.empty())
-			{ // writing a password ends every session of the user (res.users' write); this one starts anew
-				Base::Write(User, Env.Vals({{"password", New}, {"must_change_password", false}}));
-				Out.Token = Open(Env, Uid, "session", SessionSeconds);
-				Env.Commit();
+			{
+				Renew(Env, User, New, Out);
 			}
 		});
 		return Settled(Out);
+	}
+
+	FChange ChooseFirstPassword(st_id Uid, std::string_view New)
+	{
+		FChange Out;
+		Out.Result = EResult::Refused;
+		FSystem Sys;
+		const FRecordset User = Sys.Env["res.users"].Browse({Uid}).Exists();
+		if (User.IsEmpty() || !User.Get("must_change_password").AsBool())
+		{ // read here, not taken from the request: without the old password nobody else's is changed
+			Out.Why = "this password was chosen already: log in with it";
+			return Out;
+		}
+		Out.Why = PasswordProblem(User.Get("login").AsStr(), New);
+		bool bReplace = false;
+		if (Out.Why.empty() && IsPasswordOf(User, New, bReplace))
+		{
+			Out.Why = SameAsBefore;
+		}
+		if (Out.Why.empty())
+		{
+			Renew(Sys.Env, User, New, Out);
+			Out.Result = EResult::Ok;
+		}
+		return Out;
 	}
 
 	FChange GivePassword(st_id ByUid, std::string_view OwnPassword, st_id UserId, std::string_view New)

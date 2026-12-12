@@ -7,4 +7,5 @@ call "%~1" >nul 2>nul
 if errorlevel 1 exit /b 1
 cmake -S "%~2" -B "%~3" -G Ninja %STRATA_CMAKE_ARGS%
 if errorlevel 1 exit /b 1
-cmake --build "%~3"
+rem STRATA_BUILD_ARGS goes to ninja (tools/noticed.mjs: -k 0, every error in one go).
+cmake --build "%~3" -- %STRATA_BUILD_ARGS%

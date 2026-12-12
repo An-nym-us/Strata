@@ -88,7 +88,10 @@ add_subdirectory(tests/fixtures)
 get_property(fixture_targets GLOBAL PROPERTY STRATA_FIXTURE_TARGETS)
 
 enable_testing()
-add_executable(strata_tests tests/Tests.cpp tests/fuzz/Harness.cpp ${STRATA_FUZZ_SOURCES})
+# One file per area; tools/tests.mjs runs each test alone, many at a time.
+file(GLOB STRATA_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*.cpp")
+add_executable(strata_tests ${STRATA_TEST_SOURCES} tests/fuzz/Harness.cpp ${STRATA_FUZZ_SOURCES})
+target_precompile_headers(strata_tests PRIVATE tests/Harness.h)
 target_link_libraries(strata_tests PRIVATE strata_server Threads::Threads)
 target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src" third_party/nlohmann third_party/pugixml)
 if(MSVC)

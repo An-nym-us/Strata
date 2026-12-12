@@ -1,6 +1,9 @@
 # Builds Strata and runs its C++ tests. Windows, with Visual Studio's C++ tools, CMake and Ninja.
 #
 #   tools\test.ps1            build, then the tests in memory (and on PostgreSQL when it is set up)
+#   tools\test.ps1 -Quick     instead: one build, its tests in memory and on PostgreSQL; with -Match "pattern" only
+#                             the tests whose name matches. The loop to work in; every test runs alone, many at a time
+#   tools\test.ps1 -Accept    build, then write tests\snapshots as the product is now (a change of them that is meant)
 #   tools\test.ps1 -Cross     also: the sample apps built by every other compiler found, run on the same host
 #   tools\test.ps1 -Sanitize  instead: host, apps and tests built with the address sanitizer (cl, into
 #                             <build>-asan) and with address + undefined behaviour (clang-cl, into
@@ -13,7 +16,7 @@
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
 #   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT;
 #                          cmake/StrataOpenSSL.cmake gives the order, and each build prints the one it used)
-param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0)
+param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0, [switch]$Quick, [string]$Match = "", [switch]$Accept)
 
 . (Join-Path $PSScriptRoot "studio.ps1")
 $clang = Join-Path $latest "VC\Tools\Llvm\x64\bin\clang-cl.exe"
@@ -39,8 +42,18 @@ function OpenSsl([string]$Name, [string]$Out) {
     return $true
 }
 
+# Runs a program of checks and prints what failed and how many there were. The C++ tests go through
+# tools/tests.mjs, each alone in a process of its own; another program runs as it is.
 function Test([string]$Name, [string]$Exe, [string[]]$More) {
-    $out = & $Exe @More 2>&1 | ForEach-Object { "$_" }
+    if ((Split-Path -Leaf $Exe) -eq "strata_tests.exe") {
+        $args2 = @((Join-Path $PSScriptRoot "tests.mjs"), $Exe)
+        if ($Match) { $args2 += @("--match", $Match) }
+        if ($Accept) { $args2 += "--accept" }
+        if ($More) { $args2 += @("--") + $More }
+        $out = & node @args2 2>&1 | ForEach-Object { "$_" }
+    } else {
+        $out = & $Exe @More 2>&1 | ForEach-Object { "$_" }
+    }
     $code = $LASTEXITCODE
     $out | Select-String -CaseSensitive -Pattern "FAIL" | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line)" }
     Show-Report $out
@@ -68,6 +81,21 @@ function Probe([string]$Name, [string]$Exe, [string]$Rule, [string]$Pattern) {
     if ($out | Select-String -Pattern $Pattern) { return $true }
     Write-Host "${Name}: strata_probe $Rule went through: the sanitizer is not in the build"
     return $false
+}
+
+# ---- the quick loop: one build that can do both, its tests in memory and on PostgreSQL ----
+if ($Quick -or $Accept) {
+    $options = "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl"
+    if ($env:STRATA_PG_ROOT) { $options += " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" }
+    if (-not (Build $latest $root "$build-quick" $options)) { Write-Host "error: the build failed"; exit 1 }
+    $exe = Join-Path "$build-quick" "strata_tests.exe"
+    if ($env:STRATA_PG_ROOT) {
+        if (-not (Test-Postgres "in memory" $exe "")) { $failed = $true }
+        if ($database) { if (-not (Test-Postgres "on PostgreSQL" $exe $database)) { $failed = $true } }
+    } elseif (-not (Test "in memory" $exe @())) { $failed = $true }
+    if (-not $database) { Write-Host "on PostgreSQL: skipped (set STRATA_PG_ROOT and STRATA_TEST_POSTGRES)" }
+    if ($failed) { exit 1 }
+    exit 0
 }
 
 # ---- sanitizers: everything built with them, the whole suite run under them ----

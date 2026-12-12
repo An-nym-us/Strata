@@ -76,6 +76,9 @@ namespace Strata::Core::Auth
 	};
 	// A user changes their own password: the old one is checked and slowed like a login.
 	FChange ChangePassword(st_id Uid, std::string_view Old, std::string_view New);
+	// A user who must choose a new password does. The old one is not asked: they logged in with it
+	// to get this far, and their session reaches nothing else. Refused for anyone who need not.
+	FChange ChooseFirstPassword(st_id Uid, std::string_view New);
 	// Someone who manages users gives another user a password (a first one, or after it was
 	// forgotten). They give their own password again, and the user must choose a new one at
 	// their next login. Whether `ByUid` may do this is the caller's to check.

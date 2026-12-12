@@ -71,7 +71,8 @@ export const api = {
   whoami: () => send('GET', '/session'),
   login: (login, password) => send('POST', '/session/login', { login, password }),
   logout: () => send('POST', '/session/logout', {}),
-  changePassword: (old, fresh) => send('POST', '/session/password', { old, new: fresh }),
+  // `old` is '' when the server itself asked for a new password: it wants no old one then.
+  changePassword: (old, fresh) => send('POST', '/session/password', old ? { old, new: fresh } : { new: fresh }),
   // Someone who manages users gives user `id` a password, giving their own again. With `fresh`
   // null the server makes one up and answers it once as `password`.
   givePassword: (id, own, fresh) => send('POST', '/session/password/give', fresh === null ? { id, password: own } : { id, password: own, new: fresh }),

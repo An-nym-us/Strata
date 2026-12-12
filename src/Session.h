@@ -11,6 +11,8 @@ namespace Strata::Server::Session
 {
 	// Who a request is for: the session cookie's user, else the API key's. No one: Uid 0.
 	Core::Auth::FWho Identify(const FHeaders& In);
+	// What follows /api/session/ in the paths there are ("" is /api/session itself).
+	const std::vector<std::string>& Known();
 	// Answers a request under /api/session. `Parts` are the pieces of its path.
 	FReply Route(const std::string& Method, const std::vector<std::string>& Parts, const std::string& Body, const FHeaders& In);
 	// The answer to a request nobody is logged in for (401, code login_required).

@@ -46,7 +46,11 @@ struct FSaleOrderLine : Strata::TModel<FSaleOrderLine>
 	Strata::FMany2one OrderId = Many2one("order_id", "sale.order").Required().String("Order").OnDelete(Strata::Cascade); // lines go with their order
 	Strata::FFloat Price = Float("price").Default(0.0);
 
-	// A line is seen with its order (Odoo's sale_order_line_personal_rule and its see-all twin).
+	// A line is seen with its order (Odoo's sale_order_line_comp_rule, _personal_rule and _see_all).
+	// speed: each reads the order's row; Odoo keeps the company and salesperson on the line as well.
+	Strata::FRecordRule CompanyRule = Rule("sale_order_line_comp_rule", LOCTEXT("RuleLineCompany", "Lines of orders of the companies the user works in"),
+	                                       Strata::FDomain{{"order_id.company_id", ST_IN, Strata::UserCompanies}})
+	                                      .Global();
 	Strata::FRecordRule PersonalRule = Rule("sale_order_line_personal_rule", LOCTEXT("RuleLinePersonal", "Lines of orders where the user is the salesperson, or nobody is"),
 	                                        Strata::FDomain{{"order_id.user_id", ST_EQ, Strata::UserId}} || Strata::FDomain{{"order_id.user_id", ST_EQ, Strata::FValue()}})
 	                                       .OnFor({"sale.group_sale_salesman"});

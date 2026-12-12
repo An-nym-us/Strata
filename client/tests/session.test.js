@@ -44,7 +44,7 @@ function oneUser({ mustChange = false } = {}) {
       return [200, { uid: 7, login: 'ada', name: 'Ada', must_change_password: must }]
     }
     if (path === '/api/session/password') {
-      if (body.old !== 'correct horse') {
+      if (must ? 'old' in body : body.old !== 'correct horse') {
         return refusal(422, 'wrong_password')
       }
       if (body.new.length < 8) {
@@ -112,12 +112,15 @@ test('a user who must choose a new password sees no menu until they have', async
   assert.equal(session.user.must_change_password, true)
   assert.equal(state.ready, false)
   assert.ok(!asked.includes('GET /api/menus'))
-  await assert.rejects(changePassword('not it', 'long enough now'), { code: 'wrong_password' })
-  await assert.rejects(changePassword('correct horse', 'short'), { code: 'weak_password' })
+  await assert.rejects(changePassword('', 'short'), { code: 'weak_password' })
   assert.equal(state.ready, false)
-  await changePassword('correct horse', 'long enough now')
+  await changePassword('', 'long enough now') // the old one is not asked, nor sent
   assert.equal(session.user.must_change_password, false)
   assert.equal(state.ready, true)
+  // From the user menu it is.
+  await assert.rejects(changePassword('', 'another long one'), { code: 'wrong_password' })
+  await assert.rejects(changePassword('not it', 'another long one'), { code: 'wrong_password' })
+  await changePassword('correct horse', 'another long one')
 })
 
 test('the server asking for a new password in the middle of work shows that screen', async () => {

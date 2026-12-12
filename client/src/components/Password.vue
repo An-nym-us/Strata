@@ -1,6 +1,7 @@
 <script>
 // A user chooses a new password: because the server asks for it before anything
-// else (the first login, or a password someone else gave), or from the user menu.
+// else (the first login, or a password someone else gave), or from the user menu. Only from the
+// menu is the current one asked again: at a first login it was typed a moment ago.
 import { computed, ref } from 'vue'
 
 import { session } from '../api.js'
@@ -48,13 +49,13 @@ export default {
 <form class="entry" @submit.prevent="submit">
   <h1 class="entry-title">{{ t('Choose a new password') }}</h1>
   <p v-if="asked" class="entry-hint">{{ t('Before anything else, choose a password of your own.') }}</p>
-  <label class="entry-field">
+  <label v-if="!asked" class="entry-field">
     <span>{{ t('Current password') }}</span>
-    <input v-model="old" class="f-input" name="old" type="password" autocomplete="current-password" required autofocus>
+    <input v-model="old" class="f-input" name="old" type="password" autocomplete="current-password" v-focus required>
   </label>
   <label class="entry-field">
     <span>{{ t('New password') }}</span>
-    <input v-model="fresh" class="f-input" name="new" type="password" autocomplete="new-password" minlength="8" required>
+    <input v-model="fresh" class="f-input" name="new" type="password" autocomplete="new-password" minlength="8" v-focus="asked" required>
     <small class="muted">{{ t('8 characters or more.') }}</small>
   </label>
   <label class="entry-field">
