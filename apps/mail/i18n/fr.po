@@ -109,6 +109,11 @@ msgid "Edited on"
 msgstr "Modifié le"
 
 #: model mail.message
+msgctxt "mail.message,field.changed_field"
+msgid "Changed field"
+msgstr "Champ modifié"
+
+#: model mail.message
 msgctxt "mail.message,field.changes"
 msgid "Changes"
 msgstr "Modifications"

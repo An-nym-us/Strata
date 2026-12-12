@@ -591,7 +591,7 @@ namespace Strata::Core
 		}
 		if (!bInTx)
 		{
-			Conn->Begin();
+			Db->Begin(Conn);
 			bInTx = true;
 			TxNow = FDatetimeValue::Now().Micros;
 		}

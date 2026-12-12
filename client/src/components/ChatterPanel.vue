@@ -6,7 +6,7 @@
 import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 
 import { api, session } from '../api.js'
-import { activityKinds, changesOf, clockOf, cutNames, daysOf, PAGE } from '../chatter.js'
+import { activityKinds, changesOf, clockOf, cutNames, daysOf, gathered, PAGE } from '../chatter.js'
 import { inbox, look } from '../inbox.js'
 import { formatMoment } from '../moments.js'
 import { attempt, nameOf, state, sure } from '../store.js'
@@ -112,7 +112,7 @@ export default {
       look()
     }
     // A change of nothing this person may see is none to them.
-    const days = computed(() => daysOf(chat.messages.filter((one) => one.kind !== 'change' || changesOf(one.tracking, fields).length)))
+    const days = computed(() => daysOf(gathered(chat.messages).filter((one) => one.kind !== 'change' || changesOf(one.tracking, fields).length)))
     const own = (message) => ['comment', 'note'].includes(message.kind) && message.author_id && message.author_id.id === session.user.uid
     const edit = (message) => (editing.value = { id: message.id, text: message.body, people: [...(message.mentions || [])] })
     const whose = (message) => (message.author_id ? message.author_id.name : t('The system'))

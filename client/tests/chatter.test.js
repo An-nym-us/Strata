@@ -5,7 +5,15 @@ import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { changesOf, clockOf, cutNames, daysOf, dueOf, mentionAt, namedIn, today, withMention } = await import('../src/chatter.js')
+const { changesOf, clockOf, cutNames, daysOf, dueOf, gathered, mentionAt, namedIn, today, withMention } = await import('../src/chatter.js')
+
+test('the changes of one save, written one for each field, are shown as one, in the order they were written', () => {
+  const at = '2026-12-12 04:10:09'
+  const eva = { id: 3, name: 'Eva' }
+  const one = (id, kind, field, author = eva, when = at) => ({ id, kind, author_id: author, create_date: when, tracking: field ? [{ field }] : null })
+  const shown = gathered([one(9, 'change', 'c'), one(8, 'change', 'b'), one(7, 'change', 'a'), one(6, 'comment'), one(5, 'change', 'z'), one(4, 'change', 'y', { id: 4, name: 'Odo' }), one(3, 'change', 'x', eva, '2026-12-11 04:10:09'), one(2, 'change', 'w', null, at), one(1, 'change', 'v', null, at)])
+  assert.deepEqual(shown.map((each) => [each.id, (each.tracking || []).map((line) => line.field).join('')]), [[9, 'abc'], [6, ''], [5, 'z'], [4, 'y'], [3, 'x'], [2, 'vw']])
+})
 const { initialsOf } = await import('../src/appicon.js')
 const { setFormats } = await import('../src/moments.js')
 const { firstMenuOf, loadAction, state } = await import('../src/store.js')

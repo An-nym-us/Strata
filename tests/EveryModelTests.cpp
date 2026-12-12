@@ -590,9 +590,8 @@ namespace
 		{
 			const bool bCompany = std::any_of(Model.Fields.begin(), Model.Fields.end(), [](const FModelFacts::FFieldFacts& Field)
 			{ return Field.Name == "company_id" && Field.bStored && Field.Comodel == "res.company"; });
-			// Users and companies are told of by rules of their own (ROADMAP, "Several companies"). A number
-			// sequence of another company is read by every user, as in Odoo: problem 167, the owner's to decide.
-			static const std::set<std::string> Apart{"res.users", "res.company", "ir.sequence"};
+			// Users and companies are told of by rules of their own (ROADMAP, "Several companies").
+			static const std::set<std::string> Apart{"res.users", "res.company"};
 			return !Model.bTransient && !Apart.count(Model.Name) && (bCompany || Model.Name == "res.partner");
 		}
 		// Puts the record `Id` behind the wall, with what is said and planned on it.

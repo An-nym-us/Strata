@@ -957,11 +957,31 @@ namespace Strata::Core
 		}
 	}
 
+	namespace
+	{
+		// Where each record of `Model` is about one field of the record it belongs to
+		// (FModelClass::AboutField): the fields of that record this user may not see.
+		std::vector<std::string> UnseenFields(FEnv* Env, const FModelClass* Model)
+		{
+			std::vector<std::string> Out;
+			const FField* Link = Model->AboutField && !Env->bSu ? Model->ThroughLink() : nullptr;
+			for (size_t Slot = 0; Link && Slot < Link->Co->Fields.size(); ++Slot)
+			{
+				if (!FieldShown(Env, Link->Co, Link->Co->Fields[Slot]))
+				{
+					Out.push_back(NameOf(Link->Co->Fields[Slot].Name));
+				}
+			}
+			return Out;
+		}
+	} // namespace
+
 	bool Ruled(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
 		if (const FField* Link = Model->ThroughLink())
 		{
-			return Ruled(Env, Link->Co, ThroughPerm(Perm));
+			// untested (always so): the rules would then be asked for where there are none, which only takes longer
+			return Ruled(Env, Link->Co, ThroughPerm(Perm)) || !UnseenFields(Env, Model).empty();
 		}
 		return !Env->bSu && (PlanOf(Env).Ruled[Model->Abi.index] & Perm);
 	}
@@ -1104,23 +1124,42 @@ namespace Strata::Core
 		                                                                    : Plan.Companies;
 	}
 
+	// The rules for a model whose records each belong to one of another model, through `Mine`.
+	static std::vector<FStoreTerm> ThroughTerms(FEnv* Env, const FModelClass* Model, const FField& Mine, uint32_t Perm)
+	{
+		std::vector<FStoreTerm> Out;
+		if (Ruled(Env, Mine.Co, ThroughPerm(Perm))) // untested (always so): without rules the condition holds for every record, and only takes longer
+		{                                           // "the record it belongs to passes that model's rules"
+			FStoreTerm Term;
+			Term.Link = std::make_shared<FStoreLink>();
+			Term.Link->Kind = FStoreLink::Parent; // untested: it is so from the start
+			Term.Link->Table = Mine.Co->Table;
+			Term.Link->Column = Mine.Column;
+			Term.Link->Terms = RuleTerms(Env, Mine.Co, ThroughPerm(Perm));
+			Out.push_back(std::move(Term));
+		}
+		// speed: the fields are gone through at every search of such records; the answer could be kept with the user's plan.
+		for (const std::string& Unseen : UnseenFields(Env, Model))
+		{ // "and it is about no field this user may not see" (one about no field at all passes)
+			FStoreTerm Term;
+			Term.Column = Model->Fields[static_cast<size_t>(Model->Find(Model->AboutField))].Column;
+			Term.Op = ST_NE;
+			Term.Value = FVal::OfStr(Unseen);
+			Out.push_back(std::move(Term));
+		}
+		return Out;
+	}
+
 	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm)
 	{
 		std::vector<FStoreTerm> Out;
-		if (!Ruled(Env, Model, Perm))
+		if (!Ruled(Env, Model, Perm)) // untested (never so): what follows then finds no rule, and only takes longer
 		{
 			return Out;
 		}
 		if (const FField* Mine = Model->ThroughLink())
-		{ // "the record it belongs to passes that model's rules"
-			FStoreTerm Term;
-			Term.Link = std::make_shared<FStoreLink>();
-			Term.Link->Kind = FStoreLink::Parent; // untested: it is so from the start
-			Term.Link->Table = Mine->Co->Table;
-			Term.Link->Column = Mine->Column;
-			Term.Link->Terms = RuleTerms(Env, Mine->Co, ThroughPerm(Perm));
-			Out.push_back(std::move(Term));
-			return Out;
+		{
+			return ThroughTerms(Env, Model, *Mine, Perm);
 		}
 		const FAccessPlan& Plan = PlanOf(Env);
 		FStoreTerm Allowed, Forbidden;

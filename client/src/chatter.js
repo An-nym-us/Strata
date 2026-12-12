@@ -62,6 +62,22 @@ export function daysOf(messages, now = Date.now()) {
   return days
 }
 
+// What was changed in one save is written as one message for each field: they are shown as one,
+// the fields in the order they were written. `messages` are the newest first.
+export function gathered(messages) {
+  const out = []
+  const who = (one) => (one.author_id ? one.author_id.id : 0)
+  for (const one of messages) {
+    const last = out[out.length - 1]
+    if (last && one.kind === 'change' && last.kind === 'change' && who(one) === who(last) && one.create_date === last.create_date) {
+      out[out.length - 1] = { ...last, tracking: [...(one.tracking || []), ...(last.tracking || [])] }
+    } else {
+      out.push(one)
+    }
+  }
+  return out
+}
+
 // The time of a message under its day: "14:03:27". The whole moment is its tooltip.
 export const clockOf = (moment) => formatMoment(moment).slice(formatMoment(moment, 'day').length + 1)
 

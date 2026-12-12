@@ -1566,6 +1566,52 @@ namespace Strata
 			}
 		}
 
+		// Sends the options a model class states (_description, _order, ...) to the host.
+		template <class M>
+		void DeclareOptions(FModelBuilder& Builder)
+		{
+			if constexpr (requires { M::_description; })
+			{
+				Builder.Description(M::_description);
+			}
+			if constexpr (requires { M::_order; })
+			{
+				Builder.Order(M::_order);
+			}
+			if constexpr (requires { M::_rec_name; })
+			{
+				Builder.RecName(M::_rec_name);
+			}
+			if constexpr (requires { M::_table; })
+			{
+				Builder.Table(M::_table); // untested: a table's name shows in the database alone, where an importer from Odoo will look for it
+			}
+			if constexpr (requires { M::_abstract; })
+			{
+				Builder.Abstract(M::_abstract);
+			}
+			if constexpr (requires { M::_transient; })
+			{
+				Builder.Transient(M::_transient);
+			}
+			if constexpr (requires { M::_by_code; })
+			{
+				Builder.ByCode(M::_by_code);
+			}
+			if constexpr (requires { M::_about_field; })
+			{
+				Builder.AboutField(M::_about_field);
+			}
+			if constexpr (requires { M::_log_access; })
+			{
+				Builder.LogAccess(M::_log_access);
+			}
+			if constexpr (requires { M::_inherits; })
+			{ // {parent model, link field}: part of each record is kept on a parent record
+				Builder.Delegate(M::_inherits.first, M::_inherits.second);
+			}
+		}
+
 		// Sends a model class's name, options, fields and methods to the host.
 		template <class M>
 		void DeclareModel(FApp& App)
@@ -1629,42 +1675,7 @@ namespace Strata
 			// A class made with TExtend sees the options of the class it extends: those are not its own.
 			if constexpr (!requires { typename M::FExtends; })
 			{
-				if constexpr (requires { M::_description; })
-				{
-					Builder.Description(M::_description);
-				}
-				if constexpr (requires { M::_order; })
-				{
-					Builder.Order(M::_order);
-				}
-				if constexpr (requires { M::_rec_name; })
-				{
-					Builder.RecName(M::_rec_name);
-				}
-				if constexpr (requires { M::_table; })
-				{
-					Builder.Table(M::_table);
-				}
-				if constexpr (requires { M::_abstract; })
-				{
-					Builder.Abstract(M::_abstract);
-				}
-				if constexpr (requires { M::_transient; })
-				{
-					Builder.Transient(M::_transient);
-				}
-				if constexpr (requires { M::_by_code; })
-				{
-					Builder.ByCode(M::_by_code);
-				}
-				if constexpr (requires { M::_log_access; })
-				{
-					Builder.LogAccess(M::_log_access);
-				}
-				if constexpr (requires { M::_inherits; })
-				{ // {parent model, link field}: part of each record is kept on a parent record
-					Builder.Delegate(M::_inherits.first, M::_inherits.second);
-				}
+				DeclareOptions<M>(Builder);
 			}
 			M::Prototype();
 			GBirth = FBirth{};

@@ -40,7 +40,7 @@ STRATA_STATIC_APP(AppTmail, "tmail", "1.0", "sale")
 	App.Register<FMailOrder>();
 	App.Model("tmail.sport").Field("name", Char());
 	App.Model("tmail.sport.activity").Field("name", Char()); // called so, and no planned work
-	App.Model("tmail.duo").Inherit("mail.thread").Field("name", Char()).Field("first_ids", Many2many("res.users").Relation("tmail_duo_first").Assigns().Tracking()).Field("second_id", Many2one("res.users").Assigns());
+	App.Model("tmail.duo").Inherit("mail.thread").Field("name", Char()).Field("first_ids", Many2many("res.users").Relation("tmail_duo_first").Assigns().Tracking()).Field("t_private", Char().Groups("sale.group_sale_manager").Tracking()).Field("second_id", Many2one("res.users").Assigns());
 }
 
 static TMethod<bool()> Subscribe{"message_subscribe"};
@@ -194,23 +194,23 @@ static void MessageTests()
 		CHECK_EQ(W.Inbox(W.AsSal, false).size(), 1u); // nothing points at what is gone: only the order given to them is left
 	});
 
-	Run("chatter: a write tells each tracked field's old and new value, once", [&]
+	Run("chatter: a write tells each tracked field's old and new value, once, in a message of its own", [&]
 	{
 		const FMailWorld W;
 		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}, {"user_id", W.Sam}, {"amount", 5.0}}}}).Status, 200);
 		const FJsonDoc Told = W.Messages(W.AsAdmin, W.Own);
-		CHECK_EQ(Told.size(), 1u);
-		CHECK(Told[0]["kind"] == "change" && Told[0]["author_id"]["id"] != W.Sal);
+		CHECK_EQ(Told.size(), 2u); // the amount is not tracked
 		std::map<std::string, FJsonDoc> Changes;
-		for (const FJsonDoc& One : Told[0]["tracking"])
+		for (const FJsonDoc& Message : Told)
 		{
-			Changes[One["field"]] = One;
+			CHECK(Message["kind"] == "change" && Message["author_id"]["id"] != W.Sal && Message["tracking"].size() == 1);
+			Changes[Message["tracking"][0]["field"]] = Message["tracking"][0];
 		}
-		CHECK_EQ(Changes.size(), 2u); // the amount is not tracked
+		CHECK_EQ(Changes.size(), 2u);
 		CHECK(Changes["state"]["old"] == "draft" && Changes["state"]["new"] == "sale");
 		CHECK(Changes["user_id"]["old"] == FJsonDoc({{"id", W.Sal}, {"name", "sal"}}) && Changes["user_id"]["new"]["name"] == "sam");
 		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}}}}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own).size(), 1u); // nothing is different: nothing is said
+		CHECK_EQ(W.Messages(W.AsAdmin, W.Own).size(), 2u); // nothing is different: nothing is said
 		// A link emptied, and given again: either side of a change may be nothing.
 		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", nullptr}}}}).Status, 200);
 		CHECK_EQ(W.Messages(W.AsAdmin, W.Own)[0]["tracking"], FJsonDoc::array({{{"field", "user_id"}, {"old", {{"id", W.Sam}, {"name", "sam"}}}, {"new", nullptr}}}));
@@ -220,7 +220,7 @@ static void MessageTests()
 		{
 			const auto Quiet = Env.WithContext({{"tracking_disable", true}});
 			Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"state", "draft"}}));
-			CHECK_EQ(Env["sale.order"].Browse({W.Own}).Related("message_ids").Num(), 3u);
+			CHECK_EQ(Env["sale.order"].Browse({W.Own}).Related("message_ids").Num(), 4u);
 		});
 	});
 
@@ -235,10 +235,34 @@ static void MessageTests()
 	{
 		const FMailWorld W;
 		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}, {"t_margin", 12.5}}}}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own)[0]["tracking"].size(), 2u);
+		// One message for each field: the one about the margin is in no answer to who may not see the margin.
+		const FJsonDoc Alls = W.Messages(W.AsAdmin, W.Own), Sals = W.Messages(W.AsSal, W.Own);
+		CHECK(Alls.size() == 2 && Sals.size() == 1 && Sals[0]["tracking"][0]["field"] == "state");
+		const FJsonDoc Kept = Alls[Alls[0]["tracking"][0]["field"] == "t_margin" ? 0 : 1];
+		CHECK_EQ(Kept["tracking"][0]["new"], 12.5);
+		const auto Counted = [&](const Server::FHeaders& Who)
+		{ return On(Who, "sale.order.message", "count", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", W.Own})})}}).Body["count"]; };
+		CHECK(Counted(W.AsAdmin) == 2 && Counted(W.AsSal) == 1);
+		const auto ById = [&](const Server::FHeaders& Who, st_id Id)
+		{ return On(Who, "sale.order.message", "read", {{"ids", {Id}}, {"fields", {"kind"}}}); };
+		const FRemote Hidden = ById(W.AsSal, Kept["id"].get<st_id>()), Missing = ById(W.AsSal, 999999);
+		CHECK(ById(W.AsAdmin, Kept["id"].get<st_id>()).Status == 200 && Hidden.Status != 200 && Hidden.Status == Missing.Status);
 		const FRemote Read = On(W.AsSal, "sale.order.message", "search_read", {{"domain", FJsonDoc::array()}}); // every field
 		CHECK(!Has(Read.Body.dump(), "t_margin") && Has(Read.Body.dump(), "draft"));
 		CHECK_EQ(On(W.AsSal, "sale.order.message", "search", {{"domain", FJsonDoc::array()}, {"fields", {"changes"}}}).Status, 400);
+	});
+
+	Run("chatter: on a model with no rules of its own, too, a change of a field kept for some roles is in no answer to the others", [&]
+	{
+		const FMailWorld W;
+		const FRemote Made = On(W.AsAdmin, "tmail.duo", "create", {{"values", {{"name", "plain"}}}});
+		const st_id Duo = Made.Body["id"].get<st_id>();
+		CHECK_EQ(On(W.AsAdmin, "tmail.duo", "write", {{"ids", {Duo}}, {"values", {{"t_private", "for managers"}}}}).Status, 200);
+		const auto Told = [&](const Server::FHeaders& Who)
+		{ return On(Who, "tmail.duo.message", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", Duo})})}, {"fields", {"tracking"}}}).Body["records"]; };
+		CHECK(Told(W.AsAdmin).size() == 1 && Told(W.AsAdmin)[0]["tracking"][0]["new"] == "for managers");
+		CHECK_EQ(On(W.AsSal, "tmail.duo", "read", {{"ids", {Duo}}, {"fields", {"name"}}}).Status, 200);
+		CHECK(Told(W.AsSal).empty());
 	});
 
 	Run("chatter: the messages go with the record, and its inbox entries with it", [&]
@@ -394,7 +418,7 @@ static void TellingTests()
 		CHECK(Last() == Before);
 	});
 
-	Run("chatter: what a record was linked to before is not named to one who may not open it", [&]
+	Run("chatter: a change of a link is told in full to whoever may see the field, though they may not open what it names", [&]
 	{
 		const FMailWorld W;
 		st_id Hidden = 0, Plain = 0;
@@ -412,10 +436,11 @@ static void TellingTests()
 		const auto Told = [&](const Server::FHeaders& Who)
 		{ return W.Messages(Who, W.Own)[0]["tracking"]; };
 		const FJsonDoc Sals = Told(W.AsSal);
-		CHECK(Sals.size() == 1 && Sals[0]["old"].is_null() && Sals[0]["new"]["name"] == "Plain customer");
+		CHECK_EQ(On(W.AsSal, "res.partner", "read", {{"ids", {Hidden}}, {"fields", {"name"}}}).Status, 403);
+		CHECK(Sals.size() == 1 && Sals[0]["old"]["name"] == "Secret customer" && Sals[0]["new"]["name"] == "Plain customer");
 	});
 
-	Run("chatter: each kept value names only what its reader may open, a list as well as a single link", [&]
+	Run("chatter: a change is told the same to every reader of its field, a list as well as a single link", [&]
 	{
 		const FMailWorld W;
 		st_id Hidden = 0, Plain = 0, Open = 0;
@@ -456,49 +481,15 @@ static void TellingTests()
 			}
 			return Out;
 		};
-		// The newest first. Of the plan, sal hears nothing at all: they may read no such record.
-		const FJsonDoc Sals = Told(W.AsSal);
+		// The newest first. Sal may open neither the secret customer nor any plan, and reads what the administrator reads.
+		const FJsonDoc Sals = Told(W.AsSal), Alls = Told(W.AsAdmin);
 		CHECK_EQ(Sals.size(), 7u);
-		CHECK_EQ(Sals, (FJsonDoc{None, None, One("t_helper_ids", {PlainOne, OpenOne}, FJsonDoc::array({OpenOne})), One("t_helper_ids", None, {PlainOne, OpenOne}), One("t_helper_id", Null, PlainOne), None, None}));
-		AsSystem([&](FEnv& Env)
-		{
-			Base::Write(Env["res.partner"].Browse({Hidden}), Env.Vals({{"company_ids", FValue::Ids({})}}));
-			Env.Commit();
-		});
-		const FJsonDoc Alls = Told(W.AsAdmin);
-		CHECK_EQ(Alls[0][0]["old"]["name"], "The plan");
-		CHECK_EQ(Alls[2], One("t_helper_ids", {HiddenOne, PlainOne, OpenOne}, FJsonDoc::array({OpenOne})));
-		CHECK_EQ(Alls[5], One("t_helper_id", HiddenOne, Null));
-		CHECK_EQ(Alls[6], One("t_helper_id", Null, HiddenOne));
-	});
-
-	Run("chatter: the one record a field links to now is named with the change, whoever reads it; one it linked to before is not", [&]
-	{
-		const FMailWorld W;
-		st_id Hidden = 0;
-		const auto Order = [&](st_id Helper)
-		{
-			AsSystem([&](FEnv& Env)
-			{
-				Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"t_helper_id", FValue::Ref(Helper)}}));
-				Env.Commit();
-			});
-		};
-		AsSystem([&](FEnv& Env)
-		{
-			const st_id Other = Base::Create(Env["res.company"], Env.Vals({{"name", "Elsewhere"}, {"currency_id", Env.Ref("base.main_company").Get("currency_id")}})).Id();
-			Hidden = Base::Create(Env["res.partner"], Env.Vals({{"name", "Secret customer"}})).Id();
-			Env.Commit();
-			Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"t_helper_id", FValue::Ref(Hidden)}}));
-			Base::Write(Env["res.partner"].Browse({Hidden}), Env.Vals({{"company_ids", FValue::Ids({Other})}}));
-			Env.Commit();
-		});
-		CHECK_EQ(On(W.AsSal, "res.partner", "read", {{"ids", {Hidden}}, {"fields", {"name"}}}).Status, 403);
-		const FJsonDoc Now = W.Messages(W.AsSal, W.Own)[0]["tracking"];
-		CHECK(Now.size() == 1 && Now[0]["new"]["name"] == "Secret customer"); // the order itself shows the same link
-		Order(0);
-		const FJsonDoc Later = W.Messages(W.AsSal, W.Own);
-		CHECK(Later[0]["tracking"].empty() && Later[1]["tracking"].empty());
+		CHECK_EQ(Sals, Alls);
+		CHECK_EQ(Sals[0][0]["old"]["name"], "The plan");
+		CHECK_EQ(Sals[2], One("t_helper_ids", {HiddenOne, PlainOne, OpenOne}, FJsonDoc::array({OpenOne})));
+		CHECK_EQ(Sals[3], One("t_helper_ids", None, {HiddenOne, PlainOne, OpenOne}));
+		CHECK_EQ(Sals[5], One("t_helper_id", HiddenOne, Null));
+		CHECK_EQ(Sals[6], One("t_helper_id", Null, HiddenOne));
 	});
 
 	Run("chatter: its methods are for one record, say that they did it, and tell who is named afterwards", [&]
@@ -786,10 +777,130 @@ static void CompanyUsersTests()
 	});
 }
 
+// The owner's answers of 2026-12-12 on companies: nobody is locked out of one by a list kept by hand.
+static void CompanyKeepingTests()
+{
+	const auto CompaniesOf = [](st_id User)
+	{
+		std::set<st_id> Out;
+		AsSystem([&](FEnv& Env)
+		{
+			const std::vector<st_id> Theirs = Env["res.users"].Browse({User}).Related("company_ids").Ids();
+			Out.insert(Theirs.begin(), Theirs.end());
+		});
+		return Out;
+	};
+	const auto Write = [](const Server::FHeaders& Who, const char* Model, st_id Id, const FJsonDoc& Values)
+	{ return On(Who, Model, "write", {{"ids", {Id}}, {"values", Values}}); };
+
+	Run("companies: a number sequence of another company is in no answer to who does not work there; the Settings role reads them all", [&]
+	{
+		const FMailWorld W;
+		MultiCompany(true);
+		const FSouth S(W);
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Create(Env["ir.sequence"], Env.Vals({{"name", "South orders"}, {"code", "t.south"}, {"company_id", FValue::Ref(S.South)}}));
+			Base::Create(Env["ir.sequence"], Env.Vals({{"name", "Shared numbers"}, {"code", "t.any"}}));
+			Env.Commit();
+		});
+		const auto Names = [&](const Server::FHeaders& Who)
+		{ return On(Who, "ir.sequence", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"code", "in", {"t.south", "t.any"}})})}, {"fields", {"name"}}}).Body["records"].dump(); };
+		CHECK(Has(Names(W.AsSal), "Shared numbers") && !Has(Names(W.AsSal), "South"));
+		CHECK(Has(Names(S.AsBob), "Shared numbers") && Has(Names(S.AsBob), "South orders"));
+		CHECK(Has(Names(W.AsAdmin), "South orders")); // working in the first company alone
+		const auto Next = [&](const Server::FHeaders& Who)
+		{ return On(Who, "ir.sequence", "call/next_by_code", {{"args", {"t.south"}}}).Body["result"]; };
+		CHECK(Next(W.AsSal) == "" && Next(S.AsBob) == "1");
+	});
+
+	Run("companies: who is ticked for all of them works in each, also one made later, whatever is saved; only the Settings role ticks", [&]
+	{
+		const FMailWorld W;
+		MultiCompany(true);
+		const FSouth S(W);
+		const Server::FHeaders AsEva = LogIn("eva", EvaPw);
+		const FRemote ByEva = Write(AsEva, "res.users", W.Sal, {{"all_companies", true}});
+		CHECK(ByEva.Status == 403 && Has(ByEva.Body.dump(), "Only the Settings role") && CompaniesOf(W.Sal) == (std::set<st_id>{W.Company}));
+		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"all_companies", false}, {"name", "Sal"}}).Status, 200); // nothing of it changes
+		CHECK_EQ(On(AsEva, "res.users", "create", {{"values", {{"name", "Zed"}, {"login", "zed"}, {"all_companies", false}}}}).Status, 200);
+		st_id Old = 0; // a company that is archived for now
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Made = Base::Create(Env["res.company"], Env.Vals({{"name", "Old"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}}));
+			Base::Write(Made, Env.Vals({{"active", false}}));
+			Old = Made.Id();
+			Env.Commit();
+		});
+		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"all_companies", true}}).Status, 200);
+		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company, S.South}));
+		// Ticked, the rest of them is still for who manages users to change; the tick is not, for any of several.
+		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"name", "Sal again"}, {"all_companies", true}}).Status, 200);
+		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"name", "Sal"}}).Status, 200);
+		CHECK_EQ(On(AsEva, "res.users", "write", {{"ids", {W.Sal, W.Sam}}, {"values", {{"all_companies", false}}}}).Status, 403);
+		const st_id North = On(W.AsAdmin, "res.company", "create", {{"values", {{"name", "North"}, {"currency_id", 1}}}}).Body["id"].get<st_id>();
+		st_id East = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			East = Base::Create(Env["res.company"], Env.Vals({{"name", "East"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
+			Env.Commit();
+		});
+		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company, S.South, North, East}));
+		CHECK_EQ(Write(W.AsAdmin, "res.company", Old, {{"active", true}}).Status, 200); // and one that comes back
+		const std::set<st_id> All{W.Company, S.South, North, East, Old};
+		CHECK(CompaniesOf(W.Sal) == All && CompaniesOf(S.Bob) == (std::set<st_id>{S.South}));
+		// A list that leaves some out, from either side, changes nothing for them.
+		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"company_ids", {W.Company}}}).Status, 200);
+		CHECK_EQ(Write(W.AsAdmin, "res.company", East, {{"user_ids", FJsonDoc::array()}}).Status, 200);
+		CHECK(CompaniesOf(W.Sal) == All);
+		// One made ticked has them all from the start, and one made so by somebody else is refused.
+		const FJsonDoc Ann{{"name", "Ann"}, {"login", "ann"}, {"all_companies", true}};
+		CHECK_EQ(On(AsEva, "res.users", "create", {{"values", Ann}}).Status, 403);
+		const FRemote Made = On(W.AsAdmin, "res.users", "create", {{"values", Ann}});
+		CHECK(Made.Status == 200 && CompaniesOf(Made.Body["id"].get<st_id>()) == All);
+		// Unticked, they keep what they have and the list is theirs to change again.
+		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"all_companies", false}}).Status, 200);
+		CHECK(CompaniesOf(W.Sal) == All);
+		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"company_ids", {W.Company}}}).Status, 200);
+		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company}));
+	});
+
+	Run("companies: nothing takes the last active user out of a company that had one", [&]
+	{
+		const FMailWorld W;
+		MultiCompany(true);
+		const FSouth S(W);
+		const auto Refused = [](const FRemote& Answer)
+		{ return Answer.Status != 200 && Has(Answer.Body.dump(), "This would leave South with nobody"); };
+		// Two work in South: one of them may go.
+		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Bob, {{"company_id", W.Company}, {"company_ids", {W.Company}}}).Status, 200);
+		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Duo, {{"company_id", W.Company}}).Status, 200); // still in both
+		// Now duo is the last: taken off from either side, archived or deleted, South would be nobody's.
+		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Duo, {{"company_ids", {W.Company}}})));
+		CHECK(Refused(Write(W.AsAdmin, "res.company", S.South, {{"user_ids", FJsonDoc::array()}})));
+		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Duo, {{"active", false}})));
+		CHECK(Refused(On(W.AsAdmin, "res.users", "unlink", {{"ids", {S.Duo}}})));
+		CHECK(CompaniesOf(S.Duo) == (std::set<st_id>{W.Company, S.South}));
+		AsSystem([&](FEnv& Env)
+		{ CHECK(Env["res.users"].Browse({S.Duo}).Get("active").AsBool()); });
+		// With somebody else there, duo goes.
+		CHECK_EQ(Write(W.AsAdmin, "res.company", S.South, {{"user_ids", {S.Bob, S.Duo}}}).Status, 200);
+		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Duo, {{"company_ids", {W.Company}}}).Status, 200);
+		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Bob, {{"active", false}})));
+		// The system is not held to it: an importer or an upgrade puts things right in its own order.
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({S.Bob}), Env.Vals({{"active", false}}));
+			Env.Commit();
+			CHECK(!Env["res.users"].Browse({S.Bob}).Get("active").AsBool());
+		});
+	});
+}
+
 // What the chatter says of people, and what a request's context may put into a new record.
 static void CompanyChatterTests()
 {
-	Run("companies: the change log and the names in a message hold nobody of another company", [&]
+	Run("companies: the change log tells a change in full; the names in a message hold nobody of another company", [&]
 	{
 		const FMailWorld W;
 		MultiCompany(true);
@@ -808,12 +919,12 @@ static void CompanyChatterTests()
 			}
 			return Out;
 		};
-		// A list of users that changed: bob is on it, and is not named to sal.
+		// A list of users that changed: bob is on it, and the change is told as it was to all who read the record.
 		CHECK_EQ(On(S.AsDuo, "tmail.duo", "write", {{"ids", {S.Shared}}, {"values", {{"first_ids", {{"add", {S.Duo}}}}}}, {"context", Both}}).Status, 200);
 		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
-		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Duo}));
-		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["old"]) == (std::set<st_id>{W.Sal}));
-		CHECK(IdsIn(Notes(S.AsBob)[0]["tracking"][0]["new"]) == (std::set<st_id>{S.Bob, S.Duo}));
+		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
+		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["old"]) == (std::set<st_id>{W.Sal, S.Bob}));
+		CHECK(IdsIn(Notes(S.AsBob)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
 		// A message that names both: each reader gets those they may see, in the record and in the inbox.
 		CHECK_EQ(On(S.AsDuo, "tmail.duo", "call/message_post", {{"ids", {S.Shared}}, {"args", {"@bob and @sal, look", "comment", {S.Bob, W.Sal}}}, {"context", Both}}).Status, 200);
 		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["mentions"]) == (std::set<st_id>{W.Sal, S.Bob}));
@@ -955,6 +1066,7 @@ static const FArea GArea("mail", {&AppTmail}, []
 	TellingTests();
 	QuietTests();
 	CompanyUsersTests();
+	CompanyKeepingTests();
 	CompanyChatterTests();
 	ActivityTests();
 	ViewTests();

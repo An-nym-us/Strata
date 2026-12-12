@@ -192,6 +192,7 @@ project.project.description html
 project.project.message.activity json
 project.project.message.author_id link to res.users, is cleared
 project.project.message.body text
+project.project.message.changed_field char
 project.project.message.changes json
 project.project.message.create_date datetime
 project.project.message.create_uid link to res.users, is cleared
@@ -236,6 +237,7 @@ project.task.description html
 project.task.message.activity json
 project.task.message.author_id link to res.users, is cleared
 project.task.message.body text
+project.task.message.changed_field char
 project.task.message.changes json
 project.task.message.create_date datetime
 project.task.message.create_uid link to res.users, is cleared
@@ -335,6 +337,7 @@ res.partner.lang char
 res.partner.message.activity json
 res.partner.message.author_id link to res.users, is cleared
 res.partner.message.body text
+res.partner.message.changed_field char
 res.partner.message.changes json
 res.partner.message.create_date datetime
 res.partner.message.create_uid link to res.users, is cleared
@@ -358,6 +361,7 @@ res.partner.write_date datetime
 res.partner.write_uid link to res.users, is cleared
 res.users keeps the rule res_users_login_key
 res.users.active boolean
+res.users.all_companies boolean
 res.users.apikeys.create_date datetime
 res.users.apikeys.create_uid link to res.users, is cleared
 res.users.apikeys.expiration_date datetime
@@ -413,6 +417,7 @@ sale.order.line.write_uid link to res.users, is cleared
 sale.order.message.activity json
 sale.order.message.author_id link to res.users, is cleared
 sale.order.message.body text
+sale.order.message.changed_field char
 sale.order.message.changes json
 sale.order.message.create_date datetime
 sale.order.message.create_uid link to res.users, is cleared

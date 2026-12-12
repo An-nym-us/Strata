@@ -199,6 +199,7 @@ struct FMailMessage : Strata::TModel<FMailMessage>
 	static constexpr auto _rec_name = "body";
 	static constexpr bool _abstract = true;
 	static constexpr bool _by_code = true;
+	static constexpr auto _about_field = "changed_field";
 
 	Strata::FSelection Kind = Selection("kind", {{"comment", "Comment"}, {"note", "Note"}, {"change", "Change"}, {"done", "Activity done"}}).Required().Default("comment");
 	Strata::FText Body = Text("body").String("Text");
@@ -208,7 +209,11 @@ struct FMailMessage : Strata::TModel<FMailMessage>
 	Strata::FJson Mentions = Json("mentions").Compute("_compute_mentions").Depends({"named"}).Help("The people the text names, of those the reader may see: their numbers and names.");
 	Strata::FJson Activity = Json("activity").Help("Of an activity that was done: its type, icon, summary and what was said of it.");
 	Strata::FDatetime EditedOn = Datetime("edited_on").String("Edited on");
-	// What changed, as it was written: every tracked field, whoever may see it. It never leaves as it is.
+	// The field of the record that a change is about. A change is written as one message for each
+	// field, so that a reader is shown those about the fields they may see and no other
+	// (_about_field; the owner, 2026-12-12: no line at all for a change of what the reader may not see).
+	Strata::FChar ChangedField = Char("changed_field").String("Changed field");
+	// What changed, as it was written, whoever may see it. It never leaves as it is.
 	Strata::FJson Changes = Json("changes").Secret();
 	Strata::FJson Tracking = Json("tracking").String("Changes").Compute("_compute_tracking").Depends({"changes"}).Help("What changed: of each field the reader may see, its old and its new value.");
 
@@ -240,63 +245,28 @@ struct FMailMessage : Strata::TModel<FMailMessage>
 		}
 	}
 
+	// A change is told in full to whoever may see the record and the field: the records it names
+	// are named whether or not the reader may open them (the owner, 2026-12-12: "if it's a history
+	// cross company, I think that should be shown", and for users as for everything else). A change
+	// of a field the reader may not see is not theirs to read at all (_about_field).
 	STRATA_METHOD("_compute_tracking", ComputeTracking)
 	void ComputeTracking_Implementation()
 	{
 		const std::string Owner = Sudo().Related("res_id").Model();
 		// Asked without sudo: a field kept for some roles is not named to anybody else.
-		const Strata::FRecordset Reader = Env().Sudo(false)[Owner];
-		const std::vector<std::string> Seen = Reader.FieldsWith("tracking");
+		const std::vector<std::string> Seen = Env().Sudo(false)[Owner].FieldsWith("tracking");
 		for (FMailMessage& Message : *this)
 		{
 			Mail::FDocument Kept = Mail::FDocument::array();
 			for (Mail::FDocument& One : Mail::ListIn(Message.Sudo(), "changes"))
 			{
-				const std::string Field = One.value("field", std::string());
-				if (std::find(Seen.begin(), Seen.end(), Field) == Seen.end())
-				{
-					continue;
-				}
-				// The one record it links to now is shown with it, whoever reads it (as Odoo does); what it
-				// linked to before, and each record of a list, is named only to a reader who may open it.
-				const Strata::FRecordset Record = Message.Sudo().Related("res_id");
-				if (Links(One["old"]) || Links(One["new"]))
-				{
-					const Strata::FRecordset Now = Record.Related(Field), Linked = Env().Sudo(false)[Now.Model()];
-					Narrow(One["old"], Linked, Now);
-					Narrow(One["new"], Linked, Now);
-				}
-				if (One["old"] != One["new"])
+				// untested (always so): a message about a field the reader may not see is not theirs to read at all (_about_field); this is the second guard
+				if (std::find(Seen.begin(), Seen.end(), One.value("field", std::string())) != Seen.end())
 				{
 					Kept.push_back(One);
 				}
 			}
 			Message.Tracking = Env().Hold(Kept.dump());
-		}
-	}
-
-private:
-	// Whether a kept value names linked records.
-	static bool Links(const Mail::FDocument& Value)
-	{
-		return Value.is_object() || Value.is_array();
-	}
-	// Leaves out of a kept value the linked records that the reader (`Linked`, their model as the
-	// reader sees it) may not open; a single link to the record in `Now` stays.
-	static void Narrow(Mail::FDocument& Value, const Strata::FRecordset& Linked, const Strata::FRecordset& Now)
-	{
-		const auto bHidden = [&](const Mail::FDocument& Link)
-		{
-			const st_id Id = Link.value("id", st_id{0});
-			return !Mail::MayReadSome(Linked) || Linked.Browse({Id}).Exists().IsEmpty();
-		};
-		if (Value.is_object() && !Now.Contains(Value.value("id", st_id{0})) && bHidden(Value))
-		{
-			Value = nullptr;
-		}
-		else if (Value.is_array())
-		{
-			Value.erase(std::remove_if(Value.begin(), Value.end(), bHidden), Value.end());
 		}
 	}
 };
@@ -490,19 +460,15 @@ struct FMailThread : Strata::TModel<FMailThread>
 		std::vector<Strata::FVals> Rows;
 		for (uint32_t Index = 0; Index < All.Num(); ++Index)
 		{
-			Mail::FDocument Changed = Mail::FDocument::array();
 			for (size_t At = 0; At < Tracked.size(); ++At)
 			{
 				if (!(Before[At][Index] == After[At][Index]))
 				{
 					const bool bLink = Before[At][Index].IsLink() || After[At][Index].IsLink(); // one of them may be empty
 					const Strata::FRecordset Linked = bLink ? All.Related(Tracked[At]).Browse(nullptr, 0) : Strata::FRecordset();
-					Changed.push_back(Mail::FDocument{{"field", Tracked[At]}, {"old", Before[At][Index].Shown(Linked)}, {"new", After[At][Index].Shown(Linked)}});
+					const Mail::FDocument Changed = Mail::FDocument::array({Mail::FDocument{{"field", Tracked[At]}, {"old", Before[At][Index].Shown(Linked)}, {"new", After[At][Index].Shown(Linked)}}});
+					Rows.push_back(Env().Vals({{"res_id", Strata::FValue::Ref(All.Id(Index))}, {"kind", Mail::Change}, {"author_id", Author()}, {"changed_field", Tracked[At]}, {"changes", Env().Hold(Changed.dump())}}));
 				}
-			}
-			if (!Changed.empty())
-			{
-				Rows.push_back(Env().Vals({{"res_id", Strata::FValue::Ref(All.Id(Index))}, {"kind", Mail::Change}, {"author_id", Author()}, {"changes", Env().Hold(Changed.dump())}}));
 			}
 		}
 		if (!Rows.empty()) // untested: spares a call that would make nothing

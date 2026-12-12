@@ -485,7 +485,8 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                             <field name="email" placeholder="name@example.com"/>
                         </group>
                         <group name="where" groups="base.group_multi_company">
-                            <field name="company_ids" widget="many2many_tags" string="Works in"/>
+                            <field name="all_companies"/>
+                            <field name="company_ids" widget="many2many_tags" string="Works in" readonly="all_companies"/>
                             <field name="company_id" string="Starts in"/>
                         </group>
                     </group>
@@ -768,8 +769,10 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		{
 			KeepSystemUser(Self, nullptr);
 			const Strata::FEnv Env = Self.Env();
+			const std::vector<st_id> Staffed = Env.IsSudo() ? std::vector<st_id>() : FResCompany::Staffed(Env.Sudo(), FResUsers::CompaniesOf(FRecordset(Self)));
 			const bool bDone = Self.Super();
 			RequireAdministrator(Env);
+			FResCompany::RequireStaffed(Env.Sudo(), Staffed);
 			return bDone;
 		});
 		FModelBuilder(ModelDefOf(App, "res.partner")).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)

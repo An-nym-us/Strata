@@ -598,6 +598,10 @@ namespace Strata::Core
 		// A model whose records belong to one of another model, and who may read or change them is who may
 		// read or change that one (a message, an activity): the required link to it. 0: access of its own.
 		st_name Through = 0;
+		// Such a model whose records are each about one field of the record they belong to (a change
+		// in its history): the field that holds that field's name. Who may not see the field is not
+		// shown the record. 0: none.
+		st_name AboutField = 0;
 		const FField* ThroughLink() const
 		{
 			return Through ? &Fields[static_cast<size_t>(Find(Through))] : nullptr;
@@ -1282,6 +1286,8 @@ namespace Strata::Core
 		std::vector<std::unique_ptr<IStore>> Idle;
 
 		std::unique_ptr<IStore> Lease();
+		// Starts a transaction on `Connection`, or on another one if the server dropped that one while it waited.
+		void Begin(std::unique_ptr<IStore>& Connection);
 		// The connection that changes tables (Store), opened again if the server dropped it since
 		// its last use; the connections that waited beside it are then let go as well.
 		IStore& Awake();

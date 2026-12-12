@@ -11,7 +11,7 @@ src/Env.cpp: BaseUnlink 169
 src/Env.cpp: SearchTerm 168
 src/Env.cpp: Prefetch 163
 src/Env.cpp: Coerce 152
-src/Registry.cpp: Setup 149
+src/Registry.cpp: Setup 138
 src/Data.cpp: FPyReader::Value 147
 src/Env.cpp: ApiReadGroup 146
 bench/BigTable.cpp: main 145
@@ -34,7 +34,7 @@ src/Cli.cpp: CmdApps 110
 src/BaseModels.cpp: FormChanged 109
 src/Env.cpp: Recompute 108
 src/Sheets.cpp: ReadWorkbook 108
-include/Strata/Model.h: DeclareModel 106
+include/Strata/Model.h: DeclareModel 71
 src/Server.cpp: ForField 106
 src/Server.cpp: Route 106
 src/StorePostgres.cpp: FPgStore::Conditions 106

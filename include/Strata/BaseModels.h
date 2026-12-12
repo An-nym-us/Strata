@@ -293,7 +293,13 @@ namespace Strata
 						throw FError(FLocText("Base", "CompanyTreeFixed", "The company hierarchy cannot be changed."));
 					}
 				}
+				const std::vector<st_id> Before = Vals.Has("user_ids") && !Env().IsSudo() ? Staffed(Env().Sudo(), Ids()) : std::vector<st_id>();
 				bDone = Super(Vals);
+				if (Vals.Has("user_ids") || Vals.Has("active")) // untested (always so): asking after the ticked at every change of a company would only take longer
+				{
+					KeepTicked(*this);
+				}
+				RequireStaffed(Env().Sudo(), Before);
 				const bool bArchive = Vals.Has("active") && !Vals.Get("active").AsBool();
 				if (bArchive || Vals.Has("currency_id")) // untested (always so): the branches are then given nothing
 				{
@@ -327,6 +333,50 @@ namespace Strata
 			}
 		}
 
+		// Those of `Companies` that an active user works in.
+		static std::vector<st_id> Staffed(const FEnv& Su, const std::vector<st_id>& Companies)
+		{
+			std::vector<st_id> Out;
+			for (const st_id Company : Companies)
+			{ // speed: one count for each company; they could be counted together.
+				if (Base::SearchCount(Su["res.users"], FDomain{{"company_ids", ST_IN, FValue::Ids({Company})}}) > 0)
+				{
+					Out.push_back(Company);
+				}
+			}
+			return Out;
+		}
+		// Refuses what took the last active user out of a company that had one before, `Before`
+		// (the owner, 2026-12-12): nobody could work in it any more.
+		static void RequireStaffed(const FEnv& Su, const std::vector<st_id>& Before)
+		{
+			const std::vector<st_id> Still = Staffed(Su, Before);
+			for (const st_id Company : Before)
+			{
+				if (std::find(Still.begin(), Still.end(), Company) == Still.end())
+				{
+					throw FError(FLocText::Format(FLocText("Base", "CompanyKeepsSomebody", "This would leave {0} with nobody. At least one active user must work in each company."), std::string(Base::DisplayName(Su["res.company"].Browse({Company})))));
+				}
+			}
+		}
+		// The users with "All companies" ticked work in each of these, whatever was just saved.
+		static void KeepTicked(const FRecordset& Companies)
+		{
+			const FRecordset Ours = Companies.Sudo();
+			const std::vector<st_id> Ticked = Base::Search(Ours.Env()["res.users"], FDomain{{"all_companies", ST_EQ, true}}).Ids();
+			for (uint32_t Index = 0; Index < Ours.Num(); ++Index)
+			{
+				const std::vector<st_id> Has = Ours[Index].Related("user_ids").Ids();
+				std::vector<st_id> Missing;
+				std::copy_if(Ticked.begin(), Ticked.end(), std::back_inserter(Missing), [&](st_id Uid)
+				{ return std::find(Has.begin(), Has.end(), Uid) == Has.end(); });
+				if (!Missing.empty())
+				{
+					Base::Write(Ours[Index], Ours.Env().Vals({{"user_ids", FValue::Ids(Missing.data(), static_cast<uint32_t>(Missing.size()), ST_IDS_ADD)}}));
+				}
+			}
+		}
+
 		// A company given without its contact gets a new one with its name, and whoever makes a
 		// company works in it from then on, as in Odoo. All in one step: a refused company leaves
 		// no contact behind.
@@ -351,6 +401,7 @@ namespace Strata
 				{
 					Base::Write(Env().User(), Env().Vals({{"company_ids", FValue::Link(Made)}}));
 				}
+				KeepTicked(Made);
 			});
 			return Made;
 		}
@@ -380,6 +431,9 @@ namespace Strata
 		FBoolean Active = Boolean("active").Default(true);
 		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company").Help("The default company for this user.");
 		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_company_users_rel", "user_id", "cid").String("Companies");
+		// Strata's own (the owner, 2026-12-12): the user works in every company, also those made
+		// later, so that no list kept by hand locks a person out of one. Only the Settings role sets it.
+		FBoolean AllCompanies = Boolean("all_companies").String("All Companies").Default(false).Help("The user works in every company, also those created later. Only the Settings role can change it.");
 		// The roles the user holds, as stored: roles they are built on count as held too.
 		FMany2many GroupIds = Many2many("group_ids", "res.groups").Relation("res_groups_users_rel", "uid", "gid").String("Groups");
 		FBoolean Share = Boolean("share").String("Share User").Default(false).Help("External user with limited access, created only for the purpose of sharing data.");
@@ -396,11 +450,88 @@ namespace Strata
 		                               .OnFor({"base.group_user"});
 		FRecordRule ManagerRule = Rule("res_users_rule_erp_manager", FLocText("Base", "RuleUsersAll", "Every user"), FDomain()).OnFor({"base.group_erp_manager"});
 
+		// The companies any of `Users` works in.
+		static std::vector<st_id> CompaniesOf(const FRecordset& Users)
+		{
+			std::vector<st_id> Out;
+			const FRecordset All = Users.Sudo();
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				const std::vector<st_id> Theirs = All[Index].Related("company_ids").Ids();
+				Out.insert(Out.end(), Theirs.begin(), Theirs.end());
+			}
+			std::sort(Out.begin(), Out.end());                         // untested: without it a company is only asked after once for each of them
+			Out.erase(std::unique(Out.begin(), Out.end()), Out.end()); // untested: as above
+			return Out;
+		}
+		// Gives those of `Users` with "All companies" ticked every company they do not have.
+		static void GiveAllCompanies(const FRecordset& Users)
+		{
+			const FRecordset All = Users.Sudo();
+			const std::vector<st_id> Companies = Base::Search(All.Env()["res.company"], FDomain()).Ids();
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				const std::vector<st_id> Has = All[Index].Related("company_ids").Ids();
+				std::vector<st_id> Missing;
+				std::copy_if(Companies.begin(), Companies.end(), std::back_inserter(Missing), [&](st_id Company)
+				{ return std::find(Has.begin(), Has.end(), Company) == Has.end(); });
+				if (!Missing.empty() && All[Index].Get("all_companies").AsBool())
+				{
+					Base::Write(All[Index], All.Env().Vals({{"company_ids", FValue::Ids(Missing.data(), static_cast<uint32_t>(Missing.size()), ST_IDS_ADD)}}));
+				}
+			}
+		}
+		// Who works everywhere is for the Settings role to say: `Vals` may not change it for anyone else.
+		static void RequireMayTick(const FRecordset& Users, const FVals& Vals)
+		{
+			const FEnv Env = Users.Env();
+			// untested (without "Env.IsSudo()"): the system holds every role; only code working under sudo for somebody else would show it
+			if (!Vals.Has("all_companies") || Env.IsSudo() || Env.HasGroup("base.group_system"))
+			{
+				return;
+			}
+			const bool bWanted = Vals.Get("all_companies").AsBool();
+			const FRecordset All = Users.Sudo();
+			bool bChanges = All.IsEmpty() && bWanted; // a new user
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				bChanges = bChanges || All[Index].Get("all_companies").AsBool() != bWanted;
+			}
+			if (bChanges)
+			{
+				throw FAccessError(FLocText("Base", "AllCompaniesBySettings", "Only the Settings role can change \"All companies\"."));
+			}
+		}
+
+		// A change to who works where, or to who is active: the ticked keep every company, and no
+		// company that had somebody is left with nobody.
+		STRATA_METHOD("write", OnWrite)
+		bool OnWrite_Implementation(FSuper Super, FVals Vals)
+		{
+			RequireMayTick(*this, Vals);
+			// untested (always so; never so): looking after the companies at every change of a user would only take longer
+			const bool bWhere = Vals.Has("company_ids") || Vals.Has("active") || Vals.Has("all_companies");
+			if (!bWhere) // untested (never so): as above
+			{
+				return Super(Vals);
+			}
+			bool bDone = false;
+			Env().Atomic([&]
+			{
+				const std::vector<st_id> Before = Env().IsSudo() ? std::vector<st_id>() : FResCompany::Staffed(Env().Sudo(), CompaniesOf(*this));
+				bDone = Super(Vals);
+				GiveAllCompanies(*this);
+				FResCompany::RequireStaffed(Env().Sudo(), Before);
+			});
+			return bDone;
+		}
+
 		// A user made without a list of companies works in their own company. (Odoo starts the
 		// list at the maker's current company and then refuses a user whose company is another.)
 		STRATA_METHOD("create", OnCreate)
 		FRecordset OnCreate_Implementation(FSuper Super, FVals Vals)
 		{
+			RequireMayTick(Env()["res.users"], Vals);
 			if (Vals.Get("company_ids").IsNull())
 			{
 				const FValue Own = Vals.Get("company_id").IsNull() ? Base::DefaultCompany(Env()["res.users"]) : Vals.Get("company_id");
@@ -409,7 +540,9 @@ namespace Strata
 					Vals.Set("company_ids", FValue::Ids({static_cast<st_id>(Own.AsInt())}));
 				}
 			}
-			return Super(Vals);
+			const FRecordset Made = Super(Vals);
+			GiveAllCompanies(Made);
+			return Made;
 		}
 
 		// Odoo's _check_company: a user's own company is one of the companies they work in. So a
@@ -782,6 +915,14 @@ namespace Strata
 		FInteger NumberIncrement = Integer("number_increment").String("Step").Default(1).Required();
 		FInteger Padding = Integer("padding").String("Sequence Size").Default(0).Required().Help("The number is filled with zeros on the left up to this many digits.");
 		FMany2one CompanyId = Many2one("company_id", "res.company").String("Company");
+
+		// Not Odoo's, where every employee reads every sequence: a person reads those of no company
+		// and of the companies they work in; the Settings role, which keeps them, reads them all
+		// (the owner, 2026-12-12; problem 167).
+		FRecordRule CompanyRule = Rule("ir_sequence_rule_company", FLocText("Base", "RuleSequenceCompany", "Sequences of every company, and of the companies the user works in"),
+		                               FDomain{{"company_id", ST_EQ, FValue()}} || FDomain{{"company_id", ST_PARENT_OF, UserCompanies}})
+		                              .OnFor({"base.group_user"});
+		FRecordRule SystemRule = Rule("ir_sequence_rule_system", FLocText("Base", "RuleSequenceAll", "Every sequence"), FDomain()).OnFor({"base.group_system"});
 
 		// The next name of this sequence: takes the number and moves the sequence on.
 		STRATA_METHOD("next_by_id", NextById)

@@ -307,6 +307,7 @@ static void SettingsTests()
 		{
 			Usd = Env.Ref("base.USD").Id();
 			South = Base::Create(Env["res.company"], Env.Vals({{"name", "Southern"}, {"currency_id", FValue::Ref(Usd)}})).Id();
+			Base::Write(Env["res.users"].Browse({W.Nia}), Env.Vals({{"company_ids", FValue::Ids({W.Company, South})}}));                     // somebody of its own: nothing leaves a company with nobody
 			Base::Write(Env["res.users"].Browse({W.Eva}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_erp_manager").Id()})}})); // Access Rights and nothing else
 			Shared = Base::Create(Env["res.partner"], Env.Vals({{"name", "Two's"}, {"company_ids", FValue::Ids({W.Company, South})}})).Id();
 			Env.Commit();

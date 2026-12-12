@@ -27,7 +27,7 @@ namespace Strata::Core
 					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret"),
 					Groups = Intern("groups"), CheckCompany = Intern("check_company"),
 					ForDatabase = Intern("for_database"), Replaces = Intern("replaces"), ImpliedGroup = Intern("implied_group"),
-					OwnTable = Intern("own_table"), Through = Intern("access_through"), ByCode = Intern("by_code"), ResId = Intern("res_id");
+					OwnTable = Intern("own_table"), Through = Intern("access_through"), AboutField = Intern("about_field"), ByCode = Intern("by_code"), ResId = Intern("res_id");
 		};
 		const FKeys& K()
 		{
@@ -377,6 +377,27 @@ namespace Strata::Core
 		}
 	}
 
+	// What a definition says of who makes a model's records and through what they are reached.
+	static void TakeAccessOptions(FModelClass& Model, const FModelDef& Def)
+	{
+		if (const FVal* Value = Def.Attr(K().LogAccess))
+		{
+			Model.bLogAccess = Truthy(*Value);
+		}
+		if (const FVal* Value = Def.Attr(K().ByCode))
+		{
+			Model.bByCode = Truthy(*Value);
+		}
+		if (const FVal* Value = Def.Attr(K().Through))
+		{
+			Model.Through = Intern(Value->StringValue);
+		}
+		if (const FVal* Value = Def.Attr(K().AboutField))
+		{
+			Model.AboutField = Intern(Value->StringValue);
+		}
+	}
+
 	void FRegistry::Setup()
 	{
 		Memo.clear();
@@ -431,18 +452,7 @@ namespace Strata::Core
 					{
 						Model->OrderSpec = Value->StringValue;
 					}
-					if (const FVal* Value = ModelDef->Attr(K().LogAccess))
-					{
-						Model->bLogAccess = Truthy(*Value);
-					}
-					if (const FVal* Value = ModelDef->Attr(K().ByCode))
-					{
-						Model->bByCode = Truthy(*Value);
-					}
-					if (const FVal* Value = ModelDef->Attr(K().Through))
-					{
-						Model->Through = Intern(Value->StringValue);
-					}
+					TakeAccessOptions(*Model, *ModelDef);
 				}
 				for (const auto& Dl : ModelDef->Delegates)
 				{

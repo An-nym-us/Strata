@@ -421,7 +421,7 @@ static void SudoTests()
 		{
 			CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
 			CHECK(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "truled"}, {"model", ST_EQ, "ir.rule"}}).IsEmpty());
-			CHECK_EQ(Env.Ref("base.group_user").Related("rule_groups").Ids(), Sorted({Env.Ref("base.res_company_rule_employee").Id(), Env.Ref("base.res_users_rule_employee").Id()})); // base's own stay
+			CHECK_EQ(Env.Ref("base.group_user").Related("rule_groups").Ids(), Sorted({Env.Ref("base.res_company_rule_employee").Id(), Env.Ref("base.res_users_rule_employee").Id(), Env.Ref("base.ir_sequence_rule_company").Id()})); // base's own stay
 			CHECK(Env.Ref("base.group_erp_manager").Related("forbid_rule_ids").IsEmpty());
 		});
 	});
@@ -450,7 +450,7 @@ static void SudoTests()
 		CHECK(Install({"trulenotin"}, &Fine) && Fine.empty() && Host::Uninstall("trulenotin", Fine)); // "not in" takes the companies, as "in" does
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 7 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own; nothing of theirs was kept
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 9 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own; nothing of theirs was kept
 	});
 
 	Run("a record rule may compare a record's id with the user or the user's contact (Odoo's own-record rules)", [&]
@@ -475,7 +475,7 @@ static void SudoTests()
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 7 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own only
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 9 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own only
 		CHECK(Env.Ref("trulefile.group_file", false).IsEmpty());
 	});
 

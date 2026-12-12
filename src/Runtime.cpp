@@ -724,9 +724,33 @@ namespace Strata::Core
 		return *Store;
 	}
 
+	static constexpr size_t KeptIdle = 8; // connections kept waiting; more than this are closed instead
+
+	// A connection that waited may have been dropped by the server meanwhile (a restart) with no word
+	// of it. Nothing has been asked of it yet, so the next one is taken, and at last a new one: the
+	// request goes on as if nothing had happened (the owner, 2026-12-12). One that answers is not at fault.
+	void FDatabase::Begin(std::unique_ptr<IStore>& Connection)
+	{
+		for (size_t Tries = 0;; ++Tries)
+		{
+			try
+			{
+				Connection->Begin();
+				return;
+			}
+			catch (...)
+			{
+				if (Tries > KeptIdle || Connection->Alive()) // untested: a server that answers and still refuses to begin, or one that keeps dropping new connections
+				{
+					throw; // untested: as above
+				}
+			}
+			Connection = Lease();
+		}
+	}
+
 	void FDatabase::GiveBack(std::unique_ptr<IStore> Connection)
 	{
-		constexpr size_t KeptIdle = 8; // more than this are closed instead of kept waiting
 		if (!Connection || !Connection->Reusable())
 		{
 			return;

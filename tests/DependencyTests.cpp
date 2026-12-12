@@ -531,6 +531,28 @@ static void DependencyTests()
 		Shut();
 	});
 
+	Run("requests: after the database server dropped every connection that waited, each goes on as if nothing had happened", [&]
+	{
+		CHECK(Reopen());
+		{
+			auto One = Host::NewEnv(), Two = Host::NewEnv(), Three = Host::NewEnv(); // three that wait in the pool afterwards
+			for (st_env* Each : {One.get(), Two.get(), Three.get()})
+			{
+				CHECK_EQ(Base::SearchCount(FEnv(Each)["res.users"], FDomain()) > 0, true);
+			}
+		}
+		DropConnections(Storage);
+		for (int Request = 0; Request < 4; ++Request)
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Create(Env["res.partner"], Env.Vals({{"name", "After the restart"}}));
+			Env.Commit();
+			CHECK_EQ(Base::SearchCount(Env["res.partner"], FDomain{{"name", ST_EQ, "After the restart"}}), Request + 1);
+		}
+		Shut();
+	});
+
 	Run("at start: an app whose removal was cut short after its models went has its records taken away", [&]
 	{
 		CHECK(Reopen() && Install({"dalong"}));

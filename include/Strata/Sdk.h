@@ -2958,6 +2958,12 @@ namespace Strata
 			GApi->def_rule_on(Def, Detail::Intern(Key), Detail::Intern(Role), Mode);
 			return *this;
 		}
+		// Each of its records is about one field of the record it belongs to, named in `Field` (a
+		// change in a record's history): who may not see that field is not shown the record either.
+		FModelBuilder& AboutField(std::string_view Field)
+		{
+			return Attr("about_field", FValue(Field));
+		}
 		// Its records are made, changed and deleted by code alone, under Sudo(); a request only reads them.
 		FModelBuilder& ByCode(bool bOn = true)
 		{
