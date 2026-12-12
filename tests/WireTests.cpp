@@ -1,6 +1,8 @@
 // What a logged-in user cannot do, reach or learn of over the wire.
 #include "LoginWorld.h"
 
+using namespace Strata;
+
 static void WireTests()
 {
 	Run("logins: over the wire a user cannot raise themselves, say they are someone else, link to or learn of hidden records, or reach a secret field (A6, A7, B8, B9, B18)", [&]
@@ -313,6 +315,15 @@ static void WireTests()
 		CHECK_EQ(SameAnswer(Sal, "POST", "/api/models/res.partner/read", R"({"ids": [#], "fields": ["@"]})", "t_house", "t_housx", {W.Partner}), 400);
 		{ // The same in a screen, and a part with an empty list is for nobody.
 			FJsonDoc Values = {{"name", "t.partner.roles"}, {"model", "res.partner"}, {"type", "form"}, {"priority", 99}};
+			// What holds things on a screen goes with the last thing in it; one that was empty from the start stays, and so does what is no holder.
+			const char* Screens = "res.partner";
+			st_id Held = 0;
+			AsSystem([&](FEnv& Env)
+			{
+				Held = Base::Create(Env["ir.ui.view"], Env.Vals({{"name", "holders"}, {"model", Screens}, {"type", "form"}, {"priority", 99}, {"arch_db", R"(<form><group><field name="revenue"/></group><notebook><page><field name="revenue"/></page></notebook><app><block><setting><field name="revenue"/></setting></block></app><div><field name="revenue"/></div><group/><page/><field name="name"/></form>)"}})).Id();
+				Env.Commit();
+			});
+			CHECK_EQ(On(Eva, Screens, "get_views", JF(R"({"views": [[#, "form"]]})", {Held})).Body["views"]["form"]["arch"].get<std::string>(), std::string(R"(<form><div/><group/><page/><field name="name"/></form>)"));
 			Values["arch"] = R"(<form><field name="name"/><separator string="NotSales" groups="!sale.group_sale_salesman"/><separator string="SalesNotBoss" groups="sale.group_sale_salesman,!sale.group_sale_manager"/><separator string="NobodyAtAll" groups=""/><separator string="Everyone"/></form>)";
 			const FRemote Made = On(Admin, "ir.ui.view", "create", FJsonDoc{{"values", Values}});
 			CHECK_EQ(Made.Error(), std::string());

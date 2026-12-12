@@ -340,7 +340,7 @@ const npm = (args) => spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm'
 function testScript(args, problems, notes) {
   const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'test.ps1'), ...args], { cwd: root, encoding: 'utf8' })
   const lines = (run.stdout || '').split('\n').map((line) => line.trim()).filter(Boolean)
-  notes.push(...lines.filter((line) => /checks, \d+ failed|skipped/.test(line)))
+  notes.push(...lines.filter((line) => /checks, \d+ failed|skipped|\d+ findings/.test(line)))
   if (run.status !== 0) {
     problems.push(...lines.filter((line) => /FAIL|error|failed|no result|went through|Sanitizer|runtime error|^#\d|^SUMMARY/.test(line) && !/, 0 failed/.test(line)).slice(0, 25), `tools/test.ps1 ${args.join(' ')} did not pass`)
   }
@@ -406,6 +406,18 @@ if (all) {
   }
   report('texts', behind, existsSync(strata) ? `${gathered} apps gathered` : 'skipped: nothing is built')
 
+  // ---- analyze: every warning of two compilers, and their static analyzers ----
+  {
+    const problems = []
+    const notes = []
+    if (process.platform === 'win32') {
+      testScript(['-Analyze'], problems, notes)
+    } else {
+      notes.push('skipped: the C++ build script is for Windows so far')
+    }
+    report('analyze', problems, notes.join('; '))
+  }
+
   // ---- sanitize ----
   {
     const problems = []
@@ -445,13 +457,17 @@ if (all) {
     } else if (!existsSync(strata)) {
       note = 'skipped: nothing is built'
     } else {
-      const bare = 'fixtures/strata_probe_bare.exe'
+      // Built without the protections on purpose: the probe that shows what they prevent, and the app a server refuses.
+      const bares = { 'fixtures/strata_probe_bare.exe': 'strata_probe_bare', 'fixtures/weak.dll': 'fx_weak' }
+      const unguarded = Object.values(bares)
       const marks = ['Dynamic base', 'NX compatible', 'High Entropy Virtual Addresses', 'Control Flow Guard', 'CET compatible', 'EH Continuation table present']
       const header = (file) => spawnSync(dumpbin, ['/nologo', '/headers', '/loadconfig', join(builtDir, file)], { encoding: 'utf8' }).stdout || ''
-      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable', 'strata_ops'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))].filter((file) => file !== bare)
-      if (!existsSync(join(builtDir, bare))) {
-        problems.push(`${bare} is not built`)
-      } else {
+      const built = [...['strata', 'strata_tests', 'strata_bench', 'strata_bigtable', 'strata_ops'].map((name) => `${name}.exe`), ...['apps', 'fixtures'].flatMap((folder) => (existsSync(join(builtDir, folder)) ? readdirSync(join(builtDir, folder)).filter((name) => /\.(dll|exe)$/.test(name)).map((name) => `${folder}/${name}`) : []))].filter((file) => !bares[file])
+      for (const bare of Object.keys(bares)) {
+        if (!existsSync(join(builtDir, bare))) {
+          problems.push(`${bare} is not built`)
+          continue
+        }
         const unprotected = header(bare)
         problems.push(...marks.filter((mark) => unprotected.includes(mark)).map((mark) => `"${mark}" is in ${bare} too: it does not show a protection`))
       }
@@ -480,9 +496,9 @@ if (all) {
         const target = /CMakeFiles\/([^/]+)\.dir\//.exec(file)[1]
         const features = objectFeatures(join(builtDir, file))
         const has = Object.entries(switches).filter(([, bit]) => features !== undefined && (features & bit) === bit).map(([name]) => name)
-        const wrong = target === 'strata_probe_bare' ? has : Object.keys(switches).filter((name) => !has.includes(name))
+        const wrong = unguarded.includes(target) ? has : Object.keys(switches).filter((name) => !has.includes(name))
         for (const name of wrong) {
-          const key = target === 'strata_probe_bare' ? `${name} is in ${target}'s objects too: it does not show a protection` : `${target} was compiled without ${name}`
+          const key = unguarded.includes(target) ? `${name} is in ${target}'s objects too: it does not show a protection` : `${target} was compiled without ${name}`
           ;(lacking[key] ??= []).push(file.split('/').pop())
         }
       }

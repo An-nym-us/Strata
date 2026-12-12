@@ -15,6 +15,8 @@ namespace Strata::Server::Session
 	const std::vector<std::string>& Known();
 	// Answers a request under /api/session. `Parts` are the pieces of its path.
 	FReply Route(const std::string& Method, const std::vector<std::string>& Parts, const std::string& Body, const FHeaders& In);
+	// Sends the session's cookie again where its use was just noted, so that the browser keeps it for as long as the server does.
+	void Renew(FReply& Out, const Core::Auth::FWho& Who, const FHeaders& In);
 	// The answer to a request nobody is logged in for (401, code login_required).
 	FReply LoginFirst();
 	// The answer to a request of a user who must choose a new password before anything else

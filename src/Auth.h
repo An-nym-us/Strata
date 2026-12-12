@@ -2,6 +2,7 @@
 // passwords. Everything here works as the system (it runs before there is a user) and
 // keeps no secret as it is: tokens and keys are stored as SHA-256, passwords as Argon2id.
 #pragma once
+#include <atomic>
 #include <Strata/Abi.h>
 
 #include <cstdint>
@@ -13,7 +14,7 @@
 namespace Strata::Core::Auth
 {
 	// A session ends this long after its last use (the owner's choice: 7 days, like Odoo).
-	inline constexpr int64_t SessionSeconds = 7 * 24 * 3600;
+	int64_t SessionLife();
 	// last_seen is written at most this often, so a busy session does not write on every request.
 	inline constexpr int64_t TouchSeconds = 300;
 	// How long a browser that logged in once is known (its device cookie).
@@ -32,6 +33,7 @@ namespace Strata::Core::Auth
 		st_id Uid = 0;
 		bool bMustChange = false; // the password must be changed before anything else is allowed
 		bool bKey = false;        // came with an API key, not a session
+		bool bNoted = false;      // the session's use was noted with this request: it lasts longer from here
 		// The companies the session's user chose to work in, the current one first, as kept; they
 		// are checked against the user's own when used (Core::WorkIn). None: nothing was chosen.
 		std::vector<st_id> Companies;
@@ -86,8 +88,6 @@ namespace Strata::Core::Auth
 	// A password made up to give to a user: 8 random bytes written as 16 characters. It is said once
 	// to whoever gives it, and the user has to choose their own at the next login.
 	std::string MadeUpPassword();
-	// Why a text is not acceptable as a user's new password; empty when it is.
-	std::string PasswordProblem(std::string_view Login, std::string_view New);
 	// Sets a user's password from the console (strata passwd). False, with Err, when there is
 	// no such user or the password is not acceptable.
 	bool SetPassword(std::string_view Login, std::string_view New, std::string& Err);
@@ -97,7 +97,7 @@ namespace Strata::Core::Auth
 		EResult Result = EResult::Wrong;
 		st_id Id = 0;
 		std::string Key; // shown once; only its hash is kept
-		std::string Name, Scope;
+		std::string Name;
 		int64_t Created = 0, Expires = 0; // microseconds since 1970; 0: none
 	};
 	// Makes an API key for a user, who gives their password again. Expires: microseconds since
@@ -108,9 +108,15 @@ namespace Strata::Core::Auth
 	// Deletes a key: the user's own, or anyone's when bAny. False when there is no such key for them.
 	bool RevokeKey(st_id Uid, st_id KeyId, bool bAny);
 
-	// For tests: the clock the slowdown reads (seconds) and how it waits. Empty functions
-	// put the real ones back. Also forgets every failure counted so far.
-	void SetClock(std::function<double()> Now, std::function<void(double)> Sleep);
+	// Called with true before an attempt sleeps out its delay, and with false after it: the server lets
+	// changes to the apps go ahead meanwhile. No environment is open then.
+	extern std::atomic<void (*)(bool)> OnWaiting;
+
+	// How many logins and browsers the slowdown keeps failures of at once.
+	inline constexpr size_t MostKeys = 10000;
+	// For tests: the clock the slowdown reads (seconds), how it waits and how many keys it keeps.
+	// Empty functions put the real ones back. Also forgets every failure counted so far.
+	void SetClock(std::function<double()> Now, std::function<void(double)> Sleep, size_t Most = MostKeys);
 	// For tests: how many password checks (real or dummy) ran since the last call.
 	uint64_t PasswordChecks();
 } // namespace Strata::Core::Auth

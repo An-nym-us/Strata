@@ -1,6 +1,8 @@
 // What who manages users does in Settings, and the companies a user works in.
 #include "LoginWorld.h"
 
+using namespace Strata;
+
 static void SettingsTests()
 {
 	Run("settings: roles read under their heading, what a role may do, a user's keys and a made-up password, for who manages users (S1)", [&]
@@ -125,6 +127,7 @@ static void SettingsTests()
 	Run("companies: a session works in the companies it ticked, a contact lists several, and a link the record's companies do not all share is refused (M1)", [&]
 	{
 		FLoginWorld W;
+		MultiCompany(true);
 		const Server::FHeaders Sal = LogIn("sal", SalPw);
 		Server::FHeaders Admin = LogIn("admin", AdminPw);
 		st_id South = 0, AdminId = 0;
@@ -297,6 +300,7 @@ static void SettingsTests()
 	Run("companies: a user learns of no company but theirs, and who manages users gives a company and takes it away (M2)", [&]
 	{
 		FLoginWorld W;
+		MultiCompany(true);
 		const Server::FHeaders Sal = LogIn("sal", SalPw), Eva = LogIn("eva", EvaPw);
 		st_id South = 0, Usd = 0, Shared = 0;
 		AsSystem([&](FEnv& Env)

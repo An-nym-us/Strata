@@ -1,6 +1,8 @@
 // Users and roles: base's own, who may change which, and what keeps the system's rows its own.
 #include "Harness.h"
 
+using namespace Strata;
+
 // An app whose name is kept for external ids made outside apps (__export__, __import__): never mounted.
 STRATA_STATIC_APP(AppTunder, "__tunder", "1.0", "")
 {
@@ -29,7 +31,7 @@ static void UserTests()
 		CHECK(Kept.rfind("$argon2id$", 0) == 0); // never the password itself
 		CHECK(Core::Crypto::CheckPassword("admin", Kept, bReplace) && !bReplace);
 		CHECK(!Core::Crypto::CheckPassword("Admin", Kept, bReplace));
-		CHECK_EQ(Admin.Related("group_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_system").Id()}));
+		CHECK_EQ(Admin.Related("group_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_allow_export").Id(), Env.Ref("base.group_system").Id()}));
 		CHECK_EQ(Admin.Get("partner_id").AsInt(), static_cast<int64_t>(Env.Ref("base.partner_admin").Id()));
 		CHECK_EQ(Env.Ref("base.partner_admin").Related("user_ids").Ids(), (std::vector<st_id>{2}));
 		CHECK_EQ(Admin.Get("company_id").AsInt(), static_cast<int64_t>(Env.Ref("base.main_company").Id()));
@@ -41,7 +43,7 @@ static void UserTests()
 		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id(), Env.Ref("base.group_partner_manager").Id()}));
 		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_erp_manager").Id()}));
 		const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{});
-		CHECK_EQ(Rows.Num(), 23u);
+		CHECK_EQ(Rows.Num(), 26u);
 		CHECK_EQ(Base::Search(Env["ir.model.access"], FDomain{{"mode", ST_NE, "allow"}}).Num(), 0u);
 		const FRecordset Managers = Env.Ref("base.access_res_users_group_erp_manager");
 		CHECK(Managers.Get("perm_unlink").AsBool() && Managers.Get("group_id").AsInt() == static_cast<int64_t>(Env.Ref("base.group_erp_manager").Id()));
@@ -112,7 +114,7 @@ static void UserTests()
 	Run("create_uid and write_uid name the user who did the work; what a caller gives for them is ignored", [&]
 	{
 		CHECK(Start(Storage("whodid")));
-		st_id PartnerId = 0, UserId = 0;
+		st_id PartnerId = 0, BeaId = 0;
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -122,17 +124,17 @@ static void UserTests()
 			const FRecordset Ada = Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}, {"create_uid", FValue::Ref(2)}, {"write_uid", FValue::Ref(2)}}));
 			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1)); // the system environment's user
 			CHECK_EQ(Ada.Get("write_uid").AsInt(), int64_t(1));
-			UserId = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}, {"group_ids", FValue::Ids({Env.Ref("base.group_partner_manager").Id()})}})).Id();
+			BeaId = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}, {"group_ids", FValue::Ids({Env.Ref("base.group_partner_manager").Id()})}})).Id();
 			PartnerId = Ada.Id();
 			Env.Commit();
 		}
 		{
-			auto Handle = Host::NewEnvAs(UserId);
+			auto Handle = Host::NewEnvAs(BeaId);
 			FEnv Env(Handle.get());
 			const FRecordset Ada = Env["res.partner"].Browse({PartnerId});
-			Base::Write(Ada, Env.Vals({{"email", "ada@example.com"}, {"write_uid", FValue::Ref(1)}, {"create_uid", FValue::Ref(UserId)}}));
+			Base::Write(Ada, Env.Vals({{"email", "ada@example.com"}, {"write_uid", FValue::Ref(1)}, {"create_uid", FValue::Ref(BeaId)}}));
 			const FRecordset Cy = Base::Create(Env["res.partner"], Env.Vals({{"name", "Cy"}, {"create_uid", FValue::Ref(1)}}));
-			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(UserId));
+			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(BeaId));
 			Env.Commit();
 		}
 		{
@@ -140,11 +142,11 @@ static void UserTests()
 			FEnv Env(Handle.get());
 			const FRecordset Ada = Env["res.partner"].Browse({PartnerId});
 			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1));
-			CHECK_EQ(Ada.Get("write_uid").AsInt(), static_cast<int64_t>(UserId));
+			CHECK_EQ(Ada.Get("write_uid").AsInt(), static_cast<int64_t>(BeaId));
 			const FRecordset Cy = Base::Search(Env["res.partner"], FDomain{{"name", ST_EQ, "Cy"}});
-			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(UserId));
+			CHECK_EQ(Cy.Get("create_uid").AsInt(), static_cast<int64_t>(BeaId));
 			CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"create_uid.login", ST_EQ, "bea"}}).Num(), 1u);
-			CHECK(Base::Unlink(Env["res.users"].Browse({UserId}))); // the records Bea made stay, naming no one
+			CHECK(Base::Unlink(Env["res.users"].Browse({BeaId}))); // the records Bea made stay, naming no one
 			CHECK(Env["res.partner"].Browse({Cy.Id()}).Get("create_uid").IsNull());
 			CHECK(Ada.Get("write_uid").IsNull());
 			CHECK_EQ(Ada.Get("create_uid").AsInt(), int64_t(1));
@@ -529,8 +531,10 @@ static void UserTests()
 		CHECK_ERROR(Refused, Base::Write(Mine, Env.Vals({{"user_ids", FValue::Link(Root)}})));
 		CHECK_ERROR(Refused, Base::Write(Env.Ref("base.group_user"), Env.Vals({{"user_ids", FValue::Link(Root)}})));
 		CHECK_ERROR(Refused, Base::Create(Env["res.groups"], Env.Vals({{"name", "Planted"}, {"user_ids", FValue::Ids({1})}})));
-		CHECK_ERROR(Refused, Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Ids({})}})));
-		CHECK_ERROR(Refused, Base::Copy(HeldRole, Env.Vals())); // the copy would hold the same users
+		CHECK_ERROR(Refused, Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Unlink(Root)}})));
+		// They are archived, so a list shows nobody: a new list, a copy and a screen leave them where they are.
+		CHECK(HeldRole.Related("user_ids").IsEmpty() && Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Ids({})}})));
+		CHECK(Base::Unlink(Base::Copy(HeldRole, Env.Vals({{"name", "Not held"}}))));
 		CHECK_ERROR(Refused, Base::Unlink(HeldRole));
 		// Nothing refused was kept.
 		CHECK_EQ(Root.Related("group_ids").Ids(), (std::vector<st_id>{Held}));
@@ -541,7 +545,11 @@ static void UserTests()
 		// Who else holds a role stays anyone's business who may write roles.
 		const FRecordset Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}}));
 		Base::Write(HeldRole, Env.Vals({{"user_ids", FValue::Link(Bea)}}));
-		CHECK_EQ(HeldRole.Related("user_ids").Num(), 2u);
+		CHECK_EQ(HeldRole.Related("user_ids").Ids(), Bea.Ids());
+		{
+			const FContextScope Everyone = Env.WithContext({{"active_test", false}});
+			CHECK_EQ(Sorted(HeldRole.Related("user_ids").Ids()), (std::vector<st_id>{1, Bea.Id()}));
+		}
 		Base::Write(Mine, Env.Vals({{"user_ids", FValue::Link(Bea)}}));
 		Base::Write(Env.Ref("base.partner_admin"), Env.Vals({{"email", "admin@example.com"}}));
 		CHECK(Base::Unlink(Mine));

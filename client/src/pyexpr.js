@@ -2,13 +2,14 @@
 //   invisible="state != 'draft'"      readonly="not active or amount > 100"
 //   required="kind in ('company', 'reseller')"
 // This evaluates them against a record's values. It knows comparisons, in,
-// and / or / not, brackets, numbers, texts, True / False / None, lists, and
-// names (a field of the record; a many2one counts as its id, as in Odoo).
+// and / or / not, brackets, numbers, texts, True / False / None, lists, {'a': 1}, and
+// names (a field of the record; a many2one counts as its id, as in Odoo). The names an action
+// gives besides are uid, active_id and context, of which context.get('key') is read.
 // What it cannot read is treated as false, so a screen still shows.
 
 function tokenize(source) {
   const tokens = []
-  const pattern = /\s*(?:(\d+\.\d*|\.\d+|\d+)|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_.]*)|(==|!=|<=|>=|<|>|\(|\)|\[|\]|,))/y
+  const pattern = /\s*(?:(\d+\.\d*|\.\d+|\d+)|'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|([A-Za-z_][A-Za-z0-9_.]*)|(==|!=|<=|>=|<|>|\(|\)|\[|\]|\{|\}|:|-|,))/y
   let at = 0
   while (at < source.length) {
     pattern.lastIndex = at
@@ -70,7 +71,8 @@ function same(left, right) {
 // before a text made of a hundred thousand brackets runs the stack out. No view needs more.
 const DEEPEST = 100
 
-export function evaluate(source, values = {}) {
+// `strict`: a name that is not among the values is an error, not an empty value.
+export function evaluate(source, values = {}, strict = false) {
   const tokens = tokenize(String(source))
   let at = 0
   let depth = 0
@@ -91,11 +93,38 @@ export function evaluate(source, values = {}) {
       return token.value
     }
     if (token.kind === 'name') {
+      // Only what the values themselves hold: a name like "constructor" is not taken from what every object has.
+      const parts = token.value.split('.')
+      const asks = peek('(') && parts.length > 1 && parts[parts.length - 1] === 'get' ? parts.pop() : ''
+      if (strict && !Object.hasOwn(values, parts[0])) {
+        throw new Error(`"${source}": ${parts[0]} is not known here`)
+      }
       let value = values
-      for (const part of token.value.split('.')) {
-        value = value === null || value === undefined ? null : value[part]
+      for (const part of parts) {
+        value = value !== null && typeof value === 'object' && Object.hasOwn(value, part) ? value[part] : null
+      }
+      if (asks) {
+        const given = [].concat(atom())
+        return value !== null && typeof value === 'object' && Object.hasOwn(value, String(given[0])) ? plain(value[given[0]]) : plain(given[1])
       }
       return plain(value)
+    }
+    if (token.value === '-') {
+      return -atom()
+    }
+    if (token.value === '{') {
+      const out = {}
+      while (!take('}')) {
+        const key = String(atom())
+        if (!take(':')) {
+          throw new Error(`"${source}": : is missing`)
+        }
+        out[key] = or()
+        if (!take(',') && !peek('}')) {
+          throw new Error(`"${source}": } is missing`)
+        }
+      }
+      return out
     }
     if (token.value === '(' || token.value === '[') {
       if (++depth > DEEPEST) {
@@ -185,5 +214,18 @@ export function holds(expression, values) {
     return truthy(evaluate(expression, values))
   } catch {
     return false
+  }
+}
+
+// What an attribute written in Python says (a domain, a context, options), with the names it may
+// use; `otherwise` where it is missing or cannot be read.
+export function written(text, names, otherwise) {
+  if (!text) {
+    return otherwise
+  }
+  try {
+    return evaluate(text, names, true)
+  } catch {
+    return otherwise
   }
 }

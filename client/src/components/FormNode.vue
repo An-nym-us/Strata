@@ -1,7 +1,7 @@
 <script>
 // One element of a form view, and through itself everything inside it:
 // <form> <header> <sheet> <group> <notebook> <page> <field> <button>
-// <separator> <label>, and plain HTML an app wrote into its view.
+// <separator> <label> <chatter>, and plain HTML an app wrote into its view.
 import { computed, inject } from 'vue'
 
 import { holds } from '../pyexpr.js'
@@ -40,7 +40,8 @@ export default {
 <template>
 <template v-if="!node.tag">{{ node.text }}</template>
 <template v-else-if="hidden"></template>
-<div v-else-if="node.tag === 'form'" class="f-form">
+<chatter-panel v-else-if="node.tag === 'chatter'"></chatter-panel>
+<div v-else-if="node.tag === 'form'" class="f-form" :class="{ 'with-chatter': node.children.some((child) => child.tag === 'chatter') }">
   <form-node v-for="(child, at) in node.children" :key="at" :node="child"></form-node>
 </div>
 <div v-else-if="node.tag === 'header'" class="f-header">
@@ -73,7 +74,7 @@ export default {
     <div class="f-value"><field-widget :node="node"></field-widget></div>
   </template>
 </template>
-<button v-else-if="node.tag === 'button'" class="btn" :class="style" :disabled="form.busy || attrs.type !== 'object'" :title="attrs.help || null" @click="form.press(node)">{{ attrs.string || attrs.name }}</button>
+<button v-else-if="node.tag === 'button'" class="btn" :class="style" :disabled="form.busy || !['object', 'action'].includes(attrs.type)" :title="attrs.help || null" @click="form.press(node)">{{ attrs.string || attrs.name }}</button>
 <div v-else-if="node.tag === 'separator'" class="f-separator">{{ attrs.string }}</div>
 <component v-else-if="node.tag === 'widget' && WIDGETS[attrs.name]" :is="WIDGETS[attrs.name]"></component>
 <label v-else-if="node.tag === 'label'" class="f-label">{{ attrs.string || labelFor }}</label>

@@ -4,11 +4,13 @@
 import { reactive } from 'vue'
 
 import { api } from '../api.js'
+import { and } from '../domain.js'
 
 const MATCHES = 8
 
-// The list of matches under a box someone types in.
-export function useMatches(model, exclude) {
+// The list of matches under a box someone types in. `within`: the conditions the view gives the
+// field (domain="[('project_id', '=', project_id)]"), as they stand for the record on screen.
+export function useMatches(model, exclude, within = () => []) {
   const state = reactive({ open: false, typed: '', found: [], at: 0 })
   let timer = null
   let asked = 0
@@ -18,7 +20,7 @@ export function useMatches(model, exclude) {
       const mine = ++asked
       try {
         const ids = exclude()
-        const got = await api.model(model(), 'name_search', { name: state.typed, limit: MATCHES, domain: ids.length ? [['id', 'not in', ids]] : [] })
+        const got = await api.model(model(), 'name_search', { name: state.typed, limit: MATCHES, domain: and(within(), ids.length ? [['id', 'not in', ids]] : []) })
         if (mine === asked) {
           state.found = got.result
           state.at = 0

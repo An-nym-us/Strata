@@ -4,6 +4,7 @@
 
 using namespace Strata;
 
+void StrataAppFiles(Strata::FApp&);
 void StrataAppFiles(Strata::FApp&)
 {
 }

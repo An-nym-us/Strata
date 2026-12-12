@@ -5,6 +5,21 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
 #: model res.partner
+msgctxt "res.partner,field.email"
+msgid "Email"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.phone"
+msgid "Phone"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,field.active"
+msgid "Active"
+msgstr ""
+
+#: model res.partner
 msgctxt "res.partner,field.kind"
 msgid "Kind"
 msgstr ""
@@ -37,6 +52,26 @@ msgstr ""
 #: model res.partner.tag
 msgctxt "res.partner.tag,field.partner_ids"
 msgid "Partner Ids"
+msgstr ""
+
+#: model res.partner.message
+msgctxt "res.partner.message,model"
+msgid "Message"
+msgstr ""
+
+#: model res.partner.message
+msgctxt "res.partner.message,field.res_id"
+msgid "Contact"
+msgstr ""
+
+#: model res.partner.activity
+msgctxt "res.partner.activity,model"
+msgid "Activity"
+msgstr ""
+
+#: model res.partner.activity
+msgctxt "res.partner.activity,field.res_id"
+msgid "Contact"
 msgstr ""
 
 #: model res.partner

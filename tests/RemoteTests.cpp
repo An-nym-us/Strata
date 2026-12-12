@@ -1,6 +1,8 @@
 // The server's answers as JSON over HTTP: every route, what it refuses, batches, and the client's pages.
 #include "Harness.h"
 
+using namespace Strata;
+
 // A model for the remote-interface tests: one method for each kind of argument.
 namespace RemoteKeys
 {
@@ -72,7 +74,7 @@ static void RemoteTests()
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
 		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
-		CHECK_EQ(Info.Body["interface"].get<int>(), 13);
+		CHECK_EQ(Info.Body["interface"].get<int>(), STRATA_ABI_VERSION);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
 		for (const FJsonDoc& Item : Apps.Body)

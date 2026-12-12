@@ -1,6 +1,8 @@
 // App dependencies: order, "after", versions, circles, and what a library was built against.
 #include "Harness.h"
 
+using namespace Strata;
+
 // The one method these apps' models have: which of them answers.
 static TMethod<std::string_view()> Who{"t_who"};
 
@@ -37,6 +39,19 @@ STRATA_STATIC_APP(AppDcy4, "dcy4", "1.0", "dcy3")
 {
 }
 STRATA_STATIC_APP(AppDmiss, "dmiss", "1.0", "nowhere")
+{
+}
+// dlate has come to need dalong2, which needs dalong: a database from before has neither (see "installed along").
+STRATA_STATIC_APP(AppDalong, "dalong", "1.0", "")
+{
+	App.Model("d.along").Field("name", Char());
+	App.OnInstall([](FEnv Env)
+	{ Base::Create(Env["d.along"], Env.Vals({{"name", "made when installed"}})); });
+}
+STRATA_STATIC_APP(AppDalong2, "dalong2", "1.0", "dalong")
+{
+}
+STRATA_STATIC_APP(AppDlate, "dlate", "1.0", "dalong2")
 {
 }
 STRATA_STATIC_APP(AppDold, "dold", "1.0", "dq 1.5")
@@ -408,19 +423,17 @@ static void DependencyTests()
 		const std::vector<Host::FAppProblem> Found = Problems(Storage);
 		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(3));
 		CHECK(Has(Choose(Storage, "dbreak", "run anyway"), "A real break cannot be run anyway"));
-		// Switched off, a real break no longer keeps the database shut. A missing or stale library still
-		// does (the owner, Night 1 item 4): switching off is for what an app was built against.
+		// Switched off, none of them keeps the database shut: an app whose library is lost for good can be
+		// left out, and its records stay (the owner, 2026-12-11).
+		CHECK(Has(Why, "open the database without the app: strata apps check --off ghost"));
 		CHECK_EQ(Choose(Storage, "ghost", "off"), std::string());
 		CHECK_EQ(Choose(Storage, "oldabi", "off"), std::string());
 		CHECK_EQ(Choose(Storage, "dbreak", "off"), std::string());
-		CHECK(!Reopen(&Why));
-		CHECK(Has(Why, "app 'ghost' is not mounted: no library for it was found. Switched off or not, an installed app's library must be there"));
-		CHECK(Has(Why, "app 'oldabi' is not mounted: its library was refused: "));
-		CHECK(!Has(Why, "dbreak"));
-		Broken.erase("ghost");
-		Broken.erase("oldabi");
-		Core::MakeStore(Storage)->SaveApps(Broken); // as if their libraries were back
 		CHECK(Reopen());
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Note, "ghost", "no library for it was found. It is switched off, so the database opens without it"));
+		CHECK(HasProblem(Problems(), Host::FAppProblem::Note, "oldabi", "It is switched off, so the database opens without it"));
+		const std::vector<std::string> Still = Core::MakeStore(Storage)->LoadApps(); // and stays installed, for the day it is back
+		CHECK(std::count(Still.begin(), Still.end(), "ghost") == 1);
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "dq", "ddrift", "dz"}));
 		Shut();
 		Core::MakeStore(Storage)->SaveApps(std::set<std::string>(Kept.begin(), Kept.end()));
@@ -467,6 +480,67 @@ static void DependencyTests()
 		Shut();
 	});
 
+	Run("at start: an app that an installed one has come to need is installed along", [&]
+	{
+		CHECK(Reopen() && Install({"dlate"}));
+		Shut();
+		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
+		std::set<std::string> Before(Kept.begin(), Kept.end());
+		CHECK_EQ(Before.erase("dalong") + Before.erase("dalong2"), size_t(2));
+		Core::MakeStore(Storage)->SaveApps(Before);
+		CHECK(HasProblem(Problems(Storage), Host::FAppProblem::Note, "dalong", "app 'dalong' is installed along: 'dalong2' needs it"));
+		CHECK(HasProblem(Problems(Storage), Host::FAppProblem::Note, "dalong2", "app 'dalong2' is installed along: 'dlate' needs it"));
+		CHECK_EQ(Choose(Storage, "dlate", "off"), std::string()); // switched off, it needs nothing
+		CHECK_EQ(Count(Problems(Storage), Host::FAppProblem::Note), size_t(1));
+		CHECK_EQ(Choose(Storage, "dlate", "on"), std::string());
+		CHECK(Reopen());
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "dalong", "dalong2", "dlate"}));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 2); // set up once more, as a new app is
+		}
+		Shut();
+		CHECK(Reopen()); // and from now on it is one of the installed ones
+		CHECK(!HasProblem(Problems(), Host::FAppProblem::Note, "dalong", ""));
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 2);
+		}
+		Shut();
+	});
+
+	Run("at start: a library without the protections runs when the admin says so, for what it lacks, across restarts", [&]
+	{
+#ifdef _WIN32
+		Prepare();
+		std::string Why;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/weak" STRATA_LIB_EXT, Why));
+		CHECK(Has(Why, "built without protections this server has (control-flow guard"));
+		CHECK(Has(Choose(Storage, "weak", "off"), "app 'weak' is not installed in this database"));
+		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
+		std::set<std::string> With(Kept.begin(), Kept.end());
+		With.insert({"contacts", "weak", "lost"});
+		Core::MakeStore(Storage)->SaveApps(With);
+		CHECK(Has(Choose(Storage, "lost", "run anyway"), "app 'lost' is not mounted: there is nothing to run"));
+		CHECK_EQ(Choose(Storage, "lost", "off"), std::string());
+		// A choice made when it lacked something else counts for nothing.
+		const auto Store = Core::MakeStore(Storage);
+		Store->Insert("ir_config_parameter", {{"key", Core::FVal::OfStr("strata.apps.weak")}, {"value", Core::FVal::OfStr("run without: something else")}});
+		CHECK(HasProblem(Problems(Storage), Host::FAppProblem::Error, "weak", "built without protections this server has"));
+		CHECK(!Reopen(&Why));
+		FStrings Changed;
+		CHECK_EQ(Choose(Storage, "weak", "run anyway", &Changed), std::string());
+		CHECK_EQ(Changed, (FStrings{"weak"}));
+		CHECK(HasProblem(Problems(Storage), Host::FAppProblem::Note, "weak", "runs anyway, as the admin chose, though it was built without control-flow guard"));
+		CHECK(Reopen());
+		CHECK(std::ranges::count(Host::Installed(), "weak") == 1);
+		Shut();
+		CHECK(Has(Choose(Storage, "weak", "run anyway"), "there is nothing to accept"));
+#endif
+	});
+
 	Run("libraries on disk: built against another contacts, or needing a newer one", [&]
 	{
 		std::string Why;
@@ -501,7 +575,7 @@ static void DependencyTests()
 			}
 			return Core::Crypto::Sha256Hex(Text + Below).substr(0, 16);
 		};
-		CHECK_EQ(Face, Fingerprint("contacts", "")); // the build gave it a fingerprint of its headers' contents
+		CHECK_EQ(Face, Fingerprint("contacts", "mail:" + Fingerprint("mail", "") + ";")); // the build gave it a fingerprint of its headers' contents
 		for (const Host::FAppInfo& Info : Host::Apps())
 		{
 			if (Info.Name == "sale" || Info.Name == "loyalty")
@@ -592,7 +666,7 @@ static void DependencyTests()
 	});
 }
 
-static const FArea GArea("dependencies", {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame, &AppDodd, &AppDv, &AppDvx, &AppDvy, &AppDvz}, []
+static const FArea GArea("dependencies", {&AppDq, &AppDz, &AppDa, &AppDm, &AppDcy1, &AppDcy2, &AppDcy3, &AppDcy4, &AppDmiss, &AppDalong, &AppDalong2, &AppDlate, &AppDold, &AppDmajor, &AppDok, &AppDbreak, &AppDdrift, &AppDsame, &AppDodd, &AppDv, &AppDvx, &AppDvy, &AppDvz}, []
 {
 	DependencyTests();
 });

@@ -407,6 +407,17 @@ namespace Strata::Core
         <field name="sequence">10</field>
         <field name="implied_ids" eval="[Command.link(ref('group_user')), Command.link(ref('group_partner_manager'))]"/>
     </record>
+    <record id="res_groups_privilege_export" model="res.groups.privilege">
+        <field name="name">Export</field>
+        <field name="sequence">80</field>
+    </record>
+    <!-- Odoo gives it with Settings and asks for it in the web client only. Here it is held by those it
+         is given to, the administrator at the start, and the server asks for it. -->
+    <record id="group_allow_export" model="res.groups">
+        <field name="name">Access to export feature</field>
+        <field name="comment">Takes records out as Excel or CSV files: those they may read anyway.</field>
+        <field name="privilege_id" ref="res_groups_privilege_export"/>
+    </record>
     <record id="group_system" model="res.groups">
         <field name="name">Settings</field>
         <field name="comment">Administers the database: roles, what they may do, and every setting.</field>
@@ -446,6 +457,9 @@ access_res_groups_privilege_group_erp_manager,res_groups_privilege group_erp_man
 access_res_groups_privilege_group_system,res_groups_privilege group_system,model_res_groups_privilege,group_system,1,1,1,1
 access_ir_sequence_group_user,ir_sequence group_user,model_ir_sequence,group_user,1,0,0,0
 access_ir_sequence_group_system,ir_sequence group_system,model_ir_sequence,group_system,1,1,1,1
+access_ir_setting_group_system,ir_setting group_system,model_ir_setting,group_system,1,0,0,0
+access_res_config_settings_group_system,res_config_settings group_system,model_res_config_settings,group_system,1,1,0,0
+access_res_users_settings_group_user,res_users_settings group_user,model_res_users_settings,group_user,1,1,0,0
 access_ir_ui_menu_group_system,ir_ui_menu group_system,model_ir_ui_menu,group_system,1,1,1,1
 access_ir_actions_act_window_group_system,ir_actions_act_window group_system,model_ir_actions_act_window,group_system,1,1,1,1
 )csv";
@@ -470,7 +484,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                             <field name="login" placeholder="ada"/>
                             <field name="email" placeholder="name@example.com"/>
                         </group>
-                        <group name="where">
+                        <group name="where" groups="base.group_multi_company">
                             <field name="company_ids" widget="many2many_tags" string="Works in"/>
                             <field name="company_id" string="Starts in"/>
                         </group>
@@ -497,7 +511,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                 <field name="login"/>
                 <field name="email"/>
                 <field name="group_ids" widget="many2many_tags" string="Roles"/>
-                <field name="company_ids" widget="many2many_tags" string="Works in"/>
+                <field name="company_ids" widget="many2many_tags" string="Works in" groups="base.group_multi_company"/>
             </list>
         </field>
     </record>
@@ -569,12 +583,23 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                     <group>
                         <group name="what">
                             <field name="name" placeholder="e.g. Northwind Ltd"/>
-                            <field name="currency_id"/>
+                            <field name="parent_id" groups="base.group_company_branches" readonly="id" placeholder="Nobody's branch"/>
+                            <field name="currency_id" readonly="parent_id"/>
                         </group>
                         <group name="who">
                             <field name="user_ids" widget="many2many_tags" string="Users" placeholder="Nobody works here yet"/>
                         </group>
                     </group>
+                    <notebook groups="base.group_company_branches">
+                        <page name="branches" string="Branches">
+                            <field name="child_ids" readonly="1">
+                                <list>
+                                    <field name="name"/>
+                                    <field name="user_ids" widget="many2many_tags" string="Users"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
                 </sheet>
             </form>
         </field>
@@ -586,6 +611,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
         <field name="arch" type="xml">
             <list>
                 <field name="name"/>
+                <field name="parent_id" groups="base.group_company_branches"/>
                 <field name="currency_id"/>
                 <field name="user_ids" widget="many2many_tags" string="Users"/>
             </list>
@@ -601,6 +627,83 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                 <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
             </search>
         </field>
+    </record>
+
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.form</field>
+        <field name="model">res.config.settings</field>
+        <field name="arch" type="xml">
+            <form string="Settings" class="oe_form_configuration">
+                <app name="general_settings" string="General Settings">
+                    <block title="Companies" name="companies_setting_container">
+                        <setting id="company_details_settings">
+                            <widget name="res_config_company"/>
+                        </setting>
+                        <setting id="multi_company">
+                            <field name="group_multi_company"/>
+                        </setting>
+                        <setting id="company_branches" invisible="not group_multi_company">
+                            <field name="group_company_branches"/>
+                        </setting>
+                    </block>
+                    <block title="Users" name="users_setting_container">
+                        <setting id="password_minlength">
+                            <field name="password_minlength"/>
+                        </setting>
+                        <setting id="session_days">
+                            <field name="session_days"/>
+                        </setting>
+                    </block>
+                    <block title="Dates and numbers" name="formats_setting_container">
+                        <setting id="date_format">
+                            <field name="date_format"/>
+                        </setting>
+                        <setting id="time_format">
+                            <field name="time_format"/>
+                        </setting>
+                        <setting id="number_format">
+                            <field name="number_format"/>
+                        </setting>
+                    </block>
+                </app>
+            </form>
+        </field>
+    </record>
+
+    <record id="res_users_settings_view_form" model="ir.ui.view">
+        <field name="name">res.users.settings.form</field>
+        <field name="model">res.users.settings</field>
+        <field name="arch" type="xml">
+            <form string="Preferences" class="oe_form_configuration">
+                <app name="preferences" string="Preferences">
+                    <block title="Look" name="look">
+                        <setting id="theme">
+                            <field name="theme"/>
+                        </setting>
+                    </block>
+                    <block title="Dates and numbers" name="own_formats">
+                        <setting id="own_date_format">
+                            <field name="own_date_format"/>
+                        </setting>
+                        <setting id="own_time_format">
+                            <field name="own_time_format"/>
+                        </setting>
+                        <setting id="own_number_format">
+                            <field name="own_number_format"/>
+                        </setting>
+                        <setting id="tz">
+                            <field name="tz" placeholder="America/Chicago"/>
+                        </setting>
+                    </block>
+                </app>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_general_configuration" model="ir.actions.act_window">
+        <field name="name">Settings</field>
+        <field name="res_model">res.config.settings</field>
+        <field name="view_mode">form</field>
     </record>
 
     <record id="action_res_users" model="ir.actions.act_window">
@@ -622,6 +725,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
     </record>
 
     <menuitem id="menu_administration" name="Settings" sequence="900" groups="base.group_erp_manager">
+        <menuitem id="menu_config" name="General Settings" action="action_general_configuration" sequence="0" groups="base.group_system"/>
         <menuitem id="menu_action_res_users" action="action_res_users" sequence="1"/>
         <menuitem id="menu_action_res_groups" action="action_res_groups" sequence="2"/>
         <menuitem id="menu_action_res_company" action="action_res_company" sequence="3"/>
@@ -654,7 +758,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		{ return FormChanged(Self, Values, Changed); });
 		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
 		Sdk.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FResUsers, FResGroupsPrivilege, FResGroups, FIrModelAccess, FIrRule, FResUsersApikeys, FResUsersSession, FIrModel,
-		             FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		             FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrSetting, FResConfigSettings, FResUsersSettings, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
 		FModelBuilder(ModelDefOf(App, "res.users"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{ return CreateUsers(Self, Vals); })
@@ -672,6 +776,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		});
 		DefineViewMethods(App);
 		DefineAccessMethods(App);
+		DefineSettingMethods(App);
 		App.Data.push_back({"data/res_currency_data.xml", BaseCurrencies});
 		App.Data.push_back({"security/base_groups.xml", BaseGroups});
 		App.Data.push_back({"security/ir.model.access.csv", BaseAccess});
@@ -740,7 +845,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
 		Env.SetWho(FPrincipal{});                               // from here on, what is made is made by the system user
 		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}}), // their contacts are every company's: no company is listed on them
-		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id(), Sdk.Ref("base.group_partner_manager").Id()})}}));
+		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id(), Sdk.Ref("base.group_partner_manager").Id(), Sdk.Ref("base.group_allow_export").Id()})}}));
 	}
 
 } // namespace Strata::Core

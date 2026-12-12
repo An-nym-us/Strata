@@ -5,7 +5,7 @@ function(strata_fixture name source)
   target_include_directories(fx_${name} PRIVATE "${CMAKE_SOURCE_DIR}/include" "${CMAKE_SOURCE_DIR}/apps")
   set_target_properties(fx_${name} PROPERTIES OUTPUT_NAME "${name}" PREFIX ""
     RUNTIME_OUTPUT_DIRECTORY "${out}" LIBRARY_OUTPUT_DIRECTORY "${out}")
-  strata_target_flags(fx_${name})
+  strata_target_flags(fx_${name} ${ARGN})
   set_property(GLOBAL APPEND PROPERTY STRATA_FIXTURE_TARGETS fx_${name})
 endfunction()
 strata_fixture(notanapp NotAnApp.cpp)
@@ -29,6 +29,21 @@ foreach(fixture "stalemajor|contacts @0.9:00000000000000aa" "staleheaders|contac
   target_compile_definitions(fx_${name} PRIVATE STRATA_APP_NAME="${name}" STRATA_APP_VERSION="1.0"
     STRATA_APP_DEPENDS="${depends}" STRATA_APP_SUMMARY="")
 endforeach()
+# One app at five versions, each a file of its own as a new version is put beside an old one: Grown.cpp
+# says what each has. One that needs it, at two versions. And one built without protections.
+foreach(step 1 2 3 4 5)
+  math(EXPR minor "${step} - 1")
+  strata_fixture(grown-1.${minor} Grown.cpp)
+  target_compile_definitions(fx_grown-1.${minor} PRIVATE FIXTURE_STEP=${step} STRATA_APP_NAME="grown" STRATA_APP_VERSION="1.${minor}"
+    STRATA_APP_DEPENDS="" STRATA_APP_SUMMARY="An app that grows")
+endforeach()
+foreach(minor 0 1)
+  strata_fixture(leaf-1.${minor} Dependent.cpp)
+  target_compile_definitions(fx_leaf-1.${minor} PRIVATE STRATA_APP_NAME="leaf" STRATA_APP_VERSION="1.${minor}"
+    STRATA_APP_DEPENDS="grown" STRATA_APP_SUMMARY="")
+endforeach()
+strata_fixture(weak Dependent.cpp PROTECT none)
+target_compile_definitions(fx_weak PRIVATE STRATA_APP_NAME="weak" STRATA_APP_VERSION="1.0" STRATA_APP_DEPENDS="contacts" STRATA_APP_SUMMARY="")
 
 # A program that breaks one safety rule on purpose, so the checks can see the protections and the
 # sanitizers stop it (tools/check.mjs: protect, sanitize). Its twin is built with no protection at

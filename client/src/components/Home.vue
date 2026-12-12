@@ -5,13 +5,11 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { session } from '../api.js'
+import { colorOf } from '../appicon.js'
 import { staggerOf } from '../motion.js'
 import { menuRoute, state } from '../store.js'
-
-const COLORS = ['#0ea5a4', '#6366f1', '#f59e0b', '#ef4444', '#10b981', '#3b82f6', '#ec4899', '#8b5cf6', '#f97316', '#84cc16']
-
-// An app keeps its colour from one visit to the next: it comes from its name.
-const colorOf = (name) => COLORS[[...name].reduce((sum, letter) => sum + letter.codePointAt(0), 0) % COLORS.length]
+import { t } from '../texts.js'
 
 export default {
   name: 'Home',
@@ -19,7 +17,11 @@ export default {
     const router = useRouter()
     const typed = ref('')
     const all = computed(() =>
-      state.menus.map((menu) => ({ menu, to: menuRoute(menu, menu.id), color: colorOf(menu.name) })).filter((app) => app.to),
+      [
+        ...state.menus.map((menu) => ({ menu, to: menuRoute(menu, menu.id), color: colorOf(menu.name) })).filter((app) => app.to),
+        // For who administers the database: which apps there are (Apps.vue).
+        ...(session.user && session.user.is_admin ? [{ menu: { id: 'apps', name: t('Apps') }, to: { name: 'apps' }, color: colorOf('Apps') }] : []),
+      ],
     )
     const apps = computed(() => {
       const wanted = typed.value.trim().toLowerCase()

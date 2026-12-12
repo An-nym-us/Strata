@@ -21,11 +21,13 @@ namespace Strata::Core
 					Relation = Intern("relation"), Column1 = Intern("column1"), Column2 = Intern("column2"), Ondelete = Intern("ondelete"), Compute = Intern("compute"),
 					Depends = Intern("depends"), Related = Intern("related"), Order = Intern("order"), Digits = Intern("digits"),
 					Size = Intern("size"), Index = Intern("index"), Copy = Intern("copy"), CurrencyField = Intern("currency_field"),
-					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), LogAccess = Intern("log_access"),
+					Domain = Intern("domain"), DefaultMethod = Intern("default_method"), GroupExpand = Intern("group_expand"), LogAccess = Intern("log_access"),
 					CreateDate = Intern("create_date"), WriteDate = Intern("write_date"), Active = Intern("active"),
 					CreateUid = Intern("create_uid"), WriteUid = Intern("write_uid"), ResUsers = Intern("res.users"),
 					InverseMethod = Intern("inverse_method"), DependsContext = Intern("depends_context"), Secret = Intern("secret"),
-					Groups = Intern("groups"), CheckCompany = Intern("check_company");
+					Groups = Intern("groups"), CheckCompany = Intern("check_company"),
+					ForDatabase = Intern("for_database"), Replaces = Intern("replaces"), ImpliedGroup = Intern("implied_group"),
+					OwnTable = Intern("own_table"), Through = Intern("access_through"), ByCode = Intern("by_code"), ResId = Intern("res_id");
 		};
 		const FKeys& K()
 		{
@@ -104,17 +106,17 @@ namespace Strata::Core
 		return nullptr;
 	}
 
-	FFieldDef& FModelDef::Field(st_name Name)
+	FFieldDef& FModelDef::Field(st_name Wanted)
 	{
 		for (FFieldDef& FieldDef : Fields)
 		{
-			if (FieldDef.Name == Name)
+			if (FieldDef.Name == Wanted) // untested: several definitions of one field are put together later all the same
 			{
 				return FieldDef;
 			}
 		}
 		Fields.emplace_back();
-		Fields.back().Name = Name;
+		Fields.back().Name = Wanted;
 		return Fields.back();
 	}
 
@@ -263,11 +265,11 @@ namespace Strata::Core
 					continue;
 				}
 				Out.push_back(Cand);
-				for (auto& Seq : Seqs)
+				for (auto& Left : Seqs)
 				{
-					if (!Seq.empty() && Seq.front() == Cand)
+					if (!Left.empty() && Left.front() == Cand)
 					{
-						Seq.erase(Seq.begin());
+						Left.erase(Left.begin());
 					}
 				}
 				bFound = true;
@@ -282,10 +284,104 @@ namespace Strata::Core
 		return Memo[Model] = std::move(Out);
 	}
 
+	namespace
+	{
+		// The model a list declared OwnTable() holds its records in, for the model `Owner` that has the
+		// list: "project.task" and a list of "mail.message" give "project.task.message".
+		std::string OwnTableOf(const FModelClass* Owner, const std::string& Template)
+		{
+			return Owner->NameS + Template.substr(std::min(Template.rfind('.'), Template.size()));
+		}
+	} // namespace
+
+	// A mixin's list declared OwnTable() names an abstract model as the shape of its records; every
+	// model that takes the mixin gets such a model of its own here, with a table of its own and a
+	// real link (res_id) to the record, which goes with it. So one model's messages never share a
+	// table, an index or a lock with another's, and the database itself keeps the link true.
+	void FRegistry::MakeOwnTables()
+	{
+		const auto Place = [&](const FAppDef* App)
+		{ return std::find(Apps.begin(), Apps.end(), App) - Apps.begin(); };
+		const size_t Declared = Models.size(); // those made here have no such list
+		for (size_t Index = 0; Index < Declared; ++Index)
+		{
+			FModelClass* Owner = Models[Index].get();
+			if (Owner->bAbstract)
+			{
+				continue;
+			}
+			const std::vector<FNode> Order = Linearize(Owner);
+			for (const FNode& Node : Order)
+			{
+				for (size_t At = 0; Node.Def && At < Node.Def->Fields.size(); ++At)
+				{
+					const FFieldDef& List = Node.Def->Fields[At];
+					const auto Given = [&](st_name Key)
+					{
+						const auto Found = std::find_if(List.Attrs.begin(), List.Attrs.end(), [&](const auto& Attr)
+						{ return Attr.first == Key; });
+						return Found == List.Attrs.end() ? FVal{} : Found->second;
+					};
+					if (!Truthy(Given(K().OwnTable)))
+					{
+						continue;
+					}
+					const std::string Wanted = Given(K().Comodel).StringValue;
+					FModelClass* Template = Get(Intern(Wanted));
+					if (List.Type != ST_F_ONE2MANY || !Template || !Template->bAbstract)
+					{
+						throw FError("field '" + NameOf(Node.Def->Name) + "." + NameOf(List.Name) + "': OwnTable() belongs on a one2many of an abstract model, which says what its records look like");
+					}
+					const FModelDef* Taking = Node.Def; // the definition that brought the list to this model
+					for (const FNode& Own : Order)
+					{
+						if (Own.Def && Own.Def->Name == Owner->Name &&
+						    std::any_of(Own.Def->Inherit.begin(), Own.Def->Inherit.end(), [&](st_name Parent)
+						{
+							const std::vector<FNode>& Above = Linearize(Get(Parent));
+							return std::find(Above.begin(), Above.end(), Node) != Above.end();
+						}))
+						{
+							Taking = Own.Def;
+						}
+					}
+					FModelDef& Def = Made.emplace_back();
+					Def.App = Place(Taking->App) > Place(Node.Def->App) ? Taking->App : Node.Def->App; // it comes and goes with the later of the two
+					Def.Name = Intern(OwnTableOf(Owner, Wanted));
+					Def.Inherit = {Template->Name};
+					const std::vector<FNode>& Shape = Linearize(Template);
+					for (auto It = Shape.rbegin(); It != Shape.rend(); ++It)
+					{
+						if (It->Def && It->Def->Name == Template->Name)
+						{
+							std::copy_if(It->Def->Attrs.begin(), It->Def->Attrs.end(), std::back_inserter(Def.Attrs), [](const auto& Attr)
+							{ return Attr.first != K().Abstract && Attr.first != K().Table; });
+						}
+					}
+					Def.Attrs.emplace_back(K().Through, FVal::OfStr(NameOf(K().ResId)));
+					FFieldDef& Link = Def.Field(K().ResId);
+					Link.Type = ST_F_MANY2ONE;
+					Link.Attrs = {{K().Comodel, FVal::OfStr(Owner->NameS)}, {K().Required, FVal::OfInt(1)}, {K().Index, FVal::OfInt(1)}, {K().Ondelete, FVal::OfInt(ST_OD_CASCADE)}};
+					for (const FNode& Own : Order)
+					{
+						const FVal* Called = Own.Def && Own.Def->Name == Owner->Name ? Own.Def->Attr(K().Description) : nullptr;
+						if (Called)
+						{
+							Link.Attrs.emplace_back(K().Label, *Called);
+							break;
+						}
+					}
+					Add(Def);
+				}
+			}
+		}
+	}
+
 	void FRegistry::Setup()
 	{
 		Memo.clear();
 		Busy.clear();
+		MakeOwnTables();
 		const uint32_t Nmethods = MethodCount() + 1;
 
 		for (auto& Up : Models)
@@ -339,6 +435,14 @@ namespace Strata::Core
 					{
 						Model->bLogAccess = Truthy(*Value);
 					}
+					if (const FVal* Value = ModelDef->Attr(K().ByCode))
+					{
+						Model->bByCode = Truthy(*Value);
+					}
+					if (const FVal* Value = ModelDef->Attr(K().Through))
+					{
+						Model->Through = Intern(Value->StringValue);
+					}
 				}
 				for (const auto& Dl : ModelDef->Delegates)
 				{
@@ -391,9 +495,24 @@ namespace Strata::Core
 			FinishFields(Up.get());
 		}
 		SetupRelations();
+		for (auto& Up : Models)
+		{ // who may read such a record is asked of the one it belongs to, and so on up: it must end somewhere
+			const FModelClass* Up2 = Up.get();
+			for (size_t Steps = 0; Up2 && Up2->Through && !Up2->bAbstract; ++Steps)
+			{
+				const int Slot = Up2->Find(Up2->Through);
+				const FField* Link = Slot < 0 ? nullptr : &Up2->Fields[static_cast<size_t>(Slot)];
+				if (!Link || Link->Type != ST_F_MANY2ONE || !Link->Stored() || !Link->Required() || Link->bInherited || !Link->Co || Steps > Models.size()) // untested (without "!Link->Stored()"; without "!Link->Co"; > as >=): one that is worked out cannot be required, and a link to no model is refused before; a circle is as long a little later
+				{
+					throw FError("model '" + Up2->NameS + "' takes its access from the record in '" + NameOf(Up2->Through) + "', which has to be a stored, required many2one to a model with access of its own");
+				}
+				Up2 = Link->Co;
+			}
+		}
 		SetupComputed();
 		SetupConstraints();
 		SetupRecordRules();
+		SetupSettings();
 
 		for (auto& Up : Models)
 		{
@@ -485,7 +604,7 @@ namespace Strata::Core
 					{
 						throw FError(Where + " finds its records through '" + Field.Co->NameS + "." + NameOf(Field.Inverse) + "', but there is no such field");
 					}
-					FField& Link = Field.Co->Fields[Inv];
+					FField& Link = Field.Co->Fields[static_cast<size_t>(Inv)];
 					if (Link.Type != ST_F_MANY2ONE || Link.bInherited || !Link.Stored())
 					{
 						throw FError(Where + " finds its records through '" + Field.Co->NameS + "." + NameOf(Field.Inverse) + "', which is not a stored many2one field");
@@ -668,7 +787,17 @@ namespace Strata::Core
 			{
 				Field.Flags |= ST_FF_SECRET;
 			}
+			for (const auto& [Key, Value] : Attrs)
+			{
+				if (Truthy(Value))
+				{
+					Field.Marks.push_back(Key);
+				}
+			}
 			Field.bCheckCompany = Has(K().CheckCompany) && Truthy(Attrs[K().CheckCompany]);
+			Field.bForDatabase = Truthy(Attrs[K().ForDatabase]);
+			Field.Replaces = Has(K().Replaces) ? Attrs[K().Replaces].StringValue : std::string();
+			Field.ImpliedGroup = Has(K().ImpliedGroup) ? Attrs[K().ImpliedGroup].StringValue : std::string();
 			Field.Groups.clear();
 			if (Has(K().Groups))
 			{ // "sale.group_sale_manager,base.group_system": the roles that see the field
@@ -681,7 +810,8 @@ namespace Strata::Core
 			}
 			if (Has(K().Comodel))
 			{
-				Field.Comodel = Intern(Attrs[K().Comodel].StringValue);
+				const std::string& Named = Attrs[K().Comodel].StringValue;
+				Field.Comodel = Intern(Has(K().OwnTable) && !Model->bAbstract ? OwnTableOf(Model, Named) : Named);
 			}
 			if (Has(K().Inverse))
 			{
@@ -690,6 +820,10 @@ namespace Strata::Core
 			if (Has(K().Relation))
 			{
 				Field.RelTable = Attrs[K().Relation].StringValue;
+				if (const size_t At = Field.RelTable.find('%'); At != std::string::npos)
+				{ // a mixin's links: a table for each model that takes it
+					Field.RelTable.replace(At, 1, Model->Table);
+				}
 			}
 			if (Has(K().Column1) || Has(K().Column2))
 			{ // Odoo's column1 and column2: on a many2many that names its table, both named, and different
@@ -750,10 +884,15 @@ namespace Strata::Core
 			{
 				Field.DefaultMethod = Attrs[K().DefaultMethod].StringValue;
 			}
+			Field.GroupExpand = Attrs[K().GroupExpand].StringValue;
 			if (Type == ST_F_MONETARY)
 			{
 				Field.CurrencyField = Has(K().CurrencyField) ? Attrs[K().CurrencyField].StringValue : "currency_id";
 				Field.CurrencyName = Intern(Field.CurrencyField);
+			}
+			else if (Has(K().CurrencyField))
+			{
+				throw FError(Where + ": CurrencyField() belongs on a Monetary field");
 			}
 			if (Has(K().DependsContext))
 			{
@@ -761,10 +900,6 @@ namespace Strata::Core
 				{
 					Field.ContextKeys.push_back(Intern(Key));
 				}
-			}
-			else if (Has(K().CurrencyField))
-			{
-				throw FError(Where + ": CurrencyField() belongs on a Monetary field");
 			}
 			if (Has(K().Related))
 			{
@@ -873,7 +1008,7 @@ namespace Strata::Core
 					Model->FieldIndex[Name] = Field.Slot;
 					Model->Fields.push_back(std::move(Field));
 				}
-				const FField& Found = Model->Fields[Model->Find(Name)];
+				const FField& Found = Model->Fields[static_cast<size_t>(Model->Find(Name))];
 				return Found.Type == Type && Found.Comodel == Comodel && Found.Stored() && !Found.Computed() ? static_cast<int>(Found.Slot) : -1;
 			};
 			Model->CreateDateSlot = Magic(K().CreateDate, ST_F_DATETIME, 0, "Created on");
@@ -884,7 +1019,7 @@ namespace Strata::Core
 				Model->WriteUidSlot = Magic(K().WriteUid, ST_F_MANY2ONE, K().ResUsers, "Last Updated by");
 			}
 		}
-		if (const int Active = Model->Find(K().Active); Active >= 0 && Model->Fields[Active].Type == ST_F_BOOL && Model->Fields[Active].Stored())
+		if (const int Active = Model->Find(K().Active); Active >= 0 && Model->Fields[static_cast<size_t>(Active)].Type == ST_F_BOOL && Model->Fields[static_cast<size_t>(Active)].Stored())
 		{
 			Model->ActiveSlot = Active; // records with it off are archived: searches leave them out
 		}
@@ -895,12 +1030,12 @@ namespace Strata::Core
 			for (const auto& [Parent, Link] : Model->Delegates)
 			{
 				int Li = Model->Find(Link);
-				if (Li < 0 || Model->Fields[Li].Type != ST_F_MANY2ONE)
+				if (Li < 0 || Model->Fields[static_cast<size_t>(Li)].Type != ST_F_MANY2ONE)
 				{
 					throw FError("model '" + Model->NameS + "' delegates to '" + NameOf(Parent) + "' through '" + NameOf(Link) +
 					             "', but has no many2one field with that name");
 				}
-				Model->Fields[Li].Flags |= ST_FF_REQUIRED;
+				Model->Fields[static_cast<size_t>(Li)].Flags |= ST_FF_REQUIRED;
 				FModelClass* Pc = Get(Parent);
 				if (!Pc)
 				{
@@ -929,6 +1064,7 @@ namespace Strata::Core
 		}
 
 		Model->Defaults.assign(Model->Fields.size(), FVal{});
+		Model->ReadBefore = std::make_unique<std::atomic<bool>[]>(Model->Fields.size());
 		Model->MonetarySlots.clear();
 		for (const FField& Field : Model->Fields)
 		{
@@ -936,7 +1072,7 @@ namespace Strata::Core
 			{
 				Model->Defaults[Field.Slot] = Field.Def;
 			}
-			if (Field.Type == ST_F_MONETARY && !Field.bInherited && !Field.Computed())
+			if (Field.Type == ST_F_MONETARY && !Field.bInherited && !Field.Computed() && Model->Find(Field.CurrencyName) >= 0)
 			{
 				Model->MonetarySlots.push_back(Field.Slot);
 			}
@@ -983,7 +1119,7 @@ namespace Strata::Core
 					if (Field.bInherited)
 					{ // a copy of a delegated parent's field
 						FModelClass* Pm = Get(Field.ParentModel);
-						End = &Pm->Fields[Pm->Find(Field.Name)];
+						End = &Pm->Fields[static_cast<size_t>(Pm->Find(Field.Name))];
 					}
 					else
 					{
@@ -995,7 +1131,7 @@ namespace Strata::Core
 							{
 								throw FError(Where + " reads '" + NameOf(Field.Related[Index]) + "', but model '" + Cur->NameS + "' has no such field");
 							}
-							const FField& Other = Cur->Fields[Fi];
+							const FField& Other = Cur->Fields[static_cast<size_t>(Fi)];
 							End = &Other;
 							if (Other.Type == ST_F_RELATED || Index + 1 == Field.Related.size())
 							{
@@ -1086,7 +1222,7 @@ namespace Strata::Core
 				{
 					throw FError("rule '" + Rule + "' of model '" + Model->NameS + "' names the field '" + NameOf(Name) + "', which the model does not have");
 				}
-				const FField& Field = Model->Fields[Index];
+				const FField& Field = Model->Fields[static_cast<size_t>(Index)];
 				if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
 				{
 					throw FError("rule '" + Rule + "' of model '" + Model->NameS + "' names the field '" + NameOf(Name) + "', which is not stored with the record");
@@ -1230,8 +1366,8 @@ namespace Strata::Core
 		// a login or a changed name does not make everyone's access be worked out again.
 		static const std::set<std::string> AccessTables = {"res.users", "res.company", "res.groups", "ir.model.access", "ir.rule", "ir.model", "ir.model.data"};
 		static const std::map<std::string, std::vector<const char*>> Counted = {{"res.users", {"active", "partner_id", "company_id", "company_ids", "group_ids"}},
-		                                                                        {"res.company", {"user_ids"}}}; // who works in it; the same links as a user's company_ids
-		std::map<std::string, std::string> Taken;                                                               // external id -> the model that declares it
+		                                                                        {"res.company", {"user_ids", "parent_id"}}}; // who works in it (the same links as a user's company_ids); whose settings a branch uses
+		std::map<std::string, std::string> Taken;                                                                            // external id -> the model that declares it
 		for (auto& Up : Models)
 		{
 			FModelClass* Model = Up.get();
@@ -1291,10 +1427,10 @@ namespace Strata::Core
 							continue;
 						}
 						const int64_t Which = Condition.Value.IntValue;
-						const bool bList = Condition.Op == ST_IN || Condition.Op == ST_NOT_IN;
+						const bool bList = Condition.Op == ST_IN || Condition.Op == ST_NOT_IN || Condition.Op == ST_PARENT_OF;
 						if (Which < ST_ENVREF_USER || Which > ST_ENVREF_COMPANIES || (Which == ST_ENVREF_COMPANIES) != bList)
 						{
-							throw FError(Where + " compares '" + NameOf(Condition.Field) + "' with a stand-in for the user it cannot take: UserCompanies goes with in and not in, the others with the rest");
+							throw FError(Where + " compares '" + NameOf(Condition.Field) + "' with a stand-in for the user it cannot take: UserCompanies goes with in, not in and parent_of, the others with the rest");
 						}
 						// A list stand-in becomes a list of one id; the others one id, as `id = 1` takes it.
 						Condition.Value = FVal{};
@@ -1303,6 +1439,7 @@ namespace Strata::Core
 						if (bList)
 						{
 							Condition.Ids = {1};
+							Condition.Op = ST_IN; // parent_of is worked out when the rule is used (Compiled)
 						}
 					}
 					try
@@ -1350,6 +1487,20 @@ namespace Strata::Core
 			if (Model->bAbstract)
 			{
 				continue;
+			}
+			for (FField& Field : Model->Fields)
+			{ // the columns of a board that a method gives
+				if (Field.GroupExpand.empty() || Field.bInherited)
+				{
+					continue;
+				}
+				Field.GroupExpandId = MethodFind(Intern(Field.GroupExpand));
+				const bool bThere = Field.GroupExpandId && Field.GroupExpandId < Model->Chains.size() && Model->Chains[Field.GroupExpandId].len > 0; // untested (without "Field.GroupExpandId"; without "Field.GroupExpandId < Model->Chains.size()"; < as <=; > as >=): a name that is no method has the number 0, whose chain is empty; every number has a chain
+				if (Field.Type != ST_F_MANY2ONE || !bThere || MethodSig(Field.GroupExpandId) != Strata::Detail::Signature<FRecordset, FDomain>())
+				{
+					throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' takes a board's columns from '" + Field.GroupExpand +
+					             "': it has to be a link to one record, and the method one of '" + Model->NameS + "' that takes conditions and gives records");
+				}
 			}
 			for (FField& Field : Model->Fields)
 			{ // a default that a method gives
@@ -1429,14 +1580,14 @@ namespace Strata::Core
 						{
 							throw FError(Where + " depends on '" + Path + "', but model '" + Cur->NameS + "' has no field '" + Names[Index] + "'");
 						}
-						while (Cur->Fields[Fi].bInherited)
+						while (Cur->Fields[static_cast<size_t>(Fi)].bInherited)
 						{
-							const FField& Other = Cur->Fields[Fi];
+							const FField& Other = Cur->Fields[static_cast<size_t>(Fi)];
 							Steps.push_back({Cur, static_cast<uint32_t>(Cur->Find(Other.ViaLink))});
 							Cur = Get(Other.ParentModel);
 							Fi = Cur->Find(Name);
 						}
-						const FField& Other = Cur->Fields[Fi];
+						const FField& Other = Cur->Fields[static_cast<size_t>(Fi)];
 						Steps.push_back({Cur, Other.Slot});
 						if (Index + 1 == Names.size())
 						{
@@ -1470,7 +1621,7 @@ namespace Strata::Core
 						if (OtherField.Type == ST_F_ONE2MANY)
 						{
 							// The list changes when a record on the other side is pointed here or away.
-							Note(OtherField.Co->Fields[OtherField.Co->Find(OtherField.Inverse)].Triggers, {Model, Slot, Through, true});
+							Note(OtherField.Co->Fields[static_cast<size_t>(OtherField.Co->Find(OtherField.Inverse))].Triggers, {Model, Slot, Through, true});
 						}
 						else
 						{
@@ -1530,7 +1681,7 @@ namespace Strata::Core
 
 	std::string OrderColumn(const FModelClass* Model, st_name Field)
 	{
-		const std::string Name = NameOf(Field);
+		std::string Name = NameOf(Field);
 		if (Name == "id")
 		{
 			return Name;
@@ -1540,7 +1691,7 @@ namespace Strata::Core
 		{
 			throw FError(NoSuchField(Model, Name) + " to order by");
 		}
-		const FField& Found = Model->Fields[Index];
+		const FField& Found = Model->Fields[static_cast<size_t>(Index)];
 		const std::string Where = "'" + Model->NameS + "." + Name + "'";
 		if (IsMany(Found.Type))
 		{
@@ -1579,11 +1730,7 @@ namespace Strata::Core
 					Word.clear();
 				}
 			}
-			std::string Direction = Words.size() == 2 ? Words[1] : "";
-			for (char& Ch : Direction)
-			{
-				Ch = static_cast<char>(std::tolower(static_cast<unsigned char>(Ch)));
-			}
+			const std::string Direction = Words.size() == 2 ? Lower(Words[1]) : "";
 			if (Words.empty() || Words.size() > 2 || (Words.size() == 2 && Direction != "asc" && Direction != "desc"))
 			{
 				throw FError("the order of model '" + Model->NameS + "' is written like \"name desc, id\"; '" + Part + "' is not understood");

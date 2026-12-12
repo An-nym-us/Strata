@@ -408,6 +408,7 @@ namespace Strata::Core
 			{"ir.rule", "record rules are declared by apps, next to their models, and cannot be changed here; switch them on or off for a role instead"},
 			{"ir.model", "ir.model is kept by Strata: a row per model, written as apps are installed and upgraded"},
 			{"ir.module.module", "ir.module.module is kept by Strata: a row per app, written as apps are installed, upgraded and removed"},
+			{"ir.setting", "ir.setting is kept by Strata: a setting is changed on the Settings screen, or with SetSetting() in an app's code"},
 		};
 
 		// Refuses, unless the environment is the system's, every create, write and delete of a SystemKept model.
@@ -495,7 +496,7 @@ namespace Strata::Core
 	{
 		const Strata::FEnv Su(&Env->SudoAbi);
 		const FRecordset Row = Su["ir.rule"].Browse({Rule}).Exists();
-		const std::string Stored = Row.IsEmpty() ? std::string() : std::string(Row.Get("name").AsStr());
+		std::string Stored = Row.IsEmpty() ? std::string() : std::string(Row.Get("name").AsStr());
 		const FRecordset Id = Base::Search(Su["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"res_id", ST_EQ, static_cast<int64_t>(Rule)}});
 		if (Id.IsEmpty() || GLang.empty())
 		{
@@ -537,8 +538,10 @@ namespace Strata::Core
 			for (const std::string& Entry : Named)
 			{
 				const bool bNot = Entry.front() == '!';
-				const FRecordset Role = Su.Ref(Entry.substr(bNot ? 1 : 0), false);
-				const bool bHolds = !Role.IsEmpty() && Role.Model() == "res.groups" && Held.count(Role.Id()) > 0;
+				const std::string Name = Entry.substr(bNot ? 1 : 0);
+				const std::optional<bool> bSwitch = SwitchFor(Owner(Su.Raw()), Name);
+				const FRecordset Role = bSwitch ? FRecordset() : Su.Ref(Name, false);
+				const bool bHolds = bSwitch ? *bSwitch : !Role.IsEmpty() && Role.Model() == "res.groups" && Held.count(Role.Id()) > 0;
 				if (bNot && bHolds)
 				{
 					return false;
@@ -561,11 +564,29 @@ namespace Strata::Core
 		{ return Held.count(Role) > 0; });
 	}
 
+	namespace
+	{
+		// What must be allowed on the record that one of `Model` belongs to (FModelClass::Through), for
+		// `Perm` to be allowed on its own: reading for reading, changing for anything else.
+		uint32_t ThroughPerm(uint32_t Perm)
+		{
+			return (Perm & ST_PERM_READ ? ST_PERM_READ : 0u) | (Perm & ~static_cast<uint32_t>(ST_PERM_READ) ? ST_PERM_WRITE : 0u);
+		}
+	} // namespace
+
 	bool Allowed(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
 		if (Env->bSu)
 		{
 			return true;
+		}
+		if (Model->bByCode)
+		{
+			Perm &= ST_PERM_READ; // the rest is for code, under sudo
+		}
+		if (const FField* Link = Model->ThroughLink())
+		{
+			return Allowed(Env, Link->Co, ThroughPerm(Perm));
 		}
 		const FAccessPlan& Plan = PlanOf(Env);
 		return (Plan.Allow[Model->Abi.index] & ~Plan.Forbid[Model->Abi.index] & Perm) != 0;
@@ -609,6 +630,10 @@ namespace Strata::Core
 
 	bool HasGroup(FEnv* Env, std::string_view Xmlid)
 	{
+		if (const std::optional<bool> bSwitch = SwitchFor(Env, std::string(Xmlid)))
+		{
+			return *bSwitch;
+		}
 		// speed: walks the user's roles through the cache at every call; the plan could hold the set.
 		const Strata::FEnv Su(&Env->SudoAbi);
 		const FRecordset Role = Su.Ref(Xmlid, false);
@@ -710,15 +735,7 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				const std::string_view Mode = Row.Get("mode").AsStr();
-				if (Mode == "allow")
-				{
-					Plan->Allow[Found->second] |= BitsOf(Row);
-				}
-				else if (Mode == "forbid")
-				{
-					Plan->Forbid[Found->second] |= BitsOf(Row);
-				}
+				Plan->Allow[Found->second] |= BitsOf(Row); // the table holds no such row that does anything but allow
 			}
 			if (HasGroup(Env, "base.group_system"))
 			{
@@ -827,7 +844,12 @@ namespace Strata::Core
 				Condition.Value.Type = ST_REF;
 				if (Which == ST_ENVREF_COMPANIES)
 				{
-					Condition.Ids = Env->Working.empty() ? Plan.Companies : Env->Working;
+					Condition.Ids = WorkingIn(Env);
+					if (Condition.Op == ST_PARENT_OF)
+					{
+						Condition.Ids = WithParents(Env, Condition.Ids);
+						Condition.Op = ST_IN;
+					}
 					continue;
 				}
 				Condition.Value.IntValue = Which == ST_ENVREF_USER ? Env->Who.Uid : (Which == ST_ENVREF_PARTNER ? Plan.Partner : UserCompany(Env, Plan));
@@ -871,8 +893,8 @@ namespace Strata::Core
 		struct FPlanning
 		{
 			FEnv* Env;
-			explicit FPlanning(FEnv* Env)
-				: Env(Env)
+			explicit FPlanning(FEnv* InEnv)
+				: Env(InEnv)
 			{
 				Env->bPlanning = true;
 			}
@@ -927,6 +949,10 @@ namespace Strata::Core
 
 	bool Ruled(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
+		if (const FField* Link = Model->ThroughLink())
+		{
+			return Ruled(Env, Link->Co, ThroughPerm(Perm));
+		}
 		return !Env->bSu && (PlanOf(Env).Ruled[Model->Abi.index] & Perm);
 	}
 
@@ -1012,8 +1038,10 @@ namespace Strata::Core
 				for (uint32_t At = 0; Theirs && At < Linked.Num(); ++At)
 				{
 					const std::vector<st_id> Shared = Linked[At].Related(NameOf(Theirs->Name)).Ids();
-					const bool bEveryOne = !Mine.empty() && std::all_of(Mine.begin(), Mine.end(), [&](st_id Company)
-					{ return std::find(Shared.begin(), Shared.end(), Company) != Shared.end(); });
+					const bool bEveryOne = !Mine.empty() && std::all_of(Mine.begin(), Mine.end(), [&](st_id Company) { // what a company shares, its branches have too
+						const std::vector<st_id> Upwards = WithParents(Env, {Company});
+						return std::find_first_of(Shared.begin(), Shared.end(), Upwards.begin(), Upwards.end()) != Shared.end();
+					});
 					if (!Shared.empty() && !bEveryOne)
 					{ // the other record's companies are not named: the user may know nothing of them
 						throw FError(Field->Label + ": '" + std::string(Base::DisplayName(Linked[At])) + "' is not shared with every company this record belongs to");
@@ -1023,13 +1051,24 @@ namespace Strata::Core
 		}
 	}
 
+	namespace
+	{
+		// With multi-company switched off everyone works in the company they start in, whatever
+		// else is theirs: the other companies are not there (the owner, 2026-12-11).
+		bool OneCompany(FEnv* Env, const FAccessPlan& Plan)
+		{
+			return !Env->bSu && Plan.Company != 0 && SwitchFor(Env, "base.group_multi_company") == std::optional<bool>(false); // untested (without "!Env->bSu"; without "Plan.Company != 0"): nobody asks it under sudo, and who has no company may work in none either way
+		}
+	} // namespace
+
 	void WorkIn(FEnv* Env, const std::vector<st_id>& Companies, bool bKept)
 	{
 		const FAccessPlan& Plan = PlanOf(Env);
+		const bool bOne = OneCompany(Env, Plan);
 		std::vector<st_id> Chosen;
 		for (const st_id Id : Companies)
 		{
-			if (!IsTheirs(Plan, Id))
+			if (bOne ? Id != Plan.Company : !IsTheirs(Plan, Id))
 			{
 				if (!bKept)
 				{
@@ -1048,9 +1087,11 @@ namespace Strata::Core
 		Env->Working = std::move(Chosen);
 	}
 
-	const std::vector<st_id>& WorkingIn(FEnv* Env)
+	std::vector<st_id> WorkingIn(FEnv* Env)
 	{
-		return Env->Working.empty() ? PlanOf(Env).Companies : Env->Working;
+		const FAccessPlan& Plan = PlanOf(Env);
+		return !Env->Working.empty() ? Env->Working : OneCompany(Env, Plan) ? std::vector<st_id>{Plan.Company}
+		                                                                    : Plan.Companies;
 	}
 
 	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm)
@@ -1060,7 +1101,18 @@ namespace Strata::Core
 		{
 			return Out;
 		}
-		const FAccessPlan& Plan = *Env->Plan;
+		if (const FField* Mine = Model->ThroughLink())
+		{ // "the record it belongs to passes that model's rules"
+			FStoreTerm Term;
+			Term.Link = std::make_shared<FStoreLink>();
+			Term.Link->Kind = FStoreLink::Parent; // untested: it is so from the start
+			Term.Link->Table = Mine->Co->Table;
+			Term.Link->Column = Mine->Column;
+			Term.Link->Terms = RuleTerms(Env, Mine->Co, ThroughPerm(Perm));
+			Out.push_back(std::move(Term));
+			return Out;
+		}
+		const FAccessPlan& Plan = PlanOf(Env);
 		FStoreTerm Allowed, Forbidden;
 		Allowed.Group = Forbidden.Group = FStoreTerm::Any;
 		for (const FAccessPlan::FRule& Rule : Plan.Rules[Model->Abi.index])
@@ -1209,7 +1261,7 @@ namespace Strata::Core
 			const char* Op = "?";
 			for (const auto& [Name, Known] : OpNames)
 			{
-				if (Known == Condition.Op)
+				if (static_cast<uint32_t>(Known) == Condition.Op)
 				{
 					Op = Name;
 					break;

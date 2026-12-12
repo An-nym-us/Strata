@@ -1,6 +1,8 @@
 // The sample apps (contacts, sale, loyalty) as libraries mounted from disk, working together.
 #include "Harness.h"
 
+using namespace Strata;
+
 // The sample apps installed, and one customer: Ada, with a credit limit of 250.
 struct FShop
 {
@@ -20,15 +22,15 @@ static void LibraryTests()
 {
 	Run("libraries that are not valid apps are refused", [&]
 	{
-		CHECK_EQ(GMounted, (FStrings{"contacts", "loyalty", "sale"}));
+		CHECK_EQ(GMounted, (FStrings{"contacts", "loyalty", "mail", "project", "project_demo", "sale"}));
 		const size_t Before = Host::Apps().size();
 		std::string Err;
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("not a Strata app") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badabi" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("built for Strata interface v99, this host speaks v13") != std::string::npos); // a newer one
+		CHECK(Err.find("built for Strata interface v99, this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // a newer one
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/oldabi" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("built for Strata interface v12, this host speaks v13") != std::string::npos); // one version back: built before users and sudo
+		CHECK(Err.find("built for Strata interface v" + std::to_string(STRATA_ABI_VERSION - 1) + ", this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // one version back: built before users and sudo
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
 		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
@@ -54,9 +56,9 @@ static void LibraryTests()
 	{
 		CHECK(Start(Storage("main")));
 		CHECK(Install({"sale", "loyalty"}));
-		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty", "sale"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty", "sale"}));
 		CHECK_EQ(Host::Chain("res.partner", "greeting"), (FStrings{"sale", "loyalty", "contacts"}));
-		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "base", "base"})); // base's res.partner (its guard of the system user's contact), then the base model
+		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "mail", "base", "base"})); // the chatter's, base's res.partner (its guard of the system user's contact), then the base model
 		CHECK_EQ(Host::Field("res.partner", "kind").Selection, std::string("person,company,reseller"));
 	});
 
@@ -107,7 +109,7 @@ static void LibraryTests()
 		CHECK(Base::Onchange(Ada, Env.Vals({{"name", "Ada L."}}), "name").Has("credit_limit"));
 		Base::Onchange(Env["res.partner"], Env.Vals({{"name", "Somebody"}}), "name");
 		CHECK_EQ(Counter.Changes.load(), Before + 1);
-		CHECK_EQ(Env.Setting("sale.default_credit").AsFloat(), 100.0);
+		CHECK_EQ(Env.Setting("default_credit").AsFloat(), 100.0);
 	});
 
 	Run("methods defined by one app use fields added by another", [&]
@@ -324,7 +326,7 @@ static void LibraryTests()
 			FDomain Many{{"amount", ST_EQ, -1.0}};
 			for (int Index = 0; Index < 500; ++Index)
 			{
-				Many = Many || FDomain{{"amount", ST_EQ, Index % 2 ? 10.0 : -2.0}};
+				Many = Many || FDomain{{"amount", ST_EQ, Index % 2 != 0 ? 10.0 : -2.0}};
 			}
 			CHECK_EQ(NamesOf(Base::Search(Orders, Mine && Many)), (FStrings{"S-a"}));
 		}
@@ -342,7 +344,8 @@ static void LibraryTests()
 		CHECK_EQ(Base::Search(Orders, FDomain(Mine).Offset(9)).Num(), 0u);
 		// Counting does not fetch, and ignores the page asked for.
 		CHECK_EQ(Base::SearchCount(Orders, Mine), 4);
-		CHECK_EQ(Base::SearchCount(Orders, FDomain(Mine && Dear).Limit(1).Offset(1)), 2);
+		CHECK_EQ(Base::SearchCount(Orders, FDomain(Mine && Dear).Limit(1).Offset(1)), 1); // counting stops at the limit
+		CHECK_EQ(Base::SearchCount(Orders, FDomain(Mine && Dear).Limit(3)), 2);
 		CHECK_EQ(Base::SearchCount(Orders, Mine && FDomain{{"partner_id.name", ST_EQ, "Jon"}}), 2);
 
 		CHECK_ERROR("has no field 'nope' to order by", Base::Search(Orders, FDomain(Mine).OrderBy("nope")));
@@ -581,7 +584,7 @@ static void LibraryTests()
 		CHECK(Err.find("still needed by") != std::string::npos);
 		Err.clear();
 		CHECK(Host::Uninstall("sale", Err));
-		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty"}));
 		auto Handle = Host::NewEnv();
 		FRecordset Partners = FEnv(Handle.get())["res.partner"];
 		CHECK_EQ(std::string(Contacts::Greeting(Partners.Browse({AdaId}))), std::string("Hello Ada *member*"));
@@ -637,7 +640,7 @@ static void PostgresTests()
 		Err.clear();
 		CHECK(Host::Close(Err));
 		CHECK(Host::Open(Storage, Err));
-		CHECK_EQ(Host::Installed(), (FStrings{"base", "contacts", "loyalty", "sale"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty", "sale"}));
 
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());

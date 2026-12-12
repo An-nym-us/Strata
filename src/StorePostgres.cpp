@@ -16,8 +16,11 @@ namespace Strata::Core
 
 #else
 
+#	include "PostgresWire.h"
+
 #	include <libpq-fe.h>
 
+#	include <charconv>
 #	include <cstdio>
 #	include <cstdlib>
 
@@ -38,7 +41,7 @@ namespace Strata::Core
 
 		// PostgreSQL's ids for the column types this store reads back.
 		constexpr Oid OidBool = 16, OidBytea = 17, OidInt8 = 20, OidInt2 = 21, OidInt4 = 23, OidFloat4 = 700, OidFloat8 = 701, OidDate = 1082,
-					  OidTimestamp = 1114, OidTimestampTz = 1184, OidNumeric = 1700;
+					  OidTimestamp = 1114, OidTimestampTz = 1184, OidNumeric = 1700, OidJsonb = 3802;
 
 		// The column types Odoo itself uses, so a table reads the same from either side.
 		const char* SqlType(uint32_t Ftype, int Digits = -1)
@@ -80,10 +83,9 @@ namespace Strata::Core
 				case ST_REF:
 					return std::to_string(Value.IntValue);
 				case ST_FLOAT:
-				{
+				{ // the shortest text that names this very number: 0.1 is kept as 0.1 in a numeric column
 					char Buf[40];
-					std::snprintf(Buf, sizeof Buf, "%.17g", Value.FloatValue);
-					return Buf;
+					return std::string(Buf, std::to_chars(Buf, Buf + sizeof Buf, Value.FloatValue).ptr);
 				}
 				case ST_DATE:
 					return FDateValue{Value.IntValue}.ToString();
@@ -100,36 +102,42 @@ namespace Strata::Core
 
 		struct FParams
 		{
-			std::deque<std::string> Text;
+			std::deque<std::string> Texts;
 			std::vector<const char*> Ptr;
+			std::vector<int> Length, Format; // beside Ptr; 1: in binary form, and only then does the length count
 
-			void Push(std::string Str)
+			void Push(std::string Str, bool bBinary = false)
 			{
-				Text.push_back(std::move(Str));
-				Ptr.push_back(Text.back().c_str());
+				Texts.push_back(std::move(Str));
+				Ptr.push_back(Texts.back().c_str());
+				Length.push_back(static_cast<int>(Texts.back().size()));
+				Format.push_back(bBinary);
 			}
 			void Add(const FVal& Value)
 			{
 				if (Value.IsNull())
 				{
 					Ptr.push_back(nullptr);
+					Length.push_back(0);
+					Format.push_back(0);
 				}
 				else
 				{
 					Push(AsText(Value));
 				}
 			}
-			// One column of a table of values, as a text[] literal.
-			void AddColumn(const std::vector<std::vector<FVal>>& Rows, size_t From, size_t Count, size_t Column)
+			// Values as a text[] literal: `ValueAt` gives each.
+			template <class FValueAt>
+			void AddList(size_t Number, const FValueAt& ValueAt)
 			{
 				std::string Text = "{";
-				for (size_t Index = 0; Index < Count; ++Index)
+				for (size_t Index = 0; Index < Number; ++Index)
 				{
 					if (Index)
 					{
 						Text += ',';
 					}
-					const FVal& Value = Rows[From + Index][Column];
+					const FVal& Value = ValueAt(Index);
 					if (Value.IsNull())
 					{
 						Text += "NULL";
@@ -149,43 +157,15 @@ namespace Strata::Core
 				Text += "}";
 				Push(std::move(Text));
 			}
-			void AddTexts(const std::vector<std::pair<st_id, FVal>>& Values)
-			{ // the values as a text[] literal
-				std::string Text = "{";
-				for (size_t Index = 0; Index < Values.size(); ++Index)
-				{
-					if (Index)
-					{
-						Text += ',';
-					}
-					if (Values[Index].second.IsNull())
-					{
-						Text += "NULL";
-						continue;
-					}
-					Text += '"';
-					for (char Ch : AsText(Values[Index].second))
-					{
-						if (Ch == '"' || Ch == '\\')
-						{
-							Text += '\\';
-						}
-						Text += Ch;
-					}
-					Text += '"';
-				}
-				Push(Text + "}");
+			// One column of a table of values.
+			void AddColumn(const std::vector<std::vector<FVal>>& Rows, size_t From, size_t Number, size_t Column)
+			{
+				AddList(Number, [&](size_t Index) -> const FVal&
+				{ return Rows[From + Index][Column]; });
 			}
 			void AddIds(const std::vector<st_id>& Ids)
-			{ // as a bigint[] literal
-				// speed: every id is written as text here and read back by PostgreSQL; a binary
-				// array parameter would skip both, which counts when a batch holds 50,000 ids.
-				std::string Text = "{";
-				for (size_t Index = 0; Index < Ids.size(); ++Index)
-				{
-					Text += (Index ? "," : "") + std::to_string(Ids[Index]);
-				}
-				Push(Text + "}");
+			{ // a bigint[]
+				Push(Wire::Ids(Ids), true);
 			}
 			int Count() const
 			{
@@ -255,11 +235,13 @@ namespace Strata::Core
 					Rollback();
 					throw FError("the changes were not saved: an earlier database error had already ended this transaction");
 				}
+				ForgetSpareIds();
 				Run("COMMIT", "saving the changes");
 			}
 			void Rollback() override
 			{
-				Held.clear();
+				ForgetHeld();
+				ForgetSpareIds();
 				BatchDepth = 0;
 				PQclear(PQexec(Conn, "ROLLBACK"));
 			}
@@ -269,11 +251,13 @@ namespace Strata::Core
 			}
 			void RollbackTo(const std::string& Name) override
 			{
+				ForgetHeld(); // setting the savepoint sent what was held before it: the rest goes with it
 				Run("ROLLBACK TO SAVEPOINT " + Ident(Name), "going back to a savepoint");
 			}
 			void Release(const std::string& Name) override
 			{
-				Run("RELEASE SAVEPOINT " + Ident(Name), "ending a savepoint");
+				const FRes Result(PQexec(Conn, ("RELEASE SAVEPOINT " + Ident(Name)).c_str())); // what is held stays held: it belongs to the transaction now
+				Check(Result, "ending a savepoint");
 			}
 			bool Reusable() override
 			{
@@ -319,8 +303,9 @@ namespace Strata::Core
 				Check(Result, Doing);
 			}
 
-			// Each distinct statement is prepared once on the server and then reused.
-			FRes Query(const std::string& Sql, const FParams& Params, const char* Doing)
+			// Each distinct statement is prepared once on the server and then reused. With `bBinary` the
+			// answer comes in binary form, which Value() and IdAt() read as well as text, and faster.
+			FRes Query(const std::string& Sql, const FParams& Params, const char* Doing, bool bBinary = false)
 			{
 				SendHeld();
 				auto It = Prepared.find(Sql);
@@ -331,7 +316,7 @@ namespace Strata::Core
 					Check(Made, Doing);
 					It = Prepared.emplace(Sql, Name).first;
 				}
-				FRes Result(PQexecPrepared(Conn, It->second.c_str(), Params.Count(), Params.Ptr.data(), nullptr, nullptr, 0));
+				FRes Result(PQexecPrepared(Conn, It->second.c_str(), Params.Count(), Params.Ptr.data(), Params.Length.data(), Params.Format.data(), bBinary));
 				Check(Result, Doing);
 				return Result;
 			}
@@ -367,6 +352,10 @@ namespace Strata::Core
 				if (PQgetisnull(Result, Row, Col))
 				{
 					return Value;
+				}
+				if (PQfformat(Result, Col) == 1)
+				{
+					return FromBinary(Result, Row, Col);
 				}
 				const char* Text = PQgetvalue(Result, Row, Col);
 				switch (PQftype(Result, Col))
@@ -429,6 +418,68 @@ namespace Strata::Core
 						break;
 				}
 				return Value;
+			}
+
+			// The same for an answer in binary form; not for null.
+			static FVal FromBinary(const PGresult* Result, int Row, int Col)
+			{
+				FVal Value;
+				const char* Bytes = PQgetvalue(Result, Row, Col);
+				const size_t Length = static_cast<size_t>(PQgetlength(Result, Row, Col));
+				switch (PQftype(Result, Col))
+				{
+					case OidBool:
+						Value.Type = ST_BOOL;
+						Value.IntValue = Bytes[0] != 0;
+						break;
+					case OidInt8:
+					case OidInt4:
+					case OidInt2:
+						Value.Type = ST_INT;
+						Value.IntValue = Length == 8 ? Wire::Take<int64_t>(Bytes) : Length == 4 ? Wire::Take<int32_t>(Bytes)
+						                                                                        : Wire::Take<int16_t>(Bytes);
+						break;
+					case OidFloat8:
+						Value.Type = ST_FLOAT;
+						Value.FloatValue = std::bit_cast<double>(Wire::Take<uint64_t>(Bytes));
+						break;
+					case OidFloat4:
+						Value.Type = ST_FLOAT;
+						Value.FloatValue = static_cast<double>(std::bit_cast<float>(Wire::Take<uint32_t>(Bytes))); // untested: no column of Strata's is of this kind; a table from elsewhere may have one
+						break;
+					case OidNumeric:
+						Value.Type = ST_FLOAT;
+						Value.FloatValue = Wire::TakeNumeric(Bytes);
+						break;
+					case OidDate:
+						Value.Type = ST_DATE;
+						Value.IntValue = Wire::Take<int32_t>(Bytes) + Wire::EpochDays;
+						break;
+					case OidTimestamp:
+					case OidTimestampTz:
+						Value.Type = ST_DATETIME;
+						Value.IntValue = Wire::Take<int64_t>(Bytes) + Wire::EpochMicros;
+						break;
+					case OidBytea:
+						Value.Type = ST_BYTES;
+						Value.StringValue.assign(Bytes, Length);
+						break;
+					case OidJsonb: // a version before the text
+						Value.Type = ST_STR;
+						Value.StringValue.assign(Bytes + 1, Length - 1);
+						break;
+					default:
+						Value.Type = ST_STR;
+						Value.StringValue.assign(Bytes, Length);
+						break;
+				}
+				return Value;
+			}
+			// An id of a binary answer.
+			static st_id IdAt(const FRes& Result, int Row, int Col = 0)
+			{
+				const FVal Id = Value(Result.get(), Row, Col);
+				return Id.IntValue; // 0 where there is none
 			}
 
 			// The names of a table's columns; none when there is no such table.
@@ -572,27 +623,39 @@ namespace Strata::Core
 				return Sql;
 			}
 
-			// Rules that are missing are added. One that is there under the same name is left as it is.
+			// What a rule says is kept beside it, as a comment: PostgreSQL writes rules in its own words, so what it
+			// shows could not be compared. A rule of these that is missing is added, one that says something else
+			// is made again, and one that is not among them goes: an app that left, or an earlier version, put it
+			// there. A rule without such a comment was made by somebody else and is left alone, unless it has the
+			// name of one of these.
 			void EnsureConstraints(const std::string& Table, const std::vector<FStoreConstraint>& Rules) override
 			{
-				if (Rules.empty())
-				{
-					return;
-				}
 				FParams Params;
 				Params.Add(FVal::OfStr(Ident(Table)));
-				FRes Result = Query("SELECT conname FROM pg_constraint WHERE conrelid = to_regclass($1)", Params, "checking the rules of a table");
-				std::set<std::string> Have;
+				const FRes Result = Query("SELECT conname, obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE conrelid = to_regclass($1) AND contype IN ('u', 'c')", Params,
+				                          "checking the rules of a table");
+				const std::string Ours = "strata: ";
+				std::map<std::string, std::string> Have;
 				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
 				{
-					Have.insert(PQgetvalue(Result.get(), Row, 0));
+					Have[PQgetvalue(Result.get(), Row, 0)] = PQgetvalue(Result.get(), Row, 1);
+				}
+				std::set<std::string> Wanted;
+				for (const FStoreConstraint& Rule : Rules)
+				{
+					Wanted.insert(Rule.Name);
+				}
+				const std::string Alter = "ALTER TABLE " + Ident(Table);
+				for (const auto& [Name, Says] : Have)
+				{
+					if (!Wanted.count(Name) && Says.rfind(Ours, 0) == 0)
+					{
+						InTransaction([&]
+						{ Run(Alter + " DROP CONSTRAINT " + Ident(Name), "taking a rule away"); });
+					}
 				}
 				for (const FStoreConstraint& Rule : Rules)
 				{
-					if (Have.count(Rule.Name))
-					{
-						continue;
-					}
 					std::string What;
 					if (!Rule.Unique.empty())
 					{
@@ -607,13 +670,36 @@ namespace Strata::Core
 						const std::string Sql = CheckSql(Rule.Check, " AND ");
 						What = "CHECK (" + (Sql.empty() ? std::string("TRUE") : Sql) + ")";
 					}
+					const auto Was = Have.find(Rule.Name);
+					if (Was != Have.end() && Was->second == Ours + What) // untested (never so): the same rule is then made again
+					{
+						continue;
+					}
+					const std::string Doing = "adding the rule \"" + Rule.Name + "\"";
 					InTransaction([&]
 					{
-						Run("ALTER TABLE " + Ident(Table) + " ADD CONSTRAINT " + Ident(Rule.Name) + " " + What, ("adding the rule \"" + Rule.Name + "\"").c_str());
+						if (Was != Have.end())
+						{
+							Run(Alter + " DROP CONSTRAINT " + Ident(Rule.Name), Doing.c_str());
+						}
+						Run(Alter + " ADD CONSTRAINT " + Ident(Rule.Name) + " " + What, Doing.c_str());
+						Run("COMMENT ON CONSTRAINT " + Ident(Rule.Name) + " ON " + Ident(Table) + " IS " + Literal(FVal::OfStr(Ours + What)), Doing.c_str());
 					});
 				}
 			}
 
+			void DropReference(const std::string& Table, const std::string& Column) override
+			{
+				const std::string Name = (Table + "_" + Column + "_fkey").substr(0, 63); // as EnsureReference names it
+				FParams Params;
+				Params.Add(FVal::OfStr(Name));
+				Params.Add(FVal::OfStr(Ident(Table)));
+				if (PQntuples(Query("SELECT 1 FROM pg_constraint WHERE conname = $1 AND conrelid = to_regclass($2)", Params, "checking a link between tables").get()))
+				{
+					InTransaction([&]
+					{ Run("ALTER TABLE " + Ident(Table) + " DROP CONSTRAINT " + Ident(Name), "letting go of a link between tables"); });
+				}
+			}
 			// A foreign key matching the field's delete rule. It is added without checking
 			// rows that are already there, so old data never blocks an install.
 			void EnsureReference(const std::string& Table, const std::string& Column, const std::string& Target, uint32_t Ondelete) override
@@ -696,6 +782,20 @@ namespace Strata::Core
 				{
 					return;
 				}
+				std::vector<st_id> Sent; // the others are still held: what they are given goes out with them
+				std::vector<std::vector<FVal>> SentRows;
+				for (size_t Index = 0; Index < Ids.size() && !Held.empty(); ++Index)
+				{
+					if (!PatchHeld(Table, Ids[Index], Columns, Rows[Index])) // untested (always so): it is then sent as well, with the same values
+					{
+						Sent.push_back(Ids[Index]);
+						SentRows.push_back(Rows[Index]);
+					}
+				}
+				if (!Held.empty() && Sent.size() < Ids.size()) // untested (never so): those that wait are then sent and changed there, which is only slower
+				{
+					return UpdateRows(Table, Columns, Sent, SentRows);
+				}
 				FParams Params;
 				Params.AddIds(Ids);
 				std::string Sets, Names = "id", Arrays = "$1::bigint[]";
@@ -735,7 +835,7 @@ namespace Strata::Core
 				{
 					Sql += " OFFSET " + std::to_string(Page.Offset);
 				}
-				FRes Result = Query(Sql, Params, "searching");
+				FRes Result = Query(Sql, Params, "searching", true);
 				const int RowCount = PQntuples(Result.get());
 				Ids.clear();
 				Rows.clear();
@@ -743,7 +843,7 @@ namespace Strata::Core
 				Rows.reserve(static_cast<size_t>(RowCount));
 				for (int Row = 0; Row < RowCount; ++Row)
 				{
-					Ids.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+					Ids.push_back(IdAt(Result, Row));
 					std::vector<FVal> Line;
 					Line.reserve(Cols.size());
 					for (size_t Column = 0; Column < Cols.size(); ++Column)
@@ -762,11 +862,19 @@ namespace Strata::Core
 				std::vector<std::string> Columns;
 				std::vector<std::vector<FVal>> Rows; // the id first
 			};
+			struct FHeldLinks
+			{
+				FRelSpec Rel;
+				std::vector<st_id> Ids1, Ids2; // side by side
+			};
 			std::vector<FHeld> Held;
-			std::unordered_map<std::string, std::vector<st_id>> SpareIds; // ids taken from a table's sequence ahead of use
+			std::unordered_map<std::string, std::unordered_map<st_id, std::pair<size_t, size_t>>> HeldAt; // table, id: its group and its row in that
+			std::vector<FHeldLinks> HeldLinks;                                                            // sent after the rows: they are what is linked
+			std::unordered_map<std::string, std::vector<st_id>> SpareIds;                                 // ids taken from a table's sequence ahead of use
 			std::unordered_map<std::string, uint32_t> NextBlock;
 			int BatchDepth = 0;
 			bool bSending = false;
+			static constexpr size_t MostHeld = 20000, CopyFrom = 50; // rows: sent at the latest with so many; from so many by COPY
 
 			void BeginBatch() override
 			{
@@ -774,7 +882,12 @@ namespace Strata::Core
 			}
 			void EndBatch(bool bKeep) override
 			{
-				if (BatchDepth > 0 && --BatchDepth == 0)
+				if (BatchDepth == 0)
+				{
+					return; // a rollback ended it
+				}
+				--BatchDepth;
+				if (BatchDepth == 0)
 				{
 					if (bKeep)
 					{
@@ -782,9 +895,59 @@ namespace Strata::Core
 					}
 					else
 					{
-						Held.clear();
+						ForgetHeld();
 					}
 				}
+			}
+			void ForgetHeld()
+			{
+				Held.clear();
+				HeldAt.clear();
+				HeldLinks.clear();
+			}
+			// Changes a row that has not been sent yet. False: there is none, or it does not carry all of the columns.
+			bool PatchHeld(const std::string& Table, st_id Id, const std::vector<std::string>& Columns, const std::vector<FVal>& Values)
+			{
+				const std::unordered_map<st_id, std::pair<size_t, size_t>>& Rows = HeldAt[Table];
+				const auto At = Rows.find(Id);
+				if (At == Rows.end()) // untested (always so): the rows are then sent and changed in the database, which is only slower
+				{
+					return false;
+				}
+				FHeld& Group = Held[At->second.first];
+				std::vector<size_t> Places; // beside Columns; the id is the row's first value
+				for (const std::string& Column : Columns)
+				{
+					const auto Found = std::find(Group.Columns.begin(), Group.Columns.end(), Column);
+					if (Found == Group.Columns.end()) // untested: a held row carries every stored column of its model
+					{
+						return false; // untested: a held row carries every stored column of its model
+					}
+					Places.push_back(static_cast<size_t>(Found - Group.Columns.begin()) + 1);
+				}
+				for (const FVal& Value : Values)
+				{ // a link to a row that goes out after this one: both have to be there first
+					for (const auto& [OtherTable, Others] : HeldAt)
+					{
+						const auto Linked = Value.Type == ST_REF ? Others.find(Value.IntValue) : Others.end();
+						if (Linked != Others.end() && Linked->second.first > At->second.first)
+						{
+							return false;
+						}
+					}
+				}
+				for (size_t Index = 0; Index < Places.size(); ++Index)
+				{
+					Group.Rows[At->second.second][Places[Index]] = Values[Index];
+				}
+				return true;
+			}
+			// Ids are taken for one transaction: kept longer, a record made tomorrow could get a lower one
+			// than those others made today, and "the newest first" is the order of the ids.
+			void ForgetSpareIds()
+			{
+				SpareIds.clear();
+				NextBlock.clear();
 			}
 			st_id NextId(const std::string& Table)
 			{
@@ -792,7 +955,7 @@ namespace Strata::Core
 				if (Spare.empty())
 				{
 					uint32_t& Block = NextBlock[Table];
-					Block = Block ? std::min<uint32_t>(Block * 2, 2048) : 16;
+					Block = Block ? std::min<uint32_t>(Block * 2, 2048) : 8;
 					FParams Params;
 					Params.Add(FVal::OfStr(Ident(Table)));
 					Params.Add(FVal::OfInt(Block));
@@ -820,46 +983,30 @@ namespace Strata::Core
 			// Every statement first sends the rows still held, so it sees them.
 			void SendHeld()
 			{
-				if (Held.empty() || bSending)
+				if ((Held.empty() && HeldLinks.empty()) || bSending) // untested: with nothing held nothing is sent; what is sent was taken out of what is held
 				{
 					return;
 				}
 				bSending = true;
-				std::vector<FHeld> Work = std::move(Held);
-				Held.clear();
+				const std::vector<FHeld> Work = std::move(Held);
+				const std::vector<FHeldLinks> Links = std::move(HeldLinks);
+				ForgetHeld();
 				try
 				{
 					for (const FHeld& Group : Work)
 					{
-						const size_t Width = Group.Columns.size() + 1;
-						std::string Names = "id";
-						for (const std::string& Column : Group.Columns)
+						if (Group.Rows.size() < CopyFrom || !CopyRows(Group)) // untested: the two ways put in the same rows, at different speeds
 						{
-							Names += "," + Ident(Column);
+							InsertRows(Group);
 						}
-						// speed: every value is written as text, quoted into an array literal and cast back by
-						// PostgreSQL. COPY ... FROM STDIN (BINARY) is PostgreSQL's fast road for bulk loads and
-						// is worth measuring against this for CreateMany and for the importer.
-						// Each column travels as one array, so the statement is the same whatever the number of rows.
-						std::string Select = "v.c0", Aliases = "c0", Arrays = "$1::text[]";
-						for (size_t Column = 1; Column < Width; ++Column)
-						{
-							const std::string Alias = "c" + std::to_string(Column);
-							Select += ", v." + Alias + "::" + TypeOf(Group.Table, Group.Columns[Column - 1]);
-							Aliases += ", " + Alias;
-							Arrays += ", $" + std::to_string(Column + 1) + "::text[]";
-						}
-						const std::string Sql = "INSERT INTO " + Ident(Group.Table) + " (" + Names + ") SELECT " + Select.replace(0, 4, "v.c0::bigint") + " FROM unnest(" + Arrays + ") AS v(" + Aliases + ")";
-						for (size_t At = 0; At < Group.Rows.size(); At += 5000)
-						{
-							const size_t Count = std::min<size_t>(5000, Group.Rows.size() - At);
-							FParams Params;
-							for (size_t Column = 0; Column < Width; ++Column)
-							{
-								Params.AddColumn(Group.Rows, At, Count, Column);
-							}
-							Query(Sql, Params, "inserting records");
-						}
+					}
+					for (const FHeldLinks& Group : Links)
+					{
+						FParams Params;
+						Params.AddIds(Group.Ids1);
+						Params.AddIds(Group.Ids2);
+						Query("INSERT INTO " + Ident(Group.Rel.Table) + " (" + Ident(Group.Rel.Col1) + ", " + Ident(Group.Rel.Col2) + ") SELECT * FROM unnest($1::bigint[], $2::bigint[]) ON CONFLICT DO NOTHING",
+						      Params, "adding links");
 					}
 				}
 				catch (...)
@@ -869,10 +1016,85 @@ namespace Strata::Core
 				}
 				bSending = false;
 			}
-
-			st_id Insert(const std::string& Table, const FRow& Row) override
+			// The columns of a held group, the id first, as a statement names them.
+			std::string NamesOf(const FHeld& Group) const
 			{
-				if (BatchDepth > 0 && !Row.empty())
+				std::string Names = "id";
+				for (const std::string& Column : Group.Columns)
+				{
+					Names += "," + Ident(Column);
+				}
+				return Names;
+			}
+			// A few rows: one statement that stays prepared. Each column travels as one array, so the
+			// statement is the same whatever the number of rows.
+			void InsertRows(const FHeld& Group)
+			{
+				const size_t Width = Group.Columns.size() + 1;
+				std::string Select = "v.c0::bigint", Aliases = "c0", Arrays = "$1::text[]";
+				for (size_t Column = 1; Column < Width; ++Column)
+				{
+					const std::string Alias = "c" + std::to_string(Column);
+					Select += ", v." + Alias + "::" + TypeOf(Group.Table, Group.Columns[Column - 1]);
+					Aliases += ", " + Alias;
+					Arrays += ", $" + std::to_string(Column + 1) + "::text[]";
+				}
+				FParams Params;
+				for (size_t Column = 0; Column < Width; ++Column)
+				{
+					Params.AddColumn(Group.Rows, 0, Group.Rows.size(), Column);
+				}
+				Query("INSERT INTO " + Ident(Group.Table) + " (" + NamesOf(Group) + ") SELECT " + Select + " FROM unnest(" + Arrays + ") AS v(" + Aliases + ")", Params, "inserting records");
+			}
+			// Many rows: PostgreSQL's fast road for loading a table, COPY in binary form. Measured with
+			// 300,000 tasks, ten indexes on the table: 12 s, against 16.5 s for COPY in text form.
+			// False: a column or a value has no binary form here, and nothing was sent.
+			bool CopyRows(const FHeld& Group)
+			{
+				std::vector<Wire::EForm> Forms{Wire::EForm::Int8};
+				for (const std::string& Column : Group.Columns)
+				{
+					Forms.push_back(Wire::FormOf(TypeOf(Group.Table, Column)));
+				}
+				// What COPY expects around the rows: a signature, two empty words; at the end a row of -1 columns.
+				std::string Data("PGCOPY\n\377\r\n\0\0\0\0\0\0\0\0\0", 19);
+				for (const std::vector<FVal>& Row : Group.Rows)
+				{
+					Wire::Put(Data, static_cast<int16_t>(Row.size()));
+					for (size_t Column = 0; Column < Row.size(); ++Column)
+					{
+						if (!Wire::PutValue(Data, Forms[Column], Row[Column])) // untested (always so): the other way is taken, with the same rows
+						{
+							return false;
+						}
+					}
+				}
+				Wire::Put(Data, int16_t(-1)); // untested: PostgreSQL takes the end of the data for the end as well
+				const FRes Ready(PQexec(Conn, ("COPY " + Ident(Group.Table) + " (" + NamesOf(Group) + ") FROM STDIN (FORMAT binary)").c_str()));
+				if (PQresultStatus(Ready.get()) != PGRES_COPY_IN) // untested (never so): the next step fails then, with other words
+				{
+					Check(Ready, "inserting records");
+				}
+				constexpr size_t Piece = size_t(1) << 20;
+				bool bSent = true;
+				for (size_t At = 0; bSent && At < Data.size(); At += Piece)
+				{
+					bSent = PQputCopyData(Conn, Data.data() + At, static_cast<int>(std::min(Piece, Data.size() - At))) == 1;
+				}
+				bSent = PQputCopyEnd(Conn, nullptr) == 1 && bSent; // untested: only when the connection breaks
+				const FRes Done(PQgetResult(Conn));
+				const FRes Nothing(PQgetResult(Conn)); // the end of the answer: the connection is free again
+				if (!bSent)                            // untested (never so): only when the connection breaks
+				{
+					throw FError("database error while inserting records: " + Message()); // untested: the connection broke
+				}
+				Check(Done, "inserting records");
+				return true;
+			}
+
+			st_id Insert(const std::string& Table, const FRow& Row, const FInsertHint& Hint) override
+			{
+				if ((BatchDepth > 0 || Hint.bCertain) && !Row.empty()) // untested (never so; without "BatchDepth > 0"; without "Hint.bCertain"; without "!Row.empty()"): the row then goes by the other way, at another speed
 				{
 					const st_id Id = NextId(Table);
 					std::string Shape;
@@ -881,7 +1103,22 @@ namespace Strata::Core
 						Shape += Key;
 						Shape += ',';
 					}
-					if (Held.empty() || Held.back().Table != Table || Held.back().Shape != Shape)
+					// It joins the rows of its table, unless something it links to is held after those:
+					// orders and their lines made in turn go out as two groups, not as thousands.
+					size_t At = Held.size();
+					for (size_t Back = Held.size(); Back-- > 0;) // untested: only more groups, so slower
+					{
+						if (Held[Back].Table == Table && Held[Back].Shape == Shape) // untested (never so): only more groups, so slower
+						{
+							At = Back; // untested: only more groups, so slower
+							break;
+						}
+						if (std::find(Hint.Links.begin(), Hint.Links.end(), Held[Back].Table) != Hint.Links.end()) // untested (always so): only more groups, so slower
+						{
+							break;
+						}
+					}
+					if (At == Held.size()) // untested (always so): only more groups, so slower
 					{
 						FHeld Group;
 						Group.Table = Table;
@@ -899,11 +1136,19 @@ namespace Strata::Core
 					{
 						Line.push_back(Value);
 					}
-					Held.back().Rows.push_back(std::move(Line));
-					if (Held.back().Rows.size() >= 20000)
+					HeldAt[Table][Id] = {At, Held[At].Rows.size()};
+					Held[At].Rows.push_back(std::move(Line));
+					if (Held[At].Rows.size() >= MostHeld) // untested: how much memory is used meanwhile, and nothing else
 					{
 						SendHeld();
 					}
+					return Id;
+				}
+				const auto Spare = SpareIds.find(Table);
+				if (Spare != SpareIds.end() && !Spare->second.empty()) // untested (without "!Spare->second.empty()"): more ids are then taken ahead, the next ones
+				{                                                      // ids were taken ahead: the next one of those, so that they rise in the order of creation
+					const st_id Id = NextId(Table);
+					InsertAt(Table, Id, Row);
 					return Id;
 				}
 				std::string Sql = "INSERT INTO " + Ident(Table);
@@ -958,26 +1203,6 @@ namespace Strata::Core
 				Query(Sql + " WHERE id = ANY($" + std::to_string(Params.Count()) + "::bigint[])", Params, "updating records");
 			}
 
-			// Every value travels in one statement, as two arrays side by side.
-			void UpdateEach(const std::string& Table, const std::string& Column, uint32_t Ftype, const std::vector<std::pair<st_id, FVal>>& Values) override
-			{
-				if (Values.empty())
-				{
-					return;
-				}
-				std::vector<st_id> Ids;
-				for (const auto& Kv : Values)
-				{
-					Ids.push_back(Kv.first);
-				}
-				FParams Params;
-				Params.AddIds(Ids);
-				Params.AddTexts(Values);
-				Query("UPDATE " + Ident(Table) + " t SET " + Ident(Column) + " = v.val::" + SqlType(Ftype) +
-				          " FROM unnest($1::bigint[], $2::text[]) AS v(id, val) WHERE t.id = v.id",
-				      Params, "storing computed values");
-			}
-
 			void Remove(const std::string& Table, const std::vector<st_id>& Ids) override
 			{
 				if (Ids.empty())
@@ -1004,22 +1229,25 @@ namespace Strata::Core
 				}
 				FParams Params;
 				Params.AddIds(Ids);
-				FRes Result = Query(Sql + " FROM " + Ident(Table) + " WHERE id = ANY($1::bigint[])", Params, "reading records");
+				FRes Result = Query(Sql + " FROM " + Ident(Table) + " WHERE id = ANY($1::bigint[])", Params, "reading records", true);
 
-				// speed: the answer comes as text and every number is parsed again (binary results would
-				// not need it); and each row is built as a vector of its own with a map entry per id, to
-				// be copied into the cache's columns after. Filling the columns straight from the answer
-				// would save an allocation or two per row: this is the path of every read in a loop.
-				std::unordered_map<st_id, std::vector<size_t>> Where; // an id may be asked for more than once
+				// speed: each row is built as a vector of its own, to be copied into the cache's columns
+				// after. Filling the columns straight from the answer would save an allocation or two per
+				// row: this is the path of every read in a loop.
+				std::vector<std::pair<st_id, size_t>> Where; // in the order of the ids; an id may be asked for more than once
+				Where.reserve(Ids.size());
 				for (size_t Index = 0; Index < Ids.size(); ++Index)
 				{
-					Where[Ids[Index]].push_back(Index);
+					Where.emplace_back(Ids[Index], Index);
 				}
+				std::sort(Where.begin(), Where.end());
 				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
 				{
-					st_id Id = std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10);
-					for (size_t Index : Where[Id])
+					const st_id Id = IdAt(Result, Row);
+					for (auto At = std::lower_bound(Where.begin(), Where.end(), std::pair(Id, size_t(0))); At != Where.end() && At->first == Id; ++At)
 					{
+						const size_t Index = At->second;
+						Out[Index].reserve(std::max<size_t>(Cols.size(), 1));
 						for (size_t Count = 0; Count < Cols.size(); ++Count)
 						{
 							Out[Index].push_back(Value(Result.get(), Row, static_cast<int>(Count + 1)));
@@ -1161,11 +1389,12 @@ namespace Strata::Core
 				{
 					Sql += " OFFSET " + std::to_string(Page.Offset);
 				}
-				FRes Result = Query(Sql, Params, "searching");
+				FRes Result = Query(Sql, Params, "searching", true);
 				std::vector<st_id> Out;
+				Out.reserve(static_cast<size_t>(PQntuples(Result.get())));
 				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
 				{
-					Out.push_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10));
+					Out.push_back(IdAt(Result, Row));
 				}
 				return Out;
 			}
@@ -1176,10 +1405,26 @@ namespace Strata::Core
 				FParams Params;
 				int Aliases = 0;
 				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
-				std::string Select, Keys;
+				std::string Select, Keys, Joins;
 				for (size_t Index = 0; Index < By.size(); ++Index)
 				{
 					std::string Column = "t0." + Ident(By[Index].Column);
+					if (!By[Index].Rel.Table.empty())
+					{
+						const std::string Link = "links" + std::to_string(Index);
+						Column = Link + "." + Ident(By[Index].Rel.Col2);
+						Joins += " LEFT JOIN " + Ident(By[Index].Rel.Table) + " " + Link + " ON " + Link + "." + Ident(By[Index].Rel.Col1) + " = t0.id";
+						if (By[Index].Only)
+						{
+							Params.AddIds(*By[Index].Only);
+							Joins += " AND " + Column + " = ANY($" + std::to_string(Params.Count()) + "::bigint[])";
+						}
+					}
+					if (!By[Index].Zone.empty())
+					{ // kept in UTC, read on that clock
+						Params.Push(By[Index].Zone);
+						Column = "(" + Column + " AT TIME ZONE 'UTC' AT TIME ZONE $" + std::to_string(Params.Count()) + "::text)";
+					}
 					if (!By[Index].Granularity.empty())
 					{ // one of a fixed set of words, checked by the caller
 						Column = "date_trunc('" + By[Index].Granularity + "', " + Column + ")" + (By[Index].Ftype == ST_F_DATE ? "::date" : "");
@@ -1217,10 +1462,15 @@ namespace Strata::Core
 					}
 					Select += (Select.empty() ? "" : ", ") + Sql;
 				}
-				std::string Sql = "SELECT " + (Select.empty() ? std::string("1") : Select) + " FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where);
+				std::string Sql = "SELECT " + (Select.empty() ? std::string("1") : Select) + " FROM " + Ident(Table) + " t0" + Joins + (Where.empty() ? "" : " WHERE " + Where);
 				if (!Keys.empty())
 				{
-					Sql += " GROUP BY " + Keys + " ORDER BY " + Keys;
+					Sql += " GROUP BY " + Keys + " ORDER BY ";
+					for (const auto& [Column, bDescending] : Page.ByResult)
+					{
+						Sql += std::to_string(Column + 1) + (bDescending ? " DESC NULLS LAST, " : ", ");
+					}
+					Sql += Keys;
 				}
 				if (Page.Limit)
 				{
@@ -1245,12 +1495,13 @@ namespace Strata::Core
 				return Out;
 			}
 
-			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) override
+			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms, uint32_t Most) override
 			{
 				FParams Params;
 				int Aliases = 0;
 				const std::string Where = Conditions(Terms, "t0", Aliases, Params);
-				FRes Result = Query("SELECT count(*) FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where), Params, "counting");
+				const std::string Rows = " FROM " + Ident(Table) + " t0" + (Where.empty() ? "" : " WHERE " + Where);
+				FRes Result = Query(Most ? "SELECT count(*) FROM (SELECT 1" + Rows + " LIMIT " + std::to_string(Most) + ") counted" : "SELECT count(*)" + Rows, Params, "counting");
 				return std::strtoll(PQgetvalue(Result.get(), 0, 0), nullptr, 10);
 			}
 
@@ -1269,7 +1520,7 @@ namespace Strata::Core
 				FIdPairs Out;
 				for (int Row = 0, RowCount = PQntuples(Result.get()); Row < RowCount; ++Row)
 				{
-					Out.emplace_back(std::strtoll(PQgetvalue(Result.get(), Row, 0), nullptr, 10), std::strtoll(PQgetvalue(Result.get(), Row, 1), nullptr, 10));
+					Out.emplace_back(IdAt(Result, Row, 0), IdAt(Result, Row, 1));
 				}
 				return Out;
 			}
@@ -1311,13 +1562,25 @@ namespace Strata::Core
 				FParams Params;
 				Params.AddIds(Ids1);
 				return Pairs(Query("SELECT " + C1 + ", " + C2 + " FROM " + Ident(Rel.Table) + " WHERE " + C1 + " = ANY($1::bigint[]) ORDER BY 1, 2", Params,
-				                   "reading links"));
+				                   "reading links", true));
 			}
 
-			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) override
+			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2, bool bCertain) override
 			{
 				if (Ids2.empty())
 				{
+					return;
+				}
+				if (BatchDepth > 0 || bCertain) // untested: the links go at once or later, and are the same
+				{
+					auto Group = std::find_if(HeldLinks.begin(), HeldLinks.end(), [&](const FHeldLinks& One)
+					{ return One.Rel.Table == Rel.Table && One.Rel.Col1 == Rel.Col1; }); // untested (never so): only more groups, so slower
+					if (Group == HeldLinks.end())                                        // untested (always so): only more groups, so slower
+					{
+						Group = HeldLinks.insert(Group, FHeldLinks{Rel, {}, {}});
+					}
+					Group->Ids1.insert(Group->Ids1.end(), Ids2.size(), Id1);
+					Group->Ids2.insert(Group->Ids2.end(), Ids2.begin(), Ids2.end());
 					return;
 				}
 				FParams Params;
@@ -1355,7 +1618,7 @@ namespace Strata::Core
 				FParams Params;
 				Params.AddIds(Parents);
 				return Pairs(Query("SELECT " + Col + ", id FROM " + Ident(Table) + " WHERE " + Col + " = ANY($1::bigint[]) ORDER BY 1, 2", Params,
-				                   "listing related records"));
+				                   "listing related records", true));
 			}
 
 			int64_t Increment(const std::string& Table, const std::string& Column, st_id Id, int64_t By) override

@@ -79,6 +79,16 @@ msgctxt "res.partner,field.revenue"
 msgid "Revenue"
 msgstr ""
 
+#: model res.config.settings
+msgctxt "res.config.settings,field.default_credit"
+msgid "Default credit limit"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.default_credit"
+msgid "The credit limit a new customer starts with. It can be changed on each customer."
+msgstr ""
+
 #: model sale.order.line
 msgctxt "sale.order.line,model"
 msgid "Sales order line"
@@ -159,6 +169,26 @@ msgctxt "sale.order,field.company_id"
 msgid "Company"
 msgstr ""
 
+#: model sale.order.message
+msgctxt "sale.order.message,model"
+msgid "Message"
+msgstr ""
+
+#: model sale.order.message
+msgctxt "sale.order.message,field.res_id"
+msgid "Sales order"
+msgstr ""
+
+#: model sale.order.activity
+msgctxt "sale.order.activity,model"
+msgid "Activity"
+msgstr ""
+
+#: model sale.order.activity
+msgctxt "sale.order.activity,field.res_id"
+msgid "Sales order"
+msgstr ""
+
 #: model res.partner
 msgctxt "res.partner,view.Orders"
 msgid "Orders"
@@ -197,6 +227,21 @@ msgstr ""
 #: model sale.order
 msgctxt "sale.order,view.Status"
 msgid "Status"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Orders"
+msgid "Orders"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Sales"
+msgid "Sales"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Customers"
+msgid "Customers"
 msgstr ""
 
 #: model ir.actions.act_window

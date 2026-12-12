@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
@@ -103,6 +105,14 @@ namespace Strata::Core
 		return st_str{Table.Strs[Name].data(), Table.Strs[Name].size()};
 	}
 
+	std::string Lower(std::string_view Text)
+	{
+		std::string Out(Text);
+		std::transform(Out.begin(), Out.end(), Out.begin(), [](char Ch)
+		{ return static_cast<char>(Ch >= 'A' && Ch <= 'Z' ? Ch + 32 : Ch); });
+		return Out;
+	}
+
 	std::string NameOf(st_name Name)
 	{
 		st_str Text = NameView(Name);
@@ -164,10 +174,16 @@ namespace Strata::Core
 			int Count = MultiByteToWideChar(CP_UTF8, 0, Path.c_str(), -1, nullptr, 0);
 			std::wstring Wide(static_cast<size_t>(Count > 0 ? Count : 1), L'\0');
 			MultiByteToWideChar(CP_UTF8, 0, Path.c_str(), -1, Wide.data(), Count);
+			// For a damaged file Windows would open a window on the server's screen and wait for somebody to
+			// close it, with every request behind it.
+			DWORD Was = 0;
+			SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &Was); // untested: what it prevents is a window on the server's screen
 			HMODULE Handle = LoadLibraryW(Wide.c_str());
+			const DWORD Why = GetLastError();
+			SetThreadErrorMode(Was, nullptr); // untested: puts back how this thread shows errors, which nothing here asks for
 			if (!Handle)
 			{
-				Err = "the system could not load it (error " + std::to_string(GetLastError()) + ")";
+				Err = "the system could not load it (error " + std::to_string(Why) + ")";
 			}
 			return Handle;
 		}
@@ -305,10 +321,6 @@ namespace Strata::Core
 		{
 			A(AppDef)->Subs.push_back({Event, Fn, User});
 		}
-		void STRATA_CALL ApiDefSetting(st_appdef* AppDef, st_name Key, st_value Value)
-		{
-			A(AppDef)->Settings.emplace_back(Key, FVal::From(Value));
-		}
 		void STRATA_CALL ApiDefFail(st_appdef* AppDef, const char* Msg, uint64_t Len)
 		{
 			A(AppDef)->Error.assign(Msg, static_cast<size_t>(Len));
@@ -354,39 +366,37 @@ namespace Strata::Core
 			{
 				return It->second.first;
 			}
+			const auto Found = Env->Reg->Services.find(Name);
+			if (Found == Env->Reg->Services.end())
+			{
+				Env->SetError("no installed app provides the service '" + NameOf(Name) + "'");
+				return nullptr;
+			}
 			// Services kept for the whole database or process are shared by every thread;
 			// what they do with their own data is theirs to guard.
+			const FServiceDef& Declared = *Found->second;
 			FRuntime& Runtime = Rt();
 			std::lock_guard Lock(Runtime.SharedMu);
-			for (auto* Map : {&Env->Db->Services, &Runtime.Services})
+			auto& Shared = (Declared.Scope == ST_SCOPE_DATABASE ? Env->Db->Services : Runtime.Services).Made;
+			if (const auto It = Shared.find(&Declared); It != Shared.end())
 			{
-				auto It = Map->find(Name);
-				if (It != Map->end())
-				{
-					return It->second.first;
-				}
+				return It->second;
 			}
-			for (const FAppDef* App : Env->Reg->Apps)
+			void* Ptr = Declared.Make ? Declared.Make() : nullptr;
+			if (!Ptr)
 			{
-				for (const FServiceDef& Sd : App->Services)
-				{
-					if (Sd.Name != Name)
-					{
-						continue;
-					}
-					void* Ptr = Sd.Make ? Sd.Make() : nullptr;
-					if (!Ptr)
-					{
-						Env->SetError("service '" + NameOf(Name) + "' could not be created");
-						return nullptr;
-					}
-					auto& Map = Sd.Scope == ST_SCOPE_REQUEST ? Env->Services : (Sd.Scope == ST_SCOPE_DATABASE ? Env->Db->Services : Runtime.Services);
-					Map[Name] = {Ptr, Sd.Free};
-					return Ptr;
-				}
+				Env->SetError("service '" + NameOf(Name) + "' could not be created");
+				return nullptr;
 			}
-			Env->SetError("no installed app provides the service '" + NameOf(Name) + "'");
-			return nullptr;
+			if (Declared.Scope == ST_SCOPE_REQUEST)
+			{
+				Env->Services[Name] = {Ptr, Declared.Free};
+			}
+			else
+			{
+				Shared[&Declared] = Ptr;
+			}
+			return Ptr;
 		}
 
 		void STRATA_CALL ApiEmit(st_env* RawEnv, st_name Event, const st_value* Args, uint32_t Count)
@@ -410,28 +420,35 @@ namespace Strata::Core
 		int STRATA_CALL ApiSettingGet(st_env* RawEnv, st_name Key, st_value* Out)
 		{
 			const FEntry Env = Enter(RawEnv);
-			FVal Value;
+			try
 			{
-				std::lock_guard Lock(Rt().SharedMu);
-				auto It = Env->Db->Settings.find(Key);
-				if (It == Env->Db->Settings.end())
+				const FVal Value = ReadSetting(Env, Key);
+				*Out = Value.View();
+				if (Value.IsText())
 				{
-					return 0;
+					Out->u.s = Env->Blob(Value.StringValue)->data; // the caller's own copy
 				}
-				Value = It->second;
+				return 1;
 			}
-			*Out = Value.View();
-			if (Value.IsText())
+			catch (const std::exception& Problem)
 			{
-				Out->u.s = Env->Blob(Value.StringValue)->data; // the caller's own copy: another thread may change the setting
+				Env->Fail(Problem);
+				return 0;
 			}
-			return 1;
 		}
-		void STRATA_CALL ApiSettingSet(st_env* Env, st_name Key, st_value Value)
+		int STRATA_CALL ApiSettingSet(st_env* RawEnv, st_name Key, st_value Value)
 		{
-			FVal Owned = FVal::From(Value);
-			std::lock_guard Lock(Rt().SharedMu);
-			Owner(Env)->Db->Settings[Key] = std::move(Owned);
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				WriteSetting(Env, Key, FVal::From(Value));
+				return 1;
+			}
+			catch (const std::exception& Problem)
+			{
+				Env->Fail(Problem);
+				return 0;
+			}
 		}
 
 		void STRATA_CALL ApiLog(int Level, const char* Msg, uint64_t Len)
@@ -439,44 +456,39 @@ namespace Strata::Core
 			std::fprintf(stderr, "[strata %s] %.*s\n", Level >= 2 ? "error" : "info", static_cast<int>(Len), Msg);
 		}
 
-		void RunHooks(FDatabase& Database, const std::vector<FAppDef*>& Apps, uint32_t Kind, std::string& Err)
+	} // namespace
+
+	void RunOwn(FEnv& Env, st_hook_fn Fn, const std::string& Where)
+	{
+		Fn(Env.Raw());
+		if (Env.Abi.error)
 		{
-			FEnv Env(&Database);
-			for (FAppDef* AppDef : Apps)
+			Env.Abi.error = 0;
+			throw FError(Where + ": " + Env.Error);
+		}
+	}
+
+	void RunHooks(FEnv& Env, const FAppDef& App, uint32_t Kind)
+	{
+		for (const FHookDef& Hook : App.Hooks)
+		{
+			if (Hook.Kind == Kind)
 			{
-				for (const FHookDef& Hook : AppDef->Hooks)
-				{
-					if (Hook.Kind != Kind)
-					{
-						continue;
-					}
-					Hook.Fn(Env.Raw());
-					if (Env.Abi.error)
-					{
-						Err = "app '" + AppDef->Name + "': " + Env.Error;
-						Env.Abi.error = 0;
-					}
-				}
-			}
-			// What the hooks stored is kept only if all of them succeeded.
-			try
-			{
-				if (Err.empty())
-				{
-					Env.Commit();
-				}
-				else
-				{
-					Env.Rollback();
-				}
-			}
-			catch (const std::exception& Exception)
-			{
-				Err = Exception.what();
+				RunOwn(Env, Hook.Fn, "app '" + App.Name + "'");
 			}
 		}
+	}
 
-	} // namespace
+	FServices::~FServices()
+	{
+		for (const auto& [Declared, Service] : Made)
+		{
+			if (Declared->Free) // untested: an app written with the headers always gives one; the interface allows none
+			{
+				Declared->Free(Service);
+			}
+		}
+	}
 
 	// ---- runtime -----------------------------------------------------------------------
 
@@ -500,7 +512,6 @@ namespace Strata::Core
 		Api.def_service = &ApiDefService;
 		Api.def_hook = &ApiDefHook;
 		Api.def_subscribe = &ApiDefSubscribe;
-		Api.def_setting = &ApiDefSetting;
 		Api.def_fail = &ApiDefFail;
 		Api.def_data = &ApiDefData;
 		Api.def_texts = &ApiDefTexts;
@@ -524,13 +535,6 @@ namespace Strata::Core
 	FRuntime::~FRuntime()
 	{
 		Database.reset();
-		for (auto& [Name, Service] : Services)
-		{
-			if (Service.first && Service.second)
-			{
-				Service.second(Service.first);
-			}
-		}
 		// Mounted libraries are deliberately left loaded until the process exits.
 	}
 
@@ -540,29 +544,50 @@ namespace Strata::Core
 		return Runtime;
 	}
 
-	bool FRuntime::RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err)
+	static constexpr const char* BuiltIn = "(built in)"; // the path of an app compiled into the program
+
+	// What a library says about itself; nullptr, with the reason, when this host cannot read it.
+	static const st_app_info* InfoOf(st_entry_fn Entry, std::string& Err)
 	{
 		const st_app_info* Info = Entry();
 		if (!Info)
 		{
 			Err = "its entry point returned nothing";
-			return false;
+			return nullptr;
 		}
 		// The first two fields are checked before anything else is trusted.
 		if (Info->abi_version != STRATA_ABI_VERSION)
 		{
 			Err = "it was built for Strata interface v" + std::to_string(Info->abi_version) + ", this host speaks v" +
 			      std::to_string(STRATA_ABI_VERSION) + (Info->abi_version < STRATA_ABI_VERSION ? ": it is stale, rebuild it" : "");
-			return false;
+			return nullptr;
 		}
 		if (Info->struct_size != sizeof(st_app_info) || Info->layout_hash != STRATA_LAYOUT_HASH)
 		{
 			Err = "its data layout does not match this host (different SDK headers or struct packing settings)";
-			return false;
+			return nullptr;
 		}
 		if (!Info->name || !*Info->name || !Info->define)
 		{
 			Err = "it does not declare an app name";
+			return nullptr;
+		}
+		return Info;
+	}
+
+	const std::string* FRuntime::NewestOf(const std::string& Name) const
+	{
+		const auto Waiting = Newer.find(Name);
+		const auto Had = ByName.find(Name);
+		return Waiting != Newer.end() ? &Waiting->second->Version : Had != ByName.end() ? &Had->second->Version
+		                                                                                : nullptr;
+	}
+
+	bool FRuntime::RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err)
+	{
+		const st_app_info* Info = InfoOf(Entry, Err);
+		if (!Info)
+		{
 			return false;
 		}
 		if (IsOutsideApps(Info->name))
@@ -570,10 +595,16 @@ namespace Strata::Core
 			Err = "app names starting with '__' are kept for external ids made outside apps (__export__, __import__)";
 			return false;
 		}
-		if (ByName.count(Info->name))
+		const std::string Given = Info->version ? Info->version : "";
+		const auto Had = ByName.find(Info->name);
+		if (Had != ByName.end())
 		{
-			Err = "an app named '" + std::string(Info->name) + "' is already mounted";
-			return false;
+			const std::string& Best = *NewestOf(Info->name);
+			if (Had->second->Path == BuiltIn || CompareVersions(Given, Best) <= 0) // untested (without "Had->second->Path == BuiltIn"): no test has a library named as an app built into the program
+			{
+				Err = "an app named '" + std::string(Info->name) + "' is already mounted" + (Given == Best ? std::string() : ", at version " + Best + ", and this one is " + Given);
+				return false;
+			}
 		}
 		Apps.emplace_back();
 		FAppDef& AppDef = Apps.back();
@@ -596,15 +627,31 @@ namespace Strata::Core
 		if (!Ok || !AppDef.Error.empty())
 		{
 			Err = AppDef.Error.empty() ? "its definition failed" : AppDef.Error;
+			if (Had != ByName.end())
+			{ // a method keeps the arguments it was first known with until the program ends
+				Err += ". Version " + Had->second->Version + " goes on; a version that declares a method differently is taken when the server starts again";
+			}
 			Apps.pop_back();
 			return false;
 		}
-		ByName[AppDef.Name] = &AppDef;
-		for (const FAppDef::FFile& Table : AppDef.Texts)
+		Newer[AppDef.Name] = &AppDef;
+		if (Had == ByName.end() || !Database || !(Database->Installed.count(AppDef.Name) || Database->Off.count(AppDef.Name)))
+		{
+			TakeNewer(AppDef.Name);
+		}
+		return true;
+	}
+
+	FAppDef* FRuntime::TakeNewer(const std::string& Name)
+	{
+		FAppDef* const Next = Newer.at(Name);
+		FAppDef* const Was = std::exchange(ByName[Name], Next);
+		Newer.erase(Name);
+		for (const FAppDef::FFile& Table : Next->Texts)
 		{
 			AddTexts(*this, Table.Name, Table.Bytes);
 		}
-		return true;
+		return Was;
 	}
 
 	// The database is kept in memory unless Host::Open() chose other storage first.
@@ -616,20 +663,9 @@ namespace Strata::Core
 			Fresh->Store = MakeMemoryStore();
 			Fresh->Rebuild({"base"});
 			Database = std::move(Fresh);
-			SyncApps(*Database, Order({"base"}), {});
+			SyncApps(*Database, Order({"base"}), FSync{});
 		}
 		return *Database;
-	}
-
-	FDatabase::~FDatabase()
-	{
-		for (auto& [Name, Service] : Services)
-		{
-			if (Service.first && Service.second)
-			{
-				Service.second(Service.first);
-			}
-		}
 	}
 
 	std::unique_ptr<IStore> FDatabase::Lease()
@@ -713,6 +749,9 @@ namespace Strata::Core
 				if (!Field.bInherited && Field.Type == ST_F_MANY2MANY && !Field.Computed())
 				{
 					Store->EnsureRelation(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2});
+					// The links go with the records on either side, and none is made to a record that is not there.
+					Store->EnsureReference(Field.RelTable, Field.RelCol1, Model->Table, ST_OD_CASCADE);
+					Store->EnsureReference(Field.RelTable, Field.RelCol2, Field.Co->Table, ST_OD_CASCADE);
 				}
 			}
 		}
@@ -720,14 +759,17 @@ namespace Strata::Core
 		{
 			for (const auto& [Owner, Slot] : Model->Referrers)
 			{
+				if (Owner->IsLogField(static_cast<int>(Slot)))
+				{ // who made and changed a record: always somebody who is there, and cleared when a user is deleted (BaseUnlink),
+					// so that not every row of every table pays PostgreSQL for two checks (the owner's decision, 2026-12-11)
+					Store->DropReference(Owner->Table, Owner->Fields[Slot].Column);
+					continue;
+				}
 				Store->EnsureReference(Owner->Table, Owner->Fields[Slot].Column, Model->Table, Owner->Fields[Slot].Ondelete);
 				// Finding the records that point at one (an order's lines, what a delete touches) must not read the whole table.
-				// Not create_uid and write_uid, as in Odoo: every table has them, every insert would pay for two
+				// Not for create_uid and write_uid, as in Odoo: every table has them, every insert would pay for two
 				// more indexes, and users are archived rather than deleted.
-				if (!Owner->IsLogField(static_cast<int>(Slot)))
-				{
-					Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
-				}
+				Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
 			}
 		}
 		// What switched-off apps' data files put in the models that stay (views that change other apps'
@@ -762,21 +804,34 @@ namespace Strata::Core
 			{
 				Next->Subs[Sub.Event].push_back(Sub);
 			}
+			for (const FServiceDef& Declared : AppDef->Services)
+			{
+				Next->Services.emplace(Declared.Name, &Declared);
+			}
 		}
-		std::set<std::string> Kept = Want; // a switched-off app stays installed
-		Kept.insert(Off.begin(), Off.end());
-		Store->SaveApps(Kept);
+		std::set<std::string> Staying = Want; // a switched-off app stays installed
+		Staying.insert(Off.begin(), Off.end());
+		Store->SaveApps(Staying);
 		Reg = std::move(Next);
 		++AccessGen; // the models and the rules apps declare changed: every user's access is worked out again
 		Installed = Want;
-		std::lock_guard Lock(Rt().SharedMu);
-		for (FAppDef* AppDef : Order)
-		{
-			for (const auto& [Key, Value] : AppDef->Settings)
-			{
-				Settings.emplace(Key, Value);
-			}
-		}
+	}
+
+	// A library's path is kept as UTF-8, whatever letters the folder or the file has: what Windows calls
+	// "the" narrow text of a path is in an alphabet of the computer's country and cannot say every name.
+	static std::filesystem::path PathFrom(const std::string& Utf8)
+	{
+		return std::filesystem::path(std::u8string(Utf8.begin(), Utf8.end()));
+	}
+	static std::string Utf8Of(const std::filesystem::path& Path)
+	{
+		const std::u8string Text = Path.u8string();
+		return std::string(Text.begin(), Text.end());
+	}
+	bool IsGone(const std::string& Path)
+	{
+		std::error_code Ec;
+		return !std::filesystem::exists(PathFrom(Path), Ec);
 	}
 
 	// "postgres:<settings>", "postgres[<schema>]:<settings>", or a postgres:// address.
@@ -809,6 +864,183 @@ namespace Strata::Core
 		}
 		Conninfo = Text.substr(At + 1);
 		return true;
+	}
+
+#ifdef _WIN32
+	namespace
+	{
+		// What a program or library is built with, as its own header says it (strata_target_flags).
+		std::vector<const char*> ProtectionsMissing(uint32_t Has)
+		{
+			std::vector<const char*> Out;
+			for (const auto& [Bit, Name] : {std::pair<uint32_t, const char*>{IMAGE_DLLCHARACTERISTICS_GUARD_CF, "control-flow guard"},
+			                                {IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE, "a random address"},
+			                                {IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA, "a random address over the whole range"},
+			                                {IMAGE_DLLCHARACTERISTICS_NX_COMPAT, "data that never runs as code"}})
+			{
+				if (!(Has & Bit))
+				{
+					Out.push_back(Name);
+				}
+			}
+			return Out;
+		}
+
+		// The protections this program was built with and the library was not, read from the file: "" for
+		// none, and for a file that is no library, which loading it says better.
+		std::string WeakerThanHost(const std::string& Path)
+		{
+			std::ifstream In(PathFrom(Path), std::ios::binary);
+			IMAGE_DOS_HEADER Dos{};
+			IMAGE_NT_HEADERS64 Nt{};
+			In.read(reinterpret_cast<char*>(&Dos), sizeof(Dos));
+			In.seekg(Dos.e_lfanew);
+			In.read(reinterpret_cast<char*>(&Nt), sizeof(Nt));
+			if (!In || Dos.e_magic != IMAGE_DOS_SIGNATURE || Nt.Signature != IMAGE_NT_SIGNATURE || Nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) // untested (without "!In"): what could not be read is zeros, which no mark of a library is
+			{
+				return std::string();
+			}
+			const char* const Self = reinterpret_cast<const char*>(GetModuleHandleW(nullptr));
+			const auto* const Mine = reinterpret_cast<const IMAGE_NT_HEADERS64*>(Self + reinterpret_cast<const IMAGE_DOS_HEADER*>(Self)->e_lfanew);
+			std::string Out;
+			// What this program lacks itself (a build made to measure a protection) is not asked of an app.
+			for (const char* Name : ProtectionsMissing(Nt.OptionalHeader.DllCharacteristics | ~static_cast<uint32_t>(Mine->OptionalHeader.DllCharacteristics)))
+			{
+				Out += (Out.empty() ? "" : ", ") + std::string(Name);
+			}
+			return Out;
+		}
+	} // namespace
+#else
+	// Linux says these things in other places of a library (its notes and segments): not read yet, so nothing is refused for it.
+	static std::string WeakerThanHost(const std::string&)
+	{
+		return std::string();
+	}
+#endif
+
+	// The app a library holds, as its file is named, for one that cannot be read: "sale-1.3" is sale.
+	static std::string AppOfFile(const std::string& File)
+	{
+		const size_t Cut = File.rfind('-');
+		const bool bVersion = Cut != std::string::npos && Cut + 1 < File.size() && File.find_first_not_of("0123456789.", Cut + 1) == std::string::npos;
+		return bVersion ? File.substr(0, Cut) : File;
+	}
+
+	// A library that was loaded and not mounted yet, or why it could not be.
+	struct FLoaded
+	{
+		std::string Path, File, App, Version, Missing, Why; // Missing: the protections it was built without
+		void* Lib = nullptr;
+		st_entry_fn Entry = nullptr;
+	};
+	static FLoaded LoadLibraryFile(const std::string& Path, bool bAnyway)
+	{
+		FLoaded Out;
+		Out.Path = Path;
+		Out.File = Utf8Of(PathFrom(Path).stem());
+		Out.App = AppOfFile(Out.File);
+		Out.Missing = WeakerThanHost(Path);
+		if (!Out.Missing.empty())
+		{
+			Rt().Weak[Out.File] = {Path, Out.Missing, false};
+			if (!bAnyway)
+			{
+				Out.Why = "it was built without protections this server has (" + Out.Missing + "): build it again with strata_add_app, or choose to run it anyway";
+				return Out;
+			}
+		}
+		Out.Lib = LibOpen(Path, Out.Why);
+		Out.Entry = Out.Lib ? reinterpret_cast<st_entry_fn>(LibSymbol(Out.Lib, STRATA_ENTRY_SYMBOL)) : nullptr;
+		if (Out.Lib && !Out.Entry)
+		{
+			Out.Why = "not a Strata app (no '" STRATA_ENTRY_SYMBOL "' entry point)";
+		}
+		if (const st_app_info* Info = Out.Entry ? InfoOf(Out.Entry, Out.Why) : nullptr)
+		{
+			Out.App = Info->name;
+			Out.Version = Info->version ? Info->version : "";
+		}
+		return Out;
+	}
+
+	// A library that is refused is remembered, so a database that has the app installed can say why it is missing.
+	static bool MountLoaded(FLoaded& Given, std::string& Err)
+	{
+		FRuntime& Runtime = Rt();
+		if (!Given.Entry || !Runtime.RegisterEntry(Given.Entry, Given.Path, Given.Lib, Given.Why))
+		{
+			if (Given.Lib)
+			{
+				LibClose(Given.Lib);
+			}
+			Runtime.Unmounted[Given.File] = {Given.Path, Given.App, Given.Why};
+			Err = Given.Path + ": " + Given.Why;
+			return false;
+		}
+		Runtime.Unmounted.erase(Given.File);
+		Runtime.Read.insert(Given.Path);
+		if (!Given.Missing.empty())
+		{
+			Runtime.Weak[Given.File].bRuns = true;
+		}
+		return true;
+	}
+
+	bool MountLibrary(const std::string& Path, std::string& Err, bool bAnyway)
+	{
+		FLoaded Given = LoadLibraryFile(Path, bAnyway);
+		return MountLoaded(Given, Err);
+	}
+
+	std::vector<std::string> MountFolder(const std::string& Dir, bool bAgain, std::vector<std::string>& Errors)
+	{
+		FRuntime& Runtime = Rt();
+		std::vector<std::string> Files, Mounted;
+		std::error_code Ec;
+		for (const auto& Entry : std::filesystem::directory_iterator(Dir, Ec))
+		{
+			const std::filesystem::path Ext = Entry.path().extension();
+			const std::string File = Utf8Of(Entry.path());
+			if ((Ext == ".dll" || Ext == ".so") && !(bAgain && Runtime.Read.count(File))) // untested (without "Ext == ".so""): there are no such files on Windows
+			{
+				Files.push_back(File);
+			}
+		}
+		if (Ec)
+		{
+			Errors.push_back(Dir + ": " + Ec.message());
+		}
+		std::sort(Files.begin(), Files.end());
+		std::vector<FLoaded> Found;
+		for (const std::string& File : Files)
+		{
+			Found.push_back(LoadLibraryFile(File, false));
+		}
+		// Of several versions the newest comes first and is the only one whose definitions are read; should it be
+		// refused, the one before it is tried.
+		std::stable_sort(Found.begin(), Found.end(), [](const FLoaded& Left, const FLoaded& Right)
+		{ return Left.App != Right.App ? Left.App < Right.App : CompareVersions(Left.Version, Right.Version) > 0; });
+		for (FLoaded& Each : Found)
+		{
+			const std::string* const Newest = Each.Version.empty() ? nullptr : Runtime.NewestOf(Each.App);
+			if (Newest && CompareVersions(Each.Version, *Newest) < 0)
+			{ // an older version left beside a newer one: nothing is wrong with it, and nothing is done with it
+				LibClose(Each.Lib);
+				Runtime.Read.insert(Each.Path);
+				continue;
+			}
+			std::string Err;
+			if (MountLoaded(Each, Err))
+			{
+				Mounted.push_back(Each.App);
+			}
+			else
+			{
+				Errors.push_back(Err);
+			}
+		}
+		return Mounted;
 	}
 
 	std::unique_ptr<IStore> MakeStore(const std::string& Storage)
@@ -848,130 +1080,125 @@ namespace Strata::Host
 		return &Rt().Api;
 	}
 
-	// The caller holds the runtime lock. A library that is refused is remembered under its file
-	// name, which the build makes the app's name, so a database that has the app installed can say why it is missing.
-	static bool LoadOne(const std::string& Path, std::string& Err)
-	{
-		const std::string File = std::filesystem::path(Path).stem().string();
-		std::string Why;
-		void* Lib = LibOpen(Path, Why);
-		auto Entry = Lib ? reinterpret_cast<st_entry_fn>(LibSymbol(Lib, STRATA_ENTRY_SYMBOL)) : nullptr;
-		if (Lib && !Entry)
-		{
-			Why = "not a Strata app (no '" STRATA_ENTRY_SYMBOL "' entry point)";
-		}
-		if (!Entry || !Rt().RegisterEntry(Entry, Path, Lib, Why))
-		{
-			if (Lib)
-			{
-				LibClose(Lib);
-			}
-			Rt().Unmounted[File] = Path + ": " + Why;
-			Err = Path + ": " + Why;
-			return false;
-		}
-		Rt().Unmounted.erase(File);
-		return true;
-	}
-
 	bool LoadApp(const std::string& Path, std::string& Err)
 	{
 		std::unique_lock Lock(Rt().Mu);
-		return LoadOne(Path, Err);
+		return MountLibrary(Path, Err);
 	}
 
 	std::vector<std::string> MountDir(const std::string& Dir, std::vector<std::string>& Errors)
 	{
-		namespace Fs = std::filesystem;
-		std::vector<std::string> Files, Mounted;
-		std::error_code Ec;
-		for (const auto& Entry : Fs::directory_iterator(Dir, Ec))
-		{
-			std::string Ext = Entry.path().extension().string();
-			if (Ext == ".dll" || Ext == ".so")
-			{
-				Files.push_back(Entry.path().string());
-			}
-		}
-		if (Ec)
-		{
-			Errors.push_back(Dir + ": " + Ec.message());
-		}
-		std::sort(Files.begin(), Files.end());
 		std::unique_lock Lock(Rt().Mu);
-		for (const std::string& File : Files)
+		if (std::find(Rt().Folders.begin(), Rt().Folders.end(), Dir) == Rt().Folders.end())
 		{
-			size_t Before = Rt().Apps.size();
-			std::string Err;
-			if (LoadOne(File, Err))
-			{
-				Mounted.push_back(Rt().Apps[Before].Name);
-			}
-			else
-			{
-				Errors.push_back(Err);
-			}
+			Rt().Folders.push_back(Dir);
 		}
-		return Mounted;
+		return MountFolder(Dir, false, Errors);
+	}
+
+	std::vector<std::string> LookAgain(std::vector<std::string>& Errors)
+	{
+		std::unique_lock Lock(Rt().Mu);
+		// What was refused and is not in the folder any more has nothing left to say.
+		std::erase_if(Rt().Unmounted, [](const auto& Each)
+		{ return IsGone(Each.second.Path); });
+		std::erase_if(Rt().Weak, [](const auto& Each)
+		{ return !Each.second.bRuns && IsGone(Each.second.Path); });
+		std::vector<std::string> Out;
+		for (const std::string& Dir : Rt().Folders)
+		{
+			const std::vector<std::string> Found = MountFolder(Dir, true, Errors);
+			Out.insert(Out.end(), Found.begin(), Found.end());
+		}
+		return Out;
 	}
 
 	bool RegisterStatic(st_entry_fn Entry, std::string& Err)
 	{
 		std::unique_lock Lock(Rt().Mu);
-		return Rt().RegisterEntry(Entry, "(built in)", nullptr, Err);
+		return Rt().RegisterEntry(Entry, BuiltIn, nullptr, Err);
 	}
 
 	std::vector<FAppInfo> Apps()
 	{
+		const FRuntime& Runtime = Rt();
 		std::shared_lock Lock(Rt().Mu);
 		std::vector<FAppInfo> Out;
-		for (const FAppDef& AppDef : Rt().Apps)
+		for (const FAppDef& AppDef : Runtime.Apps)
 		{
-			FAppInfo Info{AppDef.Name, AppDef.Version, AppDef.Summary, AppDef.Path, AppDef.Depends, {}, AppDef.After, AppDef.Interface};
+			if (!Runtime.IsMounted(AppDef))
+			{
+				continue;
+			}
+			FAppInfo Info{AppDef.Name, AppDef.Version, AppDef.Summary, AppDef.Path, AppDef.Depends, {}, AppDef.After, AppDef.Interface, {}, {}};
 			for (const FAppDef::FNeed& Need : AppDef.Needs)
 			{
 				Info.Needs.push_back(Need.App + (Need.Min.empty() ? "" : " " + Need.Min) + (Need.Built.empty() ? "" : " @" + Need.Built) +
 				                     (Need.Interface.empty() ? "" : ":" + Need.Interface));
 			}
+			const auto Newer = Runtime.Newer.find(AppDef.Name);
+			Info.Newer = Newer == Runtime.Newer.end() ? "" : Newer->second->Version;
+			const FDatabase* const Database = Runtime.Database.get();
+			Info.State = Database && Database->Off.count(AppDef.Name) ? "off" : Database && Database->Installed.count(AppDef.Name) ? "installed"
+			                                                                                                                       : "uninstalled";
 			Out.push_back(std::move(Info));
 		}
 		return Out;
 	}
 
-	// After an install: a stored computed field that was not there before has no
-	// values yet for the records that were, so they are worked out now.
-	static void FillNewComputed(FDatabase& Database, const std::shared_ptr<FRegistry>& Before)
+	std::vector<FRefused> Refused()
 	{
-		Core::FEnv Env(&Database);
-		for (const auto& Model : Database.Reg->Models)
+		const FRuntime& Runtime = Rt();
+		std::shared_lock Lock(Rt().Mu);
+		std::vector<FRefused> Out;
+		for (const auto& [File, Refusal] : Runtime.Unmounted)
 		{
-			if (Model->bAbstract)
+			Out.push_back({File, Refusal.Why, Runtime.Weak.count(File) != 0});
+		}
+		return Out;
+	}
+
+	// The apps to set up when `Name` joins those of `Want`: with it whatever it needs. Throws FError.
+	static void AddWithNeeds(const FRuntime& Runtime, const FDatabase& Database, const std::string& Name, std::set<std::string>& Want)
+	{
+		const auto It = Runtime.ByName.find(Name);
+		if (It == Runtime.ByName.end())
+		{
+			throw FError("app '" + Name + "' is not mounted");
+		}
+		if (Database.Off.count(Name))
+		{
+			throw FError("app '" + Name + "' is switched off: bring it back with strata apps check --on " + Name);
+		}
+		Want.insert(Name);
+		for (const std::string& Dep : It->second->Depends)
+		{
+			if (!Runtime.ByName.count(Dep))
 			{
-				continue;
+				throw FError("app '" + Name + "' depends on '" + Dep + "', which is not mounted");
 			}
-			const FModelClass* Old = Before ? Before->Get(Model->Name) : nullptr;
-			for (uint32_t Slot : Model->ComputedSlots)
+			if (!Want.count(Dep))
 			{
-				const Core::FField& Field = Model->Fields[Slot];
-				if (!Field.Stored())
-				{
-					continue;
-				}
-				const int Was = Old ? Old->Find(Field.Name) : -1;
-				if (Was >= 0 && Old->Fields[Was].Computed() && Old->Fields[Was].Stored() && Old->Fields[Was].ComputeName == Field.ComputeName &&
-				    Old->Fields[Was].Depends == Field.Depends)
-				{
-					continue;
-				}
-				// access: none, an upgrade settles a changed stored field for every record
-				std::vector<st_id> Ids = Env.Store().Search(Model->Table, {}, {});
-				if (!Ids.empty())
-				{
-					Env.Todo[{Model->Abi.index, Slot}].insert(Ids.begin(), Ids.end());
-				}
+				AddWithNeeds(Runtime, Database, Dep, Want);
 			}
 		}
-		Env.Commit(); // works the values out first
+	}
+
+	// A library built against another major version of an app it needs is not set up. Throws FError.
+	static void RefuseBreaks(const std::set<std::string>& Apps)
+	{
+		std::vector<FAppProblem> Built;
+		for (const std::string& Name : Apps)
+		{
+			BuildProblems(*Rt().ByName[Name], {}, Built);
+		}
+		for (const FAppProblem& Found : Built)
+		{
+			if (Found.Kind == FAppProblem::Error)
+			{
+				throw FError(Found.Text);
+			}
+		}
 	}
 
 	bool Install(const std::vector<std::string>& Names, std::string& Err)
@@ -982,74 +1209,28 @@ namespace Strata::Host
 			std::unique_lock Lock(Runtime.Mu);
 			FDatabase& Database = Runtime.Db();
 			std::set<std::string> Want = Database.Installed;
-			std::function<void(const std::string&)> Add = [&](const std::string& Name)
-			{
-				auto It = Runtime.ByName.find(Name);
-				if (It == Runtime.ByName.end())
-				{
-					throw FError("app '" + Name + "' is not mounted");
-				}
-				if (Database.Off.count(Name))
-				{
-					throw FError("app '" + Name + "' is switched off: bring it back with strata apps check --on " + Name);
-				}
-				if (!Want.insert(Name).second)
-				{
-					return;
-				}
-				for (const std::string& Dep : It->second->Depends)
-				{
-					if (!Runtime.ByName.count(Dep))
-					{
-						throw FError("app '" + Name + "' depends on '" + Dep + "', which is not mounted");
-					}
-					Add(Dep);
-				}
-			};
 			const std::set<std::string> Before = Database.Installed;
 			const std::shared_ptr<FRegistry> ClassesBefore = Database.Reg;
 			for (const std::string& Name : Names)
 			{
-				Add(Name);
+				AddWithNeeds(Runtime, Database, Name, Want);
 			}
-			// A library built against another major version of an app it needs is not installed.
-			std::vector<FAppProblem> Built;
-			for (const std::string& Name : Want)
-			{
-				if (!Before.count(Name))
-				{
-					BuildProblems(*Runtime.ByName[Name], {}, Built);
-				}
-			}
-			for (const FAppProblem& Found : Built)
-			{
-				if (Found.Kind == FAppProblem::Error)
-				{
-					throw FError(Found.Text);
-				}
-			}
-			Database.Rebuild(Want);
-			FillNewComputed(Database, ClassesBefore);
-			std::vector<FAppDef*> All = Runtime.Order(Want), Fresh;
+			FSync What;
+			std::set_difference(Want.begin(), Want.end(), Before.begin(), Before.end(), std::inserter(What.Fresh, What.Fresh.end()));
+			RefuseBreaks(What.Fresh);
+			What.Before = ClassesBefore.get();
+			What.bReady = true;
 			try
 			{
-				SyncApps(Database, All, {}); // the new apps' data files
+				Database.Rebuild(Want);
+				SyncApps(Database, Runtime.Order(Want), What); // the new apps' data files and hooks
 			}
 			catch (...)
 			{
 				Database.Rebuild(Before); // the app does not stay half installed
 				throw;
 			}
-			for (FAppDef* AppDef : All)
-			{
-				if (!Before.count(AppDef->Name))
-				{
-					Fresh.push_back(AppDef);
-				}
-			}
-			RunHooks(Database, Fresh, ST_HOOK_INSTALL, Err);
-			RunHooks(Database, All, ST_HOOK_READY, Err);
-			return Err.empty();
+			return true;
 		}
 		catch (const std::exception& Exception)
 		{
@@ -1084,18 +1265,61 @@ namespace Strata::Host
 					throw FError("app '" + App + "' is still needed by '" + Other + "'");
 				}
 			}
-			RunHooks(Database, {Runtime.ByName[App]}, ST_HOOK_UNINSTALL, Err);
-			std::set<std::string> Want = Database.Installed;
+			{ // a hook that fails keeps the app as it is: what it had to put away is still there
+				Core::FEnv Env(&Database);
+				RunHooks(Env, *Runtime.ByName[App], ST_HOOK_UNINSTALL);
+				Env.Commit();
+			}
+			const std::set<std::string> Before = Database.Installed;
+			std::set<std::string> Want = Before;
 			Want.erase(App);
-			Database.Rebuild(Want);                      // stored data is kept; only the models and behaviour go away
-			DropAppData(Database, *Runtime.ByName[App]); // but what its data files put in models that stay goes with it
-			return Err.empty();
+			try
+			{
+				Database.Rebuild(Want);                      // stored data is kept; only the models and behaviour go away
+				DropAppData(Database, *Runtime.ByName[App]); // but what its data files put in models that stay goes with it
+			}
+			catch (...)
+			{
+				Database.Rebuild(Before);
+				throw;
+			}
+			if (Runtime.Newer.count(App))
+			{ // nothing runs on the older one any more
+				Runtime.TakeNewer(App);
+			}
+			return true;
 		}
 		catch (const std::exception& Exception)
 		{
 			Err = Exception.what();
 			return false;
 		}
+	}
+
+	// The apps to upgrade with these: of the installed ones that have a newer version waiting, those that need one of
+	// them (built against the older version, they might not run with the new one) and those the new versions need.
+	static std::set<std::string> WithWaiting(const FRuntime& Runtime, const std::set<std::string>& Installed, const std::vector<std::string>& Names)
+	{
+		std::set<std::string> Out(Names.begin(), Names.end());
+		const auto Needs = [&](const std::string& App, const std::string& Other)
+		{
+			const auto Waits = Runtime.Newer.find(App);
+			const FAppDef& Def = *(Waits == Runtime.Newer.end() ? Runtime.ByName.at(App) : Waits->second);
+			return std::find(Def.Depends.begin(), Def.Depends.end(), Other) != Def.Depends.end();
+		};
+		for (size_t Had = 0; Had != Out.size();)
+		{
+			Had = Out.size();
+			for (const auto& [App, Newer] : Runtime.Newer)
+			{
+				if (Installed.count(App) && std::any_of(Out.begin(), Out.end(), [&](const std::string& Other) // untested (without "Installed): a newer version waits for an app that is installed or switched off, and a switched-off one keeps its library until it is switched on
+				{ return Needs(App, Other) || Needs(Other, App); }))
+				{
+					Out.insert(App);
+				}
+			}
+		}
+		return Out;
 	}
 
 	bool Upgrade(const std::vector<std::string>& Names, std::string& Err)
@@ -1112,7 +1336,47 @@ namespace Strata::Host
 					throw FError("app '" + Name + "' is not installed");
 				}
 			}
-			SyncApps(Database, Runtime.Order(Database.Installed), std::set<std::string>(Names.begin(), Names.end()));
+			const std::set<std::string> Before = Database.Installed;
+			FSync What;
+			What.Upgrade = WithWaiting(Runtime, Before, Names);
+			std::map<std::string, FAppDef*> Was; // the libraries that ran until now, of the apps that have a newer one
+			for (const std::string& Name : What.Upgrade)
+			{
+				if (Runtime.Newer.count(Name))
+				{
+					Was[Name] = Runtime.TakeNewer(Name);
+				}
+			}
+			if (Was.empty()) // untested (never so): the same is then done the longer way
+			{
+				SyncApps(Database, Runtime.Order(Before), What);
+				return true;
+			}
+			const std::shared_ptr<FRegistry> ClassesBefore = Database.Reg;
+			try
+			{
+				std::set<std::string> Want = Before;
+				for (const auto& [Name, Older] : Was)
+				{
+					AddWithNeeds(Runtime, Database, Name, Want);
+				}
+				RefuseBreaks(Want); // the apps that were built against the older version, too
+				// Installed along: what the new version has come to need.
+				std::set_difference(Want.begin(), Want.end(), Before.begin(), Before.end(), std::inserter(What.Fresh, What.Fresh.end()));
+				What.Before = ClassesBefore.get();
+				What.bReady = true;
+				Database.Rebuild(Want);
+				SyncApps(Database, Runtime.Order(Want), What);
+			}
+			catch (...)
+			{ // the older libraries go on; the newer ones still wait
+				for (const auto& [Name, Older] : Was)
+				{
+					Runtime.Newer[Name] = std::exchange(Runtime.ByName[Name], Older);
+				}
+				Database.Rebuild(Before);
+				throw;
+			}
 			return true;
 		}
 		catch (const std::exception& Exception)
@@ -1282,7 +1546,9 @@ namespace Strata::Host
 			auto Fresh = std::make_unique<FDatabase>();
 			Fresh->Store = MakeStore(Storage);
 			// What it had installed last time, checked against the libraries mounted now: every problem is said at once.
-			const FStoredApps Stored = ReadStoredApps(*Fresh->Store);
+			FStoredApps Stored = ReadStoredApps(*Fresh->Store);
+			MountAccepted(Stored);
+			const std::set<std::string> Had = Stored.Installed;
 			const std::vector<FAppProblem> Problems = StartProblems(Stored, Fresh->Off);
 			std::string Refused;
 			for (const FAppProblem& Found : Problems)
@@ -1305,7 +1571,15 @@ namespace Strata::Host
 			Runtime.Database = std::move(Fresh);
 			try
 			{ // apps new to this database get their data; apps whose version moved on are upgraded
-				SyncApps(*Runtime.Database, Runtime.Order(Want), {});
+				FSync What;
+				for (const std::string& Name : Want)
+				{
+					if (!Had.empty() && Name != "base" && !Had.count(Name))
+					{
+						What.Fresh.insert(Name); // installed along: an installed app has come to need it
+					}
+				}
+				SyncApps(*Runtime.Database, Runtime.Order(Want), What);
 			}
 			catch (...)
 			{
@@ -1461,7 +1735,7 @@ namespace Strata::Host
 		{
 			return Info;
 		}
-		const Core::FField& Field = Cls->Fields[Fi];
+		const Core::FField& Field = Cls->Fields[static_cast<size_t>(Fi)];
 		Info.bFound = true;
 		Info.Type = TypeName(Field.Type);
 		Info.Label = Field.Label;

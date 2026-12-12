@@ -88,8 +88,9 @@ namespace Strata::Core
 		// Why an app that is wanted is not mounted: no library for it, or its library was refused.
 		std::string NotMounted(const std::string& Name)
 		{
-			const auto Refused = Rt().Unmounted.find(Name);
-			return "app '" + Name + "' is not mounted" + (Refused == Rt().Unmounted.end() ? std::string(": no library for it was found") : ": its library was refused: " + Refused->second);
+			const auto Refused = std::find_if(Rt().Unmounted.begin(), Rt().Unmounted.end(), [&](const auto& Each)
+			{ return Each.second.App == Name; });
+			return "app '" + Name + "' is not mounted" + (Refused == Rt().Unmounted.end() ? std::string(": no library for it was found") : ": its library was refused: " + Refused->second.Path + ": " + Refused->second.Why);
 		}
 	} // namespace
 
@@ -215,7 +216,7 @@ namespace Strata::Core
 			const auto It = Runtime.ByName.find(Name);
 			if (It == Runtime.ByName.end())
 			{
-				Add(Name, NotMounted(Name));
+				Add(Name, NotMounted(Name) + ". Put it back, or open the database without the app: strata apps check --off " + Name);
 				continue;
 			}
 			for (const FAppDef::FNeed& Need : It->second->Needs)
@@ -346,6 +347,25 @@ namespace Strata::Core
 		return Stored;
 	}
 
+	// What a choice to run a library without protections is kept as: it ends when the library lacks something else.
+	static std::string WeakChoice(const std::string& Missing)
+	{
+		return "run without: " + Missing;
+	}
+
+	void MountAccepted(const FStoredApps& Stored)
+	{
+		for (const auto& [App, Choice] : Stored.Choices)
+		{
+			const auto Weak = Rt().Weak.find(App);
+			if (Weak != Rt().Weak.end() && !Weak->second.bRuns && Choice == WeakChoice(Weak->second.Missing)) // untested (without "Weak != Rt().Weak.end()"): memory past the end is then read, and what that gives is chance
+			{
+				std::string Why; // kept in Unmounted too
+				MountLibrary(std::string(Weak->second.Path), Why, true);
+			}
+		}
+	}
+
 	std::string BuildProblems(const FAppDef& App, const std::map<std::string, std::string>& Choices, std::vector<Host::FAppProblem>& Out)
 	{
 		FRuntime& Runtime = Rt();
@@ -388,7 +408,7 @@ namespace Strata::Core
 		return Key;
 	}
 
-	std::vector<Host::FAppProblem> StartProblems(const FStoredApps& Stored, std::set<std::string>& Off)
+	std::vector<Host::FAppProblem> StartProblems(FStoredApps& Stored, std::set<std::string>& Off)
 	{
 		FRuntime& Runtime = Rt();
 		std::vector<Host::FAppProblem> Out;
@@ -402,6 +422,25 @@ namespace Strata::Core
 				Off.insert(App);
 				Out.push_back(Problem(Host::FAppProblem::Note, App,
 				                      "app '" + App + "' is switched off by the admin: nothing of it runs or shows, its tables and records are kept (strata apps check --on " + App + " brings it back)"));
+			}
+		}
+		std::vector<std::string> Look(Want.begin(), Want.end());
+		for (size_t At = 0; At < Look.size(); ++At) // grows: what is installed along may need another in turn
+		{
+			const std::string Name = Look[At];
+			const auto It = Runtime.ByName.find(Name);
+			if (It == Runtime.ByName.end() || Off.count(Name))
+			{
+				continue;
+			}
+			for (const std::string& Dep : It->second->Depends)
+			{
+				if (Runtime.ByName.count(Dep) && Want.insert(Dep).second)
+				{
+					Stored.Installed.insert(Dep);
+					Look.push_back(Dep);
+					Out.push_back(Problem(Host::FAppProblem::Note, Dep, "app '" + Dep + "' is installed along: '" + Name + "' needs it since its last version"));
+				}
 			}
 		}
 		for (bool bMore = !Off.empty(); bMore;) // what needs a switched-off app cannot run either
@@ -438,8 +477,8 @@ namespace Strata::Core
 		{
 			Out.push_back(std::move(Found));
 		}
-		// Switched off or not, every installed app's library must be there, current, and not older than the
-		// database (the owner, Night 1 item 4): switching off is for what it was built against, nothing more.
+		// Every installed app's library must be there, and not older than the database. One that is lost
+		// for good can be switched off, and the database opens without it (the owner, 2026-12-11).
 		for (const std::string& Name : Want)
 		{
 			const auto It = Runtime.ByName.find(Name);
@@ -447,7 +486,7 @@ namespace Strata::Core
 			{
 				if (Off.count(Name)) // one that would run is said above
 				{
-					Out.push_back(Problem(Host::FAppProblem::Error, Name, NotMounted(Name) + ". Switched off or not, an installed app's library must be there"));
+					Out.push_back(Problem(Host::FAppProblem::Note, Name, NotMounted(Name) + ". It is switched off, so the database opens without it"));
 				}
 				continue;
 			}
@@ -461,6 +500,11 @@ namespace Strata::Core
 			if (!Off.count(Name))
 			{
 				BuildProblems(App, Stored.Choices, Out);
+				const auto Weak = Runtime.Weak.find(Name);
+				if (Weak != Runtime.Weak.end() && Weak->second.bRuns)
+				{
+					Out.push_back(Problem(Host::FAppProblem::Note, Name, "app '" + Name + "' runs anyway, as the admin chose, though it was built without " + Weak->second.Missing));
+				}
 			}
 		}
 		return Out;
@@ -499,6 +543,24 @@ namespace Strata::Host
 				Store.Insert("ir_config_parameter", FRow{{"key", FVal::OfStr(ChoicePrefix + App)}, {"value", FVal::OfStr(Value)}});
 			}
 		}
+		// Several choices, all of them or none.
+		void KeepChoices(IStore& Store, const std::map<std::string, std::string>& Choices)
+		{
+			Store.Begin(); // untested: without a transaction each would be kept by itself, which only a lost connection shows
+			try
+			{
+				for (const auto& [App, Value] : Choices)
+				{
+					KeepChoice(Store, App, Value);
+				}
+				Store.Commit();
+			}
+			catch (...)
+			{
+				Store.Rollback(); // untested: only a database that fails halfway comes here
+				throw;            // untested: as above
+			}
+		}
 	} // namespace
 
 	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& Err)
@@ -512,7 +574,8 @@ namespace Strata::Host
 				throw FError("a database is open: check that one with no storage named, or close it first");
 			}
 			// "": the database in use, which the first use opens empty in memory, as every other call does.
-			const FStoredApps Stored = ReadStoredApps(Storage.empty() ? *Runtime.Db().Store : *MakeStore(Storage));
+			FStoredApps Stored = ReadStoredApps(Storage.empty() ? *Runtime.Db().Store : *MakeStore(Storage));
+			MountAccepted(Stored);
 			std::set<std::string> Off;
 			Out = StartProblems(Stored, Off);
 			return true;
@@ -535,11 +598,11 @@ namespace Strata::Host
 		}
 		std::set<std::string> Off;
 		std::vector<FAppProblem> Out = StartProblems(Stored, Off);
-		for (const auto& [File, Why] : Runtime.Unmounted)
+		for (const auto& [File, Refusal] : Runtime.Unmounted)
 		{
-			if (!Runtime.ByName.count(File)) // stale or refused: installed, it would keep the database shut
+			if (!Runtime.ByName.count(Refusal.App)) // stale or refused: installed, it would keep the database shut
 			{
-				Out.push_back(Problem(FAppProblem::Error, File, "library '" + File + "' was not mounted: " + Why));
+				Out.push_back(Problem(FAppProblem::Error, Refusal.App, "library '" + File + "' was not mounted: " + Refusal.Path + ": " + Refusal.Why));
 			}
 		}
 		return Out;
@@ -613,12 +676,14 @@ namespace Strata::Host
 			else if (Choice == "run anyway")
 			{
 				const auto It = Runtime.ByName.find(App);
-				if (It == Runtime.ByName.end())
+				const auto Weak = Runtime.Weak.find(App);
+				const bool bWeak = It == Runtime.ByName.end() && Weak != Runtime.Weak.end();
+				if (It == Runtime.ByName.end() && !bWeak)
 				{
 					throw FError("app '" + App + "' is not mounted: there is nothing to run");
 				}
 				std::vector<FAppProblem> Found;
-				const std::string Key = BuildProblems(*It->second, {}, Found);
+				const std::string Key = bWeak ? "" : BuildProblems(*It->second, {}, Found);
 				for (const FAppProblem& Each : Found)
 				{
 					if (Each.Kind == FAppProblem::Error)
@@ -626,11 +691,11 @@ namespace Strata::Host
 						throw FError(Each.Text + ". A real break cannot be run anyway");
 					}
 				}
-				if (Key.empty())
+				if (Key.empty() && !bWeak)
 				{
 					throw FError("app '" + App + "' was built against what is mounted now: there is nothing to accept");
 				}
-				Next[App] = "run anyway: " + Key;
+				Next[App] = bWeak ? WeakChoice(Weak->second.Missing) : "run anyway: " + Key;
 			}
 			else
 			{
@@ -645,27 +710,45 @@ namespace Strata::Host
 			{
 				Names.insert(Name);
 			}
-			Store->Begin();
-			try
+			std::map<std::string, std::string> Differ;
+			for (const std::string& Name : Names)
 			{
-				for (const std::string& Name : Names)
+				const auto Was = Stored.Choices.find(Name);
+				const auto Will = Next.find(Name);
+				const std::string Before = Was == Stored.Choices.end() ? "" : Was->second, After = Will == Next.end() ? "" : Will->second;
+				if (Before != After)
 				{
-					const auto Was = Stored.Choices.find(Name);
-					const auto Will = Next.find(Name);
-					const std::string Before = Was == Stored.Choices.end() ? "" : Was->second, After = Will == Next.end() ? "" : Will->second;
-					if (Before != After)
-					{
-						KeepChoice(*Store, Name, After);
-						Changed.push_back(Name);
-					}
+					Differ[Name] = After;
+					Changed.push_back(Name);
 				}
-				Store->Commit();
 			}
-			catch (...)
+			KeepChoices(*Store, Differ);
+			return true;
+		}
+		catch (const std::exception& Exception)
+		{
+			Err = Exception.what();
+			return false;
+		}
+	}
+
+	bool RunWeak(const std::string& Name, std::string& Err)
+	{
+		try
+		{
+			FRuntime& Runtime = Rt();
+			std::unique_lock Lock(Runtime.Mu);
+			const auto Weak = Runtime.Weak.find(Name);
+			if (Weak == Runtime.Weak.end() || Weak->second.bRuns)
 			{
-				Store->Rollback();
-				throw;
+				throw FError("there is no library '" + Name + "' that was refused for the protections it was built without");
 			}
+			const std::string Path = Weak->second.Path, Choice = WeakChoice(Weak->second.Missing);
+			if (!MountLibrary(Path, Err, true))
+			{
+				return false;
+			}
+			KeepChoices(*Runtime.Db().Store, {{Name, Choice}});
 			return true;
 		}
 		catch (const std::exception& Exception)

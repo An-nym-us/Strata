@@ -4,8 +4,9 @@
 //
 // It starts a server of its own (in memory, the shipped apps, users it makes) and a Chrome or Edge
 // without a window, on a profile folder of its own. Where to go comes from the server: every menu
-// each user is sent, so a new screen is walked the day its menu exists. On each: the list opens, every
-// filter and grouping is tried, the first record and a new one open, every tab is shown. A script
+// each user is sent, so a new screen is walked the day its menu exists. On each: every way it can be
+// shown is tried (list, board, calendar, Gantt, chart, pivot) with each scale or shape it offers; in the
+// list every filter and grouping is tried, the first record and a new one open, every tab is shown. A script
 // error, an answer of the server that is a refusal, or a screen that says something went wrong, fails it.
 // Besides that, what a person does most is done once by hand, as it were: log in, choose a password,
 // make a contact, save it, change it, find it again after a reload.
@@ -61,7 +62,7 @@ const freePort = () =>
 const port = await freePort()
 const site = `http://127.0.0.1:${port}`
 const secret = () => randomBytes(12).toString('hex') // made for this run, kept nowhere
-const server = spawn(join(built, process.platform === 'win32' ? 'strata.exe' : 'strata'), ['serve', join(built, 'apps'), '--install', 'contacts,sale,loyalty', '--client', join(root, 'client', 'dist'), '--port', String(port)], { cwd: built, stdio: 'ignore' })
+const server = spawn(join(built, process.platform === 'win32' ? 'strata.exe' : 'strata'), ['serve', join(built, 'apps'), '--install', 'contacts,sale,loyalty,project_demo', '--client', join(root, 'client', 'dist'), '--port', String(port)], { cwd: built, stdio: 'ignore' })
 running.push(server)
 
 // A request as a program makes it, with the session cookie in `who`.
@@ -199,6 +200,36 @@ async function logIn(page, login, password) {
 const actionsOf = (menus, way = []) =>
   menus.flatMap((menu) => [...(menu.action ? [{ id: menu.action.id ?? menu.action, way: [...way, menu.name].join(' / ') }] : []), ...actionsOf(menu.children, [...way, menu.name])])
 
+// A settings screen: each app's page of it.
+async function settingsPage(page) {
+  const { where } = page
+  await page.look('.setting')
+  for (let at = 0; at < (await page.count('.settings-app')); at += 1) {
+    page.where = `${where}, page ${at + 1}`
+    await page.click('.settings-app', at)
+    await page.look('.setting')
+  }
+}
+
+// Every way an action can be shown, and in each the buttons that change how: a calendar's scales, a chart's shapes.
+const SHEET = '.sheet-table, .board, .chart-sheet, .time-sheet'
+async function eachView(page) {
+  const { where } = page
+  const views = '.cp-right .kinds .kind'
+  for (let at = 0; at < (await page.count(views)); at += 1) {
+    const named = await page.run(`document.querySelectorAll('${views}')[${at}].title`)
+    page.where = `${where}, as ${named}`
+    await page.click(views, at)
+    await page.look(SHEET)
+    const inside = '.time-bar .kind.word, .chart-bar .kind'
+    for (let one = 0; one < (await page.count(inside)); one += 1) {
+      page.where = `${where}, as ${named}, button ${one + 1}`
+      await page.click(inside, one)
+      await page.look(SHEET)
+    }
+  }
+}
+
 async function walk(page, menus) {
   page.where = 'home'
   await page.go('/')
@@ -206,9 +237,20 @@ async function walk(page, menus) {
   page.where = 'my account'
   await page.go('/account')
   await page.look()
+  page.where = 'preferences'
+  await page.go('/preferences')
+  await settingsPage(page)
   for (const action of new Map(actionsOf(menus).map((one) => [one.id, one])).values()) {
     page.where = action.way
     await page.go(`/a/${action.id}`)
+    if (await page.count('.settings-page')) {
+      await settingsPage(page)
+      continue
+    }
+    await page.look(SHEET)
+    await eachView(page)
+    page.where = action.way
+    await page.go(`/a/${action.id}?v=list`)
     await page.look('.sheet-table')
     // Each filter and grouping on, looked at, and off again.
     if (await page.count('.search-toggle')) {
@@ -233,16 +275,16 @@ async function walk(page, menus) {
       ['a new record', '.list-page .cp-left .btn.primary'],
     ]) {
       page.where = action.way
-      await page.go(`/a/${action.id}`)
+      await page.go(`/a/${action.id}?v=list`)
       if (!(await page.count(button))) {
         continue
       }
       page.where = `${action.way}, ${what}`
       await page.click(button)
       await page.look('.form-body')
-      for (let at = 0; at < (await page.count('.tab')); at += 1) {
+      for (let at = 0; at < (await page.count('.tabs .tab')); at += 1) {
         page.where = `${action.way}, ${what}, tab ${at + 1}`
-        await page.click('.tab', at)
+        await page.click('.tabs .tab', at)
         await page.look('.tab-page')
       }
     }
@@ -272,6 +314,41 @@ async function makeContact(page, menus) {
   await page.go(`/a/${action.id}`)
   if (!(await page.run(`document.querySelector('.sheet-table').textContent.includes(${JSON.stringify(`${named}, changed`)})`))) {
     page.wrong('the contact is not in the list')
+  }
+}
+
+// Several companies and branches are switched on by hand, on the Settings screen; a company with a
+// branch is made, and the picker in the bar is used. Whoever walks after this sees what that shows.
+async function turnOnCompanies(page, menus, boss) {
+  page.where = 'the switches for companies'
+  await page.go(`/a/${actionsOf(menus).find((one) => /General Settings/.test(one.way)).id}`)
+  for (const named of ['Multi-company', 'Branches']) {
+    const at = await page.run(`[...document.querySelectorAll('.setting')].filter((one) => one.offsetParent).findIndex((one) => one.querySelector('.setting-label')?.textContent.trim().startsWith('${named}'))`)
+    if (at < 0) {
+      page.wrong(`there is no switch "${named}"`)
+      return
+    }
+    await page.run(`[...document.querySelectorAll('.setting')].filter((one) => one.offsetParent)[${at}].querySelector('input[type=checkbox]').click()`)
+    await page.settle()
+  }
+  await page.click('.settings-page .cp-left .btn.primary')
+  await page.look('.saved-tick')
+  const own = (await ask(boss, '/session')).company_id
+  const { records } = await ask(boss, '/models/res.company/search', { fields: ['currency_id'] })
+  const parent = (await ask(boss, '/models/res.company/create', { values: { name: 'Walked', currency_id: records[0].currency_id[0] ?? records[0].currency_id } })).id
+  const branch = (await ask(boss, '/models/res.company/create', { values: { name: 'Walked North', parent_id: parent } })).id
+  await page.reload()
+  page.where = 'the company picker'
+  await page.look('.company-row')
+  const ticks = `[...document.querySelectorAll('.company-row input')].filter((one) => one.checked).length`
+  const before = await page.run(ticks)
+  const row = await page.run(`[...document.querySelectorAll('.company-row')].findIndex((one) => one.textContent.includes('Walked'))`)
+  await page.run(`document.querySelectorAll('.company-row')[${row}].querySelector('input').click()`)
+  await until('the picker', async () => (await page.run(ticks)) !== before)
+  await page.settle()
+  const working = (await page.run(`fetch('/api/session').then((answer) => answer.json())`)).allowed_company_ids
+  if (![own, parent, branch].every((id) => working.includes(id))) {
+    page.wrong(`ticking a company did not take its branch along: ${working}`)
   }
 }
 
@@ -305,12 +382,13 @@ try {
   const boss = {}
   await ask(boss, '/session/login', { login: 'admin', password: own })
   const roles = (await ask(boss, '/models/res.groups/search', { fields: ['full_name'] })).records
+  const employee = roles.find((role) => role.full_name === 'Internal User').id // a role such as Export only adds to this one
   const people = [{ name: 'admin', page: admin, who: boss }]
   for (const role of roles) {
     const login = role.full_name.toLowerCase().replace(/[^a-z]+/g, '.')
     const first = secret()
     const chosen = secret()
-    const { id } = await ask(boss, '/models/res.users/create', { values: { name: role.full_name, login, group_ids: [role.id] } })
+    const { id } = await ask(boss, '/models/res.users/create', { values: { name: role.full_name, login, group_ids: [...new Set([employee, role.id])] } })
     await ask(boss, '/session/password/give', { id, new: first, password: own })
     const who = {}
     await ask(who, '/session/login', { login, password: first })
@@ -323,8 +401,14 @@ try {
     const { menus } = { menus: await ask(who, '/menus') }
     if (page === admin) {
       await makeContact(page, menus)
+    } else {
+      await page.reload() // what was switched on since they logged in
     }
     await walk(page, menus)
+    if (page === admin) {
+      await turnOnCompanies(page, menus, boss)
+      await walk(page, menus) // again, with all that the switches show
+    }
   }
   if (visited < 40) {
     problems.push(`only ${visited} screens were seen: the walk does not get around`)

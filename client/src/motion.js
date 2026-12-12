@@ -9,12 +9,12 @@ export function reducedMotion() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-// How deep a screen is: the home grid 0, an action's list or the person's account 1, one
+// How deep a screen is: the home grid 0, an action's list, the person's account or preferences and the Apps screen 1, one
 // record 2, and each record reached from it through a link one more.
 export function depthOf(route) {
   const trail = trailOf(route)
   if (!trail) {
-    return route && route.name === 'account' ? 1 : 0
+    return route && ['account', 'apps', 'preferences'].includes(route.name) ? 1 : 0
   }
   return depthOfTrail(trail)
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <mutex>
 
@@ -14,15 +15,6 @@ namespace Strata::Core
 
 	namespace
 	{
-
-		std::string Lower(std::string Text)
-		{
-			for (char& Ch : Text)
-			{
-				Ch = static_cast<char>(std::tolower(static_cast<unsigned char>(Ch)));
-			}
-			return Text;
-		}
 
 		// Does the text match a pattern where % is any text and _ any one character?
 		bool LikePattern(std::string_view Text, std::string_view Pattern)
@@ -467,7 +459,7 @@ namespace Strata::Core
 				return Out;
 			}
 
-			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) override
+			void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2, bool) override
 			{
 				FLock Lock(Shared->Mu);
 				bool bSwapped;
@@ -563,7 +555,7 @@ namespace Strata::Core
 				{ Data.Tables[Table].Rows.erase(Id); });
 			}
 
-			st_id Insert(const std::string& Table, const FRow& Row) override
+			st_id Insert(const std::string& Table, const FRow& Row, const FInsertHint&) override
 			{
 				FLock Lock(Shared->Mu);
 				FTable& TableData = Shared->Tables[Table];
@@ -755,15 +747,25 @@ namespace Strata::Core
 				return Out;
 			}
 
-			// The start of the day, week, month, quarter or year a date falls in.
-			static FVal Truncated(const FVal& Value, const std::string& To)
+			// The start of the hour, day, week, month, quarter or year a date falls in, on the clock of `Zone` (none: UTC).
+			static FVal Truncated(FVal Value, const std::string& To, const std::string& Zone)
 			{
 				if (To.empty() || Value.IsNull())
 				{
 					return Value;
 				}
-				constexpr int64_t DayMicros = 86400000000LL;
+				constexpr int64_t DayMicros = 86400000000LL, HourMicros = 3600000000LL;
 				const bool bTime = Value.Type == ST_DATETIME;
+				if (!Zone.empty())
+				{
+					const std::chrono::sys_time<std::chrono::microseconds> At{std::chrono::microseconds(Value.IntValue)};
+					Value.IntValue = std::chrono::locate_zone(Zone)->to_local(At).time_since_epoch().count();
+				}
+				if (To == "hour")
+				{
+					Value.IntValue -= ((Value.IntValue % HourMicros) + HourMicros) % HourMicros;
+					return Value;
+				}
 				int64_t Days = bTime ? (Value.IntValue >= 0 ? Value.IntValue / DayMicros : -((-Value.IntValue + DayMicros - 1) / DayMicros)) : Value.IntValue;
 				const FDateValue Day{Days};
 				if (To == "week")
@@ -784,6 +786,27 @@ namespace Strata::Core
 				}
 				FVal Out = Value;
 				Out.IntValue = bTime ? Days * DayMicros : Days;
+				return Out;
+			}
+
+			// The records each record is linked to, for grouping by them.
+			std::map<st_id, std::vector<FVal>> LinksOf(const FStoreGroup& By)
+			{
+				std::map<st_id, std::vector<FVal>> Out;
+				if (By.Rel.Table.empty()) // untested (never so): no table has no name, so no link is found in it
+				{
+					return Out;
+				}
+				const std::set<st_id> Only(By.Only ? By.Only->begin() : std::vector<st_id>::const_iterator(), By.Only ? By.Only->end() : std::vector<st_id>::const_iterator());
+				bool bSwapped;
+				for (const auto& [First, Second] : Shared->Relation(By.Rel, bSwapped).Pairs)
+				{
+					const st_id Mine = bSwapped ? Second : First, Other = bSwapped ? First : Second;
+					if (!By.Only || Only.contains(Other))
+					{
+						Out[Mine].push_back(FVal::OfInt(Other));
+					}
+				}
 				return Out;
 			}
 
@@ -832,46 +855,77 @@ namespace Strata::Core
 					auto Found = Row.find(Column);
 					return Found == Row.end() ? FVal{} : Found->second;
 				};
+				std::vector<std::map<st_id, std::vector<FVal>>> Links;
+				for (const FStoreGroup& One : By)
+				{
+					Links.push_back(LinksOf(One));
+				}
 				for (const auto& [Id, Row] : Shared->Tables[Table].Rows)
 				{
 					if (!Shared->Meets(Id, Row, Terms))
 					{
 						continue;
 					}
-					std::vector<FVal> Key;
-					for (const FStoreGroup& One : By)
+					std::vector<std::vector<FVal>> Of(1); // the groups the record is in: several where it is grouped by a list of links
+					for (size_t Index = 0; Index < By.size(); ++Index)
 					{
-						Key.push_back(Truncated(Cell(Id, Row, One.Column), One.Granularity));
+						const FStoreGroup& One = By[Index];
+						std::vector<FVal> Values;
+						if (One.Rel.Table.empty())
+						{
+							Values.push_back(Truncated(Cell(Id, Row, One.Column), One.Granularity, One.Zone));
+						}
+						else if (const auto Found = Links[Index].find(Id); Found != Links[Index].end())
+						{
+							Values = Found->second;
+						}
+						else
+						{
+							Values.emplace_back(); // no link: the group for none
+						}
+						std::vector<std::vector<FVal>> Longer;
+						for (const std::vector<FVal>& Start : Of)
+						{
+							for (const FVal& Value : Values)
+							{
+								Longer.push_back(Start);
+								Longer.back().push_back(Value);
+							}
+						}
+						Of = std::move(Longer);
 					}
-					FTotals& Totals = Groups[Key];
-					Totals.Each.resize(Aggregates.size());
-					++Totals.Records;
-					for (size_t Index = 0; Index < Aggregates.size(); ++Index)
+					for (const std::vector<FVal>& Key : Of)
 					{
-						if (Aggregates[Index].Fn == EAggregate::Records)
+						FTotals& Totals = Groups[Key];
+						Totals.Each.resize(Aggregates.size());
+						++Totals.Records;
+						for (size_t Index = 0; Index < Aggregates.size(); ++Index)
 						{
-							continue;
-						}
-						const FVal Value = Cell(Id, Row, Aggregates[Index].Column);
-						if (Value.IsNull())
-						{
-							continue;
-						}
-						FOne& One = Totals.Each[Index];
-						++One.Filled;
-						One.Whole += Value.Type == ST_FLOAT ? 0 : Value.IntValue;
-						One.Sum += Value.Type == ST_FLOAT ? Value.FloatValue : static_cast<double>(Value.IntValue);
-						if (One.Least.IsNull() || Compare(Value, One.Least) < 0)
-						{
-							One.Least = Value;
-						}
-						if (One.Most.IsNull() || Compare(Value, One.Most) > 0)
-						{
-							One.Most = Value;
-						}
-						if (Aggregates[Index].Fn == EAggregate::Different)
-						{
-							One.Seen.insert({Value});
+							if (Aggregates[Index].Fn == EAggregate::Records)
+							{
+								continue;
+							}
+							const FVal Value = Cell(Id, Row, Aggregates[Index].Column);
+							if (Value.IsNull())
+							{
+								continue;
+							}
+							FOne& One = Totals.Each[Index];
+							++One.Filled;
+							One.Whole += Value.Type == ST_FLOAT ? 0 : Value.IntValue;
+							One.Sum += Value.Type == ST_FLOAT ? Value.FloatValue : static_cast<double>(Value.IntValue);
+							if (One.Least.IsNull() || Compare(Value, One.Least) < 0)
+							{
+								One.Least = Value;
+							}
+							if (One.Most.IsNull() || Compare(Value, One.Most) > 0)
+							{
+								One.Most = Value;
+							}
+							if (Aggregates[Index].Fn == EAggregate::Different)
+							{
+								One.Seen.insert({Value});
+							}
 						}
 					}
 				}
@@ -880,18 +934,8 @@ namespace Strata::Core
 					Groups[{}].Each.resize(Aggregates.size());
 				}
 				std::vector<std::vector<FVal>> Out;
-				uint32_t Skipped = 0;
 				for (const auto& [Key, Totals] : Groups)
 				{
-					if (Skipped < Page.Offset)
-					{
-						++Skipped;
-						continue;
-					}
-					if (Page.Limit && Out.size() >= Page.Limit)
-					{
-						break;
-					}
 					std::vector<FVal> Line = Key;
 					for (size_t Index = 0; Index < Aggregates.size(); ++Index)
 					{
@@ -938,15 +982,41 @@ namespace Strata::Core
 					}
 					Out.push_back(std::move(Line));
 				}
+				std::stable_sort(Out.begin(), Out.end(), [&](const std::vector<FVal>& Left, const std::vector<FVal>& Right)
+				{
+					for (const auto& [Column, bDescending] : Page.ByResult)
+					{
+						const FVal &One = Left[Column], &Other = Right[Column];
+						if (One.IsNull() != Other.IsNull())
+						{
+							return Other.IsNull(); // without a value: last, whichever way
+						}
+						const int Order = One.IsNull() ? 0 : Compare(One, Other);
+						if (Order != 0)
+						{
+							return bDescending ? Order > 0 : Order < 0;
+						}
+					}
+					return false;
+				});
+				Out.erase(Out.begin(), Out.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(Page.Offset, Out.size())));
+				if (Page.Limit && Out.size() > Page.Limit) // untested (> as >=): a list already as long as asked keeps its length
+				{
+					Out.resize(Page.Limit);
+				}
 				return Out;
 			}
 
-			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) override
+			int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms, uint32_t Most) override
 			{
 				FLock Lock(Shared->Mu);
 				int64_t Total = 0;
 				for (const auto& [Id, Row] : Shared->Tables[Table].Rows)
 				{
+					if (Most && Total == Most)
+					{
+						break;
+					}
 					Total += Shared->Meets(Id, Row, Terms) ? 1 : 0;
 				}
 				return Total;

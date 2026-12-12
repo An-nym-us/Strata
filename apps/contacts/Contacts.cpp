@@ -5,5 +5,5 @@ using namespace Strata;
 
 STRATA_APP()
 {
-	App.Register<FResPartnerTag, FContactsPartner>();
+	App.Register<FResPartnerTag, FContactsPartner, FContactsThread>();
 }

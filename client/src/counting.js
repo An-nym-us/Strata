@@ -1,0 +1,33 @@
+// Counting the records of a view. Going through millions to show an exact number takes seconds, so
+// a view counts to MANY and says "10,000+"; a click on that counts them all.
+import { reactive } from 'vue'
+
+import { api } from './api.js'
+
+export const MANY = 10000
+
+// The number of records of `model` a view is about. `counted.more` says that there are more than
+// `counted.count`. `read` counts what a domain finds and gives {count, more} for the view to show
+// with the records (`show`) read at the same time; `all` counts to the end, and so does every later
+// look at the same domain, and one at a page that lies `past` MANY.
+export function useCount(model) {
+  const counted = reactive({ count: 0, more: false })
+  let asked = [] // the domain counted last
+  let whole = '' // the domain the user wants counted to the end, as a text
+  const read = async (domain, past = 0) => {
+    asked = domain
+    const all = past >= MANY || JSON.stringify(domain) === whole
+    const { count } = await api.model(model, 'count', { domain, limit: all ? undefined : MANY + 1 })
+    return !all && count > MANY ? { count: MANY, more: true } : { count, more: false }
+  }
+  const show = (found) => Object.assign(counted, found)
+  const all = async () => {
+    const domain = asked
+    whole = JSON.stringify(domain)
+    const found = await read(domain)
+    if (domain === asked) {
+      show(found)
+    }
+  }
+  return { counted, read, show, all }
+}

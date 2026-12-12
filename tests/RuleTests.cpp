@@ -1,6 +1,8 @@
 // sudo, the roles a user holds, the rights they give, and the record rules apps declare.
 #include "Harness.h"
 
+using namespace Strata;
+
 // Record rules declared next to the fields: one for everyone (global), one switched on for
 // Internal User, one switched on as a forbid for Access Rights, and one switched on nowhere.
 struct FTRuled : TModel<FTRuled>
@@ -93,6 +95,7 @@ STRATA_STATIC_APP(AppTrulesw2, "trulesw2", "1.0", "truled")
 STRATA_BAD_RULE_APP(AppTrulebad1, "trulebad1", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"nope", ST_EQ, 1}}))
 STRATA_BAD_RULE_APP(AppTrulebad2, "trulebad2", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"user_id.nope", ST_EQ, 1}}))
 STRATA_BAD_RULE_APP(AppTrulebad3, "trulebad3", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain{{"company_id", ST_EQ, Strata::UserCompanies}}))
+STRATA_BAD_RULE_APP(AppTrulenotin, "trulenotin", Rule("r", NSLOCTEXT("T", "R", "Elsewhere"), FDomain{{"company_id", ST_NOT_IN, Strata::UserCompanies}})) // not a bad one: installs
 STRATA_BAD_RULE_APP(AppTrulebad4, "trulebad4", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain()).RuleOn("r", "base.no_such_role"))
 STRATA_BAD_RULE_APP(AppTrulebad5, "trulebad5", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain()).RuleOn("missing", "base.group_user"))
 STRATA_BAD_RULE_APP(AppTrulebad6, "trulebad6", Rule("r", NSLOCTEXT("T", "R", "Bad"), FDomain().WithArchived()))
@@ -443,9 +446,11 @@ static void SudoTests()
 			CHECK_EQ(Why.find(Expected) != std::string::npos ? std::string(Expected) : Why, std::string(Expected));
 		}
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		std::string Fine;
+		CHECK(Install({"trulenotin"}, &Fine) && Fine.empty() && Host::Uninstall("trulenotin", Fine)); // "not in" takes the companies, as "in" does
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 3 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own; nothing of theirs was kept
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 5 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own; nothing of theirs was kept
 	});
 
 	Run("a record rule may compare a record's id with the user or the user's contact (Odoo's own-record rules)", [&]
@@ -470,7 +475,7 @@ static void SudoTests()
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 3 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own only
+		CHECK(Base::Search(Env["ir.rule"], FDomain()).Num() == 5 && Base::Search(Env["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"module", ST_NE, "base"}}).IsEmpty()); // base's own only
 		CHECK(Env.Ref("trulefile.group_file", false).IsEmpty());
 	});
 
@@ -570,7 +575,7 @@ static void SudoTests()
 	});
 }
 
-static const FArea GArea("rules", {&AppTruled, &AppTruleid, &AppTrulefile, &AppTrulesw1, &AppTrulesw2, &AppTrulebad1, &AppTrulebad2, &AppTrulebad3, &AppTrulebad4, &AppTrulebad5, &AppTrulebad6, &AppTrulebad7, &AppTrulebad8}, []
+static const FArea GArea("rules", {&AppTruled, &AppTruleid, &AppTrulefile, &AppTrulesw1, &AppTrulesw2, &AppTrulebad1, &AppTrulebad2, &AppTrulebad3, &AppTrulenotin, &AppTrulebad4, &AppTrulebad5, &AppTrulebad6, &AppTrulebad7, &AppTrulebad8}, []
 {
 	SudoTests();
 });

@@ -42,3 +42,18 @@ struct FContactsPartner : Strata::TExtend<FContactsPartner, Strata::FResPartner>
 		return "Hello " + Name;
 	}
 };
+
+// class ResPartner(models.Model):
+//     _name = 'res.partner'
+//     _inherit = ['res.partner', 'mail.thread', 'mail.activity.mixin']
+//
+// A contact has a chatter.
+struct FContactsThread : Strata::TModel<FContactsThread>
+{
+	static constexpr auto _name = "res.partner";
+	static constexpr auto _inherit = "res.partner, mail.thread, mail.activity.mixin";
+
+	Strata::FChar Email = Char("email").Tracking();
+	Strata::FChar Phone = Char("phone").Tracking();
+	Strata::FBoolean Active = Boolean("active").Tracking();
+};

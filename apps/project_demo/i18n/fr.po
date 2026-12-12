@@ -1,0 +1,14 @@
+# Texts of the app 'project_demo' in 'fr'. Kept in line by `strata gather`.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: model project.project
+msgctxt "project.project,view.Add 10,000 Tasks"
+msgid "Add 10,000 Tasks"
+msgstr "Ajouter 10 000 tâches"
+
+#: model project.project
+msgctxt "project.project,view.Ten thousand made-up tasks are added to this project."
+msgid "Ten thousand made-up tasks are added to this project."
+msgstr "Dix mille tâches inventées sont ajoutées à ce projet."

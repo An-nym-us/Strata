@@ -1,0 +1,295 @@
+# Texts of the app 'mail'. Written by `strata gather`.
+# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: Mail.h
+msgctxt "Mail,OutOfReach"
+msgid "This record does not exist, or you may not read it."
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,Empty"
+msgid "There is nothing in the message yet."
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,OwnFollowing"
+msgid "Followers are not written: each person follows or stops following a record themselves."
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,NotYours"
+msgid "Only a comment or a note you wrote yourself can be changed."
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,CannotOpen"
+msgid "{0} cannot open this record, so the activity cannot be given to them."
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,RuleNone"
+msgid "An inbox is asked for, its entries are not read one by one"
+msgstr ""
+
+#: Mail.h
+msgctxt "Mail,NotYourEntry"
+msgid "That is not in your inbox."
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,model"
+msgid "Message"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.kind"
+msgid "Kind"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,selection.kind.comment"
+msgid "Comment"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,selection.kind.note"
+msgid "Note"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,selection.kind.change"
+msgid "Change"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,selection.kind.done"
+msgid "Activity done"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.body"
+msgid "Text"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.author_id"
+msgid "Author"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.mentions"
+msgid "Mentions"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,help.mentions"
+msgid "The people the text names: their numbers and names."
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.activity"
+msgid "Activity"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,help.activity"
+msgid "Of an activity that was done: its type, icon, summary and what was said of it."
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.edited_on"
+msgid "Edited on"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.changes"
+msgid "Changes"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.tracking"
+msgid "Changes"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,help.tracking"
+msgid "What changed: of each field the reader may see, its old and its new value."
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,model"
+msgid "Activity Type"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,field.name"
+msgid "Name"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,field.icon"
+msgid "Icon"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,selection.icon.call"
+msgid "Phone"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,selection.icon.meeting"
+msgid "People"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,selection.icon.todo"
+msgid "Tick"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,selection.icon.document"
+msgid "Document"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,selection.icon.star"
+msgid "Star"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,field.sequence"
+msgid "Sequence"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,field.delay_count"
+msgid "Schedule"
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,help.delay_count"
+msgid "How many days ahead such an activity is planned unless somebody says otherwise."
+msgstr ""
+
+#: model mail.activity.type
+msgctxt "mail.activity.type,field.active"
+msgid "Active"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,model"
+msgid "Activity"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,field.activity_type_id"
+msgid "Activity Type"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,field.summary"
+msgid "Summary"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,field.note"
+msgid "Note"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,field.date_deadline"
+msgid "Due Date"
+msgstr ""
+
+#: model mail.activity
+msgctxt "mail.activity,field.user_id"
+msgid "Assigned to"
+msgstr ""
+
+#: model mail.thread
+msgctxt "mail.thread,model"
+msgid "Chatter"
+msgstr ""
+
+#: model mail.thread
+msgctxt "mail.thread,field.message_ids"
+msgid "Messages"
+msgstr ""
+
+#: model mail.thread
+msgctxt "mail.thread,field.message_follower_ids"
+msgid "Followers"
+msgstr ""
+
+#: model mail.activity.mixin
+msgctxt "mail.activity.mixin,model"
+msgid "Activities"
+msgstr ""
+
+#: model mail.activity.mixin
+msgctxt "mail.activity.mixin,field.activity_ids"
+msgid "Activities"
+msgstr ""
+
+#: model mail.activity.mixin
+msgctxt "mail.activity.mixin,field.activity_date_deadline"
+msgid "Next Activity"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,model"
+msgid "Notification"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.user_id"
+msgid "User"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.res_model"
+msgid "Model"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.res_id"
+msgid "Record"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.message_id"
+msgid "Message"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.reason"
+msgid "Reason"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,selection.reason.mention"
+msgid "Mentioned"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,selection.reason.comment"
+msgid "Comment"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,selection.reason.assigned"
+msgid "Assigned"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.author_id"
+msgid "Author"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,field.is_read"
+msgid "Read"
+msgstr ""

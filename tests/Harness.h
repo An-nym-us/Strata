@@ -34,8 +34,6 @@
 #include <thread>
 #include <vector>
 
-using namespace Strata;
-
 // ---- checks and tests ----------------------------------------------------------
 
 inline int GChecks = 0, GFailed = 0;
@@ -101,6 +99,15 @@ inline std::string Show(const std::vector<std::string>& List)
 	}
 	return Text + "]";
 }
+inline std::string Show(const std::vector<std::vector<std::string>>& Rows)
+{
+	std::string Text;
+	for (const auto& Row : Rows)
+	{
+		Text += Show(Row) + " ";
+	}
+	return Text;
+}
 #define CHECK(Condition)                          \
 	do                                            \
 	{                                             \
@@ -127,7 +134,7 @@ inline std::string Show(const std::vector<std::string>& List)
 			__VA_ARGS__;                                                                          \
 			Fail(__FILE__, __LINE__, "expected an error containing '" + std::string(Part) + "'"); \
 		}                                                                                         \
-		catch (const FError& Caught)                                                              \
+		catch (const Strata::FError& Caught)                                                      \
 		{                                                                                         \
 			if (std::string(Caught.what()).find(Part) == std::string::npos)                       \
 				Fail(__FILE__, __LINE__, std::string("wrong error: ") + Caught.what());           \
@@ -149,7 +156,7 @@ inline std::string Show(const std::vector<std::string>& List)
 			if (std::string(Caught.what()).find(Part) == std::string::npos)                                 \
 				Fail(__FILE__, __LINE__, std::string("wrong access error: ") + Caught.what());              \
 		}                                                                                                   \
-		catch (const FError& Caught)                                                                        \
+		catch (const Strata::FError& Caught)                                                                \
 		{                                                                                                   \
 			Fail(__FILE__, __LINE__, std::string("refused, but not as an access error: ") + Caught.what()); \
 		}                                                                                                   \
@@ -161,7 +168,7 @@ using FStrings = std::vector<std::string>;
 inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
 {
 	std::string Err;
-	bool bOk = Host::Install(Apps, Err);
+	bool bOk = Strata::Host::Install(Apps, Err);
 	if (Why)
 	{
 		*Why = Err;
@@ -177,9 +184,9 @@ inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
 inline bool Start(const std::string& Storage)
 {
 	std::string Err;
-	Host::Close(Err); // it may not be open yet
+	Strata::Host::Close(Err); // it may not be open yet
 	Err.clear();
-	if (!Host::Open(Storage, Err))
+	if (!Strata::Host::Open(Storage, Err))
 	{
 		std::cout << "    open: " << Err << "\n";
 		return false;
@@ -200,31 +207,44 @@ inline std::string Storage(const char* Name)
 {
 	return GPostgres.empty() ? std::string("memory") : FreshSchema(Name);
 }
+// Switches multi-company on or off, as the Settings role would (off in a new database).
+inline void MultiCompany(bool bOn)
+{
+	auto Handle = Strata::Host::NewEnv();
+	Strata::FEnv Env(Handle.get());
+	Env.SetSetting("group_multi_company", bOn);
+	Env.Commit();
+}
 // A test's first line: a database of its own with these apps installed, or the test ends here.
 inline void Begin(const FStrings& Apps)
 {
 	std::string Why;
 	if (!Start(Storage("own")) || !Install(Apps, &Why))
 	{
-		throw FError("the test's database could not be set up: " + Why);
+		throw Strata::FError("the test's database could not be set up: " + Why);
 	}
 }
 FStrings StoredColumns(const std::string& Storage, const std::string& Table);
 
-inline FStrings NamesOf(FRecordset Records)
+inline FStrings NamesOf(Strata::FRecordset Records)
 {
 	FStrings Out;
-	for (FRecordset Record : Records)
+	for (Strata::FRecordset Record : Records)
 	{
 		Out.emplace_back(Record.Get("name").AsStr());
 	}
 	return Out;
 }
 
-inline std::vector<st_id> Sorted(std::vector<st_id> Ids)
+template <typename T>
+std::vector<T> Sorted(std::vector<T> Items)
 {
-	std::sort(Ids.begin(), Ids.end());
-	return Ids;
+	std::sort(Items.begin(), Items.end());
+	return Items;
+}
+inline std::vector<st_id> Sorted(std::initializer_list<st_id> Ids)
+{
+	return Sorted(std::vector<st_id>(Ids));
 }
 
 // ---- the server, asked in this process ------------------------------------------
@@ -254,7 +274,7 @@ inline FJsonDoc IdList(std::initializer_list<st_id> Ids)
 	return Out;
 }
 // The value of a cookie an answer sets; empty when it sets none of that name.
-inline std::string CookieSet(const Server::FReply& Reply, const std::string& Name)
+inline std::string CookieSet(const Strata::Server::FReply& Reply, const std::string& Name)
 {
 	for (const auto& [Key, Value] : Reply.Headers)
 	{
@@ -266,44 +286,44 @@ inline std::string CookieSet(const Server::FReply& Reply, const std::string& Nam
 	return {};
 }
 // Logs in and gives the headers a request of that user carries. Empty when the login is refused.
-inline Server::FHeaders LogIn(const std::string& Login, const std::string& Password)
+inline Strata::Server::FHeaders LogIn(const std::string& Login, const std::string& Password)
 {
-	const Server::FReply Reply = Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump());
+	const Strata::Server::FReply Reply = Strata::Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump());
 	const std::string Token = CookieSet(Reply, "session_id");
-	return Token.empty() ? Server::FHeaders{} : Server::FHeaders{{"Cookie", "session_id=" + Token}};
+	return Token.empty() ? Strata::Server::FHeaders{} : Strata::Server::FHeaders{{"Cookie", "session_id=" + Token}};
 }
 // The tests' own requests are the administrator's, logged in once per database: the system
 // gives admin a password of the tests' and takes the "must change it" mark off.
 inline const char* AdminPassword = "the tests' own admin password";
-inline Server::FHeaders GAdmin;
-inline Server::FReply Asked(const std::string& Method, const std::string& Path, const std::string& Body)
+inline Strata::Server::FHeaders GAdmin;
+inline Strata::Server::FReply Asked(const std::string& Method, const std::string& Path, const std::string& Body)
 {
-	Server::FReply Reply = Server::Handle(Method, Path, Body, GAdmin);
+	Strata::Server::FReply Reply = Strata::Server::Handle(Method, Path, Body, GAdmin);
 	if (Reply.Status == 401 && Reply.Body.find("login_required") != std::string::npos)
 	{ // a new database since the last request: log in again
 		{
-			auto Handle = Host::NewEnv();
-			FEnv Env(Handle.get());
-			Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPassword}, {"must_change_password", false}}));
+			auto Handle = Strata::Host::NewEnv();
+			Strata::FEnv Env(Handle.get());
+			Strata::Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPassword}, {"must_change_password", false}}));
 			Env.Commit();
 		}
 		GAdmin = LogIn("admin", AdminPassword);
-		Reply = Server::Handle(Method, Path, Body, GAdmin);
+		Reply = Strata::Server::Handle(Method, Path, Body, GAdmin);
 	}
 	return Reply;
 }
 // The headers of the administrator's session, for requests sent over the network.
-inline Server::FHeaders AdminHeaders(const Server::FHeaders& More = {})
+inline Strata::Server::FHeaders AdminHeaders(const Strata::Server::FHeaders& More = {})
 {
 	Asked("GET", "/api", "");
-	Server::FHeaders All = GAdmin;
+	Strata::Server::FHeaders All = GAdmin;
 	All.insert(All.end(), More.begin(), More.end());
 	return All;
 }
 // A request answered in this process, without the network.
 inline FRemote Remote(const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
 {
-	const Server::FReply Reply = Asked(Method, Path, Body.is_null() ? std::string() : Body.dump());
+	const Strata::Server::FReply Reply = Asked(Method, Path, Body.is_null() ? std::string() : Body.dump());
 	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body)};
 }
 inline FRemote Post(const std::string& Path, const FJsonDoc& Body = FJsonDoc::object())
@@ -323,7 +343,7 @@ inline bool Has(const std::string& Text, const char* Part)
 #define REFUSED(Path, Body, Code, Part) Refused(__LINE__, Path, Body, Code, Part)
 inline void Refused(int Line, const std::string& Path, const char* Body, int Code, const char* Part)
 {
-	const Server::FReply Reply = Asked("POST", Path, Body);
+	const Strata::Server::FReply Reply = Asked("POST", Path, Body);
 	const FRemote Remote{Reply.Status, FJsonDoc::parse(Reply.Body)};
 	++GChecks;
 	if (Remote.Status != Code || !Has(Remote.Error(), Part))
@@ -333,9 +353,9 @@ inline void Refused(int Line, const std::string& Path, const char* Body, int Cod
 }
 
 // A request as someone (the headers LogIn() gave), or as no one.
-inline FRemote AskAs(const Server::FHeaders& Who, const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
+inline FRemote AskAs(const Strata::Server::FHeaders& Who, const char* Method, const std::string& Path, const FJsonDoc& Body = nullptr)
 {
-	const Server::FReply Reply = Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump(), Who);
+	const Strata::Server::FReply Reply = Strata::Server::Handle(Method, Path, Body.is_null() ? std::string() : Body.dump(), Who);
 	return FRemote{Reply.Status, Reply.Body.empty() ? FJsonDoc() : FJsonDoc::parse(Reply.Body, nullptr, false)};
 }
 inline std::string CodeOf(const FRemote& Answer)
@@ -365,7 +385,7 @@ inline FJsonDoc JF(const char* Text, std::initializer_list<st_id> Ids)
 // has '@' ('#' in the body takes the next of `Ids`), and checks that the two answers are one, word
 // for word, the name itself aside: what is kept from someone is answered as what does not exist.
 // Gives the status both answers had.
-inline int SameAnswer(const Server::FHeaders& Who, const char* Method, const std::string& Path, const std::string& Body, const std::string& Real, const std::string& Made,
+inline int SameAnswer(const Strata::Server::FHeaders& Who, const char* Method, const std::string& Path, const std::string& Body, const std::string& Real, const std::string& Made,
                       std::initializer_list<st_id> Ids = {})
 {
 	const auto Told = [&](const std::string& Name)
@@ -393,5 +413,5 @@ inline int SameAnswer(const Server::FHeaders& Who, const char* Method, const std
 	};
 	const std::string Kept = Told(Real), Missing = Told(Made);
 	CHECK_EQ(Kept, Missing);
-	return std::atoi(Kept.c_str());
+	return std::stoi(Kept);
 }

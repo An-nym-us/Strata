@@ -28,6 +28,16 @@ namespace Strata::Host
 		std::vector<std::string> Needs;
 		std::vector<std::string> After; // set up after these apps when they are installed too
 		std::string Interface;          // the fingerprint of this app's own headers, from its build
+		std::string Newer;              // a newer version whose library is there: it takes over when the app is upgraded; or ""
+		std::string State;              // in the open database: "installed", "off" (switched off) or "uninstalled"
+	};
+
+	// A library that is in the folder and was not mounted.
+	struct FRefused
+	{
+		std::string Name; // its file name without extension, which the build makes the app's name
+		std::string Why;
+		bool bWeak = false; // only for the protections it was built without: RunWeak() takes it all the same
 	};
 
 	// Something wrong between the mounted apps, their libraries and the database.
@@ -59,8 +69,17 @@ namespace Strata::Host
 	// the version and layout handshake.
 	bool LoadApp(const std::string& Path, std::string& Err);
 	std::vector<std::string> MountDir(const std::string& Dir, std::vector<std::string>& Errors);
+	// Looks through the folders given to MountDir() again, while the program runs: for new libraries,
+	// and for newer versions of the apps there are. A new version is a file of its own beside the old
+	// one ("sale-1.3.dll"), since a library that runs cannot be written over; of several versions the
+	// newest is mounted. That of an installed app waits until the app is upgraded. Gives what was found.
+	std::vector<std::string> LookAgain(std::vector<std::string>& Errors);
 	bool RegisterStatic(st_entry_fn Entry, std::string& Err);
 	std::vector<FAppInfo> Apps();
+	std::vector<FRefused> Refused();
+	// Mounts a library that was refused because it was built without protections, and keeps that
+	// choice in the open database, for this app and for what it lacks today.
+	bool RunWeak(const std::string& Name, std::string& Err);
 
 	// The database. A running program has exactly one, with one set of installed
 	// apps. Open() says where its records are kept:
@@ -77,8 +96,9 @@ namespace Strata::Host
 	bool Install(const std::vector<std::string>& Apps, std::string& Err);
 	bool Uninstall(const std::string& App, std::string& Err);
 	// Loads the data files of installed apps again, and runs the migration steps
-	// of any whose stored version is older than the one mounted. Opening the
-	// database does this by itself for every app whose version changed.
+	// of any whose stored version is older than the one mounted. A newer library
+	// that waits (LookAgain) takes over first; when that fails, the one before it
+	// goes on. Opening the database does this by itself for every app whose version changed.
 	bool Upgrade(const std::vector<std::string>& Apps, std::string& Err);
 	// App dependencies. Opening a database refuses, listing every problem, when an installed
 	// app's library is missing, could not be mounted (built for another interface), is older

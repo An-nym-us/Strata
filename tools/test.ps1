@@ -8,6 +8,8 @@
 #   tools\test.ps1 -Sanitize  instead: host, apps and tests built with the address sanitizer (cl, into
 #                             <build>-asan) and with address + undefined behaviour (clang-cl, into
 #                             <build>-asan-clang), the whole suite run under each; a report's first lines are printed
+#   tools\test.ps1 -Analyze   instead: everything built with every warning of cl and of clang-cl, read by cl's static
+#                             analyzer and by clang-tidy (.clang-tidy); one finding fails it (into <build>-analyze)
 #   tools\test.ps1 -Fuzz 30   also: every fuzz target built and run for 30 seconds (see fuzz.ps1)
 #
 # All optional:
@@ -16,7 +18,7 @@
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
 #   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT;
 #                          cmake/StrataOpenSSL.cmake gives the order, and each build prints the one it used)
-param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0, [switch]$Quick, [string]$Match = "", [switch]$Accept)
+param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0, [switch]$Quick, [string]$Match = "", [switch]$Accept, [switch]$Analyze)
 
 . (Join-Path $PSScriptRoot "studio.ps1")
 $clang = Join-Path $latest "VC\Tools\Llvm\x64\bin\clang-cl.exe"
@@ -94,6 +96,23 @@ if ($Quick -or $Accept) {
         if ($database) { if (-not (Test-Postgres "on PostgreSQL" $exe $database)) { $failed = $true } }
     } elseif (-not (Test "in memory" $exe @())) { $failed = $true }
     if (-not $database) { Write-Host "on PostgreSQL: skipped (set STRATA_PG_ROOT and STRATA_TEST_POSTGRES)" }
+    if ($failed) { exit 1 }
+    exit 0
+}
+
+# ---- static analysis: the code read, not run, by two analyzers ----
+if ($Analyze) {
+    $options = "-DCMAKE_BUILD_TYPE=Release"
+    if ($env:STRATA_PG_ROOT) { $options += " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" }
+    # A warning stops either build (STRATA_WARNINGS_AS_ERRORS), an analyzer's too.
+    if (Build $latest $root "$build-analyze" "$options -DCMAKE_CXX_COMPILER=cl -DSTRATA_ANALYZE=ON") { Write-Host "static analysis (cl): 0 findings" }
+    else { Write-Host "static analysis (cl): failed"; $failed = $true }
+    $tidy = Join-Path (Split-Path -Parent $clang) "clang-tidy.exe"
+    if (-not (Test-Path $tidy)) { Write-Host "static analysis (clang-tidy): skipped (clang-tidy was not found)" }
+    elseif (Build $latest $root "$build-analyze-clang" "$options `"-DCMAKE_CXX_COMPILER=$($clang -replace '\\', '/')`" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON") {
+        & node (Join-Path $PSScriptRoot "tidy.mjs") $tidy "$build-analyze-clang" | ForEach-Object { Write-Host $_ }
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    } else { Write-Host "every warning (clang-cl): failed"; $failed = $true }
     if ($failed) { exit 1 }
     exit 0
 }

@@ -26,7 +26,7 @@ Nobody has to remember which tests a change needs: the checks refuse the change 
 - **A changed line of C++ no test watches fails** (`tools/noticed.mjs`): it breaks each changed line on purpose
   and some test must fail. Write a test of the behaviour, at its edges (none, one too many, the wrong user,
   the wrong company), not of the line. Where a break changes nothing a test could see, simplify the code, or
-  write the reason beside it: `// untested: <why>`.
+  write the reason beside it: `// untested: <why>`, or for one kind of break `// untested (always so): <why>`.
 - **A new path, model, field or user role is tested by being there** (`tests/EveryModelTests.cpp`,
   `tools/screens.mjs`): do not write by hand what those walks already ask of everything.
 - **Who may do what and what is stored are files** (`tests/snapshots/`). A change to either fails until it was

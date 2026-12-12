@@ -143,17 +143,20 @@ int main()
 	{
 		if (!Host::RegisterStatic(Entry, Err))
 		{
-			return std::printf("register: %s\n", Err.c_str()), 1;
+			std::printf("register: %s\n", Err.c_str());
+			return 1;
 		}
 	}
 	if (!Host::Install({"bench1"}, Err))
 	{
-		return std::printf("install: %s\n", Err.c_str()), 1;
+		std::printf("install: %s\n", Err.c_str());
+		return 1;
 	}
 	auto E1 = Host::NewEnv(); // keeps the classes it was opened with: one implementation
 	if (!Host::Install({"bench3"}, Err))
 	{
-		return std::printf("install: %s\n", Err.c_str()), 1;
+		std::printf("install: %s\n", Err.c_str());
+		return 1;
 	}
 	auto E3 = Host::NewEnv(); // three implementations chained by super
 	FEnv Env1(E1.get()), Env3(E3.get());

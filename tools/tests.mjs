@@ -13,7 +13,7 @@ import { cpus } from 'node:os'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const limit = 300_000 // milliseconds one test may take (the sanitizers' builds are slow)
+const limit = 900_000 // milliseconds one test may take (in the sanitizers' builds, many at a time, a minute's work takes ten)
 
 // The names of the program's tests, in their order: a test's place is the number `--only` takes.
 export function listTests(program, args = []) {

@@ -93,6 +93,9 @@ namespace
 	{
 		int* Kept = new int(Value);
 		delete Kept;
+#ifdef _MSC_VER
+#	pragma warning(suppress : 6001) // reading what was deleted is what this probe is for
+#endif
 		int* volatile Seen = Kept;
 		return *Seen;
 	}
@@ -124,7 +127,7 @@ int main(int ArgCount, char** Args)
 	int Result = 0;
 	if (Rule == "stack")
 	{
-		Result = OverrunStack(std::string(20 * One, 'x'));
+		Result = OverrunStack(std::string(static_cast<size_t>(20 * One), 'x'));
 	}
 #ifdef _WIN32
 	else if (Rule == "return")
@@ -134,11 +137,11 @@ int main(int ArgCount, char** Args)
 #endif
 	else if (Rule == "stl")
 	{
-		Result = ReadPastVector(10 * One);
+		Result = ReadPastVector(static_cast<size_t>(10 * One));
 	}
 	else if (Rule == "guard")
 	{
-		Result = CallIntoTheMiddle(One);
+		Result = CallIntoTheMiddle(static_cast<uintptr_t>(One));
 	}
 	else if (Rule == "sdl")
 	{
@@ -146,7 +149,7 @@ int main(int ArgCount, char** Args)
 	}
 	else if (Rule == "heap")
 	{
-		Result = ReadPastHeap(4 * One);
+		Result = ReadPastHeap(static_cast<size_t>(4 * One));
 	}
 	else if (Rule == "overflow")
 	{

@@ -19,6 +19,16 @@ namespace Strata::Core
 		// Checks a view when it is saved: well-formed, its changes find their place, its fields exist.
 		TMethod<void()> CheckXml{"_check_xml"};
 
+		// The attributes of a view that hold texts people read.
+		constexpr const char* ShownTexts[] = {"string", "title", "placeholder", "help", "confirm"};
+
+		// The words a view has between its tags (<a type="open">Settings</a>), without the space
+		// around them; none where the node is an element or only lays the file out.
+		std::string_view WordsOf(const pugi::xml_node& Node)
+		{
+			return Node.type() == pugi::node_pcdata ? Trimmed(Node.value()) : std::string_view();
+		}
+
 		std::string Print(const pugi::xml_node& Node)
 		{
 			std::ostringstream Out;
@@ -608,10 +618,17 @@ namespace Strata::Core
 
 		bool IsSubview(std::string_view Tag)
 		{
-			return Tag == "list" || Tag == "tree" || Tag == "form" || Tag == "kanban" || Tag == "graph" || Tag == "pivot" || Tag == "calendar" || Tag == "search";
+			return Tag == "list" || Tag == "tree" || Tag == "form" || Tag == "kanban" || Tag == "graph" || Tag == "pivot" || Tag == "calendar" || Tag == "gantt" || Tag == "activity" || Tag == "search";
+		}
+
+		// Whether a form of this model can have a <chatter/>: it took one of the mail app's mixins.
+		bool HasChatter(const FModelClass* Model)
+		{
+			return Model->Find(FindName("message_ids")) >= 0 || Model->Find(FindName("activity_ids")) >= 0;
 		}
 
 		// Every <field> names a field of the model; inside a field that lists records, of that other model.
+		// A <chatter/> needs a model that has one.
 		void CheckFields(const FRecordset& View, const pugi::xml_node& Node, const FModelClass* Model)
 		{
 			for (const pugi::xml_node& Child : Node.children())
@@ -622,6 +639,10 @@ namespace Strata::Core
 				}
 				if (std::string_view(Child.name()) != "field")
 				{
+					if (std::string_view(Child.name()) == "chatter" && !HasChatter(Model))
+					{
+						ViewFail(View, "model '" + Model->NameS + "' has no chatter: it does not inherit mail.thread or mail.activity.mixin");
+					}
 					CheckFields(View, Child, Model);
 					continue;
 				}
@@ -638,6 +659,98 @@ namespace Strata::Core
 					{
 						CheckFields(View, Inner, Other);
 					}
+				}
+			}
+		}
+
+		// What a <graph> or <pivot> measures is a number kept in the table, and what it groups by is kept
+		// there too: the database does the adding up.
+		void CheckTotals(const FRecordset& View, const pugi::xml_node& Root, const FModelClass* Model)
+		{
+			for (const pugi::xml_node& Child : Root.children("field"))
+			{
+				const std::string Name = Child.attribute("name").value();
+				const std::string_view Use = Child.attribute("type").value(), Part = Child.attribute("interval").value();
+				const FField& Field = Model->Fields[static_cast<size_t>(Model->Find(FindName(Name)))];
+				const bool bNumber = Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
+				if (!Use.empty() && Use != "measure" && Use != "row" && Use != "col")
+				{
+					ViewFail(View, "field '" + Name + "' has type=\"" + std::string(Use) + "\": it is \"measure\", \"row\" or \"col\"");
+				}
+				if (Use == "measure" && (!bNumber || !Field.Stored()))
+				{
+					ViewFail(View, "field '" + Name + "' cannot be a measure: only a stored number can be added up");
+				}
+				if (!Use.empty() && !Field.Stored() && Field.Type != ST_F_MANY2MANY)
+				{
+					ViewFail(View, "records cannot be grouped by '" + Name + "': it is not stored");
+				}
+				static const std::set<std::string_view> Known{"hour", "day", "week", "month", "quarter", "year"};
+				const bool bDate = Field.Type == ST_F_DATETIME || (Field.Type == ST_F_DATE && Part != "hour");
+				if (!Part.empty() && (!bDate || !Known.count(Part)))
+				{
+					ViewFail(View, "field '" + Name + "' has interval=\"" + std::string(Part) + "\": a date is grouped by day, week, month, quarter or year, a moment by hour as well");
+				}
+			}
+		}
+
+		// Where a <calendar> or <gantt> puts a record in time, what colours it and, in a <gantt>, how far it
+		// is and what it waits for: each a field of the model that can say so.
+		void CheckTimes(const FRecordset& View, const pugi::xml_node& Root, const FModelClass* Model)
+		{
+			const auto Named = [&](const char* Attribute, bool bNeeded) -> const FField*
+			{
+				const char* Name = Root.attribute(Attribute).value();
+				if (!*Name && !bNeeded)
+				{
+					return nullptr;
+				}
+				const int Slot = Model->Find(FindName(Name));
+				if (Slot < 0)
+				{
+					ViewFail(View, std::string(Attribute) + "=\"" + Name + "\" names no field of '" + Model->NameS + "'");
+				}
+				return &Model->Fields[static_cast<size_t>(Slot)];
+			};
+			const auto Check = [&](const char* Attribute, bool bNeeded, const char* What, auto&& Fits)
+			{
+				const FField* Field = Named(Attribute, bNeeded);
+				if (Field && !Fits(*Field))
+				{
+					ViewFail(View, std::string(Attribute) + "=\"" + Root.attribute(Attribute).value() + "\" is not " + What);
+				}
+			};
+			const auto Dated = [](const FField& Field)
+			{ return Field.Stored() && (Field.Type == ST_F_DATE || Field.Type == ST_F_DATETIME); };
+			const auto Number = [](const FField& Field)
+			{ return Field.Stored() && (Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT); };
+			const bool bGantt = std::string_view(Root.name()) == "gantt";
+			Check("date_start", true, "a stored date or moment", Dated);
+			Check("date_stop", bGantt, "a stored date or moment", Dated);
+			Check("date_delay", false, "a stored number of hours", Number);
+			Check("all_day", false, "a stored yes or no", [](const FField& Field)
+			{ return Field.Stored() && Field.Type == ST_F_BOOL; });
+			Check("color", false, "a whole number, a choice or a link to one record", [](const FField& Field)
+			{ return Field.Type == ST_F_INT || Field.Type == ST_F_SELECTION || Field.Type == ST_F_MANY2ONE; });
+			Check("progress", false, "a number", [](const FField& Field)
+			{ return Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT; });
+			const auto Waits = [Model](const FField& Field)
+			{ return Field.Type == ST_F_MANY2MANY && Field.Co == Model; };
+			Check("dependency_field", false, "a list of records of the same model", Waits);
+			Check("dependency_inverted_field", false, "a list of records of the same model", Waits);
+			const FField* First = Named("date_start", true);
+			const FField* Last = Named("date_stop", false);
+			if (Last && Last->Type != First->Type)
+			{
+				ViewFail(View, "date_start and date_stop are two days or two moments, not one of each");
+			}
+			static const std::set<std::string_view> Scales{"year", "quarter", "month", "week", "day", "hour"};
+			for (const char* Attribute : {"mode", "default_scale"})
+			{
+				const std::string_view Scale = Root.attribute(Attribute).value();
+				if (!Scale.empty() && !Scales.count(Scale))
+				{
+					ViewFail(View, std::string(Attribute) + "=\"" + std::string(Scale) + "\" is none of year, quarter, month, week, day and hour");
 				}
 			}
 		}
@@ -678,6 +791,18 @@ namespace Strata::Core
 					ViewFail(View, "there is no model '" + ModelName + "' (is the app that has it in \"depends\"?)");
 				}
 				CheckFields(View, Doc.document_element(), Model);
+				if (Tag == "graph" || Tag == "pivot")
+				{
+					CheckTotals(View, Doc.document_element(), Model);
+				}
+				if (Tag == "activity" && Model->Find(FindName("activity_ids")) < 0)
+				{
+					ViewFail(View, "model '" + Model->NameS + "' has no activities: it does not inherit mail.activity.mixin");
+				}
+				if (Tag == "calendar" || Tag == "gantt")
+				{
+					CheckTimes(View, Doc.document_element(), Model);
+				}
 			}
 		}
 
@@ -726,16 +851,47 @@ namespace Strata::Core
 				Out += "</group>";
 				for (const FField& Field : Model->Fields)
 				{
-					if (IsMany(Field.Type))
-					{
+					if (IsMany(Field.Type) && !(Field.Co && Field.Co->Through))
+					{ // what belongs to the record alone, its messages and activities, is the chatter's to show
 						Out += "<group><field name=\"" + NameOf(Field.Name) + "\"/></group>";
 					}
 				}
-				return Out + "</sheet></form>";
+				return Out + "</sheet>" + (HasChatter(Model) ? "<chatter/>" : "") + "</form>";
 			}
 			if (Type == "search")
 			{
 				return Named.empty() ? "<search/>" : "<search><field name=\"" + Named + "\"/></search>";
+			}
+			if (Type == "graph" || Type == "pivot")
+			{ // how many records there are; the person picks what to count them by
+				return "<" + Type + "/>";
+			}
+			if (Type == "activity" && Model->Find(FindName("activity_ids")) >= 0)
+			{
+				return "<activity/>";
+			}
+			if (Type == "calendar" || Type == "gantt")
+			{ // where the names say what begins and what ends
+				const auto FirstOf = [&](std::initializer_list<const char*> Names, const FField* Beside) -> const FField*
+				{
+					for (const char* Name : Names)
+					{
+						const int Slot = Model->Find(FindName(Name));
+						const FField* Field = Slot < 0 ? nullptr : &Model->Fields[static_cast<size_t>(Slot)];
+						if (Field && Field->Stored() && (Field->Type == ST_F_DATE || Field->Type == ST_F_DATETIME) && (!Beside || Beside->Type == Field->Type))
+						{
+							return Field;
+						}
+					}
+					return nullptr;
+				};
+				const FField* Start = FirstOf({"date_start", "start", "start_date", "date_begin", "date"}, nullptr);
+				const FField* Stop = Start ? FirstOf({"date_stop", "stop", "stop_date", "date_end", "end_date", "date"}, Start) : nullptr;
+				if (Start && (Type == "calendar" || (Stop && Stop != Start)))
+				{
+					const std::string Until = Stop && Stop != Start ? " date_stop=\"" + NameOf(Stop->Name) + "\"" : "";
+					return "<" + Type + " date_start=\"" + NameOf(Start->Name) + "\"" + Until + "/>";
+				}
 			}
 			throw FError("model '" + Model->NameS + "' has no " + Type + " view");
 		}
@@ -746,6 +902,15 @@ namespace Strata::Core
 		// the host's alone: one a view's author wrote is dropped, not passed on.
 		void Finish(pugi::xml_node Node, const FModelClass* Model)
 		{
+			if (const std::string Words(WordsOf(Node)); !Words.empty() && !GLang.empty())
+			{
+				if (const std::string* Text = TextFor(GLang, Model->NameS, "view." + Words, Words))
+				{ // the space around them stays: it keeps them apart from what stands beside them
+					std::string Whole = Node.value();
+					Whole.replace(Whole.find(Words), Words.size(), *Text);
+					Node.set_value(Whole.c_str());
+				}
+			}
 			if (Node.type() != pugi::node_element)
 			{
 				return;
@@ -769,7 +934,7 @@ namespace Strata::Core
 			}
 			if (!GLang.empty())
 			{
-				for (const char* Name : {"string", "placeholder", "help", "confirm"})
+				for (const char* Name : ShownTexts)
 				{
 					pugi::xml_attribute Shown = Node.attribute(Name);
 					const std::string* Text = Shown ? TextFor(GLang, Model->NameS, std::string("view.") + Shown.value(), Shown.value()) : nullptr;
@@ -819,9 +984,9 @@ namespace Strata::Core
 						{
 							const bool bHeld = !Child.first_child().empty();
 							Prune(Env, Child, Model);
-							if (bHeld && Child.first_child().empty() && (Tag == "page" || Tag == "group" || Tag == "notebook"))
+							if (bHeld && Child.first_child().empty() && (Tag == "page" || Tag == "group" || Tag == "notebook" || Tag == "app" || Tag == "block" || Tag == "setting"))
 							{
-								Node.remove_child(Child); // a page or group everything was taken out of
+								Node.remove_child(Child); // a page, group or part of the Settings screen everything was taken out of
 							}
 						}
 					}
@@ -948,12 +1113,16 @@ namespace Strata::Core
 		const FRecordset Rows = Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, App}}.OrderBy("id"));
 		const std::function<void(const pugi::xml_node&, const std::string&)> Walk = [&](const pugi::xml_node& Node, const std::string& Model)
 		{
-			for (const char* Name : {"string", "placeholder", "help", "confirm"})
+			for (const char* Name : ShownTexts)
 			{
 				if (const pugi::xml_attribute Shown = Node.attribute(Name))
 				{
 					Out.push_back({Model, std::string("view.") + Shown.value(), Shown.value()});
 				}
+			}
+			if (const std::string Words(WordsOf(Node)); !Words.empty())
+			{
+				Out.push_back({Model, "view." + Words, Words});
 			}
 			for (const pugi::xml_node& Child : Node.children())
 			{

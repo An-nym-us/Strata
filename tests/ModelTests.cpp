@@ -2,6 +2,8 @@
 // dates, money, computed fields, unique and check rules.
 #include "Harness.h"
 
+using namespace Strata;
+
 // Every kind of field that is not a plain number, text or link.
 struct FTEvent : TModel<FTEvent>
 {
@@ -84,6 +86,10 @@ struct FTBox : TModel<FTBox>
 	TOne2many<FTBox> ChildIds = One2many("child_ids", "t.box", "parent_id");
 	FChar ParentName = Char("parent_name").Related("parent_id.name").Readonly(false);
 	TMany2many<FTBox> SiblingIds = Many2many("sibling_ids", "t.box").Compute("_compute_siblings").Depends({"parent_id", "parent_id.child_ids"});
+	// The box of the same name as `kept_in`, worked out and kept: the list of a box it goes to or leaves.
+	FChar KeptIn = Char("kept_in");
+	FMany2one ShelfId = Many2one("shelf_id", "t.box").Compute("_compute_shelf").Depends({"kept_in"}).Store();
+	FOne2many OnShelfIds = One2many("on_shelf_ids", "t.box", "shelf_id");
 	TOne2many<FTBox> BigChildIds = One2many("big_child_ids", "t.box").Compute("_compute_big").Depends({"child_ids.area"});
 
 	STRATA_METHOD("_compute_area", ComputeArea)
@@ -105,6 +111,14 @@ struct FTBox : TModel<FTBox>
 			{
 				Box.Height = Box.Area / Wide;
 			}
+		}
+	}
+	STRATA_METHOD("_compute_shelf", ComputeShelf)
+	void ComputeShelf_Implementation()
+	{
+		for (FTBox& Box : *this)
+		{
+			Box.ShelfId = std::string(Box.KeptIn).empty() ? FRecordset() : Search(FDomain{{"name", ST_EQ, std::string(Box.KeptIn)}});
 		}
 	}
 	STRATA_METHOD("_compute_siblings", ComputeSiblings)
@@ -131,6 +145,18 @@ struct FTBox : TModel<FTBox>
 		}
 	}
 };
+// A length that names a currency: only an amount of money has one.
+struct FTBadCurrency : TModel<FTBadCurrency>
+{
+	static constexpr auto _name = "t.badcurrency";
+	static constexpr auto _description = "Length with a currency";
+
+	FFloat Length = Float("length").CurrencyField("currency_id").DependsContext({"lang"});
+};
+STRATA_STATIC_APP(AppTbadcurrency, "tbadcurrency", "1.0", "")
+{
+	App.Register<FTBadCurrency>();
+}
 STRATA_STATIC_APP(AppTbadinverse, "tbadinverse", "1.0", "")
 {
 	App.Model("t.badinverse").Field("name", Char().Inverse("_inverse_name"));
@@ -540,6 +566,7 @@ static void ModelTests()
 		CHECK_EQ(Made.Status, 200);
 		CHECK(Post("/api/models/t.doc/read", {{"ids", {Made.Body["id"]}}, {"fields", {"qty"}}}).Body["records"][0]["qty"] == 4);
 		REFUSED("/api/models/t.doc/search", R"({"context": 5})", 400, "\"context\" is an object");
+		REFUSED("/api/models/t.doc/search", R"({"domain": [["name", "=", {"a": 1}]]})", 400, "cannot be an object");
 	});
 
 	Run("a model can take several mixins; a wizard's records are thrown away later", [&]
@@ -608,7 +635,7 @@ static void ModelTests()
 		std::vector<FVals> Many;
 		for (int Index = 0; Index < 2500; ++Index)
 		{
-			Many.push_back(Env.Vals({{"name", "Doc " + std::to_string(Index)}, {"qty", Index % 5}, {"price", 2.0}, {"ref", Index % 2 ? "odd" : "even"}}));
+			Many.push_back(Env.Vals({{"name", "Doc " + std::to_string(Index)}, {"qty", Index % 5}, {"price", 2.0}, {"ref", Index % 2 != 0 ? "odd" : "even"}}));
 		}
 		FTDoc Made = Docs.CreateMany(Many);
 		CHECK_EQ(Made.Num(), uint32_t(2500));
@@ -709,13 +736,17 @@ static void FieldTests()
 		CHECK(Leap.Year() == 2024 && Leap.Month() == 2 && Leap.Day() == 29);
 		FDateValue Read;
 		CHECK(FDateValue::Parse("1999-12-31", Read) && Read == FDateValue::Of(1999, 12, 31));
+		CHECK(!FDateValue::Parse("2026/01/01", Read) && !FDateValue::Parse("2026-01 01", Read));
+		FDatetimeValue Moment;
+		CHECK(FDatetimeValue::Parse("2026-12-31T23:59:59", Moment) && Moment.ToString() == "2026-12-31 23:59:59");
+		CHECK(!FDatetimeValue::Parse("2026-12-31x23:59:59", Moment) && !FDatetimeValue::Parse("2026-12-31 23:59:60", Moment) && !FDatetimeValue::Parse("2026-12-31 23:59;59", Moment));
 		CHECK(!FDateValue::Parse("2026-02-30", Read) && !FDateValue::Parse("2026-13-01", Read) && !FDateValue::Parse("26-1-1", Read) && !FDateValue::Parse("2026-01-01x", Read));
 		const FDatetimeValue Late = FDatetimeValue::Of(2026, 12, 31, 23, 59, 59);
 		CHECK_EQ(Late.ToString(), std::string("2026-12-31 23:59:59"));
 		CHECK_EQ(Late.AddSeconds(1.5).ToString(), std::string("2027-01-01 00:00:00.500000"));
 		CHECK(Late.Date() == FDateValue::Of(2026, 12, 31));
 		CHECK_EQ(FDatetimeValue{-1}.ToString(), std::string("1969-12-31 23:59:59.999999"));
-		FDatetimeValue Moment;
+
 		CHECK(FDatetimeValue::Parse("2026-12-31T23:59:59.25Z", Moment) && Moment - Late == 0.25);
 		CHECK(FDatetimeValue::Parse("2026-12-31", Moment) && Moment == FDatetimeValue::Of(2026, 12, 31));
 		CHECK(!FDatetimeValue::Parse("2026-12-31 24:00:00", Moment) && !FDatetimeValue::Parse("2026-12-31 10", Moment));
@@ -877,6 +908,14 @@ static void FieldTests()
 		CHECK_ERROR("is worked out from other fields and cannot be set directly", Crate.Write({{"sibling_ids", FValue::Ids({Small.Id()})}}));
 		CHECK_ERROR("it is not stored", Boxes.Search(FDomain{{"sibling_ids", ST_EQ, FValue()}}));
 
+		// A link that is worked out and kept: the lists of where it was and where it goes follow it.
+		CHECK(NamesOf(Crate.OnShelfIds).empty() && NamesOf(Made.OnShelfIds).empty());
+		Small.KeptIn = "Crate";
+		CHECK_EQ(NamesOf(Crate.OnShelfIds), (FStrings{"Small"}));
+		Small.KeptIn = "Made";
+		CHECK(NamesOf(Crate.OnShelfIds).empty());
+		CHECK_EQ(NamesOf(Made.OnShelfIds), (FStrings{"Small"}));
+
 		// A related field declared with Readonly(false) writes to the record it reads from.
 		CHECK(Small.ParentName == "Crate");
 		Small.ParentName = "Chest";
@@ -893,6 +932,7 @@ static void FieldTests()
 		CHECK(Again[0]["height"] == 9.0 && Again[1]["name"] == "Trunk");
 
 		std::string Why;
+		CHECK(!Install({"tbadcurrency"}, &Why) && Has(Why, "CurrencyField() belongs on a Monetary field"));
 		CHECK(!Install({"tbadinverse"}, &Why) && Has(Why, "Inverse() belongs on a computed field that holds one value"));
 		CHECK(!Install({"tbadlist"}, &Why) && Has(Why, "a computed list of records cannot be stored"));
 	});
@@ -930,7 +970,7 @@ static void FieldTests()
 		CHECK(Cast<FResCompany>(Env.Company()).Name == "My Company" && Cast<FResCompany>(Env.Company()).CurrencyId->Name == "USD");
 		CHECK_ERROR("'Currency' is required on Companies", Companies.Create({{"name", "Nobody"}}));
 		FResCompany Acme = Companies.Create({{"name", "Acme"}, {"currency_id", FValue::Ref(Usd.Id())}});
-		FResCompany Branch = Companies.Create({{"name", "Branch"}, {"currency_id", FValue::Ref(Jpy.Id())}, {"parent_id", FValue::Ref(Acme.Id())}, {"sequence", 20}});
+		FResCompany Branch = Companies.Create({{"name", "Branch"}, {"currency_id", FValue::Ref(Jpy.Id())}, {"sequence", 20}});
 		// A company is also a contact (res.partner, in base as in Odoo): the first one's is base.main_partner,
 		// and a company given without one gets its own, with its name.
 		const FRecordset Partners = Env["res.partner"];
@@ -973,7 +1013,7 @@ static void FieldTests()
 		CHECK_EQ(Env.Company().Id(), Env.Ref("base.main_company").Id());
 		const FContextScope ForAcme = Env.WithCompany(Acme); // the rest is Acme's work
 		CHECK_EQ(Env.Company().Id(), Acme.Id());
-		CHECK(Branch.ParentId->Name == "Acme" && Branch.CurrencyId->Name == "JPY");
+		CHECK(Branch.Related("parent_id").IsEmpty() && Branch.CurrencyId->Name == "JPY");
 		{
 			const FContextScope Scope = Env.WithCompany(Branch);
 			CHECK_EQ(Env.Company().Id(), Branch.Id());
@@ -1120,7 +1160,7 @@ static void FieldTests()
 	});
 }
 
-static const FArea GArea("models", {&AppTbadinverse, &AppTbadlist, &AppTtypes, &AppTbadtypes, &AppTdoc, &AppTbadrule, &AppTbaddefault}, []
+static const FArea GArea("models", {&AppTbadinverse, &AppTbadcurrency, &AppTbadlist, &AppTtypes, &AppTbadtypes, &AppTdoc, &AppTbadrule, &AppTbaddefault}, []
 {
 	ModelTests();
 	FieldTests();

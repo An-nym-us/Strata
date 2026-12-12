@@ -153,7 +153,18 @@ namespace Strata
 		FDate Name = Date("name").String("Date").Required().Index().DefaultFrom("_default_today");
 		FFloat Rate = Float("rate").Default(1.0).Help("The rate of the currency to the currency of rate 1");
 		TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency").String("Currency").Required().OnDelete(Cascade);
-		FMany2one CompanyId = Many2one("company_id", "res.company").String("Company").DefaultFrom("_default_company");
+		// The company whose rates they are: a company's branches use its rates, so a rate is never a branch's.
+		FMany2one CompanyId = Many2one("company_id", "res.company").String("Company").DefaultFrom("_default_rate_company");
+
+		// Odoo's res_currency_rate_rule.
+		FRecordRule CompanyRule = Rule("res_currency_rate_rule", FLocText("Base", "RuleRateCompany", "Rates of every company, and of the companies the user works in"),
+		                               FDomain{{"company_id", ST_EQ, FValue()}} || FDomain{{"company_id", ST_PARENT_OF, UserCompanies}})
+		                              .Global();
+
+		STRATA_METHOD("_default_rate_company", DefaultRateCompany)
+		FValue DefaultRateCompany_Implementation();
+		STRATA_CONSTRAINS("_check_company_id", CheckCompanyId, "company_id")
+		void CheckCompanyId_Implementation();
 	};
 
 	// class Partner(models.Model):
@@ -184,7 +195,7 @@ namespace Strata
 		// speed: every read of contacts asks this through the link table (two sub-queries); a stored
 		// "has no company" flag would make the common case a plain column. Not measured at a million yet.
 		FRecordRule CompanyRule = Rule("res_partner_rule", FLocText("Base", "RulePartnerCompany", "Contacts of every company, and of the companies the user works in"),
-		                               FDomain{{"company_ids", ST_EQ, FValue()}} || FDomain{{"company_ids", ST_IN, UserCompanies}})
+		                               FDomain{{"company_ids", ST_EQ, FValue()}} || FDomain{{"company_ids", ST_PARENT_OF, UserCompanies}})
 		                              .Global();
 		TMany2one<FResPartner> ParentId = Many2one("parent_id", "res.partner").String("Related Company").Index();
 		TOne2many<FResPartner> ChildIds = One2many("child_ids", "res.partner", "parent_id").String("Contact");
@@ -207,7 +218,8 @@ namespace Strata
 		FChar Name = Char("name").String("Company Name").Required().Related("partner_id.name").Store().Readonly(false);
 		FBoolean Active = Boolean("active").Default(true);
 		FInteger Sequence = Integer("sequence").Default(10).Help("Used to order Companies in the company switcher");
-		TMany2one<FResCompany> ParentId = Many2one("parent_id", "res.company").String("Parent Company").Index();
+		// The company this one is a branch of, said when it is made and never changed after.
+		TMany2one<FResCompany> ParentId = Many2one("parent_id", "res.company").String("Parent Company").Index().OnDelete(Restrict);
 		TOne2many<FResCompany> ChildIds = One2many("child_ids", "res.company", "parent_id").String("Branches");
 		TMany2one<FResCurrency> CurrencyId = Many2one("currency_id", "res.currency").String("Currency").Required();
 		// The company's own contact: its name and address as documents show them.
@@ -224,6 +236,97 @@ namespace Strata
 		                               .OnFor({"base.group_user"});
 		FRecordRule ManagerRule = Rule("res_company_rule_erp_manager", FLocText("Base", "RuleCompanyAll", "Every company"), FDomain()).OnFor({"base.group_erp_manager"});
 
+		// The company at the top of the tree this one is in: itself, when it is nobody's branch.
+		FResCompany Root() const
+		{
+			FRecordset At = Sudo();
+			while (At.Get("parent_id").AsBool())
+			{
+				At = At.Related("parent_id");
+			}
+			return Cast<FResCompany>(At);
+		}
+
+		// A branch keeps its accounts in its parent's currency (Odoo's root delegated fields).
+		STRATA_CONSTRAINS("_check_root_delegated_fields", CheckRootDelegatedFields, "currency_id", "parent_id")
+		void CheckRootDelegatedFields_Implementation()
+		{
+			const FRecordset All = Sudo();
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				const FRecordset Parent = All[Index].Related("parent_id");
+				if (!Parent.IsEmpty() && Parent.Related("currency_id").Id() != All[Index].Related("currency_id").Id())
+				{
+					throw FError(FLocText("Base", "BranchCurrency", "The currency of a branch is its parent company's."));
+				}
+			}
+		}
+
+		// Odoo's _check_active: a company people still have as their own stays.
+		STRATA_CONSTRAINS("_check_active", CheckActive, "active")
+		void CheckActive_Implementation()
+		{
+			const FRecordset All = Sudo();
+			for (uint32_t Index = 0; Index < All.Num(); ++Index)
+			{
+				const int64_t People = All[Index].Get("active").AsBool() ? 0 : Base::SearchCount(All.Env()["res.users"], FDomain{{"company_id", ST_EQ, FValue::Ref(All[Index].Id())}});
+				if (People)
+				{
+					throw FError(FLocText::Format(FLocText("Base", "CompanyInUse", "{0} cannot be archived. Active users who have it as their own company: {1}"), std::string(Base::DisplayName(All[Index])), std::to_string(People)));
+				}
+			}
+		}
+
+		// Where a company stands never changes. Its branches take over a new currency, and are
+		// archived with it, each through this method, so theirs follow in turn.
+		STRATA_METHOD("write", OnWrite)
+		bool OnWrite_Implementation(FSuper Super, FVals Vals)
+		{
+			bool bDone = false;
+			Env().Atomic([&]
+			{
+				for (uint32_t Index = 0; Vals.Has("parent_id") && Index < Num(); ++Index)
+				{
+					const FValue Now = (*this)[Index].Get("parent_id"), New = Vals.Get("parent_id");
+					if ((Now.AsBool() ? Now.AsInt() : 0) != (New.AsBool() ? New.AsInt() : 0))
+					{
+						throw FError(FLocText("Base", "CompanyTreeFixed", "The company hierarchy cannot be changed."));
+					}
+				}
+				bDone = Super(Vals);
+				const bool bArchive = Vals.Has("active") && !Vals.Get("active").AsBool();
+				if (bArchive || Vals.Has("currency_id")) // untested (always so): the branches are then given nothing
+				{
+					FVals Along = Env().Vals({});
+					if (bArchive)
+					{
+						Along.Set("active", false);
+					}
+					if (Vals.Has("currency_id"))
+					{
+						Along.Set("currency_id", Vals.Get("currency_id"));
+					}
+					const FRecordset Branches = Base::Search(Sudo().Env()["res.company"], FDomain{{"parent_id", ST_IN, FValue::Ids(*this)}}.WithArchived());
+					if (!Branches.IsEmpty())
+					{
+						Base::Write(Branches, Along);
+					}
+				}
+			});
+			return bDone;
+		}
+
+		// A form that is told the parent shows the currency the branch will have.
+		STRATA_ONCHANGE("_onchange_parent_id", OnchangeParentId, "parent_id")
+		void OnchangeParentId_Implementation()
+		{
+			const FRecordset Parent = Sudo().Related("parent_id");
+			if (!Parent.IsEmpty())
+			{
+				CurrencyId = Cast<FResCurrency>(Parent.Related("currency_id"));
+			}
+		}
+
 		// A company given without its contact gets a new one with its name, and whoever makes a
 		// company works in it from then on, as in Odoo. All in one step: a refused company leaves
 		// no contact behind.
@@ -233,6 +336,11 @@ namespace Strata
 			FRecordset Made;
 			Env().Atomic([&]
 			{
+				if (Vals.Get("parent_id").AsBool() && !Vals.Get("currency_id").AsBool()) // untested: without a parent there is no currency to find either
+				{
+					const FRecordset Parent = Sudo().Env()["res.company"].Browse({static_cast<st_id>(Vals.Get("parent_id").AsInt())}).Exists();
+					Vals.Set("currency_id", Parent.IsEmpty() ? FValue() : Parent.Get("currency_id"));
+				}
 				if (!Vals.Get("partner_id").AsBool() && !Vals.Get("name").AsStr().empty())
 				{
 					const FRecordset Partner = Base::Create(Env()["res.partner"], Env().Vals({{"name", Vals.Get("name")}}));
@@ -711,10 +819,83 @@ namespace Strata
 		}
 	};
 
+	// class ResConfigSettings(models.TransientModel):
+	//     _name = 'res.config.settings'
+	//
+	// What an administrator can choose, one field per setting: an app adds its own with a class that
+	// extends this one. Each is kept per company, or once for the whole database (ForDatabase), as a
+	// row of ir.setting; the model itself holds no records. Env().Setting("<name>") reads one,
+	// default_get gives a screen all of them, set_values keeps what was changed (src/Settings.cpp).
+	struct FResConfigSettings : TModel<FResConfigSettings>
+	{
+		static constexpr auto _name = "res.config.settings";
+		static constexpr auto _description = "Settings";
+		static constexpr auto _abstract = true;
+
+		// Odoo turns these fields on by itself once there is a second company; here it is a choice (the owner, 2026-12-10).
+		FBoolean MultiCompany = Boolean("group_multi_company").String("Multi-company").Help("Work in several companies: shows who works where, and which company a record belongs to.").Default(false).ForDatabase().ImpliedGroup("base.group_multi_company");
+		FBoolean CompanyBranches = Boolean("group_company_branches").String("Branches").Help("A company can be a branch of another: it has what its parent company shares, uses its settings and rates where it has none of its own, and keeps its own records apart.").Default(false).ForDatabase().ImpliedGroup("base.group_company_branches");
+		// Odoo's auth_password_policy.minlength. Never under 8, whatever is kept (Auth::MinPassword).
+		FInteger PasswordMinlength = Integer("password_minlength").String("Shortest password").Help("How many characters a password has at the least. 8 or more.").Default(8).Required().ForDatabase().Replaces("auth_password_policy.minlength");
+		FInteger SessionDays = Integer("session_days").String("Days a login lasts").Help("A login that is not used for this many days ends. Any use starts the count again.").Default(7).Required().ForDatabase();
+		// How dates, times and numbers read for the company's people; each of them may choose their own.
+		FSelection DateFormat = Selection("date_format", {{"mdy", "12/31/2026"}, {"dmy", "31/12/2026"}, {"dmy_dot", "31.12.2026"}, {"iso", "2026-12-31"}}).String("Dates").Default("mdy").Required();
+		FSelection TimeFormat = Selection("time_format", {{"12", "02:05:37 PM"}, {"24", "14:05:37"}}).String("Times").Default("12").Required();
+		FSelection NumberFormat = Selection("number_format", {{"comma_dot", "1,000.00"}, {"dot_comma", "1.000,00"}, {"space_comma", "1 000,00"}, {"apostrophe_dot", "1'000.00"}}).String("Numbers").Default("comma_dot").Required();
+	};
+
+	// class ResUsersSettings(models.Model):
+	//     _name = 'res.users.settings'
+	//
+	// What each user chooses for themselves: the same as res.config.settings, kept per user.
+	struct FResUsersSettings : TModel<FResUsersSettings>
+	{
+		static constexpr auto _name = "res.users.settings";
+		static constexpr auto _description = "User Settings";
+		static constexpr auto _abstract = true;
+
+		FSelection Theme = Selection("theme", {{"dark", "Dark"}, {"light", "Light"}}).String("Colours").Help("How the screens look, wherever you log in.").Default("dark").Required();
+		// Empty: as the company has it (res.config.settings' date_format, time_format, number_format).
+		FSelection OwnDateFormat = Selection("own_date_format", {{"mdy", "12/31/2026"}, {"dmy", "31/12/2026"}, {"dmy_dot", "31.12.2026"}, {"iso", "2026-12-31"}}).String("Dates").Help("Empty: as your company has it.");
+		FSelection OwnTimeFormat = Selection("own_time_format", {{"12", "02:05:37 PM"}, {"24", "14:05:37"}}).String("Times").Help("Empty: as your company has it.");
+		FSelection OwnNumberFormat = Selection("own_number_format", {{"comma_dot", "1,000.00"}, {"dot_comma", "1.000,00"}, {"space_comma", "1 000,00"}, {"apostrophe_dot", "1'000.00"}}).String("Numbers").Help("Empty: as your company has it.");
+		// Odoo's res.users.tz: a name like America/Chicago. Empty: the clock of the browser.
+		FChar Tz = Char("tz").String("Time zone").Help("Times are shown on this clock, such as America/Chicago. Empty: your browser's.");
+	};
+
+	// Where the values of settings are (Strata's own; Odoo spreads them over ir.config_parameter,
+	// ir.default, the company and the roles): a row with the value everyone starts with, made when
+	// the app is installed, and one for each company or user with a value of their own. Rows are
+	// written by Strata only; an administrator reads them.
+	struct FIrSetting : TModel<FIrSetting>
+	{
+		static constexpr auto _name = "ir.setting";
+		static constexpr auto _description = "Setting";
+		static constexpr auto _order = "key, id";
+		static constexpr auto _rec_name = "key";
+
+		FChar Key = Char("key").String("Setting").Required().Index();
+		FChar App = Char("app").Required().Index();
+		FSelection Level = Selection("level", {{"database", "Database"}, {"company", "Company"}, {"user", "User"}}).String("Kept per").Required();
+		// Whose value the row holds: "default", "company,3" or "user,5".
+		FChar Scope = Char("scope").Required();
+		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").OnDelete(Cascade);
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").String("User").OnDelete(Cascade);
+		// As readable text: true, 100, 2026-12-11, a record's id. A secret one is kept apart and never sent.
+		Strata::FText Value = Text("value");
+		Strata::FText SecretValue = Text("secret_value").Copy(false).Secret();
+		FBoolean IsSecret = Boolean("is_secret").String("Secret").Default(false);
+
+		FConstraint KeyUnique = Unique("key_scope_uniq", {"key", "scope"}, "Someone else just changed this setting. Try again.");
+		FRecordRule CompanyRule = Rule("ir_setting_company_rule", FLocText("Base", "RuleSettingCompany", "Settings of every company, and of the companies the user works in"),
+		                               FDomain{{"company_id", ST_EQ, FValue()}} || FDomain{{"company_id", ST_IN, UserCompanies}})
+		                              .Global();
+	};
+
 	// class IrConfigParameter(models.Model):
 	//     _name = 'ir.config_parameter'
 	//
-	// Settings kept in the database, by key.
+	// Values kept by key, for what no app declares a setting for.
 	struct FIrConfigParameter : TModel<FIrConfigParameter>
 	{
 		static constexpr auto _name = "ir.config_parameter";
@@ -826,7 +1007,7 @@ namespace Strata
 		FChar Model = Char("model").Index();
 		FChar Key = Char("key").Index();
 		FInteger Priority = Integer("priority").String("Sequence").Default(16).Required();
-		FSelection Type = Selection("type", {{"list", "List"}, {"form", "Form"}, {"search", "Search"}, {"kanban", "Kanban"}, {"graph", "Graph"}, {"pivot", "Pivot"}, {"calendar", "Calendar"}, {"activity", "Activity"}, {"qweb", "QWeb"}}).String("View Type").Help("Taken from the view's outermost element when it is not given.");
+		FSelection Type = Selection("type", {{"list", "List"}, {"form", "Form"}, {"search", "Search"}, {"kanban", "Kanban"}, {"graph", "Graph"}, {"pivot", "Pivot"}, {"calendar", "Calendar"}, {"gantt", "Gantt"}, {"activity", "Activity"}, {"qweb", "QWeb"}}).String("View Type").Help("Taken from the view's outermost element when it is not given.");
 		Strata::FText ArchDb = Text("arch_db").String("Arch Blob");
 		// What data files and people write; it is kept in arch_db.
 		Strata::FText Arch = Text("arch").String("View Architecture").Compute("_compute_arch").Inverse("_inverse_arch").Depends({"arch_db"});
@@ -912,11 +1093,29 @@ namespace Strata
 		FMany2many GroupIds = Many2many("group_ids", "res.groups").Relation("ir_ui_menu_group_rel", "menu_id", "gid").String("Groups");
 	};
 
+	inline FValue FResCurrencyRate::DefaultRateCompany_Implementation()
+	{
+		const FRecordset Company = Env().Company();
+		return Company.IsEmpty() ? FValue() : FValue::Ref(Cast<FResCompany>(Company).Root().Id());
+	}
+	// Odoo's _check_company_id.
+	inline void FResCurrencyRate::CheckCompanyId_Implementation()
+	{
+		const FRecordset Whose = Sudo().Mapped("company_id");
+		if (!Whose.Mapped("parent_id").IsEmpty())
+		{
+			throw FError(FLocText("Base", "RateOfBranch", "Currency rates should only be created for main companies"));
+		}
+	}
+
 	inline double FResCurrency::RateOn(FDateValue Day, st_id Company) const
 	{
-		const FRecordset Rates = Env()["res.currency.rate"];
+		// As the system: the amount must come out right, also for a company the user does not work in.
+		const FEnv Su = Sudo().Env();
+		const FRecordset Rates = Su["res.currency.rate"];
 		const FValue Mine = FValue::Ref(Id());
-		const FDomain Own{{"company_id", ST_EQ, FValue::Ref(Company)}}, Shared{{"company_id", ST_EQ, FValue()}};
+		const st_id Root = Company ? Cast<FResCompany>(Su["res.company"].Browse({Company})).Root().Id() : 0;
+		const FDomain Own{{"company_id", ST_EQ, FValue::Ref(Root)}}, Shared{{"company_id", ST_EQ, FValue()}};
 		const auto First = [&](const FDomain& Whose, st_op When, const char* Order)
 		{
 			return Base::Search(Rates, (FDomain{{"currency_id", ST_EQ, Mine}, {"name", When, Day}} && Whose).OrderBy(Order).Limit(1));

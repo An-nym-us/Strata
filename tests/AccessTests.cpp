@@ -1,6 +1,8 @@
 // What a user may do and see, tried through every way in to a record.
 #include "Harness.h"
 
+using namespace Strata;
+
 // A vault with an owner, values that may be empty, and notes pointing at it: for rules over
 // empty values, and for a link to a record the rules hide. It has no access rows, so only
 // administrators reach it; the rules hold for them like for anyone.
@@ -27,9 +29,19 @@ struct FTNote : TModel<FTNote>
 	FChar Name = Char("name");
 	FMany2one VaultId = Many2one("vault_id", "t.vault");
 };
+// A badge is its contact's alone: a rule over the user's own contact.
+struct FTBadge : TModel<FTBadge>
+{
+	static constexpr auto _name = "t.badge";
+	static constexpr auto _description = "Badge";
+
+	FMany2one ContactId = Many2one("contact_id", "res.partner");
+
+	FRecordRule Theirs = Rule("t_badge_theirs", NSLOCTEXT("TVault", "Theirs", "The user's own badge"), FDomain{{"contact_id", ST_EQ, Strata::UserPartner}}).Global();
+};
 STRATA_STATIC_APP(AppTvault, "tvault", "1.0", "")
 {
-	App.Register<FTNote, FTVault>();
+	App.Register<FTNote, FTVault, FTBadge>();
 }
 
 // What the tests of hidden things add to a contact: a remark with a default, kept for the sales
@@ -92,6 +104,7 @@ static void EnforcementTests()
 		{
 			throw FError("the sales world could not be set up");
 		}
+		MultiCompany(true); // with it off everyone works in one company, whatever else is theirs
 		AsSystem([&](FEnv& Env)
 		{
 			W.CompanyA = Env.Ref("base.main_company").Id();
@@ -594,6 +607,64 @@ static void EnforcementTests()
 			CHECK_EQ(Env["res.partner"].Browse({W.Partner}).Get("revenue").AsFloat(), 35.0 + 100.0 + 1000.0);
 			CHECK_EQ(std::string(Env["sale.order"].Browse({W.Own}).Get("state").AsStr()), std::string("sale"));
 		});
+	});
+
+	Run("access: a row without a role holds for everyone, and only allows", [&]
+	{
+		const FSalesWorld W = Build("everyone");
+		AsSystem([&](FEnv& Env)
+		{
+			const st_id Notes = Base::Search(Env["ir.model"], FDomain{{"model", ST_EQ, "t.note"}}).Id();
+			// Storage itself takes no row that forbids something to everyone.
+			const FRecordset Stay = Base::Create(Env["ir.model.access"], Env.Vals({{"name", "orders"}, {"model_id", FValue::Ref(W.OrderModel)}, {"mode", "allow"}, {"perm_read", true}, {"perm_write", false}, {"perm_create", false}, {"perm_unlink", false}}));
+			CHECK_ERROR("ir_model_access_allow_only_for_all", Env.Atomic([&]
+			{ Core::Owner(Env.Raw())->Store().Update("ir_model_access", {Stay.Id()}, {{"mode", Core::FVal::OfStr("forbid")}}); }));
+			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "notes are read"}, {"model_id", FValue::Ref(Notes)}, {"mode", "allow"}, {"perm_read", true}, {"perm_write", false}, {"perm_create", false}, {"perm_unlink", false}}));
+			Base::Create(Env["t.note"], Env.Vals({{"name", "for all"}}));
+			const FRecordset Admin = Env["res.users"].Browse({2});
+			Base::Create(Env["t.badge"], Env.Vals({{"contact_id", FValue::Ref(Admin.Related("partner_id").Id())}}));
+			Base::Create(Env["t.badge"], Env.Vals({{"contact_id", FValue::Ref(W.Partner)}}));
+			Env.Commit();
+		});
+		As(W.Nia, [&](FEnv& Env) { // a user with no role at all
+			const FRecordset One = Env["sale.order"].Browse({W.Nobody});
+			CHECK_EQ(One.Get("name").AsStr(), std::string_view("O-nobody"));
+			CHECK_ACCESS("you may not write", Base::Write(One, Env.Vals({{"amount", 1.0}})));
+			CHECK_EQ(Base::SearchCount(Env["t.note"], FDomain()), int64_t(1));
+			CHECK_ACCESS("you may not create", Base::Create(Env["t.note"], Env.Vals({{"name", "x"}})));
+		});
+		As(2, [&](FEnv& Env)
+		{
+			// Somebody is given something on notes now, so they are no longer the administrators' to do all with.
+			CHECK_ACCESS("you may not create", Base::Create(Env["t.note"], Env.Vals({{"name", "x"}})));
+			const FRecordset Badges = Base::Search(Env["t.badge"], FDomain());
+			CHECK(Badges.Num() == 1 && Badges.Related("contact_id").Id() == Env["res.users"].Browse({2}).Related("partner_id").Id());
+		});
+	});
+
+	Run("access: a user's own company is theirs though the list leaves it out, and roles that go in a circle refuse instead of running on", [&]
+	{
+		const FSalesWorld W = Build("crooked");
+		st_id Round = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Core::IStore& Store = Core::Owner(Env.Raw())->Store();
+			// As another program could have left the tables.
+			Store.Update("res_users", {W.Sal}, {{"company_id", Core::FVal::From(FValue::Ref(W.CompanyB).Raw)}});
+			const FRecordset Roles = Env["res.groups"];
+			const st_id First = Base::Create(Roles, Env.Vals({{"name", "First"}, {"implied_ids", FValue::Ids({W.Salesman})}})).Id();
+			const st_id Second = Base::Create(Roles, Env.Vals({{"name", "Second"}, {"implied_ids", FValue::Ids({First})}})).Id();
+			Round = MakeUser(Env, "round", {Second}, W.CompanyA, {W.CompanyA});
+			Store.RelAdd({"res_groups_implied_rel", "gid", "hid"}, First, {Second});
+			Env.Commit();
+		});
+		As(W.Sal, [&](FEnv& Env)
+		{
+			const FRecordset Made = Base::Create(Env["sale.order"], Env.Vals({{"name", "O-new"}, {"partner_id", FValue::Ref(W.Partner)}, {"user_id", FValue::Ref(W.Sal)}, {"company_id", FValue::Ref(W.CompanyB)}}));
+			CHECK_EQ(Made.Get("name").AsStr(), std::string_view("O-new"));
+		});
+		As(Round, [&](FEnv& Env)
+		{ CHECK_ERROR("is built on itself", Base::Search(Env["sale.order"], FDomain())); });
 	});
 
 	Run("access: a rule no app declares chooses nothing (B16), and empty values read the same in every rule on both stores (B17)", [&]

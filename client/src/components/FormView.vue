@@ -7,9 +7,9 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 
 import { api } from '../api.js'
 import { isMany, sameValue, toServer } from '../format.js'
-import { attempt, flashSaved, notify, rememberName, selfMayHaveChanged, state } from '../store.js'
+import { attempt, flashSaved, notify, rememberName, selfMayHaveChanged, state, sure } from '../store.js'
 import { t } from '../texts.js'
-import { cutTo, depthOfTrail, routeOf, withLink, withRecord } from '../trail.js'
+import { depthOfTrail, openedFor, routeOf, startsWith, wayBack, withLink, withRecord } from '../trail.js'
 import { fieldNames, offered } from '../views.js'
 
 const copy = (value) => JSON.parse(JSON.stringify(value))
@@ -31,6 +31,10 @@ export default {
       names.push('active')
     }
     const version = ref(0) // the form is drawn afresh after each load
+    // What the action gives new records: {'default_kind': 'company'}, as in Odoo.
+    const { n, ...query } = route.query // `n`: what this new record starts with (trail.js)
+    const starts = Object.entries(startsWith({ n })).map(([key, value]) => [`default_${key}`, value])
+    const defaults = { ...Object.fromEntries(Object.entries((props.action && props.action.context) || {}).filter(([key]) => key.startsWith('default_'))), ...Object.fromEntries(starts) }
     const missing = ref(false)
     let original = {}
     let leaving = false
@@ -54,6 +58,13 @@ export default {
         form.touched += 1
       },
       commit: (name) => onchange(name),
+      // A press that is a whole change by itself (the next stage): the record is saved with it.
+      settle: async (name) => {
+        await onchange(name)
+        if (form.id) {
+          await save()
+        }
+      },
       press: (node) => press(node),
       openLink: (linked, id) => openLink(linked, id),
     })
@@ -90,7 +101,7 @@ export default {
           }
           values = got.records[0]
         } else {
-          values = (await api.model(model, 'default_get', {})).values || {}
+          values = (await api.model(model, 'default_get', { context: defaults })).values || {}
         }
         for (const name of names) {
           if (!(name in values) || values[name] === undefined) {
@@ -99,9 +110,8 @@ export default {
         }
         original = copy(values)
         if (!form.id) {
-          // What the action sets for new records: {'default_kind': 'company'}.
-          for (const [key, value] of Object.entries((props.action && props.action.context) || {})) {
-            if (key.startsWith('default_') && fields[key.slice(8)]) {
+          for (const [key, value] of Object.entries(defaults)) {
+            if (fields[key.slice(8)]) {
               values[key.slice(8)] = value
             }
           }
@@ -166,7 +176,21 @@ export default {
       return out
     }
 
-    async function save() {
+    // One save at a time: a second press, or leaving while one is under way, waits for that one, so
+    // that a new record is never made twice. `goingOn`: the person is on their way to another screen.
+    let saving = null
+    let goingOn = false
+    function save(staying = true) {
+      goingOn = goingOn || !staying
+      saving =
+        saving ||
+        keep().finally(() => {
+          saving = null
+          goingOn = false
+        })
+      return saving
+    }
+    async function keep() {
       const empty = names.filter((name) => {
         const field = fields[name]
         const value = form.values[name]
@@ -181,15 +205,19 @@ export default {
       await attempt(async () => {
         const values = changes()
         if (!form.id) {
-          const made = await api.model(model, 'create', { values })
+          const made = await api.model(model, 'create', { values, context: defaults })
           form.id = made.id
-          leaving = true
-          await router.replace(routeOf(withRecord(props.trail, made.id), route.query))
+          if (!goingOn) {
+            leaving = true
+            await router.replace(routeOf(withRecord(props.trail, made.id), query))
+          }
         } else {
           if (Object.keys(values).length) {
             await api.model(model, 'write', { ids: [form.id], values })
           }
-          await load()
+          if (!goingOn) {
+            await load()
+          }
         }
         saved = true
         flashSaved()
@@ -208,7 +236,7 @@ export default {
     }
 
     async function remove() {
-      if (!window.confirm(t('Delete this record? This cannot be undone.'))) {
+      if (!(await sure(t('Delete this record? This cannot be undone.'), t('Delete'), true))) {
         return
       }
       const done = await attempt(async () => {
@@ -225,7 +253,7 @@ export default {
     // Archived records leave the lists but are kept; the same button brings one back.
     async function archive() {
       const hide = form.values.active !== false
-      if (hide && !window.confirm(t('Archive this record? It leaves the lists and can be brought back.'))) {
+      if (hide && !(await sure(t('Archive this record? It leaves the lists and can be brought back.'), t('Archive')))) {
         return
       }
       const done = await attempt(async () => {
@@ -240,9 +268,25 @@ export default {
       }
     }
 
+    // A copy of the record, opened: what it has to differ in the model says itself ("Desk (copy)").
+    async function duplicate() {
+      const made = await attempt(() => api.model(model, 'copy', { ids: [form.id] }))
+      if (made) {
+        router.push(routeOf(withRecord(props.trail, made.ids[0]), query))
+      }
+    }
+    const gear = computed(() => [
+      {
+        items:
+          !form.id || missing.value || dirty.value || form.busy
+            ? []
+            : [...(may.create && props.action ? [{ label: t('Duplicate'), run: duplicate }] : []), ...(archivable && may.write ? [{ label: form.values.active === false ? t('Unarchive') : t('Archive'), run: archive }] : [])],
+      },
+    ])
+
     // A button of the view: <button name="confirm" type="object"/> calls the model's method on this record.
     async function press(node) {
-      if (node.attrs.confirm && !window.confirm(node.attrs.confirm)) {
+      if (node.attrs.confirm && !(await sure(node.attrs.confirm, node.attrs.string || t('Go on')))) {
         return
       }
       if ((dirty.value || !form.id) && !(await save())) {
@@ -250,6 +294,10 @@ export default {
       }
       if (!form.id) {
         return // saved as a new record: the form is opening again on it
+      }
+      if (node.attrs.type === 'action') {
+        await router.push(openedFor(props.trail, form.id, node.attrs.name, route.query))
+        return
       }
       form.busy = true
       await attempt(() => api.model(model, `call/${encodeURIComponent(node.attrs.name)}`, { ids: [form.id] }))
@@ -281,8 +329,8 @@ export default {
     }
 
     // One screen back along the trail: the list, or the record this one was reached from.
-    const back = () => router.push(routeOf(cutTo(props.trail, depthOfTrail(props.trail) - 1), route.query))
-    const another = () => router.push(routeOf(withRecord(props.trail, 'new'), route.query))
+    const back = () => router.push(wayBack(props.trail, depthOfTrail(props.trail) - 1, route.query))
+    const another = () => router.push(routeOf(withRecord(props.trail, 'new'), query))
     // One screen deeper: the record a link field points at. What was typed here is saved
     // first, as in Odoo, so that nothing is lost and the way back finds the record as left.
     async function openLink(linked, id) {
@@ -292,13 +340,15 @@ export default {
       const from = props.trail.record === 'new' ? withRecord(props.trail, form.id) : props.trail
       await router.push(routeOf(withLink(from, linked, id), route.query))
     }
-    const guard = () => leaving || !dirty.value || window.confirm(t('Discard the changes?'))
+    // Leaving a record with changes saves them, as Odoo does. What cannot be saved (a field
+    // still empty, a refusal) keeps the person on it, told why; Discard is how changes are dropped.
+    const guard = async () => leaving || !dirty.value || form.locked || (await save(false))
     onBeforeRouteLeave(guard)
     onBeforeRouteUpdate(guard)
     // A new record asked for by its address, by someone who may not make one: back to the list.
     onMounted(() => (!form.id && !may.create ? back() : load()))
 
-    return { arch, form, version, missing, dirty, title, may, state, archivable, save, discard, remove, archive, back, another }
+    return { arch, form, version, missing, dirty, title, may, state, gear, save, discard, remove, back, another }
   },
 }
 </script>
@@ -309,7 +359,7 @@ export default {
     <div class="cp-left">
     <!-- Save and Discard stand where New stands, before the breadcrumbs: a button never moves with the length of a name. -->
     <template v-if="(dirty || !form.id) && !form.locked">
-      <button class="btn primary" :disabled="form.busy" @click="save">{{ t('Save') }}</button>
+      <button class="btn primary" :disabled="form.busy" @click="save()">{{ t('Save') }}</button>
       <button class="btn" :disabled="form.busy" @click="discard">{{ t('Discard') }}</button>
     </template>
     <button v-else-if="form.id && may.create && action" class="btn primary" :disabled="form.busy" @click="another">{{ t('New') }}</button>
@@ -318,8 +368,8 @@ export default {
     <span v-if="state.saved && !dirty" class="saved-tick" role="status">✓ {{ t('Saved') }}</span>
     </div>
     <div class="cp-right">
-    <button v-if="form.id && !missing && archivable && may.write && !dirty" class="btn quiet" :disabled="form.busy" @click="archive">{{ form.values.active === false ? t('Unarchive') : t('Archive') }}</button>
     <button v-if="form.id && !missing && may.unlink" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
+    <gear-menu :parts="gear"></gear-menu>
     </div>
   </div>
   <div v-if="missing" class="empty"><p class="empty-title">{{ t('This record no longer exists.') }}</p></div>

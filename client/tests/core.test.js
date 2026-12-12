@@ -85,7 +85,6 @@ test('values read well and go back as the server takes them', () => {
   assert.equal(formatValue(null, { type: 'char' }), '')
   assert.equal(formatValue(false, { type: 'boolean' }), 'No')
   assert.equal(formatValue([1, 2], { type: 'many2many' }), '2 records')
-  assert.equal(formatValue('2026-03-01 20:00:00', { type: 'datetime' }), '2026-03-01 20:00')
   assert.equal(toServer({ id: 3, name: 'Ada' }, { type: 'many2one' }), 3)
   assert.equal(toServer('', { type: 'char' }), null)
   assert.equal(toServer('12.5', { type: 'float' }), 12.5)
@@ -123,8 +122,8 @@ test('what a list and a search panel take from their views', () => {
   )
   const parts = searchParts(search, fields)
   assert.deepEqual(parts.textFields, ['name']) // texts only: a number or a link is not searched by typing
-  assert.deepEqual(parts.filters, [{ name: 'draft', label: 'Draft', domain: [['state', '=', 'draft']] }])
-  assert.deepEqual(parts.groups, [{ name: 'by_who', label: 'Customer', field: 'partner_id' }])
+  assert.deepEqual(parts.filters, [{ name: 'draft', label: 'Draft', domain: [['state', '=', 'draft']], set: 0 }])
+  assert.deepEqual(parts.groups, [{ name: 'by_who', label: 'Customer', field: 'partner_id', by: '' }])
 })
 
 test('motion: a deeper screen comes from the right, a shallower one from the left', async () => {
@@ -281,20 +280,41 @@ test('companies: ticking, working in one alone, and what the bar shows', async (
   assert.deepEqual(shownOf(companies, []), { name: '', more: 0 })
 })
 
+test('companies: branches stand under their parent and are ticked with it', async () => {
+  const { alone, ticked, treeOf } = await import('../src/companies.js')
+  const own = [
+    { id: 5, name: 'Dock', parent_id: 3 },
+    { id: 2, name: 'Beta', parent_id: null },
+    { id: 3, name: 'North', parent_id: 2 },
+    { id: 4, name: 'South', parent_id: 2 },
+    { id: 1, name: 'Main', parent_id: null },
+  ]
+  assert.deepEqual(treeOf(own).map((row) => `${row.depth} ${row.name}`), ['0 Beta', '1 North', '2 Dock', '1 South', '0 Main'])
+  // Only the branch is theirs: the companies above it are names, not theirs to tick.
+  const rows = treeOf([own[0]], [own[2], own[1]])
+  assert.deepEqual(rows.map((row) => [row.depth, row.name, row.mine]), [[0, 'Beta', false], [1, 'North', false], [2, 'Dock', true]])
+  assert.deepEqual(ticked([1], 2, true, own), [1, 2, 3, 5, 4])
+  assert.deepEqual(ticked([1, 3], 2, true, own), [1, 3, 2, 5, 4]) // what was ticked keeps its place
+  assert.deepEqual(ticked([1, 2, 3, 5, 4], 3, false, own), [1, 2, 4])
+  const all = [2, 3, 5, 4]
+  assert.equal(ticked(all, 2, false, own), all) // it would leave nowhere to work
+  assert.deepEqual(alone(3, own), [3, 5])
+})
+
 test('trail: the address holds the screens a person came through', async () => {
   const { cutTo, depthOfTrail, routeOf, shownOf, trailOf, withLink, withRecord } = await import('../src/trail.js')
   const at = (...trail) => ({ name: 'action', params: { action: '6', trail } })
   assert.equal(trailOf({ name: 'home', params: {} }), null)
   assert.equal(trailOf(undefined), null)
-  assert.deepEqual(trailOf(at()), { action: 6, record: '', links: [] })
-  assert.deepEqual(trailOf({ name: 'action', params: { action: '6' } }), { action: 6, record: '', links: [] })
-  assert.deepEqual(trailOf(at('new')), { action: 6, record: 'new', links: [] })
+  assert.deepEqual(trailOf(at()), { action: 6, record: '', links: [], from: null })
+  assert.deepEqual(trailOf({ name: 'action', params: { action: '6' } }), { action: 6, record: '', links: [], from: null })
+  assert.deepEqual(trailOf(at('new')), { action: 6, record: 'new', links: [], from: null })
   const deep = trailOf(at('12', 'm', 'res.partner', '7', 'm', 'res.company', '1'))
-  assert.deepEqual(deep, { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }, { model: 'res.company', id: 1 }] })
+  assert.deepEqual(deep, { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }, { model: 'res.company', id: 1 }], from: null })
   // What does not read as a trail is left off where it stops reading as one.
-  assert.deepEqual(trailOf(at('twelve')), { action: 6, record: '', links: [] })
-  assert.deepEqual(trailOf(at('12', 'm', 'res.partner')), { action: 6, record: 12, links: [] })
-  assert.deepEqual(trailOf(at('12', 'x', 'res.partner', '7')), { action: 6, record: 12, links: [] })
+  assert.deepEqual(trailOf(at('twelve')), { action: 6, record: '', links: [], from: null })
+  assert.deepEqual(trailOf(at('12', 'm', 'res.partner')), { action: 6, record: 12, links: [], from: null })
+  assert.deepEqual(trailOf(at('12', 'x', 'res.partner', '7')), { action: 6, record: 12, links: [], from: null })
   assert.deepEqual(trailOf(at('12', 'm', 'res.partner', '7', 'm', 'res.company', 'one')).links, [{ model: 'res.partner', id: 7 }])
   assert.deepEqual(trailOf(at('new', 'm', 'res.partner', '7')).links, []) // nothing is reached from a record not made yet
 
@@ -311,23 +331,23 @@ test('trail: the address holds the screens a person came through', async () => {
   assert.deepEqual(routeOf(trailOf(at())).params.trail, [])
 
   // A breadcrumb leads to the first screens of the trail; a link adds one; another record starts over.
-  assert.deepEqual(cutTo(deep, 1), { action: 6, record: '', links: [] })
-  assert.deepEqual(cutTo(deep, 2), { action: 6, record: 12, links: [] })
-  assert.deepEqual(cutTo(deep, 3), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }] })
+  assert.deepEqual(cutTo(deep, 1), { action: 6, record: '', links: [], from: null })
+  assert.deepEqual(cutTo(deep, 2), { action: 6, record: 12, links: [], from: null })
+  assert.deepEqual(cutTo(deep, 3), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }], from: null })
   assert.deepEqual(cutTo(deep, 9), deep)
-  assert.deepEqual(withLink(trailOf(at('12')), 'res.partner', 7), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }] })
-  assert.deepEqual(withRecord(deep, 'new'), { action: 6, record: 'new', links: [] })
+  assert.deepEqual(withLink(trailOf(at('12')), 'res.partner', 7), { action: 6, record: 12, links: [{ model: 'res.partner', id: 7 }], from: null })
+  assert.deepEqual(withRecord(deep, 'new'), { action: 6, record: 'new', links: [], from: null })
   assert.equal(deep.links.length, 2) // none of them changed the trail it was given
 })
 
 test('trail: what a list shows is kept in the address beside the menu', async () => {
   const { listQuery, listState, sameQuery } = await import('../src/trail.js')
-  const nothing = { text: '', filters: [], group: '', order: '', offset: 0 }
+  const nothing = { text: '', filters: [], group: '', order: '', kind: '', chart: '', table: '', at: '', scale: '', tint: '', rows: '', within: '', withinName: '', offset: 0 }
   assert.deepEqual(listState({}), nothing)
   assert.deepEqual(listState(undefined), nothing)
-  const shown = { text: 'ada', filters: ['people', 'mine'], group: 'kind', order: 'name desc', offset: 160 }
+  const shown = { text: 'ada', filters: ['people', 'mine'], group: 'kind', order: 'name desc', kind: 'kanban', chart: 'pie,amount,who,,,', table: 'amount,who,', at: '', scale: '', tint: '', rows: '', within: '[["who","=",5]]', withinName: 'Ada', offset: 160 }
   const query = listQuery({ m: '9', q: 'old', p: '80' }, shown)
-  assert.deepEqual(query, { m: '9', q: 'ada', f: 'people,mine', g: 'kind', o: 'name desc', p: '160' })
+  assert.deepEqual(query, { m: '9', q: 'ada', f: 'people,mine', g: 'kind', o: 'name desc', v: 'kanban', p: '160', c: 'pie,amount,who,,,', r: 'amount,who,', d: '[["who","=",5]]', dn: 'Ada' })
   assert.deepEqual(listState(query), shown)
   assert.deepEqual(listQuery(query, nothing), { m: '9' }) // nothing empty is written
   // A page that is no page (typed by hand) is the first page; a part given twice is not read.

@@ -10,24 +10,34 @@ inline const char* const EvaPw = "eva's own password";
 inline const char* const AdminPw = "a good new password";
 
 // Runs `Body` as the system, in an environment of its own.
-inline void AsSystem(const std::function<void(FEnv&)>& Body)
+inline void AsSystem(const std::function<void(Strata::FEnv&)>& Body)
 {
-	auto Handle = Host::NewEnv();
-	FEnv Env(Handle.get());
+	auto Handle = Strata::Host::NewEnv();
+	Strata::FEnv Env(Handle.get());
 	Body(Env);
 }
-// The headers of a request that carries this session's token.
-inline Server::FHeaders With(const std::string& Token)
+// Puts a value into a table past every check, as another program, or a database brought from
+// elsewhere, could have.
+inline void PutRaw(const char* Table, st_id Id, const char* Column, const Strata::FValue& Value)
 {
-	return Server::FHeaders{{"Cookie", "session_id=" + Token}};
+	AsSystem([&](Strata::FEnv& Env)
+	{
+		Strata::Core::Owner(Env.Raw())->Store().Update(Table, {Id}, {{Column, Strata::Core::FVal::From(Value.Raw)}});
+		Env.Commit();
+	});
+}
+// The headers of a request that carries this session's token.
+inline Strata::Server::FHeaders With(const std::string& Token)
+{
+	return Strata::Server::FHeaders{{"Cookie", "session_id=" + Token}};
 }
 // The answer to a login.
-inline Server::FReply In(const std::string& Login, const std::string& Password, const Server::FHeaders& Headers = {})
+inline Strata::Server::FReply In(const std::string& Login, const std::string& Password, const Strata::Server::FHeaders& Headers = {})
 {
-	return Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump(), Headers);
+	return Strata::Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump(), Headers);
 }
 // Asks for an action on a model as someone.
-inline FRemote On(const Server::FHeaders& Who, const std::string& Model, const std::string& Action, const FJsonDoc& Body = FJsonDoc::object())
+inline FRemote On(const Strata::Server::FHeaders& Who, const std::string& Model, const std::string& Action, const FJsonDoc& Body = FJsonDoc::object())
 {
 	return AskAs(Who, "POST", "/api/models/" + Model + "/" + Action, Body);
 }
@@ -42,40 +52,40 @@ struct FLoginWorld
 	double Time = 1000;        // the slowdown's clock is the tests': a wait is noted and passes at once
 	std::vector<double> Waits; // what it made callers wait
 
-	explicit FLoginWorld(bool bAdminKnown = true)
+	explicit FLoginWorld(bool bAdminKnown = true, const FStrings& Apps = {"sale", "thide"})
 	{
-		Begin({"sale", "thide"});
+		Begin(Apps);
 		OwnClock();
-		AsSystem([&](FEnv& Env)
+		AsSystem([&](Strata::FEnv& Env)
 		{
 			Company = Env.Ref("base.main_company").Id();
 			const st_id Salesman = Env.Ref("sale.group_sale_salesman").Id();
 			const auto User = [&](const char* Login, const std::vector<st_id>& Roles, const char* Password)
 			{
-				return Base::Create(Env["res.users"], Env.Vals({{"name", Login},
-				                                                {"login", Login},
-				                                                {"password", Password ? FValue(std::string_view(Password)) : FValue()},
-				                                                {"group_ids", FValue::Ids(Roles)},
-				                                                {"company_id", FValue::Ref(Company)},
-				                                                {"company_ids", FValue::Ids({Company})}}))
+				return Strata::Base::Create(Env["res.users"], Env.Vals({{"name", Login},
+				                                                        {"login", Login},
+				                                                        {"password", Password ? Strata::FValue(std::string_view(Password)) : Strata::FValue()},
+				                                                        {"group_ids", Strata::FValue::Ids(Roles)},
+				                                                        {"company_id", Strata::FValue::Ref(Company)},
+				                                                        {"company_ids", Strata::FValue::Ids({Company})}}))
 				    .Id();
 			};
 			Sal = User("sal", {Salesman}, SalPw);
 			Sam = User("sam", {Salesman}, nullptr);
 			Nia = User("nia", {}, NiaPw);
 			Eva = User("eva", {Env.Ref("base.group_erp_manager").Id()}, EvaPw);
-			Partner = Base::Create(Env["res.partner"], Env.Vals({{"name", "Customer"}})).Id();
-			const auto Order = [&](const char* Name, st_id User, double Price, st_id& Line)
+			Partner = Strata::Base::Create(Env["res.partner"], Env.Vals({{"name", "Customer"}})).Id();
+			const auto Order = [&](const char* Name, st_id Whose, double Price, st_id& Line)
 			{
-				const st_id Id = Base::Create(Env["sale.order"], Env.Vals({{"name", Name}, {"partner_id", FValue::Ref(Partner)}, {"user_id", FValue::Ref(User)}, {"company_id", FValue::Ref(Company)}})).Id();
-				Line = Base::Create(Env["sale.order.line"], Env.Vals({{"name", "line"}, {"order_id", FValue::Ref(Id)}, {"price", Price}})).Id();
+				const st_id Id = Strata::Base::Create(Env["sale.order"], Env.Vals({{"name", Name}, {"partner_id", Strata::FValue::Ref(Partner)}, {"user_id", Strata::FValue::Ref(Whose)}, {"company_id", Strata::FValue::Ref(Company)}})).Id();
+				Line = Strata::Base::Create(Env["sale.order.line"], Env.Vals({{"name", "line"}, {"order_id", Strata::FValue::Ref(Id)}, {"price", Price}})).Id();
 				return Id;
 			};
 			Own = Order("O-own", Sal, 10.0, OwnLine);
 			Other = Order("O-other", Sam, 777.25, OtherLine);
 			if (bAdminKnown)
 			{
-				Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPw}, {"must_change_password", false}}));
+				Strata::Base::Write(Env.Ref("base.user_admin"), Env.Vals({{"password", AdminPw}, {"must_change_password", false}}));
 			}
 			Env.Commit();
 		});
@@ -84,18 +94,18 @@ struct FLoginWorld
 	FLoginWorld& operator=(const FLoginWorld&) = delete;
 	~FLoginWorld()
 	{
-		Core::Auth::SetClock(nullptr, nullptr);
+		Strata::Core::Auth::SetClock(nullptr, nullptr);
 	}
-	// Forgets the waits so far and who made them.
-	void OwnClock()
+	// Forgets the waits so far and who made them; from here on failures of `Most` keys are kept.
+	void OwnClock(size_t Most = Strata::Core::Auth::MostKeys)
 	{
 		Waits.clear();
-		Core::Auth::SetClock([this]
+		Strata::Core::Auth::SetClock([this]
 		{ return Time; },
-		                     [this](double Wait)
+		                             [this](double Wait)
 		{
 			Waits.push_back(Wait);
 			Time += Wait;
-		});
+		}, Most);
 	}
 };

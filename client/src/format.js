@@ -1,5 +1,6 @@
 // How a field's value reads in a list or a read-only form, and what a form
 // sends back when it saves.
+import { formatDate, formatMoment, formatNumber } from './moments.js'
 
 export function isMany(field) {
   return field.type === 'one2many' || field.type === 'many2many'
@@ -14,7 +15,22 @@ export function digitsOf(field) {
   return field.type === 'integer' ? 0 : Number.isInteger(field.digits) ? field.digits : 2
 }
 
-export function formatValue(value, field) {
+// How exact a view wants a moment shown: precision="minute" on the field (second, minute, hour,
+// day), or Odoo's options (show_seconds, show_time). To the second where the view says nothing.
+export function precisionOf(attrs) {
+  const said = attrs || {}
+  if (['second', 'minute', 'hour', 'day'].includes(said.precision)) {
+    return said.precision
+  }
+  const options = String(said.options || '')
+  if (/['"]show_time['"]\s*:\s*(false|False|0)/.test(options)) {
+    return 'day'
+  }
+  return /['"]show_seconds['"]\s*:\s*(false|False|0)/.test(options) ? 'minute' : 'second'
+}
+
+// `precision` is for moments alone: how exact the time is shown.
+export function formatValue(value, field, precision = 'second') {
   if (value === null || value === undefined || value === false) {
     return field && field.type === 'boolean' ? 'No' : ''
   }
@@ -23,11 +39,10 @@ export function formatValue(value, field) {
       return value ? 'Yes' : 'No'
     case 'float':
     case 'monetary': {
-      const digits = digitsOf(field)
-      return Number(value).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })
+      return formatNumber(value, digitsOf(field))
     }
     case 'integer':
-      return Number(value).toLocaleString()
+      return formatNumber(value, 0)
     case 'selection': {
       const choice = (field.selection || []).find((item) => item.value === value)
       return choice ? choice.label : String(value)
@@ -38,7 +53,9 @@ export function formatValue(value, field) {
     case 'many2many':
       return Array.isArray(value) ? `${value.length} record${value.length === 1 ? '' : 's'}` : ''
     case 'datetime':
-      return String(value).slice(0, 16)
+      return formatMoment(value, precision)
+    case 'date':
+      return formatDate(value)
     default:
       return String(value)
   }

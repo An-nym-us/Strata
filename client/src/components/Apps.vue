@@ -1,0 +1,115 @@
+<script>
+// The Apps screen, for who administers the database: every app whose library is in the server's
+// folder, as cards. Installing, upgrading and removing happen while the server runs; the others
+// wait a moment and go on. A library is never sent from here: it is put into the folder on the server.
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
+
+import { api, session } from '../api.js'
+import { colorOf } from '../appicon.js'
+import { inUse, titleOf, broughtAlong } from '../apps.js'
+import { staggerOf } from '../motion.js'
+import { appsChanged, attempt, notify } from '../store.js'
+import { t } from '../texts.js'
+
+export default {
+  name: 'Apps',
+  setup() {
+    const apps = ref(null)
+    const typed = ref('')
+    const part = ref('all')
+    const busy = reactive({ name: '', what: '' }) // the app being changed, and how
+    const done = ref('') // the app that was just changed: its card lights up
+    const asking = ref(null) // { app, what }: what is asked before it is done
+    const router = useRouter()
+
+    const byName = (list) => [...list].sort((one, other) => titleOf(one.name).localeCompare(titleOf(other.name)))
+    onMounted(() => (session.user.is_admin ? attempt(async () => (apps.value = byName(await api.apps()))) : router.replace({ name: 'home' })))
+
+    const parts = computed(() =>
+      [
+        ['all', t('All'), () => true],
+        ['in', t('Installed'), inUse],
+        ['out', t('Not installed'), (app) => !inUse(app)],
+        ['newer', t('To upgrade'), (app) => Boolean(app.newer)],
+      ].map(([key, label, fits]) => ({ key, label, fits, count: (apps.value || []).filter(fits).length })),
+    )
+    const shown = computed(() => {
+      const said = typed.value.trim().toLowerCase()
+      const fits = parts.value.find((one) => one.key === part.value).fits
+      return (apps.value || []).filter((app) => fits(app) && `${app.name} ${titleOf(app.name)} ${app.summary || ''}`.toLowerCase().includes(said))
+    })
+    const look = async () => {
+      busy.what = 'look'
+      const got = await attempt(() => api.changeApps('look'))
+      busy.what = ''
+      if (got) {
+        apps.value = byName(got.apps)
+        notify(got.found.length ? t('Found: {0}', got.found.map(titleOf).join(', ')) : t('Nothing new in the folder.'), 'ok')
+      }
+    }
+    const change = async (app, what) => {
+      asking.value = null
+      Object.assign(busy, { name: app.name, what })
+      const got = await attempt(() => api.changeApps(`${app.name}/${what}`))
+      if (got) {
+        apps.value = byName(got.apps)
+        await attempt(appsChanged)
+        done.value = app.name
+        notify(t({ install: '{0} is installed', upgrade: '{0} is upgraded', uninstall: '{0} is removed', run_anyway: '{0} can be installed now' }[what], titleOf(app.name)), 'ok')
+      }
+      Object.assign(busy, { name: '', what: '' })
+    }
+    const along = (app) => broughtAlong(app, apps.value).map(titleOf)
+    const WORKING = { install: 'Installing...', upgrade: 'Upgrading...', uninstall: 'Removing...', run_anyway: 'Trying...' }
+    const STATES = { installed: 'Installed', uninstalled: 'Not installed', off: 'Switched off', refused: 'Refused' }
+    return { apps, typed, part, parts, busy, done, asking, shown, look, change, along, titleOf, colorOf, staggerOf, WORKING, STATES }
+  },
+}
+</script>
+
+<template>
+<div class="apps-page">
+  <div class="cp">
+    <div class="cp-left"><h1 class="title">{{ t('Apps') }}</h1><button class="btn" type="button" :disabled="!!busy.what" @click="look">{{ busy.what === 'look' ? t('Looking...') : t('Look for new apps') }}</button></div>
+    <div class="cp-search"><input v-model="typed" v-focus class="f-input" type="search" :placeholder="t('Search...')" :aria-label="t('Search...')"></div>
+    <div class="cp-right"><span class="kinds" role="radiogroup" :aria-label="t('Show')"><button v-for="one in parts" :key="one.key" class="kind word" :class="{ on: part === one.key }" type="button" role="radio" :aria-checked="part === one.key" @click="part = one.key">{{ one.label }} <span class="muted">{{ one.count }}</span></button></span></div>
+  </div>
+  <div v-if="!apps" class="empty">{{ t('Loading...') }}</div>
+  <transition-group v-else tag="div" name="sorted" class="apps-grid" appear>
+    <article v-for="(app, at) in shown" :key="`${app.name} ${app.state}`" class="app-card" :class="{ busy: busy.name === app.name, done: done === app.name, refused: app.state === 'refused' }" :style="{ '--i': staggerOf(at), '--own': colorOf(titleOf(app.name)) }" :aria-busy="busy.name === app.name">
+      <header>
+        <span class="app-icon" aria-hidden="true">{{ titleOf(app.name).slice(0, 1) }}</span>
+        <div class="app-names"><h2>{{ titleOf(app.name) }}</h2><span class="muted">{{ app.name }} {{ app.version }}</span></div>
+        <span class="app-state" :class="app.state">{{ t(STATES[app.state]) }}</span>
+      </header>
+      <p class="app-says">{{ app.state === 'refused' ? app.why : app.summary }}</p>
+      <p v-if="app.state === 'uninstalled' && along(app).length" class="app-along">{{ t('Brings along: {0}', along(app).join(', ')) }}</p>
+      <p v-else-if="app.state === 'installed' && app.needed_by.length" class="app-along">{{ t('Needed by: {0}', app.needed_by.map(titleOf).join(', ')) }}</p>
+      <p v-else-if="app.state === 'off'" class="app-along">{{ t('Switched off on the server; it is brought back there, before the server starts.') }}</p>
+      <footer>
+        <span v-if="busy.name === app.name" class="app-working" role="status"><span class="app-ring" aria-hidden="true"></span>{{ t(WORKING[busy.what]) }}</span>
+        <template v-else>
+          <button v-if="app.state === 'uninstalled'" class="btn primary" type="button" :disabled="!!busy.what" @click="change(app, 'install')">{{ t('Install') }}</button>
+          <button v-if="app.newer" class="btn primary" type="button" :disabled="!!busy.what" @click="change(app, 'upgrade')">{{ t('Upgrade to {0}', app.newer) }}</button>
+          <button v-else-if="app.state === 'installed'" class="btn quiet" type="button" :disabled="!!busy.what" :title="t('Reads what the app ships again: its views, menus and records.')" @click="change(app, 'upgrade')">{{ t('Upgrade') }}</button>
+          <span class="grow"></span>
+          <button v-if="app.state === 'installed' && app.name !== 'base'" class="btn quiet" type="button" :disabled="!!busy.what || !!app.needed_by.length" :title="app.needed_by.length ? t('Needed by: {0}', app.needed_by.map(titleOf).join(', ')) : ''" @click="asking = { app, what: 'uninstall' }">{{ t('Uninstall') }}</button>
+          <button v-if="app.weak" class="btn danger" type="button" :disabled="!!busy.what" @click="asking = { app, what: 'run_anyway' }">{{ t('Run it anyway') }}</button>
+        </template>
+      </footer>
+    </article>
+  </transition-group>
+  <div v-if="apps && !shown.length" class="empty">{{ t('No records match.') }}</div>
+  <dialog-box v-if="asking && asking.what === 'uninstall'" :title="t('Remove {0}?', titleOf(asking.app.name))" @close="asking = null">
+    <p>{{ t('Its screens, menus and what it adds to other apps go, for everybody.') }}</p>
+    <p>{{ t('Its own records stay in the database, and are there again when it is installed again.') }}</p>
+    <template #foot><span class="grow"></span><button class="btn quiet" type="button" @click="asking = null">{{ t('Cancel') }}</button><button class="btn danger" type="button" @click="change(asking.app, 'uninstall')">{{ t('Uninstall') }}</button></template>
+  </dialog-box>
+  <dialog-box v-else-if="asking" :title="t('Run {0} anyway?', titleOf(asking.app.name))" @close="asking = null">
+    <p>{{ asking.app.why }}</p>
+    <p><b>{{ t('An app runs inside the server, with everything the server can reach. A mistake in this one is easier to misuse.') }}</b> {{ t('Only do this if you know who built it. The choice is for this app alone, and ends when it lacks something else.') }}</p>
+    <template #foot><span class="grow"></span><button class="btn quiet" type="button" @click="asking = null">{{ t('Cancel') }}</button><button class="btn danger" type="button" @click="change(asking.app, 'run_anyway')">{{ t('Run it anyway') }}</button></template>
+  </dialog-box>
+</div>
+</template>

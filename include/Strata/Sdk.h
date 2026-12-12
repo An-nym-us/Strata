@@ -171,7 +171,7 @@ namespace Strata
 			FKey();
 
 		protected:
-			~FKey();
+			virtual ~FKey();
 		};
 		inline FKey*& KeyHead()
 		{
@@ -304,6 +304,16 @@ namespace Strata
 			Month = static_cast<int>(Shifted < 10 ? Shifted + 3 : Shifted - 9);
 			Year = static_cast<int>(static_cast<int64_t>(YearOfEra) + Era * 400 + (Month <= 2 ? 1 : 0));
 		}
+		// Reads the one character `Sign` at `At`; false if another, or none, is there.
+		inline bool ReadSign(std::string_view Text, size_t& At, char Sign)
+		{
+			if (At >= Text.size() || Text[At] != Sign)
+			{
+				return false;
+			}
+			++At;
+			return true;
+		}
 		// Reads exactly `Digits` digits at `At`; false if they are not there.
 		inline bool ReadDigits(std::string_view Text, size_t& At, size_t Digits, int& Out)
 		{
@@ -426,8 +436,7 @@ namespace Strata
 		{
 			size_t At = 0;
 			int Y = 0, M = 0, D = 0;
-			if (!Detail::ReadDigits(Text, At, 4, Y) || At >= Text.size() || Text[At++] != '-' || !Detail::ReadDigits(Text, At, 2, M) || At >= Text.size() ||
-			    Text[At++] != '-' || !Detail::ReadDigits(Text, At, 2, D) || At != Text.size() || M < 1 || M > 12 || D < 1)
+			if (!Detail::ReadDigits(Text, At, 4, Y) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, M) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, D) || At != Text.size() || M < 1 || M > 12 || D < 1) // untested (without "M < 1"; without "M > 12"; without "D < 1"): the day made of them is then another, and refused below
 			{
 				return false;
 			}
@@ -504,14 +513,14 @@ namespace Strata
 			{
 				size_t At = 11;
 				int H = 0, M = 0, S = 0;
-				if ((Text[10] != ' ' && Text[10] != 'T') || !Detail::ReadDigits(Text, At, 2, H) || At >= Text.size() || Text[At++] != ':' ||
+				if ((Text[10] != ' ' && Text[10] != 'T') || !Detail::ReadDigits(Text, At, 2, H) || !Detail::ReadSign(Text, At, ':') ||
 				    !Detail::ReadDigits(Text, At, 2, M) || H > 23 || M > 59)
 				{
 					return false;
 				}
 				if (At < Text.size())
 				{
-					if (Text[At++] != ':' || !Detail::ReadDigits(Text, At, 2, S) || S > 59)
+					if (!Detail::ReadSign(Text, At, ':') || !Detail::ReadDigits(Text, At, 2, S) || S > 59)
 					{
 						return false;
 					}
@@ -672,11 +681,23 @@ namespace Strata
 		}
 		bool AsBool() const
 		{
-			return Raw.type == ST_FLOAT ? Raw.u.f != 0 : (Raw.type != ST_NULL && !IsText() && !IsIds() && Raw.u.i != 0);
+			return Raw.type == ST_FLOAT ? Raw.u.f != 0 : AsInt() != 0;
 		}
 		int64_t AsInt() const
 		{
-			return Raw.type == ST_FLOAT ? static_cast<int64_t>(Raw.u.f) : (Raw.type == ST_NULL || IsText() || IsIds() ? 0 : Raw.u.i);
+			switch (Raw.type)
+			{
+				case ST_FLOAT:
+					return static_cast<int64_t>(Raw.u.f);
+				case ST_BOOL:
+				case ST_INT:
+				case ST_REF:
+				case ST_DATE:
+				case ST_DATETIME:
+					return Raw.u.i;
+				default: // the others hold a pointer or nothing
+					return 0;
+			}
 		}
 		FDateValue AsDate() const
 		{
@@ -711,7 +732,8 @@ namespace Strata
 	inline const FValue UserId = EnvRef(ST_ENVREF_USER);
 	inline const FValue UserPartner = EnvRef(ST_ENVREF_PARTNER);
 	inline const FValue UserCompany = EnvRef(ST_ENVREF_COMPANY);
-	inline const FValue UserCompanies = EnvRef(ST_ENVREF_COMPANIES); // a list: with ST_IN or ST_NOT_IN
+	// A list: with ST_IN or ST_NOT_IN, or with ST_PARENT_OF for those companies and every one above them.
+	inline const FValue UserCompanies = EnvRef(ST_ENVREF_COMPANIES);
 
 	// What may be done to records, for CheckAccess and record rules (Odoo's perm_read, ...).
 	enum class EPerm : uint32_t
@@ -903,8 +925,8 @@ namespace Strata
 
 	public:
 		FRecordset() = default;
-		FRecordset(st_env* Env, st_rs Rs)
-			: EnvPtr(Env), Rs(Rs)
+		FRecordset(st_env* InEnv, st_rs InRs)
+			: EnvPtr(InEnv), Rs(InRs)
 		{
 		}
 
@@ -918,7 +940,7 @@ namespace Strata
 		}
 		st_id Id(uint32_t Index = 0) const
 		{
-			return Rs.cache->ids[Rs.rows[Index]];
+			return Index < Rs.n ? Rs.cache->ids[Rs.rows[Index]] : 0;
 		}
 		std::vector<st_id> Ids() const
 		{
@@ -1305,6 +1327,38 @@ namespace Strata
 		}
 
 	public:
+		// The fields declared with this attribute switched on ("tracking"), of those the user may see.
+		std::vector<std::string> FieldsWith(std::string_view Attr) const
+		{
+			const st_name* Names = nullptr;
+			uint32_t Count = 0;
+			if (!GApi->fields_with(EnvPtr, Rs, Detail::Intern(Attr), &Names, &Count)) // untested (never so): only a failure of the host itself
+			{
+				Detail::Raise(EnvPtr); // untested: only after a failure of the host itself
+			}
+			std::vector<std::string> Out;
+			for (uint32_t Index = 0; Index < Count; ++Index)
+			{
+				Out.push_back(Detail::NameStr(Names[Index]));
+			}
+			return Out;
+		}
+		// Those of these records that another user may read (or do `Perm` to), by that user's own
+		// rights and rules: whom a record may be given to, or shown to.
+		FRecordset AllowedFor(st_id Uid, EPerm Perm = EPerm::Read) const
+		{
+			const st_id* Found = nullptr;
+			uint32_t Count = 0;
+			if (!GApi->user_may(EnvPtr, Uid, Rs, static_cast<uint32_t>(Perm), &Found, &Count)) // untested (never so): only a failure of the database
+			{
+				Detail::Raise(EnvPtr); // untested: only after a failure of the database
+			}
+			return Browse(Found, Count);
+		}
+		FRecordset Browse(const std::vector<st_id>& Ids) const
+		{
+			return Browse(Ids.data(), static_cast<uint32_t>(Ids.size()));
+		}
 		FRecordset Browse(std::initializer_list<st_id> Ids) const
 		{
 			return Browse(Ids.begin(), static_cast<uint32_t>(Ids.size()));
@@ -1508,9 +1562,9 @@ namespace Strata
 
 	public:
 		FDomain() = default;
-		FDomain(std::initializer_list<FTerm> Terms)
+		FDomain(std::initializer_list<FTerm> InTerms)
 		{
-			for (const FTerm& Term : Terms)
+			for (const FTerm& Term : InTerms)
 			{
 				Where(Term.Field, Term.Op, Term.Value);
 			}
@@ -1519,6 +1573,28 @@ namespace Strata
 		{
 			Terms.push_back(st_term{Detail::Intern(Field), static_cast<uint32_t>(Op), Value.Raw});
 			return *this;
+		}
+		// The value every record has to have in `Field`: that of a condition "field = value" these
+		// conditions hold as a whole ("project_id", in the conditions of one project's board). Null without one.
+		FValue Fixed(std::string_view Field) const
+		{
+			const st_name Name = Detail::Intern(Field);
+			int Open = 0; // how many conditions still belong to an operator
+			for (const st_term& Term : Terms)
+			{
+				if (Term.op == ST_AND && Open == 0)
+				{
+					continue; // both its sides must hold
+				}
+				const bool bJoins = Term.op == ST_AND || Term.op == ST_OR;
+				if (Open == 0 && Term.op == ST_EQ && Term.field == Name)
+				{
+					return FValue(Term.value);
+				}
+				Open += bJoins ? (Open == 0 ? 2 : 1) : Term.op == ST_NOT ? (Open == 0 ? 1 : 0)
+				                                                         : (Open == 0 ? 0 : -1);
+			}
+			return FValue();
 		}
 		// For writing conditions the way Odoo does: ST_OR and ST_AND apply to the next
 		// two conditions, ST_NOT to the next one. Any() and Not() are easier to read.
@@ -1814,15 +1890,28 @@ namespace Strata
 				Detail::Raise(Ptr);
 			}
 		}
+		// The value of a setting an app declared (a field of res.config.settings or res.users.settings,
+		// by its name): the one kept for the company the work is done for, else its parent company's,
+		// else the one every company starts with. A user's setting is the one of the user at work.
+		//   Env().Setting("default_credit").AsFloat()      Env().Setting(Sale::DefaultCredit)
 		FValue Setting(std::string_view Key) const
 		{
 			st_value Value{};
-			GApi->setting_get(Ptr, Detail::Intern(Key), &Value);
+			if (!GApi->setting_get(Ptr, Detail::Intern(Key), &Value))
+			{
+				Detail::Raise(Ptr);
+			}
 			return FValue(Value);
 		}
+		template <class T>
+		T Setting(const TField<T>& Key) const;
+		// Sets one, for the same company or user. Outside sudo, only for someone who may change it on the screen.
 		void SetSetting(std::string_view Key, const FValue& Value) const
 		{
-			GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw);
+			if (!GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw))
+			{
+				Detail::Raise(Ptr);
+			}
 		}
 
 		// What travels with the work being done, as Odoo's context does: the company,
@@ -2176,6 +2265,12 @@ namespace Strata
 		using TRawFn = typename TAbi<R>::Raw(STRATA_CALL*)(st_call*, typename TAbi<A>::Raw...);
 	} // namespace Detail
 
+	template <class T>
+	T FEnv::Setting(const TField<T>& Key) const
+	{
+		return TAbi<T>::FromRaw(Ptr, TAbi<T>::FromValue(Ptr, Setting(Key.Text).Raw));
+	}
+
 	// ---- typed method keys -----------------------------------------------------
 	// TMethod<bool(FVals)> Write{"write"};   then   Write(Records, Vals)
 
@@ -2471,6 +2566,13 @@ namespace Strata
 		{
 			return Attr("default_method", FValue(Method));
 		}
+		// The columns of a board (a kanban view) grouped by this link, empty ones too, as Odoo's
+		// group_expand: a method that takes the board's conditions and gives the records that have a
+		// column whether or not anything is in it. They come in those records' own order.
+		FFieldSpec& GroupExpand(std::string_view Method)
+		{
+			return Attr("group_expand", FValue(Method));
+		}
 		// How many decimals a Float keeps: values are rounded to it, and the database stores them exactly.
 		FFieldSpec& Digits(int Decimals)
 		{
@@ -2565,13 +2667,58 @@ namespace Strata
 		{
 			return Attr("check_company", FValue(bOn));
 		}
+		// A mixin's One2many whose comodel is abstract: every model that takes the mixin gets a model of
+		// that shape for itself ("project.task" and "mail.message" make "project.task.message"), with a
+		// table of its own and a real link to the record, res_id. Who may read or change the record may
+		// read or change those, and they go with it.
+		FFieldSpec& OwnTable(bool bOn = true)
+		{
+			return Attr("own_table", FValue(bOn));
+		}
+		// Odoo's tracking=True: the chatter of the record tells every change of the field (app "mail").
+		FFieldSpec& Tracking(bool bOn = true)
+		{
+			return Attr("tracking", FValue(bOn));
+		}
+		// On a link to res.users: the people it names are the record's, so they follow it, and whoever
+		// is newly named is told (app "mail").
+		FFieldSpec& Assigns(bool bOn = true)
+		{
+			return Attr("assigns", FValue(bOn));
+		}
+		// Kept beside the record, not part of it (who follows it): writing nothing else leaves the
+		// record's write_date and write_uid as they are.
+		FFieldSpec& Aside(bool bOn = true)
+		{
+			return Attr("aside", FValue(bOn));
+		}
+		// The next three are for a setting: a field of res.config.settings or res.users.settings.
+		// One value for the whole database, not one per company.
+		FFieldSpec& ForDatabase(bool bOn = true)
+		{
+			return Attr("for_database", FValue(bOn));
+		}
+		// The ir.config_parameter key Odoo keeps it under: when the app is installed, a value found
+		// there becomes the setting's.
+		FFieldSpec& Replaces(std::string_view Key)
+		{
+			return Attr("replaces", FValue(Key));
+		}
+		// Odoo's implied_group, on a yes-or-no setting of the whole database: a role name
+		// ("base.group_multi_company") that views and fields list in groups=, and that everyone
+		// passes while the setting is on. No role is made and nobody is given one.
+		FFieldSpec& ImpliedGroup(std::string_view Role)
+		{
+			return Attr("implied_group", FValue(Role));
+		}
 		// Keeps a computed or related field in the database as well, so it can be
 		// searched. Without it the value is worked out when it is read.
 		FFieldSpec& Stored(bool bOn = true)
 		{
 			return Attr("store", FValue(bOn));
 		}
-		// The table holding a many2many's links, when the default name will not do, and
+		// The table holding a many2many's links, when the default name will not do (in a mixin a "%"
+		// in it stands for the table of the model that takes the mixin), and
 		// optionally its two columns, as Odoo's relation, column1 and column2: Column1
 		// holds this model's record, Column2 the linked one.
 		//   Many2many("res.groups").Relation("res_groups_users_rel", "uid", "gid")
@@ -2811,6 +2958,11 @@ namespace Strata
 			GApi->def_rule_on(Def, Detail::Intern(Key), Detail::Intern(Role), Mode);
 			return *this;
 		}
+		// Its records are made, changed and deleted by code alone, under Sudo(); a request only reads them.
+		FModelBuilder& ByCode(bool bOn = true)
+		{
+			return Attr("by_code", FValue(bOn));
+		}
 		// Off: the model does not keep create_date and write_date for its records.
 		FModelBuilder& LogAccess(bool bOn)
 		{
@@ -2914,11 +3066,6 @@ namespace Strata
 		// Model classes (see Model.h): App.Register<FSaleOrder, FSaleOrderLine>();
 		template <class... M>
 		FApp& Register();
-		FApp& Setting(std::string_view Key, const FValue& DefaultValue)
-		{
-			GApi->def_setting(Def, Detail::Intern(Key), DefaultValue.Raw);
-			return *this;
-		}
 	};
 
 	namespace Detail
@@ -3003,6 +3150,7 @@ namespace Strata
 		StrataDefineApp(App);                                                            \
 		StrataAppFiles(App);                                                             \
 	}                                                                                    \
+	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void);      \
 	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void)       \
 	{                                                                                    \
 		static const st_app_info Info = ::Strata::Detail::MakeInfo(                      \

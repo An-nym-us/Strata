@@ -103,7 +103,10 @@ export function parseXml(source) {
 // whose inside is not looked at (the list inside a one2many field belongs to
 // another model). It keeps its own list of what is left to look at instead of
 // calling itself per level, so a tree nested without end cannot run the stack out.
-export function findAll(node, tag, stopAt = []) {
+export const findAll = (node, tag, stopAt = []) => walk(node, stopAt).filter((child) => child.tag === tag)
+
+// Every element inside `node`, in the order the file has them.
+export function walk(node, stopAt = []) {
   const found = []
   const left = [...(node.children || [])].reverse()
   while (left.length) {
@@ -111,9 +114,7 @@ export function findAll(node, tag, stopAt = []) {
     if (!child.tag) {
       continue
     }
-    if (child.tag === tag) {
-      found.push(child)
-    }
+    found.push(child)
     if (!stopAt.includes(child.tag)) {
       for (let index = (child.children || []).length - 1; index >= 0; index -= 1) {
         left.push(child.children[index])

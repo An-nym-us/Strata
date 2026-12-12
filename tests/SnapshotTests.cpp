@@ -10,10 +10,12 @@
 #include <regex>
 #include <sstream>
 
+using namespace Strata;
+
 namespace
 {
 	// The apps that are shipped; the snapshots are of a database that has them all.
-	const FStrings Shipped{"contacts", "sale", "loyalty"};
+	const FStrings Shipped{"contacts", "sale", "loyalty", "project"};
 
 	// The external id of a record, or its name in quotes where it has none.
 	std::string IdOf(FEnv& Env, const FRecordset& Record)
@@ -24,7 +26,7 @@ namespace
 	std::string IdsText(FEnv& Env, const FRecordset& Records)
 	{
 		std::set<std::string> Names;
-		for (const FRecordset& Record : Records)
+		for (const FRecordset Record : Records)
 		{
 			Names.insert(IdOf(Env, Record));
 		}
@@ -55,21 +57,21 @@ namespace
 		std::set<std::string> Lines;
 		const auto Off = [](const FRecordset& Row)
 		{ return std::string(Row.Get("active").AsBool() ? "" : " (off)"); };
-		for (const FRecordset& Role : Every(Env, "res.groups"))
+		for (const FRecordset Role : Every(Env, "res.groups"))
 		{
 			Lines.insert("role    " + IdOf(Env, Role) + " includes [" + IdsText(Env, Role.Related("implied_ids")) + "] held by [" + IdsText(Env, Role.Related("user_ids")) + "]");
 		}
-		for (const FRecordset& Row : Every(Env, "ir.model.access"))
+		for (const FRecordset Row : Every(Env, "ir.model.access"))
 		{
 			const FRecordset Role = Row.Related("group_id");
 			Lines.insert("right   " + std::string(Row.Related("model_id").Get("model").AsStr()) + ": " + (Role.IsEmpty() ? "everyone" : IdOf(Env, Role)) + " " + std::string(Row.Get("mode").AsStr()) + " " + Perms(Row) + Off(Row));
 		}
-		for (const FRecordset& Rule : Every(Env, "ir.rule"))
+		for (const FRecordset Rule : Every(Env, "ir.rule"))
 		{
 			Lines.insert("rule    " + std::string(Rule.Related("model_id").Get("model").AsStr()) + ": " + IdOf(Env, Rule) + " for [" + IdsText(Env, Rule.Related("groups")) + "] " + Perms(Rule) + " where " +
 			             std::string(Rule.Get("domain_force").AsStr()) + Off(Rule));
 		}
-		for (const FRecordset& View : Every(Env, "ir.ui.view"))
+		for (const FRecordset View : Every(Env, "ir.ui.view"))
 		{
 			const std::string Arch(View.Get("arch").AsStr());
 			static const std::regex Named("groups=\"([^\"]*)\"");
@@ -86,7 +88,7 @@ namespace
 				{
 					continue;
 				}
-				for (const FRecordset& Row : Every(Env, Model->NameS.c_str()))
+				for (const FRecordset Row : Every(Env, Model->NameS.c_str()))
 				{
 					const FRecordset Roles = Row.Related(Core::NameOf(Field.Name));
 					if (!Roles.IsEmpty())
@@ -94,6 +96,14 @@ namespace
 						Lines.insert("shown   " + IdOf(Env, Row) + " to [" + IdsText(Env, Roles) + "]");
 					}
 				}
+			}
+			if (!Model->bAbstract && Model->bByCode)
+			{
+				Lines.insert("model   " + Model->NameS + " is written by its own methods alone, whatever the rights say");
+			}
+			if (!Model->bAbstract && Model->Through)
+			{
+				Lines.insert("model   " + Model->NameS + " is for whoever may open, or change, the record in its " + Core::NameOf(Model->Through));
 			}
 			for (const Core::FField& Field : Model->Fields)
 			{

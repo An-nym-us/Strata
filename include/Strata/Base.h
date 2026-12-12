@@ -13,7 +13,7 @@ namespace Strata::Base
 	inline TMethod<bool(FVals)> Write{"write"};
 	inline TMethod<bool()> Unlink{"unlink"};
 	inline TMethod<FRecordset(FDomain)> Search{"search"};
-	inline TMethod<int64_t(FDomain)> SearchCount{"search_count"}; // how many records a search would find; limit and offset do not apply
+	inline TMethod<int64_t(FDomain)> SearchCount{"search_count"}; // how many records a search would find; with a limit, counting stops there
 	inline TMethod<std::string_view()> DisplayName{"display_name"};
 	// A copy of each record, with the given values in place of the copied ones. Fields
 	// declared .Copy(false) start from their default; lines are copied when their field says .Copy(true).
@@ -130,20 +130,22 @@ namespace Strata
 		{
 			static int STRATA_CALL Fn(st_env* Env, st_rs Records, void* User) noexcept
 			{
+				int Done = 1; // said at the end: after a body that always throws, a return here could not be reached
 				try
 				{
 					(*static_cast<FBody*>(User))(FRecordset(Env, Records));
-					return 1;
 				}
 				catch (const std::exception& Exception)
 				{
 					Detail::Fail(Env, &Exception);
+					Done = 0;
 				}
 				catch (...)
 				{
 					Detail::Fail(Env, nullptr);
+					Done = 0;
 				}
-				return 0;
+				return Done;
 			}
 		};
 		const st_domain Raw = Conditions.Raw();

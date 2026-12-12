@@ -6,6 +6,7 @@ using namespace Strata;
 
 inline TMethod<int64_t()> Greeting{"greeting"}; // contacts declares it as returning text
 
+void StrataAppFiles(Strata::FApp&);
 void StrataAppFiles(Strata::FApp&)
 {
 }

@@ -20,7 +20,7 @@ globalThis.fetch = async (url, options) => {
 }
 
 const { api, session } = await import('../src/api.js')
-const { begin, changePassword, loadViews, logIn, logOut, state } = await import('../src/store.js')
+const { begin, changePassword, loadViews, logIn, logOut, state, sure } = await import('../src/store.js')
 const { problemText } = await import('../src/texts.js')
 
 const refusal = (status, code, message = 'refused') => [status, { error: { message, code } }]
@@ -155,4 +155,17 @@ test('logging out forgets what was read for the user', async () => {
   assert.equal(state.ready, false)
   assert.deepEqual(state.menus, [])
   assert.deepEqual(state.names, {})
+})
+
+test('a question asks its first sentence large, and answers whether to go on', async () => {
+  const asked = sure('Delete this record? This cannot be undone.', 'Delete', true)
+  const { title, text, go, hard, reply } = state.question
+  assert.deepEqual([title, text, go, hard], ['Delete this record?', 'This cannot be undone.', 'Delete', true])
+  reply(false)
+  assert.equal(await asked, false)
+  assert.equal(state.question, null)
+  const again = sure('Take it away?', 'Go on')
+  assert.equal(state.question.text, '')
+  state.question.reply(true)
+  assert.equal(await again, true)
 })

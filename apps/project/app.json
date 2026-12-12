@@ -1,0 +1,7 @@
+{
+  "name": "project",
+  "version": "1.0",
+  "summary": "Projects, their tasks and the stages they go through",
+  "depends": ["contacts"],
+  "data": ["security/project_security.xml", "security/ir.model.access.csv", "views/project_views.xml"]
+}

@@ -368,20 +368,22 @@ namespace Strata::Core::Crypto
 		if (Parts.size() == 6 && Parts[0].empty() && Parts[1] == "argon2id" && Parts[2] == "v=19")
 		{ // $argon2id$v=19$m=..,t=..,p=..$salt$hash
 			uint32_t Memory = 0, Passes = 0, Lanes = 0;
-			std::string_view Costs = Parts[3];
-			for (std::string_view Cost : {std::string_view("m="), std::string_view("t="), std::string_view("p=")})
+			struct FCost
 			{
-				if (Costs.substr(0, 2) != Cost)
+				std::string_view Name;
+				uint32_t Most;
+				uint32_t& Into;
+			};
+			std::string_view Costs = Parts[3];
+			for (const FCost& Cost : {FCost{"m=", MostMemoryKiB, Memory}, FCost{"t=", MostPasses, Passes}, FCost{"p=", MostLanes, Lanes}})
+			{
+				if (Costs.substr(0, 2) != Cost.Name)
 				{
 					return false;
 				}
 				const size_t End = Costs.find(',');
 				const std::string_view Value = Costs.substr(2, End == std::string_view::npos ? std::string_view::npos : End - 2);
-				uint32_t& Into = Cost[0] == 'm' ? Memory : Cost[0] == 't' ? Passes
-				                                                          : Lanes;
-				if (!Number(Value, Cost[0] == 'm' ? MostMemoryKiB : Cost[0] == 't' ? MostPasses
-				                                                                   : MostLanes,
-				            Into))
+				if (!Number(Value, Cost.Most, Cost.Into))
 				{
 					return false;
 				}

@@ -12,12 +12,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* A size as 64 bits, and the null pointer, in the words of either language. */
+#ifdef __cplusplus
+#	define STRATA_SIZE64(T) static_cast<uint64_t>(sizeof(T))
+#	define STRATA_NULL nullptr
+#else
+#	define STRATA_SIZE64(T) ((uint64_t)sizeof(T))
+#	define STRATA_NULL 0
+#endif
 #ifdef __cplusplus
 extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 13u
+#define STRATA_ABI_VERSION 14u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -228,7 +236,7 @@ extern "C"
 		uint32_t i;
 		if (!name)
 		{
-			return 0;
+			return STRATA_NULL;
 		}
 		i = st_slot_hash(name) & m->fmask;
 		for (;;)
@@ -240,7 +248,7 @@ extern "C"
 			}
 			if (s->name == 0)
 			{
-				return 0;
+				return STRATA_NULL;
 			}
 			i = (i + 1) & m->fmask;
 		}
@@ -435,7 +443,6 @@ extern "C"
 		void(STRATA_CALL* def_service)(st_appdef* app, st_name name, uint32_t scope, st_service_new make, st_service_free free_);
 		void(STRATA_CALL* def_hook)(st_appdef* app, uint32_t kind, st_hook_fn fn);
 		void(STRATA_CALL* def_subscribe)(st_appdef* app, st_name event, st_event_fn fn, void* user);
-		void(STRATA_CALL* def_setting)(st_appdef* app, st_name key, st_value default_value);
 		void(STRATA_CALL* def_fail)(st_appdef* app, const char* msg, uint64_t len);
 
 		/* records */
@@ -461,8 +468,8 @@ extern "C"
 		int(STRATA_CALL* call_dynamic)(st_env* env, st_rs self, st_name method, const st_value* args, uint32_t nargs, st_value* ret);
 		void*(STRATA_CALL* service)(st_env* env, st_name name);
 		void(STRATA_CALL* emit)(st_env* env, st_name event, const st_value* args, uint32_t nargs);
-		int(STRATA_CALL* setting_get)(st_env* env, st_name key, st_value* out);
-		void(STRATA_CALL* setting_set)(st_env* env, st_name key, st_value value);
+		int(STRATA_CALL* setting_get)(st_env* env, st_name key, st_value* out);  /* 0: refused, see get_error */
+		int(STRATA_CALL* setting_set)(st_env* env, st_name key, st_value value); /* 0: refused, see get_error */
 		void(STRATA_CALL* log)(int level, const char* msg, uint64_t len);
 
 		/* the records a many2one, one2many or many2many field of one record refers to */
@@ -534,6 +541,13 @@ extern "C"
 		                            uint32_t flags);
 		/* Switches the rule `key` (this app's, or "<app>.<key>") on for the role with this external id; `mode` is an st_rule_mode. */
 		void(STRATA_CALL* def_rule_on)(st_modeldef* m, st_name key, st_name role_xmlid, uint32_t mode);
+
+		/* The names of the model's fields declared with the attribute `attr` switched on (an app's own
+		   attribute, or one of the framework's), of those the environment's user may see. 0: see get_error. */
+		int(STRATA_CALL* fields_with)(st_env* env, st_rs model, st_name attr, const st_name** names, uint32_t* count);
+		/* The ids of those of `records` that the user `uid` may do `perm` (one st_perm) to, by that user's
+		   own rights and record rules, whoever the environment works for. 0: see get_error. */
+		int(STRATA_CALL* user_may)(st_env* env, st_id uid, st_rs records, uint32_t perm, const st_id** ids, uint32_t* count);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */
@@ -560,10 +574,10 @@ extern "C"
 	} st_app_info;
 
 /* Fingerprint of the struct layouts above, compared during the handshake. */
-#define STRATA_LAYOUT_HASH                                                                                     \
-	((uint64_t)sizeof(st_value) | ((uint64_t)sizeof(st_call) << 8) | ((uint64_t)sizeof(st_model) << 16) |      \
-	 ((uint64_t)sizeof(st_rs) << 24) | ((uint64_t)sizeof(st_cache) << 32) | ((uint64_t)sizeof(st_env) << 40) | \
-	 ((uint64_t)sizeof(st_host_api) << 48))
+#define STRATA_LAYOUT_HASH                                                                            \
+	(STRATA_SIZE64(st_value) | (STRATA_SIZE64(st_call) << 8) | (STRATA_SIZE64(st_model) << 16) |      \
+	 (STRATA_SIZE64(st_rs) << 24) | (STRATA_SIZE64(st_cache) << 32) | (STRATA_SIZE64(st_env) << 40) | \
+	 (STRATA_SIZE64(st_host_api) << 48))
 
 /* The one symbol the host looks for in a mounted library. */
 #define STRATA_ENTRY_SYMBOL "strata_app_entry"

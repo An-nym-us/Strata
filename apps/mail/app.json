@@ -1,0 +1,7 @@
+{
+  "name": "mail",
+  "version": "1.0",
+  "summary": "Comments, changes and planned activities on any record",
+  "depends": [],
+  "data": ["security/ir.model.access.csv", "data/mail_activity_type_data.xml"]
+}

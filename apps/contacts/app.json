@@ -2,6 +2,6 @@
   "name": "contacts",
   "version": "1.0",
   "summary": "People and companies",
-  "depends": [],
+  "depends": ["mail"],
   "data": ["security/ir.model.access.csv", "data/res.partner.tag.csv", "views/partner_views.xml"]
 }

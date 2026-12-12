@@ -6,14 +6,15 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { session } from '../api.js'
-import { attempt, begin, logOut, menuRoute, setLanguage, setTheme, state } from '../store.js'
+import { answer, attempt, begin, chooseTheme, logOut, menuRoute, setLanguage, state } from '../store.js'
+import BarNotices from './BarNotices.vue'
 import CompanyPicker from './CompanyPicker.vue'
 import Login from './Login.vue'
 import Password from './Password.vue'
 
 export default {
   name: 'App',
-  components: { CompanyPicker, Login, Password },
+  components: { BarNotices, CompanyPicker, Login, Password },
   setup() {
     const route = useRoute()
     const router = useRouter()
@@ -38,7 +39,7 @@ export default {
       }
     }
     const onHome = computed(() => route.name === 'home')
-    const switchTheme = () => setTheme(session.theme === 'dark' ? 'light' : 'dark')
+    const switchTheme = () => chooseTheme(session.theme === 'dark' ? 'light' : 'dark')
     const screen = computed(() => {
       if (session.asked && !session.user) {
         return 'login'
@@ -52,7 +53,8 @@ export default {
         await router.push({ name: 'home' })
       })
     const account = () => router.push({ name: 'account' })
-    return { state, session, root, problem, onHome, screen, isCurrent, chooseLanguage, switchTheme, leave, account, menuRoute }
+    const preferences = () => router.push({ name: 'preferences' })
+    return { state, session, root, problem, onHome, screen, isCurrent, chooseLanguage, switchTheme, leave, account, preferences, menuRoute, answer }
   },
 }
 </script>
@@ -88,7 +90,8 @@ export default {
       </template>
     </nav>
     <span class="bar-space"></span>
-    <company-picker v-if="session.user && (session.user.companies || []).length > 1"></company-picker>
+    <bar-notices v-if="state.inbox && state.ready"></bar-notices>
+    <company-picker v-if="session.user && session.user.multi_company && (session.user.companies || []).length > 1"></company-picker>
     <button class="bar-theme" type="button" :title="session.theme === 'dark' ? t('Switch to light') : t('Switch to dark')" :aria-label="session.theme === 'dark' ? t('Switch to light') : t('Switch to dark')" @click="switchTheme">{{ session.theme === 'dark' ? '☀' : '☾' }}</button>
     <label v-if="state.languages.length" class="bar-lang">
       <span class="sr">{{ t('Language') }}</span>
@@ -100,13 +103,18 @@ export default {
     <div v-if="session.user" class="bar-drop bar-user">
       <button class="bar-link" type="button">{{ session.user.name }} ▾</button>
       <div class="bar-drop-list">
+        <button class="bar-drop-item" type="button" @click="preferences">{{ t('Preferences') }}</button>
         <button class="bar-drop-item" type="button" @click="account">{{ t('My account') }}</button>
         <button class="bar-drop-item" type="button" @click="session.changing = true">{{ t('Change password') }}</button>
         <button class="bar-drop-item" type="button" @click="leave">{{ t('Log out') }}</button>
       </div>
     </div>
   </header>
-  <div v-if="state.message" class="message" :class="state.message.kind" role="status" @click="state.message = null">{{ state.message.text }}</div>
+  <dialog-box v-if="state.question" :title="state.question.title" @close="state.question.reply(false)">
+    <p>{{ state.question.text }}</p>
+    <template #foot><span class="grow"></span><button class="btn quiet" type="button" @click="state.question.reply(false)">{{ t('Cancel') }}</button><button v-focus class="btn" :class="state.question.hard ? 'danger' : 'primary'" type="button" @click="state.question.reply(true)">{{ state.question.go }}</button></template>
+  </dialog-box>
+  <div v-if="state.message" class="message" :class="state.message.kind" role="status" @click="state.message = null">{{ state.message.text }}<button v-if="state.message.also" class="message-undo" type="button" @click.stop="answer('also')">{{ state.message.also.label }}</button><button v-if="state.message.undo" class="message-undo" type="button" @click.stop="answer('undo')">{{ t('Undo') }}</button></div>
   <main class="page" :data-slide="state.slide">
     <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
     <div v-else-if="!state.ready" class="empty">{{ t('Loading...') }}</div>

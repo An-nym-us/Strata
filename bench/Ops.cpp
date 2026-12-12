@@ -147,12 +147,14 @@ int main(int ArgCount, char** Args)
 	{
 		if (!Host::RegisterStatic(Entry, Err))
 		{
-			return std::printf("could not start: %s\n", Err.c_str()), 1;
+			std::printf("could not start: %s\n", Err.c_str());
+			return 1;
 		}
 	}
 	if (!Host::Open("postgres[" + Schema + "]:" + Settings, Err) || !Host::Install({"ops3"}, Err))
 	{
-		return std::printf("could not start: %s\n", Err.c_str()), 1;
+		std::printf("could not start: %s\n", Err.c_str());
+		return 1;
 	}
 	std::printf("ops.entry with %lld records, in PostgreSQL (schema %s); each line is the quickest of five\n", static_cast<long long>(Rows), Schema.c_str());
 

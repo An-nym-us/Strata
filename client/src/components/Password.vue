@@ -40,7 +40,9 @@ export default {
         session.changing = false
       }
     }
-    return { old, fresh, again, problem, busy, asked, submit, leave }
+    // The fewest characters the server takes, as its settings have it.
+    const least = computed(() => (session.user && session.user.settings && session.user.settings.password_minlength) || 8)
+    return { old, fresh, again, problem, busy, asked, least, submit, leave }
   },
 }
 </script>
@@ -55,8 +57,8 @@ export default {
   </label>
   <label class="entry-field">
     <span>{{ t('New password') }}</span>
-    <input v-model="fresh" class="f-input" name="new" type="password" autocomplete="new-password" minlength="8" v-focus="asked" required>
-    <small class="muted">{{ t('8 characters or more.') }}</small>
+    <input v-model="fresh" class="f-input" name="new" type="password" autocomplete="new-password" :minlength="least" v-focus="asked" required>
+    <small class="muted">{{ t('{0} characters or more.', least) }}</small>
   </label>
   <label class="entry-field">
     <span>{{ t('New password, again') }}</span>

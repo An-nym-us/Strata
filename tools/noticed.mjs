@@ -4,14 +4,20 @@
 //   node tools/noticed.mjs --since <commit>  the lines changed since then
 //   node tools/noticed.mjs --whole           every line (hours); --files <pattern> only those files
 //   --tests                                  with --whole: also the tests that notice no break at all
+//   --open                                   only what no test noticed the last time, and what is new: while
+//                                            working through them (the check itself asks about every one)
 //   --keep <file>                            also writes what was found there, as JSON
 //
 // Every way to break those lines (tools/breaks.mjs) is built in at once, in a copy of the project
 // beside the build folder, each switched on by a number while a test runs. A first run of every test
-// records which breaks it passes by; each break then only needs those tests. A break no test notices
-// fails the check, and there are two ways past it: a test that does notice, or, where breaking the
-// line changes nothing a test could see, the reason in a comment on the line or the one above:
+// records which breaks it passes by; each break then only needs those tests. The few most likely to
+// notice it are asked first; what is left is asked of every test that passes by, many breaks at once:
+// a test that still passes notices none of them, one that fails is asked again with half of them, and
+// so on down to the one. A break no test notices fails the check, and there are two ways past it: a
+// test that does notice, or, where breaking the line changes nothing a test could see, the reason in
+// a comment on the line or the one above, for every break of the line or only for those named:
 //   // untested: <why>
+//   // untested (always so): <why>
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -27,11 +33,15 @@ const build = process.env.STRATA_BUILD_DIR || join(root, 'build')
 const copy = `${build}-noticed-source`
 const out = `${build}-noticed`
 const notes = join(out, 'reached')
+const last = join(out, 'last.json') // which test noticed each break the last time, as [key, test]
 // The code that ships. Apps' declarations (fields, rules, rights) are watched by the snapshots and by
 // the checks made from the lists (tests/SnapshotTests.cpp, tests/EveryModelTests.cpp).
 const ours = (file) => /^(src|include\/Strata|apps)\/.*\.(h|cpp)$/.test(file)
 // The command line and the printing around it are tried by hand and by the demo, not by strata_tests.
-const apart = { 'src/Cli.cpp': 'the command line: strata_tests does not link it' }
+const apart = {
+  'src/Cli.cpp': 'the command line: strata_tests does not link it',
+  'apps/project_demo/ProjectDemo.cpp': 'made-up records to look at: which task falls in which stage is a throw of dice',
+}
 
 const say = (text) => console.log(text)
 const stop = (text) => {
@@ -54,11 +64,32 @@ function changedLines(file, since) {
   return lines
 }
 
-// The breaks to try, and how many were set aside by a written reason.
+// The lines that are only built on Linux: what stands under the `#else` of a question for Windows. The
+// breaks are built in on Windows, so no test here can pass by them; they are counted and said.
+function linuxLines(text) {
+  const lines = new Set()
+  const open = [] // of each #if around this line: whether it asks for Windows, and whether its #else is here
+  for (const [at, line] of text.split('\n').entries()) {
+    const [, word, what = ''] = /^\s*#\s*(if|ifdef|ifndef|else|endif)\b(.*)/.exec(line) ?? []
+    if (word === 'endif') {
+      open.pop()
+    } else if (word === 'else') {
+      open.at(-1).other = true
+    } else if (word) {
+      open.push({ windows: word !== 'ifndef' && /\b_WIN32\b/.test(what), other: false })
+    } else if (open.some((one) => one.windows && one.other)) {
+      lines.add(at + 1)
+    }
+  }
+  return lines
+}
+
+// The breaks to try, and how many were set aside by a written reason or can only be tried on Linux.
 function chosenBreaks() {
   const since = option('--since') || 'HEAD'
   const breaks = []
   let excused = 0
+  let onLinux = 0
   for (const file of projectFiles().filter((one) => ours(one) && !apart[one] && (!only || only.test(one)))) {
     const lines = whole ? null : changedLines(file, since)
     if (lines && !lines.size) {
@@ -66,19 +97,23 @@ function chosenBreaks() {
     }
     const text = read(file)
     const said = text.split('\n')
-    const reason = (line) => /\/\/ untested: \S/.test(said[line - 1] || '') || /^\s*\/\/ untested: \S/.test(said[line - 2] || '')
+    const reasonIn = (found, what) => found && (!found[1] || found[1].split('; ').some((kind) => what.startsWith(kind)))
+    const reason = ({ line, what }) => reasonIn(/\/\/ untested(?: \((.+?)\))?: \S/.exec(said[line - 1] || ''), what) || reasonIn(/^\s*\/\/ untested(?: \((.+?)\))?: \S/.exec(said[line - 2] || ''), what)
+    const elsewhere = linuxLines(text)
     for (const one of breaksOf(text)) {
       if (lines && !lines.has(one.line)) {
         continue
       }
-      if (reason(one.line)) {
+      if (elsewhere.has(one.line)) {
+        onLinux += 1
+      } else if (reason(one)) {
         excused += 1
       } else {
         breaks.push({ ...one, file, id: breaks.length })
       }
     }
   }
-  return { breaks, excused }
+  return { breaks, excused, onLinux }
 }
 
 // What every file of the copy starts with: which break is on, and, in the first run, which were passed by.
@@ -92,7 +127,7 @@ const header = `// Put in front of every file by tools/noticed.mjs.
 #include <vector>
 struct FStrataBreaks
 {
-	int On = -1;
+	std::vector<char> On;
 	std::string Folder;
 	std::vector<char> Passed;
 	static std::string Setting(const char* Name)
@@ -109,8 +144,12 @@ struct FStrataBreaks
 	}
 	FStrataBreaks()
 	{
-		const std::string Number = Setting("STRATA_BREAK");
-		On = Number.empty() ? -1 : std::atoi(Number.c_str());
+		On.resize(100000);
+		const std::string Numbers = Setting("STRATA_BREAK"); // "12" or "12,40,41"
+		for (size_t At = 0; At < Numbers.size(); At = Numbers.find(',', At) == std::string::npos ? Numbers.size() : Numbers.find(',', At) + 1)
+		{
+			On[std::atoi(Numbers.c_str() + At)] = 1;
+		}
 		Folder = Setting("STRATA_BREAKS_PASSED");
 		Passed.resize(Folder.empty() ? 0 : 100000);
 	}
@@ -138,7 +177,7 @@ inline bool StrataBreakNow(int Id)
 	{
 		GStrataBreaks.Passed[Id] = 1;
 	}
-	return Id == GStrataBreaks.On;
+	return GStrataBreaks.On[Id] != 0;
 }
 constexpr bool StrataBreak(int Id)
 {
@@ -244,8 +283,11 @@ function buildWith(breaks) {
 
 const began = Date.now()
 const minutes = () => `${((Date.now() - began) / 60000).toFixed(1)} min`
-const { breaks: all, excused } = chosenBreaks()
-const excuse = excused ? `, ${excused} set aside by a written reason` : ''
+const { breaks: chosen, excused, onLinux } = chosenBreaks()
+const keyOf = (one) => [one.file, one.what, one.text].join('|')
+const before = new Map(existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')) : [])
+const all = process.argv.includes('--open') ? chosen.filter((one) => !before.has(keyOf(one))) : chosen
+const excuse = (excused ? `, ${excused} set aside by a written reason` : '') + (onLinux ? `, ${onLinux} in code that is only built on Linux, not tried` : '')
 if (!all.length) {
   say(`noticed: nothing to break in the changed lines${excuse}`)
   process.exit(0)
@@ -286,29 +328,114 @@ if (broken.length) {
   stop(`${broken.length} tests fail with nothing broken: ${broken.slice(0, 5).map((one) => `${one.name} (${one.store.name})`).join('; ')}`)
 }
 
-// Each break: the tests that pass by it, the quickest first, in memory before PostgreSQL, until one fails.
+// Each break: the tests that pass by it until one fails. First the one that noticed it the last time,
+// then those that noticed a break near it, then those that pass by the most of that file's code which few
+// others pass by (the tests written for it), in memory before PostgreSQL.
+// What is known is written down as it is found, so that a run that is stopped was not for nothing.
+const keepNotes = () => writeFileSync(last, JSON.stringify([...before]))
+const MOST = { memory: 5, postgres: 2 } // tests asked about one break by itself
+const byFile = Map.groupBy(breaks, (one) => one.file)
+// How much a test is about a stretch of code: what few other tests pass by counts for more than what all of them do.
+const passers = new Map(breaks.map((one) => [one.id, tries.filter((test) => test.breaks.has(one.id)).length]))
+const worth = (around, test) => around.reduce((sum, each) => sum + (test.breaks.has(each.id) ? 1 / passers.get(each.id) : 0), 0)
+const noticers = new Map() // by file: [{ line, name }]
+const likely = (one, test) => {
+  if (before.get(keyOf(one)) === test.name) {
+    return -1
+  }
+  const near = (noticers.get(one.file) || []).filter((each) => each.name === test.name).map((each) => Math.abs(each.line - one.line))
+  return Math.min(100, ...near) // farther away it says nothing
+}
+const failsWith = async (test, some) => (await runTest(program, test.at, [], { ...base, ...test.store.env, STRATA_BREAK: some.map((one) => one.id).join(',') }, test.ms * 8 + 15000)).failed > 0
+const noticedBy = (one, test) => {
+  one.noticed.push(test.name)
+  before.set(keyOf(one), test.name)
+  noticers.set(one.file, [...(noticers.get(one.file) || []), { line: one.line, name: test.name }])
+}
 let done = 0
 await inParallel(
   breaks.map((one) => async () => {
     const all = tries.filter((test) => test.breaks.has(one.id))
+    const around = byFile.get(one.file)
     // Over the whole code PostgreSQL is asked only about what memory never reaches: it would double the hours.
-    const reached = (whole && all.some((test) => !test.place) ? all.filter((test) => !test.place) : all).sort((a, b) => a.place - b.place || a.ms - b.ms)
-    one.reached = new Set(reached.map((test) => test.name)).size
+    const ranked = (whole && all.some((test) => !test.place) ? all.filter((test) => !test.place) : all).map((test) => ({ test, near: likely(one, test), worth: worth(around, test) })).sort((a, b) => a.near - b.near || a.test.place - b.test.place || b.worth - a.worth).map(({ test }) => test)
+    const reached = [...ranked.filter((test) => !test.place).slice(0, MOST.memory), ...ranked.filter((test) => test.place).slice(0, MOST.postgres)]
+    one.reached = new Set(ranked.map((test) => test.name)).size
     one.noticed = []
     for (const test of reached) {
-      const result = await runTest(program, test.at, [], { ...base, ...test.store.env, STRATA_BREAK: String(one.id) }, test.ms * 8 + 15000)
-      if (result.failed) {
-        one.noticed.push(test.name)
+      if (await failsWith(test, [one])) {
+        noticedBy(one, test)
         break
       }
     }
     done += 1
-    if (done % 500 === 0) {
+    if (done % 100 === 0) {
       say(`  ${done} of ${breaks.length} tried, ${minutes()}`)
+      keepNotes()
     }
   }),
   width(),
 )
+
+// What none of those noticed is asked of every test that passes by it, in halves (see above).
+const open = (some) => some.filter((one) => !one.noticed.length)
+say(`  ${open(breaks).length} of ${breaks.length} go on to every test that passes by them, ${minutes()}`)
+const ask = async (test, some) => {
+  const left = open(some) // another test may have noticed some meanwhile
+  if (!left.length || !(await failsWith(test, left))) {
+    return
+  }
+  if (left.length === 1) {
+    noticedBy(left[0], test)
+    return
+  }
+  const half = Math.ceil(left.length / 2)
+  await ask(test, left.slice(0, half))
+  await ask(test, left.slice(half))
+}
+// Of one line's breaks only the first that is switched on does anything, so no two of them are asked together.
+const layersOf = (some) => {
+  const layers = []
+  const seen = new Map()
+  for (const one of some) {
+    const place = `${one.file}:${one.line}`
+    const nth = seen.get(place) || 0
+    seen.set(place, nth + 1)
+    layers[nth] = [...(layers[nth] || []), one]
+  }
+  return layers
+}
+let asked = 0
+await inParallel(
+  // The quick ones first, so that little is left for the slow.
+  tries.filter((test) => !whole || !test.place).sort((a, b) => a.ms - b.ms).map((test) => async () => {
+    for (const layer of layersOf(breaks.filter((one) => test.breaks.has(one.id)))) {
+      await ask(test, layer)
+    }
+    asked += 1
+    if (asked % 50 === 0) {
+      say(`  ${asked} of ${tries.length} tests asked, ${open(breaks).length} breaks left, ${minutes()}`)
+      keepNotes()
+    }
+  }),
+  width(),
+)
+// Asked together, one break can still hide another (a step left out that leads to it): what is left is asked by
+// itself of the 25 quickest tests that pass by.
+const rest = open(breaks)
+say(`  ${rest.length} are asked one by one, ${minutes()}`)
+await inParallel(
+  rest.flatMap((one) => tries.filter((test) => test.breaks.has(one.id) && (!whole || !test.place)).sort((a, b) => a.ms - b.ms).slice(0, 25).map((test) => async () => {
+    if (!one.noticed.length && (await failsWith(test, [one]))) {
+      noticedBy(one, test)
+    }
+  })),
+  width(),
+)
+for (const one of open(breaks)) {
+  before.delete(keyOf(one))
+  say(`  NOT NOTICED ${one.file}:${one.line} ${one.what}: ${one.text.slice(0, 120)} (${one.reached ? `${one.reached} tests pass by it` : 'no test comes here'})`)
+}
 
 // A test that was never the first to notice: does it notice anything it passes by?
 const idle = []
@@ -333,10 +460,8 @@ if (process.argv.includes('--tests')) {
   idle.forEach((name) => say(`  NOTICES NOTHING ${name}`))
 }
 
+keepNotes()
 const missed = breaks.filter((one) => !one.noticed.length)
-for (const one of missed) {
-  say(`  NOT NOTICED ${one.file}:${one.line} ${one.what}: ${one.text.slice(0, 120)} (${one.reached ? `${one.reached} tests pass by it` : 'no test comes here'})`)
-}
 if (option('--keep')) {
   writeFileSync(option('--keep'), JSON.stringify({ tests: names, idle, breaks: breaks.map(({ file, line, what, text, kind, reached, noticed }) => ({ file, line, what, text, kind, reached, noticed })) }, null, 1))
 }

@@ -6,6 +6,7 @@
 
 namespace Sale
 {
+	inline Strata::TField<double> DefaultCredit{"default_credit"}; // a setting
 	inline Strata::TField<double> CreditLimit{"credit_limit"};
 	inline Strata::TField<int64_t> PartnerId{"partner_id"};
 	inline Strata::TField<double> Amount{"amount"};
@@ -34,6 +35,15 @@ namespace Sale
 // Texts people read are written with LOCTEXT: the English here is the source,
 // and i18n/fr.po holds the French for each key (`strata gather` keeps it in line).
 #define LOCTEXT_NAMESPACE "Sale"
+
+// class ResConfigSettings(models.TransientModel):
+//     _inherit = 'res.config.settings'
+//
+// What the app lets an administrator choose, each kept per company.
+struct FSaleSettings : Strata::TExtend<FSaleSettings, Strata::FResConfigSettings>
+{
+	Strata::FFloat DefaultCredit = Float("default_credit").String("Default credit limit").Help("The credit limit a new customer starts with. It can be changed on each customer.").Default(100.0);
+};
 
 // class SaleOrderLine(models.Model):
 //     _name = 'sale.order.line'
@@ -64,12 +74,18 @@ struct FSaleOrderLine : Strata::TModel<FSaleOrderLine>
 // Email, Kind and the rest are members here as well.
 struct FSalePartner : Strata::TExtend<FSalePartner, FContactsPartner>
 {
-	Strata::FFloat CreditLimit = Float("credit_limit").String("Credit limit").Default(100.0);
+	Strata::FFloat CreditLimit = Float("credit_limit").String("Credit limit").DefaultFrom("sale_default_credit");
 	// Declared again: one more choice, and it may no longer be left empty.
 	Strata::FSelection Kind = Selection("kind").SelectionAdd({{"reseller", "Reseller"}}).Required();
 	Strata::FOne2many OrderIds = One2many("order_ids", "sale.order", "partner_id");
 	// Worked out from the orders' totals, which are themselves worked out from their lines.
 	Strata::FFloat Revenue = Float("revenue").Compute("sale_compute_revenue").Depends({"order_ids.total_amount"}).Store().Groups("sale.group_sale_salesman");
+
+	STRATA_METHOD("sale_default_credit", StartingCredit)
+	Strata::FValue StartingCredit_Implementation()
+	{
+		return Env().Setting("default_credit");
+	}
 
 	STRATA_METHOD("sale_compute_revenue", ComputeRevenue)
 	void ComputeRevenue_Implementation()
@@ -101,18 +117,19 @@ struct FSalePartner : Strata::TExtend<FSalePartner, FContactsPartner>
 struct FSaleOrder : Strata::TModel<FSaleOrder>
 {
 	static constexpr auto _name = "sale.order";
+	static constexpr auto _inherit = "mail.thread, mail.activity.mixin";
 	static constexpr auto _description = "Sales order";
 
 	Strata::FChar Name = Char("name").String("Order Reference").Required().Default("New").Copy(false);
-	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict).CheckCompany(); // a customer with orders cannot be deleted; one the order's company shares
-	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                                            // charged on top of the lines
-	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft");
+	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict).CheckCompany().Tracking(); // a customer with orders cannot be deleted; one the order's company shares
+	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                                                       // charged on top of the lines
+	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft").Tracking();
 	Strata::TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");
 	// Kept up to date whenever a line is added, removed, moved or repriced; stored, so it can be searched.
-	Strata::FFloat TotalAmount = Float("total_amount").Compute("sale_compute_total").Depends({"line_ids.price"}).Store();
+	Strata::FFloat TotalAmount = Float("total_amount").Compute("sale_compute_total").Depends({"line_ids.price"}).Store().Tracking();
 	Strata::FChar PartnerEmail = Char("partner_email").Related("partner_id.email");
 	// Who sells it, and for which company: what the record rules below choose by.
-	Strata::FMany2one UserId = Many2one("user_id", "res.users").String("Salesperson").DefaultFrom("sale_default_user");
+	Strata::FMany2one UserId = Many2one("user_id", "res.users").String("Salesperson").DefaultFrom("sale_default_user").Tracking().Assigns();
 	Strata::FMany2one CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company");
 
 	// The ir.rule rows of sale.order, with Odoo's ids (sale.<key>). The sentence is what an

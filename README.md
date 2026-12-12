@@ -12,13 +12,14 @@ The map of the source is [INDEX.md](INDEX.md): every folder, file and model, and
 above it. Both are written by `node tools/index.mjs` from the code, so they cannot drift from it.
 
 `third_party/` holds what was not written here: cpp-httplib 0.70.0 and nlohmann/json 3.12.0 (one header
-each, used by the server only) and pugixml 1.15 (views and data files).
+each, used by the server only), pugixml 1.15 (views and data files) and miniz 3.0.2 (the zip inside an Excel workbook).
 
 ## Build and test
 
 ```
 node tools/check.mjs                   # the quick checks: index, documents, repeats, format, client tests
 node tools/check.mjs --all --cross     # also builds everything and runs every test (Windows)
+tools\test.ps1 -Analyze                 # the static analyzers alone: cl /analyze, then clang-cl and clang-tidy
 ```
 
 In Visual Studio (2022 or newer): put a PostgreSQL for Windows (its `bin`, `include` and `lib` folders) in
@@ -38,6 +39,9 @@ python bench/compare_python.py   # the same measurements in Python, for comparis
 # bench/odoo: the million-row run done by a real Odoo 19, see "Beside Odoo 19"
 # strata_ops and bench/odoo/bench_ops.py: work on loaded records, beside Odoo 19
 ```
+
+Every build has every warning on and stops at the first one: `/Wall` with cl, `-Weverything` with clang-cl.
+The few left out are named in `cmake/StrataApp.cmake` and [.clang-tidy](.clang-tidy), each with its reason.
 
 [CLAUDE.md](CLAUDE.md) holds the working rules: look it up in the index before writing, comment what
 you write, run the check after.
@@ -283,7 +287,7 @@ cmake -S apps/todo -B build-todo -DSTRATA_ROOT=<this folder>
 ```
 
 Drop the resulting library in the folder the host mounts. The host looks for
-one symbol, `strata_app_entry`, checks the interface version (now 13) and data
+one symbol, `strata_app_entry`, checks the interface version (now 14) and data
 layout, and lets the app register its models. A library built for another
 interface version is refused with a message saying so; rebuild it.
 
@@ -332,7 +336,8 @@ Every model that holds records also has `create_date` and `write_date`, and
 them are ignored.
 A model with an `active` field hides the records where it is off from every
 search, unless the conditions name `active`, the search is made
-`.WithArchived()`, or the context has `active_test` off.
+`.WithArchived()`, or the context has `active_test` off. A list of links (many2many, one2many) leaves them out
+the same way, in code and on every screen; a new list written in its place leaves the links to them as they are.
 
 ### Currencies, companies and context
 
@@ -636,7 +641,10 @@ Entries.ForEachBatch(FDomain{{"journal", ST_EQ, "CASH"}}, 20000, [](FBigEntry& B
 ```
 
 From outside: `create` takes a list in `"values"`, and `read_group` takes
-`"groupby"` and `"aggregates"`. `Host::SetMemoryLimit(Megabytes)` (or the
+`"groupby"` and `"aggregates"`: by any stored field, a date by `:day`, `:week`, `:month`,
+`:quarter` or `:year` (a moment by `:hour` too), or a many2many, where a record counts for each it is linked to.
+`"order": "amount:sum desc"` with `"limit"` gives the largest groups, and `"context": {"tz": "America/Chicago"}`
+says on whose clock a day begins. `Host::SetMemoryLimit(Megabytes)` (or the
 environment variable `STRATA_MEMORY_MB`) stops work that would hold more than
 that in one environment, with an error that says to go a batch at a time.
 
@@ -646,8 +654,8 @@ Release build:
 
 | What | Time | Rows a second |
 | --- | --- | --- |
-| create, one at a time | | 9,400 |
-| create, 10,000 to a call (`CreateMany`) | | 40,000 |
+| create, one at a time | | 55,000 |
+| create, 10,000 to a call (`CreateMany`) | | 54,000 |
 | count every row | 91 ms | |
 | count the rows of one journal since a day (indexed) | 58 ms | |
 | a page of 80 rows of one account, newest first, read | 11 ms | |
@@ -670,36 +678,33 @@ The same table (seven fields, four indexes), the same twelve steps and the same
 PostgreSQL server and database settings, with Odoo 19.0 (Python 3.13) doing the work
 through its ORM the way an Odoo developer writes it for speed: `create` with a
 list, `search_fetch`, `_read_group` ([bench/odoo](bench/odoo/bench_odoo.py)). Both
-work as the system user, so neither applies access rules. Measured on 2026-12-11,
-two runs each, taking turns; the figures are the mean of the two.
+work as the system user, so neither applies access rules. Odoo was measured on 2026-12-11,
+Strata again on 2026-12-12 after the work on saving, two runs each; the figures are the mean
+of the two.
 
 | What | Odoo 19 | Strata | Strata is |
 | --- | --- | --- | --- |
-| create, one at a time | 2,500 a second | 7,500 a second | 3.0 times faster |
-| create, 10,000 to a call | 13,800 a second | 33,500 a second | 2.4 times faster |
-| read two fields of every row in a loop | 380,000 a second | 753,000 a second | 2.0 times faster |
-| search and set one field on an eighth of the rows | 4.7 s | 3.1 s | 1.5 times faster |
-| change one field row by row on an eighth of the rows | 7.7 s | 2.5 s | 3.1 times faster |
-| delete an eighth of the rows, 50,000 at a time | 2.3 s | 0.68 s | 3.4 times faster |
+| create, one at a time | 2,500 a second | 55,000 a second | 22 times faster |
+| create, 10,000 to a call | 13,800 a second | 54,300 a second | 3.9 times faster |
+| read two fields of every row in a loop | 380,000 a second | 712,000 a second | 1.9 times faster |
+| search and set one field on an eighth of the rows | 4.7 s | 2.4 s | 2.0 times faster |
+| change one field row by row on an eighth of the rows | 7.7 s | 3.7 s (2.5 and 4.9) | 2.1 times faster |
+| delete an eighth of the rows, 50,000 at a time | 2.3 s | 1.0 s (0.8 and 1.2) | 2.3 times faster |
 | count rows of one journal since a day (indexed) | 85 ms | 72 ms | the same |
 | a page of 80 rows of one account, newest first, read | 8.9 ms | 7.8 ms | the same |
 | find one row by a field that is not indexed | 60 ms | 63 ms | the same |
 | totals per journal over every row | 105 ms | 97 ms | the same |
 | one journal's total per month | 67 ms | 68 ms | the same |
-| the whole run | 97 s | 40 s | 2.4 times faster |
+| the whole run | 97 s | 27 s | 3.6 times faster |
 | most memory held | 143 MB | 77 MB | a little over half |
 
 Where PostgreSQL does the work (counts, totals, a page, a search) there is nothing
 to choose between them: both send one statement and wait. Where the framework does
-the work, Strata is two to three and a half times faster, and no more than that,
-because most of those seconds are still PostgreSQL writing rows and indexes. "Count
-every row" is left out: straight after the load it measures PostgreSQL tidying up
-(84 ms for Odoo, 151 and 502 ms for Strata, whose load ends sooner).
-
-Strata's own figures here are lower than in the table above (7,500 single creates a
-second against 9,400): that table was measured before the compiler protections, the
-user fields every record now carries and the access checks. This table is the
-current one.
+the work, Strata is two to four times faster, and no more than that, because most of
+those seconds are PostgreSQL writing rows and indexes: 18 of the 27 seconds are the
+million rows going in. Records made one at a time are the exception: they wait in memory
+and go to the database together, so a loop costs what one call with a list does.
+"Count every row" is left out: straight after the load it measures PostgreSQL tidying up.
 
 ### Beside Odoo 19, on records already loaded
 
@@ -720,8 +725,8 @@ same totals.
 | filtered: keep the records a test says yes to | 584 ns | 47 ns | 12 times faster |
 | sorted: put the records in the order of a field | 1,400 ns | 142 ns | 9.9 times faster |
 | total of one field over the records | 575 ns | 2.1 ns | 270 times faster |
-| one write to every record, the computed field follows, saved | 31,300 ns | 22,700 ns | 1.4 times faster |
-| change each of 20,000 records in a loop, the computed field follows, saved | 77,800 ns | 25,300 ns | 3.1 times faster |
+| one write to every record, the computed field follows, saved | 31,300 ns | 17,600 ns | 1.8 times faster |
+| change each of 20,000 records in a loop, the computed field follows, saved | 77,800 ns | 23,900 ns | 3.3 times faster |
 
 Work on records in memory is 6 to 270 times faster. The two lines that end in a save are not:
 their time is rows going to PostgreSQL, and there Strata does no better than in the table
@@ -831,6 +836,83 @@ how often, and when next. `strata serve` runs the jobs that are due every
 minute, each in a transaction of its own; one that fails is undone and its
 error is kept on its record.
 
+### Settings
+
+What an administrator or a person chooses is a field of one of two models, declared like any
+other field. The values are rows of one table, `ir.setting`, so every setting of every app can
+be listed and searched.
+
+```cpp
+// _inherit = 'res.config.settings': kept per company, or for the whole database
+struct FSaleSettings : Strata::TExtend<FSaleSettings, Strata::FResConfigSettings>
+{
+    Strata::FFloat DefaultCredit = Float("default_credit").String("Default credit limit").Default(100.0);
+    Strata::FChar ApiToken = Char("sale_api_token").Secret();                                 // kept, used, never sent back
+    Strata::FChar ShopUrl = Char("sale_shop_url").ForDatabase().Replaces("sale.shop_url");    // takes over that system parameter's value
+};
+// _inherit = 'res.users.settings': each user's own
+Env().Setting("default_credit").AsFloat();   // for the company the work is done for
+Env().SetSetting("default_credit", 250.0);   // needs the right to change settings, unless under Sudo()
+```
+
+```mermaid
+flowchart LR
+    Ask["Env().Setting('default_credit')<br/>working in the branch Dallas"] --> Own{"a value kept<br/>for Dallas?"}
+    Own -- yes --> Value["that value"]
+    Own -- no --> Parent{"for its parent<br/>company?"}
+    Parent -- yes --> Value
+    Parent -- no --> Start["the row every company starts with<br/>(made at install from Default())"]
+    Start --> Value
+```
+
+- **Whose a value is**: a field of `res.config.settings` is each company's, with `.ForDatabase()` one for the
+  whole database; a field of `res.users.settings` is each user's. A company with no value of its own uses its
+  parent company's, then the one every company starts with. A value emptied is that company's own "nothing".
+- **Kept as**: a row of `ir.setting` per setting (`scope` "default"), made when the app is installed, and one per
+  company ("company,3") or user ("user,5") that chose. A changed `Default()` in an update leaves stored values
+  alone; rows of settings the app no longer declares, and values that no longer fit, go at the upgrade; an
+  uninstall takes the app's rows along. Rows are written by Strata only.
+- **Who**: `res.config.settings` is read and changed by the Settings role (`base.group_system`), for a company
+  they work in; `res.users.settings` by every internal user, for themselves. `.Groups(...)` keeps a setting for
+  some roles. Code reads any setting; changing one as a user needs the same rights.
+- **Secrets**: `.Secret()` on a Char or Text. A screen is told only that there is a value (`********`); sending
+  that back changes nothing. No route sends the value.
+- **A setting never installs an app or gives a role.** A yes-or-no setting can stand for a role name in
+  `groups="..."` with `.ImpliedGroup("base.group_multi_company")`: where a field, view part or menu asks for
+  that role, the setting answers for everyone. Multi-company is such a switch, off in a new database: everyone
+  then works in the company they start in, and no screen shows a company.
+- `default_get` gives a screen the values in force and `set_values` keeps what it sends, all or none.
+  A declaration that cannot be kept (a computed field, a secret with a default, a required one without) fails
+  the install, naming it.
+
+Base's own: multi-company, the shortest password (8 or more), the days a login lasts, and how dates, times and
+numbers read (the company's; each person may choose their own under Preferences, with their time zone).
+`ir.config_parameter` stays for keys no app declares.
+
+### Branches
+
+A branch is a company with a parent (`res.company.parent_id`), as in Odoo. The Settings role switches them on
+(Settings, Branches); until then no screen speaks of them.
+
+```mermaid
+flowchart TD
+    Beta["Beta<br/>contacts, rates, settings"] -- "what it shares" --> North["Beta North"]
+    Beta -- "what it shares" --> South["Beta South"]
+    North --> Dock["Beta Dock"]
+    North -. "nothing" .-> South
+    North -. "its orders stay its own" .-> Beta
+```
+
+- **What a branch has from above**: contacts and currency rates of every company above it, its parent's currency
+  (always), and each setting it keeps no value of its own for. Never anything of a sibling or of a company below.
+- **In a rule**: `{"company_ids", ST_PARENT_OF, UserCompanies}` is "of the companies worked in, or of one above them";
+  `ST_IN` stays "of exactly those". A link marked `CheckCompany()` may go to a record of a company above.
+- **The tree does not change**: where a company stands is said when it is made. Archiving a company archives its
+  branches; a company with branches cannot be deleted.
+- **Who**: a branch is given to a user like any company. Someone who has only the branch sees its parents' names in
+  the picker, to know where it stands, and never learns of the other branches. Ticking a company ticks the
+  branches of it the person has.
+
 ### Translations
 
 Texts are done the way Unreal does them: the English in the code is the
@@ -855,7 +937,7 @@ the English shows, never a translation of the old sentence.
 
 The language is the context value `lang` (`"context": {"lang": "fr_BE"}` on a
 request; `fr_BE` falls back to `fr`). Errors thrown with `LOCTEXT` and what
-`fields_get` returns come back in it.
+`fields_get` returns come back in it. A link whose records have a `color` says `"colored": true`.
 
 The base app ships the common currencies under Odoo's ids (`base.USD`,
 `base.EUR`, ...) and a first company (`base.main_company`).
@@ -960,7 +1042,101 @@ In C++, `Base::GetView(Env["sale.order"], 0, "form")` gives the same. Add
 `"context": {"lang": "fr"}` (POST) for menus, action names, labels and the
 texts in views in another language; `strata gather` collects all of them.
 Conditions written the Odoo way (`domain="[('state', '=', 'draft')]"`) are kept
-and, where they are plain values, also given as JSON in `domain-json`.
+and, where they are plain values, also given as JSON in `domain-json`. Words
+written between a view's tags are gathered and translated like its labels.
+
+**Charts and pivot tables** are `<graph>` and `<pivot>` views, in Odoo's XML: `<field name="amount_total" type="measure"/>`
+for what is added up, `type="row"` and `type="col"` in a pivot, other fields of a graph for what it groups by,
+`interval="month"` on a date, `invisible="1"` to leave a field out of the choices. The database adds up, in one
+question per level; the client never loads the records for it. A bar, a slice or a cell opens the records it counts.
+A view that measures something that cannot be added up, or groups by something not stored, is refused when it is saved.
+
+**Calendars and Gantt charts** are `<calendar>` and `<gantt>` views, with Odoo's attributes: `date_start`, `date_stop`
+(or, in a calendar, `date_delay`, hours), `all_day`, `color` (a number, a choice or a link), `mode` or `default_scale`
+(year, quarter, month, week, day, hour), `scales`, `quick_create="0"`, and in a Gantt chart `default_group_by`, `progress`
+(a percentage), `dependency_field` and `dependency_inverted_field` (what a record waits for, and what waits for it: the
+arrows). The fields inside are what a bar and its card show. With more than 1,000 records in sight their numbers are
+shown instead, counted by the database.
+
+**A board** is a kanban view, in Odoo's XML: a `<templates>` with a `<t t-name="card">`,
+`default_group_by`, `highlight_color`, `quick_create`, `<progressbar>`. Two things on the server are for it:
+
+| | |
+| --- | --- |
+| `GroupExpand("<method>")` on a many2one | groups with no records are shown as well: the method gives the records to show (a project's stages). `read_group` asks for them with `"expand": true` |
+| `POST /api/models/<model>/resequence` | `{"ids": [...], "moved": {"id": 7, "values": {"stage_id": 3}}}`: puts those records in this order by the model's `sequence` (or another whole number `"field"`), and gives the one that was moved its new values (the column it was dropped in) in the same step. The list may be the top of a longer one: the last keeps its number, those above get lower ones where they must, and what was not sent stays below |
+
+A button with `type="action"` and `name="%(app.action)d"` opens another screen from a record, with the
+record's `active_id` in its conditions and defaults. In a search view, filters next to each other are
+alternatives; a `<separator/>` starts a set that must hold as well, as in Odoo.
+
+**The sample app Project** (`apps/project`) is made of these: projects, tasks with stages, tags, deadlines and
+people, each project open to every project user or private to those invited. `apps/project_demo` fills it with
+5 projects and about 200 tasks, and has a method that makes a million.
+
+### The chatter: messages, changes and activities on a record
+
+A model that takes the mixins of the app `mail` has a chatter. It is three lines: the parents, the
+fields whose changes are told, and one tag in the form.
+
+```cpp
+struct FTask : Strata::TModel<FTask>
+{
+	static constexpr auto _name = "project.task";
+	static constexpr auto _inherit = "mail.thread, mail.activity.mixin";
+
+	Strata::FMany2one StageId = Many2one("stage_id", "project.task.type").Tracking();        // a change is told
+	Strata::FMany2many UserIds = Many2many("user_ids", "res.users").Tracking().Assigns();    // and these people follow
+};
+```
+
+```xml
+<form> <sheet> ... </sheet> <chatter/> </form>
+```
+
+Odoo keeps the messages of all models in one table, `mail_message`, with the model's name and the record's
+number in two plain columns. Here **each model has tables of its own, with a real link**:
+
+```mermaid
+flowchart LR
+    T["project.task"] -->|message_ids| M["project.task.message<br>res_id &rarr; project.task"]
+    T -->|activity_ids| A["project.task.activity<br>res_id &rarr; project.task"]
+    T -->|message_follower_ids| F["project_task_follower_rel"]
+    O["sale.order"] -->|message_ids| N["sale.order.message<br>res_id &rarr; sale.order"]
+    M -.->|"who is told"| I["mail.notification<br>one's inbox"]
+    N -.-> I
+```
+
+The database keeps the links true and takes the messages along when a record is deleted; a million messages on
+tasks slow no order down; and who may read a message needs no rule of its own: whoever may read the record.
+
+| What | Who may |
+|---|---|
+| read messages and activities, comment, write a note, follow | whoever may open the record |
+| plan, change, tick off an activity | whoever may change the record |
+| change or delete a comment or a note | the one who wrote it |
+| be named with `@`, be given an activity | whoever may open the record; nobody else is offered |
+| see the old and new value of a field kept for some roles | those roles |
+
+Messages are written by the methods `message_post(body, "comment" or "note", [user ids])`, `message_update`,
+`message_delete`, `message_subscribe` and `message_unsubscribe` only; a plain `create` on them is refused for
+everybody, so nobody writes in another's name. A comment goes to the followers' inboxes, a note only to the people it
+names. An inbox entry holds no text: it is read from the record when the person looks, and one who may not open
+the record any more sees nothing of it. Nothing is sent by email. `tracking_disable` in the context keeps all of it
+silent, for imports and made-up records.
+
+**What the framework has for it**, for other apps with the same need:
+
+| | |
+|---|---|
+| `One2many("message_ids", "mail.message", "res_id").OwnTable()` | on an abstract model: each model that takes it gets a model of the abstract line's shape of its own, named `<model>.<last word>`, whose rights are those of the record it belongs to |
+| `_by_code = true` | the model is written by its methods under sudo alone, whatever the access rights say |
+| `Relation("%_follower_rel", ...)` | `%` is the model's own table, so that each has its own relation table |
+| `.Tracking()`, `.Assigns()`, `FieldsWith("tracking")` | marks on fields, and the fields with a mark that the user may see |
+| `Records.AllowedFor(uid, EPerm::Read)` | those of the records another user may read |
+
+A view of type `activity` shows what is planned as a table, a record a line and a kind of activity a column:
+`<activity><field name="project_id"/></activity>`, and `activity` in the action's `view_mode`.
 
 ## The web client
 
@@ -976,7 +1152,15 @@ cd ..
 build/strata serve build/apps --install sale --client client/dist
 ```
 
-then open `http://127.0.0.1:8700/` and log in: the first time as `admin` with the password
+The Settings screen is laid out as Odoo's: the apps down the left, each app's settings in blocks, a box that
+searches all of them, Save and Discard always in the same place, and a question (Save, Stay Here, Discard) on
+leaving with changes. An app gets its page by adding an `<app>` with `<block>` and `<setting>` elements to
+`base.res_config_settings_view_form`. "Preferences" in the user menu is the same screen for a person's own
+settings. Moments are kept in UTC to the second and shown on the person's clock, in their formats; a view
+says how exact with `precision="minute"` (second, minute, hour, day) or Odoo's
+`options="{'show_seconds': False}"`. Leaving a record with changes saves it, as in Odoo.
+
+Then open `http://127.0.0.1:8700/` and log in: the first time as `admin` with the password
 `admin`, which the next screen has you replace. While working on the client itself, run
 `strata serve build/apps --install sale` and, in `client/`, `npm run dev`:
 the pages reload as you edit and `/api` goes to the server.
@@ -998,6 +1182,7 @@ flowchart LR
 | Login | a login and a password; a wrong one says so, after the wait the server imposes. The session is a cookie the page's scripts cannot read; the client keeps nothing of it. When a session ends in the middle of work, this screen comes back and the work continues where it was |
 | New password | shown before anything else when the server asks for it (the first login, a password someone else gave), and from the user menu in the bar, which also logs out |
 | Home | every app the user has a menu of, as a grid of icons; type to narrow, Enter opens the first |
+| Board (kanban) | the kanban view's cards in columns by any field or day. Cards load as a column is scrolled; a card dragged to another column or place is saved at once, with Undo in the message; a column whose records are stages can be renamed, folded, moved, added and deleted by whoever may change stages. Coming back to a board finds it where it was left |
 | List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
 | Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
@@ -1117,8 +1302,10 @@ flowchart TD
 
 Opening a database checks every installed app at once, and does not open while any of these holds:
 its library is missing or stale, older than the version the database has, needs what is not there, or
-breaks against what it was built on. Switching an app off keeps out what it was built against, not its
-library: a missing, stale or older library keeps the database shut until the right one is mounted.
+breaks against what it was built on. An app that an installed one has come to need since its last version is
+installed along, with a note. Switching an app off keeps out what it was built against, not its
+library: a stale or older library keeps the database shut until the right one is mounted. An app whose
+library is lost for good can be switched off too, and the database then opens without it, its records kept.
 Every problem is listed, framed in `!` so nobody misses it:
 
 ```
@@ -1137,6 +1324,25 @@ search until it is back); the apps that need it are switched off with it. A real
 anyway. The check also lists every spot where only the apps' names decided the order: two apps that
 override the same method or field, subscribe to the same event, give the same record in their data
 files, or change the same screen at the same priority; `"after"` decides it instead.
+
+### Apps while the server runs
+
+```mermaid
+flowchart LR
+    File["a library put into the apps folder,<br>on the server's own disk"] -->|Look for new apps| Safe{built with the protections<br>the server has, for this interface?}
+    Safe -- no --> Refused["refused, with the reason;<br>run anyway, for that one app,<br>when only protections are missing"]
+    Safe -- yes --> Waits[not installed,<br>or a newer version that waits]
+    Waits -->|Install, Upgrade| Alone["running requests finish (30 s at most),<br>new ones wait a moment"]
+    Alone --> Runs[runs, for everybody]
+    Alone -- it fails --> Before[as it was before, with the reason]
+```
+
+The Apps screen (home, for whoever holds Settings) lists every app in the folder with Install, Upgrade and
+Uninstall. Nobody is logged out. A library is never taken from a browser. A newer version is a file of its own beside the
+old one (`sale-1.3.dll` beside `sale.dll`), because a library in use cannot be overwritten; it runs from the moment
+Upgrade is pressed, and the older file can go once the server has been started again. Uninstalling takes away the
+app's screens, menus and what it added to other apps; its own tables stay. Other people's open pages show the old menus
+until they are loaded again.
 
 ## Use it from a host program
 
@@ -1290,14 +1496,20 @@ memory.
 | Request | Body | Answer |
 | --- | --- | --- |
 | `GET /api`, `/api/apps`, `/api/models` | | the server, its apps (administrators only), the models that are the user's |
+| `POST /api/apps/look`, `/api/apps/<app>/install`, `upgrade`, `uninstall`, `run_anyway` | `{}` | `{"apps": [...]}`, every app with its state, the version that waits and why one is refused (administrators only) |
 | `GET /api/models/<model>` | | fields (type, label, choices, ...) and methods (arguments, result) |
 | `POST /api/models/<model>/search` | `{"domain": [["name", "like", "A%"]], "order": "name desc", "offset": 0, "limit": 100, "fields": ["name"]}` | `{"ids": [...], "more": false, "records": [...]}` |
 | `POST /api/models/<model>/count` | `{"domain": [...]}` | `{"count": 42}` |
 | `POST /api/models/<model>/read` | `{"ids": [1, 2], "fields": ["name"]}` | `{"records": [{"id": 1, "name": "Ada"}]}` |
 | `POST /api/models/<model>/create` | `{"values": {"name": "Ada"}}` | `{"id": 1}` |
 | `POST /api/models/<model>/write` | `{"ids": [1], "values": {"name": "Ada L."}}` | `{"ok": true}` |
+| | `{"each": [{"id": 1, "values": {...}}, {"id": 2, "values": {...}}]}`: each its own, all or none | `{"ok": true}` |
 | `POST /api/models/<model>/unlink` | `{"ids": [1]}` | `{"ok": true}` |
 | `POST /api/models/<model>/call/<method>` | `{"ids": [1], "args": [...]}` | `{"result": ...}` |
+| `POST /api/models/<model>/export` | `{"domain": [...]` or `"ids": [...], "fields": ["name", "partner_id/city"], "format": "xlsx"}` (or `"csv"`) | `{"name", "data", "rows"}`, the file in base64. For holders of `base.group_allow_export`; only what they may read |
+| `POST /api/models/<model>/import` | `{"fields": ["name", "partner_id/id"], "rows": [["Ada", "base.main_partner"]], "mode": "test"}`; `"save"` saves all or nothing, `"good"` the rows that can be | `{"created", "updated", "ids", "failed", "problems": [{"row", "column", "message"}]}` |
+| `POST /api/sheets/read` | `{"data": "<base64>"}`, an Excel workbook or a CSV file | `{"sheets", "sheet", "separator", "rows"}` |
+| `POST /api/sheets/write` | `{"name", "rows": [[...]], "format"}` | `{"name", "data"}`, rows a client has, as a file |
 
 A request that cannot be carried out answers `{"error": {"message": "..."}}`
 with status 400 (the request is wrong), 404 (no such model or method), 422 (a
@@ -1359,7 +1571,7 @@ ones a user logs in and out through.
 (`HttpOnly`) and never sent for another site's page (`SameSite=Strict`). Its value is 32
 random bytes; the database keeps only their SHA-256, so nothing read from the database
 logs anyone in. Every login gives a new one, and a session id a browser already had is
-never taken up. A session ends after 7 days without use, at logout, when its user is
+never taken up. A session ends after `session_days` without use (Settings; 7 at first), at logout, when its user is
 archived, and when their password changes. Sessions are records (`res.users.session`),
 so on PostgreSQL they outlive a restart.
 
@@ -1473,12 +1685,13 @@ both from the rule files in this folder.
 
 ## Not built yet
 
-- Graph, pivot and calendar views; reports; actions other than "open these records"
+- Reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
-- In the web client: kanban, calendar and chart screens; lists edited in place; app icons
+- In the web client: lists edited in place; app icons; ready-made export templates
 - Encrypted connections (HTTPS), without which the server answers this computer only
 - In the web client: making a role of one's own on screen (roles are looked at and assigned; what they may do comes from the apps)
-- Bulk create through PostgreSQL's COPY; measurements at 10 and 100 million rows
+- Files on records (the file store); email
+- Measurements at 10 and 100 million rows
 - Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods
 - A limit on the number of pooled connections

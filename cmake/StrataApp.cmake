@@ -28,6 +28,7 @@ include(CheckCXXSourceCompiles)
 #                              build goes on. An app may set it either way above strata_add_app().
 set(STRATA_SANITIZE "" CACHE STRING "Sanitizers: address, undefined, thread (a list), or empty")
 set(STRATA_PROTECT "all" CACHE STRING "Protections: all, none, or a list of guard ehcont cet stack sdl aslr stl")
+option(STRATA_ANALYZE "cl's static analyzer reads the code while it is built (tools/test.ps1 -Analyze)" OFF)
 if(PROJECT_NAME STREQUAL "strata")
   option(STRATA_WARNINGS_AS_ERRORS "A compiler warning stops the build" ON)
 else()
@@ -40,6 +41,28 @@ function(strata_copy_beside target)
   foreach(file ${ARGN})
     add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${file}" "$<TARGET_FILE_DIR:${target}>")
   endforeach()
+endfunction()
+
+# Every warning clang has (-Weverything), but for those that tell a fact and not a fault, or ask for
+# another language than C++20. The list of what is off is the whole list: nothing else is quiet.
+#   *c++98* *pre-c++*             code that an older C++ would not take
+#   padded                        padding was added to a struct
+#   unsafe-buffer-usage           any pointer or array at all; the plain-C interface is made of them
+#   global-constructors exit-time-destructors unique-object-duplication  the keys of Sdk.h: one set in each library, on purpose
+#   ctad-maybe-unsupported        std::lock_guard Lock(Mutex), as the standard means it
+#   nrvo                          a return that copies where it could have built in place
+#   switch-default                the opposite of switch-enum, which is on
+#   float-equal                   exact comparisons of numbers that were rounded, or set, to be the same
+#   shadow-field                  a model class that changes a field of the one it extends declares it again
+#   missing-noreturn nonportable-system-include-path  advice, not about this code's meaning
+function(strata_clang_warnings out)
+  set(flags -Weverything)
+  foreach(fact c++98-compat c++98-compat-pedantic pre-c++17-compat pre-c++20-compat padded unsafe-buffer-usage global-constructors
+          exit-time-destructors unique-object-duplication ctad-maybe-unsupported nrvo switch-default float-equal shadow-field
+          missing-noreturn nonportable-system-include-path unknown-warning-option)
+    list(APPEND flags -Wno-${fact})
+  endforeach()
+  set(${out} ${flags} PARENT_SCOPE)
 endfunction()
 
 # Gives a target the warning level, sanitizers and protections the switches above ask for;
@@ -81,7 +104,26 @@ function(strata_target_flags target)
   set(defines "")
 
   if(MSVC)
-    list(APPEND compile /W3 /utf-8 /permissive-)
+    list(APPEND compile /utf-8 /permissive-)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      strata_clang_warnings(warnings)
+      list(APPEND compile /external:W0 ${warnings})
+    else()
+      # Every warning cl has (/Wall), but for those that tell a fact and not a fault:
+      #   4514 4710 4711  a function was left out, not inlined, or inlined
+      #   4820            padding was added to a struct
+      #   4623 4625 4626 5026 5027  a class that may not be copied has no copy
+      #   4866 4868       cl may pass trivial arguments in another order than written; none here depends on it
+      #   5045            where /Qspectre would add a fence (a server answers its users; it runs no code of theirs)
+      # Headers included with <...> that are not ours (the system's, third_party's) are not looked at.
+      list(APPEND compile /Wall /external:anglebrackets /external:W0)
+      foreach(fact 4514 4710 4711 4820 4623 4625 4626 5026 5027 4866 4868 5045)
+        list(APPEND compile /wd${fact})
+      endforeach()
+      if(STRATA_ANALYZE)
+        list(APPEND compile /analyze /analyze:external-)
+      endif()
+    endif()
     if(STRATA_WARNINGS_AS_ERRORS)
       list(APPEND compile /WX)
     endif()
@@ -143,7 +185,12 @@ function(strata_target_flags target)
       endif()
     endif()
   else()
-    list(APPEND compile -Wall -Wextra)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      strata_clang_warnings(warnings)
+      list(APPEND compile ${warnings})
+    else()
+      list(APPEND compile -Wall -Wextra -Wshadow=local -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wsign-conversion -Wformat=2 -Wlogical-op -Wduplicated-cond -Wimplicit-fallthrough)
+    endif()
     if(STRATA_WARNINGS_AS_ERRORS)
       list(APPEND compile -Werror)
     endif()
@@ -282,7 +329,7 @@ function(strata_pack_files out dir data texts)
       math(EXPR index "${index} + 1")
     endforeach()
   endforeach()
-  set(text "// Written by the build (cmake/StrataApp.cmake): the files that travel inside this app.\n#include <Strata/Sdk.h>\n\nnamespace\n{\n${arrays}} // namespace\n\nvoid StrataAppFiles([[maybe_unused]] ::Strata::FApp& App)\n{\n${calls}}\n")
+  set(text "// Written by the build (cmake/StrataApp.cmake): the files that travel inside this app.\n#include <Strata/Sdk.h>\n\nnamespace\n{\n${arrays}} // namespace\n\nvoid StrataAppFiles(::Strata::FApp& App);\nvoid StrataAppFiles([[maybe_unused]] ::Strata::FApp& App)\n{\n${calls}}\n")
   if(EXISTS "${out}")
     file(READ "${out}" had)
   else()
@@ -406,6 +453,7 @@ function(strata_add_app)
   endforeach()
   # An app needs only the SDK headers: it does not link against the host.
   target_include_directories(${target} PRIVATE "${STRATA_SDK_INCLUDE}" "${dir}/..")
+  target_include_directories(${target} SYSTEM PRIVATE "${STRATA_SDK_INCLUDE}/../third_party/nlohmann") # <json.hpp>, for an app that reads or writes JSON
   target_compile_definitions(${target} PRIVATE
     STRATA_APP_NAME="${name}" STRATA_APP_VERSION="${version}"
     STRATA_APP_DEPENDS="${deps_csv}" STRATA_APP_SUMMARY="${summary}")

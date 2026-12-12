@@ -13,15 +13,18 @@
 
 #include "Core.h"
 #include "Crypto.h"
+#include "Exchange.h"
 #include "Session.h"
 #include "Strata/Server.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <iostream>
 #include <condition_variable>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace Strata::Server
@@ -141,6 +144,111 @@ namespace Strata::Server
 			return "there is no '" + Shown(Name) + "' under /api; there are /api/models, /api/menus and /api/actions/<id>";
 		}
 
+		// Requests run side by side. Installing, upgrading or removing an app changes tables and classes
+		// under all of them, so it runs alone: it waits until those that are being answered are done, and
+		// the ones that come meanwhile wait at the gate for it. Nobody is turned away or logged out.
+		class FGate
+		{
+		public:
+			void Enter()
+			{
+				std::unique_lock Lock(Mu);
+				Moved.wait(Lock, [this]
+				{ return !bAlone; });
+				++Inside;
+			}
+			void Leave()
+			{
+				const std::lock_guard Lock(Mu);
+				--Inside;
+				Moved.notify_all();
+			}
+			// False when the others are not done within this time (a long job), or somebody else is changing the apps.
+			bool Alone(std::chrono::milliseconds Patience)
+			{
+				std::unique_lock Lock(Mu);
+				if (bAlone)
+				{
+					return false;
+				}
+				bAlone = true;
+				if (Moved.wait_for(Lock, Patience, [this]
+				{ return Inside == 0; }))
+				{
+					return true;
+				}
+				bAlone = false;
+				Moved.notify_all();
+				return false;
+			}
+			void Open()
+			{
+				const std::lock_guard Lock(Mu);
+				bAlone = false;
+				Moved.notify_all();
+			}
+
+		private:
+			std::mutex Mu;
+			std::condition_variable Moved;
+			int Inside = 0;
+			bool bAlone = false;
+		};
+		FGate GGate;
+		std::atomic<int> GPatience{GatePatience}; // milliseconds
+
+		// Work that goes on beside other work: a request, a scheduled job.
+		struct FInside
+		{
+			static thread_local bool bHere; // this thread is inside
+			FInside()
+			{
+				GGate.Enter();
+				bHere = true;
+			}
+			~FInside()
+			{
+				bHere = false;
+				GGate.Leave();
+			}
+			FInside(const FInside&) = delete;
+			FInside& operator=(const FInside&) = delete;
+		};
+		thread_local bool FInside::bHere = false;
+		// An attempt to log in that sleeps out its delay is not inside meanwhile: a stranger who guesses passwords
+		// would keep the apps from being changed, and everyone behind that change waiting.
+		void StepOut(bool bAway)
+		{
+			if (!FInside::bHere)
+			{
+				return;
+			}
+			if (bAway)
+			{
+				GGate.Leave();
+			}
+			else
+			{
+				GGate.Enter();
+			}
+		}
+		struct FAlone
+		{
+			FAlone()
+			{
+				if (!GGate.Alone(std::chrono::milliseconds(GPatience)))
+				{
+					Fail(503, "the server is busy with work that takes long, or somebody else is changing the apps: try again in a moment");
+				}
+			}
+			~FAlone()
+			{
+				GGate.Open();
+			}
+			FAlone(const FAlone&) = delete;
+			FAlone& operator=(const FAlone&) = delete;
+		};
+
 		// Whether the person asking administers the database (Settings). Only they are told which apps
 		// there are, and which app gave a field or a method.
 		bool Administers()
@@ -157,12 +265,12 @@ namespace Strata::Server
 		const Core::FField& FieldOf(const FModelClass* Model, std::string_view Name)
 		{
 			const int Fi = FindField(Model, Name);
-			if (Fi < 0 || !Seen(Model, Model->Fields[Fi]))
+			if (Fi < 0 || !Seen(Model, Model->Fields[static_cast<size_t>(Fi)]))
 			{ // every name a request gives comes through here: a secret field (a password, a key, a
 				// token's hash) and one kept for other roles are answered as a field that does not exist
 				Fail(400, Core::NoSuchField(Model, Shown(Name)));
 			}
-			return Model->Fields[Fi];
+			return Model->Fields[static_cast<size_t>(Fi)];
 		}
 
 		FModelClass* TargetOf(FRequest& Rq, const Core::FField& Field)
@@ -228,9 +336,12 @@ namespace Strata::Server
 					return TextValue(Json);
 				case FJson::value_t::array:
 					return IdList(Rq, Json, What);
-				default:
-					Fail(400, What + " cannot be an object");
+				case FJson::value_t::object:
+				case FJson::value_t::binary:
+				case FJson::value_t::discarded:
+					break;
 			}
+			Fail(400, What + " cannot be an object");
 		}
 
 		FVals ValsFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, const std::string& What);
@@ -537,8 +648,9 @@ namespace Strata::Server
 						}
 						continue;
 					}
-					const bool bTree = (Op == ST_CHILD_OF || Op == ST_PARENT_OF) && Item[2].is_array();
-					Domain.Where(Path, Op, FValue((bLists || bTree) ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
+					// One id may stand for a list of one, as Odoo has it: ["user_ids", "in", 7].
+					const bool bIds = bLists ? !Item[2].is_number_integer() : ((Op == ST_CHILD_OF || Op == ST_PARENT_OF) && Item[2].is_array());
+					Domain.Where(Path, Op, FValue(bIds ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
 				}
 				if (Open != 0)
 				{
@@ -658,8 +770,8 @@ namespace Strata::Server
 		FJson FieldValue(FRequest& Rq, FCache* Cache, uint32_t Row, uint32_t Slot)
 		{
 			const Core::FField& Field = Cache->Cls->Fields[Slot];
-			if (IsMany(Field.Type) && Field.Co && Core::Ruled(Rq.Env, Field.Co, ST_PERM_READ))
-			{ // a list names the records its reader may read, as in Odoo: the others are not counted either
+			if (IsMany(Field.Type) && Field.Co && Core::Narrowed(Rq.Env, Field.Co)) // untested (without "Field.Co"; without "Core::Narrowed): a list always has a model, and one that is not narrowed is only filtered in vain
+			{                                                                       // a list names the records its reader may read and that are not archived, as in Odoo: the others are not counted either
 				const st_rs Mine = Core::RelGet(Rq.Env, Cache, Row, Slot);
 				if (!Rq.Env->Error.empty())
 				{
@@ -879,6 +991,12 @@ namespace Strata::Server
 				{ // the person asking may read such records: a screen can offer to open the one linked
 					Json["open"] = true;
 				}
+				static const st_name ColorField = Intern("color");
+				const int Color = Field.Co ? Field.Co->Find(ColorField) : -1;
+				if (Color >= 0 && Field.Co->Fields[static_cast<size_t>(Color)].Type == ST_F_INT) // untested (>= as >): a model's first field is its name, not its colour
+				{                                                                                // a tag, or a bar of a calendar, is drawn in the linked record's colour
+					Json["colored"] = true;
+				}
 			}
 			if (Field.Inverse)
 			{
@@ -904,6 +1022,12 @@ namespace Strata::Server
 			if (Field.bHasDefault)
 			{
 				Json["default"] = ValJson(Field.Def);
+			}
+			if (const Core::FRegistry::FSetting* Setting = GAsking ? GAsking->Reg->SettingOf(Field.Name) : nullptr; Setting && Setting->Model == Model)
+			{ // a setting: whose it is (the database's, each company's, each user's), and that its value is never shown
+				static constexpr const char* Levels[] = {"database", "company", "user"};
+				Json["level"] = Levels[Setting->Level];
+				Json["secret"] = Setting->bSecret;
 			}
 			if (Field.Digits >= 0)
 			{
@@ -1045,32 +1169,119 @@ namespace Strata::Server
 				Json["installed"] = std::move(Apps);
 			}
 			Json["default_limit"] = DefaultLimit;
-			Json["languages"] = Host::Languages(); // those the apps have texts for, besides the one they are written in
+			const FModelClass* const Inbox = Rq.Env->Reg->Get(FindName("mail.notification"));
+			Json["inbox"] = Inbox && Allowed(Rq.Env, Inbox, ST_PERM_READ); // whether the top bar's bell and clock have something to show this person
+			Json["languages"] = Host::Languages();                         // those the apps have texts for, besides the one they are written in
 			return Json;
 		}
 
-		FJson AppsJson(FRequest& Rq)
+		// Every app whose library is in the folder: its state ("installed", "off", "uninstalled", or
+		// "refused" with the reason), the newer version that waits ("newer"), and which apps need it.
+		FJson AppsJson()
 		{
-			std::set<std::string> Installed;
-			for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
-			{
-				Installed.insert(AppDef->Name);
-			}
 			FJson Out = FJson::array();
-			for (const Host::FAppInfo& Info : Host::Apps())
+			const std::vector<Host::FAppInfo> Apps = Host::Apps();
+			for (const Host::FAppInfo& Info : Apps)
 			{
-				FJson Json = FJson::object();
-				Json["name"] = Info.Name;
-				Json["version"] = Info.Version;
-				Json["summary"] = Info.Summary;
-				Json["depends"] = Info.Depends;
-				Json["installed"] = Installed.count(Info.Name) != 0;
-				Out.push_back(std::move(Json));
+				FJson NeededBy = FJson::array(); // of those in use: they keep it from being removed
+				for (const Host::FAppInfo& Other : Apps)
+				{
+					if (Other.State != "uninstalled" && std::find(Other.Depends.begin(), Other.Depends.end(), Info.Name) != Other.Depends.end())
+					{
+						NeededBy.push_back(Other.Name);
+					}
+				}
+				Out.push_back({{"name", Info.Name}, {"version", Info.Version}, {"newer", Info.Newer}, {"summary", Info.Summary}, {"depends", Info.Depends}, {"needed_by", std::move(NeededBy)}, {"state", Info.State}, {"installed", Info.State == "installed"}});
+			}
+			for (const Host::FRefused& Each : Host::Refused())
+			{
+				Out.push_back({{"name", Each.Name}, {"state", "refused"}, {"why", Each.Why}, {"weak", Each.bWeak}, {"installed", false}});
 			}
 			return Out;
 		}
 
+		// POST /api/apps/look                  looks through the folder again, for new apps and newer versions
+		// POST /api/apps/<app>/install         with the apps it needs
+		// POST /api/apps/<app>/upgrade         to the newer version that waits; without one, its data files again
+		// POST /api/apps/<app>/uninstall
+		// POST /api/apps/<app>/run_anyway      a library that was refused for the protections it was built without
+		// Only for administrators (Settings), to anyone else there is no such path. A library is never
+		// taken from a request: only the folder on the server is looked at. Answers {"apps": [...], "found": [...]}.
+		FReply ChangeApps(const Core::Auth::FWho& Who, const std::string& Method, const std::vector<std::string>& Parts)
+		{
+			{
+				const FInside Inside;
+				const FRequest Rq(Who);
+				if (!Administers())
+				{
+					Fail(404, NoSuchPath(Parts[1]));
+				}
+			}
+			if (Method != "POST")
+			{
+				Fail(405, "use POST to change the apps");
+			}
+			const std::string Action = Parts.back(), App = Parts.size() == 4 ? Parts[2] : "";
+			FJson Out = FJson::object();
+			std::string Err;
+			bool bDone = false;
+			const FAlone Alone;
+			if (Parts.size() == 3 && Action == "look")
+			{
+				std::vector<std::string> Errors; // each is in the list too, as a refused library
+				Out["found"] = Host::LookAgain(Errors);
+				bDone = true;
+			}
+			else if (Action == "install" && !App.empty())
+			{
+				bDone = Host::Install({App}, Err);
+			}
+			else if (Action == "upgrade" && !App.empty())
+			{
+				bDone = Host::Upgrade({App}, Err);
+			}
+			else if (Action == "uninstall" && !App.empty())
+			{
+				bDone = Host::Uninstall(App, Err);
+			}
+			else if (Action == "run_anyway" && !App.empty())
+			{
+				bDone = Host::RunWeak(App, Err);
+			}
+			else
+			{
+				Fail(404, "under /api/apps there are look, <app>/install, <app>/upgrade, <app>/uninstall and <app>/run_anyway");
+			}
+			if (!bDone)
+			{
+				Fail(422, Err);
+			}
+			std::cerr << "strata server: user " << Who.Uid << ": apps, " << Action << " " << App << "\n"; // who changed what the server runs
+			Out["apps"] = AppsJson();
+			return Reply(Out);
+		}
+
 		// ---- the actions --------------------------------------------------------------------
+
+		// The "order" of a search, when it gives one.
+		void OrderFrom(FDomain& Domain, const FJson& In)
+		{
+			if (In.contains("order"))
+			{
+				if (!In["order"].is_string())
+				{
+					Fail(400, "\"order\" is text, like \"name desc, id\"");
+				}
+				try
+				{
+					Domain.OrderBy(In["order"].get<std::string>());
+				}
+				catch (const FError& Exception)
+				{
+					Fail(400, Exception.what());
+				}
+			}
+		}
 
 		FJson DoSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
@@ -1101,21 +1312,7 @@ namespace Strata::Server
 				}
 				Domain.Offset(static_cast<uint32_t>(Item.get<int64_t>()));
 			}
-			if (In.contains("order"))
-			{
-				if (!In["order"].is_string())
-				{
-					Fail(400, "\"order\" is text, like \"name desc, id\"");
-				}
-				try
-				{
-					Domain.OrderBy(In["order"].get<std::string>());
-				}
-				catch (const FError& Exception)
-				{
-					Fail(400, Exception.what());
-				}
-			}
+			OrderFrom(Domain, In);
 			st_rs Found = Base::Search(Rq.All(Model), Domain).Raw();
 			const bool bMore = Limit && Found.n > Limit;
 			if (bMore)
@@ -1140,9 +1337,17 @@ namespace Strata::Server
 		// How many records a search would find, without fetching them.
 		FJson DoCount(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
-			Only(In, {"domain", "active_test"}, "count");
+			Only(In, {"domain", "active_test", "limit"}, "count");
 			static const FJson Everything;
 			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+			if (In.contains("limit"))
+			{ // no further than this: a list says "10,000+" without counting millions
+				if (!In["limit"].is_number_unsigned() || In["limit"].get<uint64_t>() == 0 || In["limit"].get<uint64_t>() > UINT32_MAX)
+				{
+					Fail(400, "\"limit\" is the number to stop counting at, 1 or more");
+				}
+				Domain.Limit(In["limit"].get<uint32_t>());
+			}
 			if (In.contains("active_test") && In["active_test"] == false)
 			{
 				Domain.WithArchived();
@@ -1199,8 +1404,86 @@ namespace Strata::Server
 			return Out;
 		}
 
+		// Runs one of Exchange.h's functions; a request it calls malformed is answered as any other.
+		template <class F>
+		FJson Exchanged(const F& Body)
+		{
+			try
+			{
+				return Body();
+			}
+			catch (const Exchange::FMalformed& Exception)
+			{
+				Fail(400, Exception.what());
+			}
+		}
+
+		// The records named, or all those a search finds, as a file; see Exchange.h.
+		FJson DoExport(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids", "domain", "active_test", "order", "fields", "format", "compatible"}, "export");
+			if (In.contains("ids"))
+			{
+				return Exchanged([&]
+				{ return Exchange::Export(Rq.Env, Model, RecordsFrom(Rq, Model, In, true), In); });
+			}
+			static const FJson Everything;
+			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+			if (In.contains("active_test") && In["active_test"] == false) // untested (without "In.contains("active_test")"): what is not there is not false either
+			{
+				Domain.WithArchived();
+			}
+			OrderFrom(Domain, In);
+			return Exchanged([&]
+			{ return Exchange::Export(Rq.Env, Model, Base::Search(Rq.All(Model), Domain), In); });
+		}
+
+		FJson DoImport(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"fields", "rows", "mode", "dates", "decimal", "tracking"}, "import");
+			return Exchanged([&]
+			{
+				return Exchange::Import(Rq.Env, Model, In, [&Rq](const FModelClass* Of, const FJson& Values)
+				{
+					try
+					{
+						return ValsFrom(Rq, Of, Values, "a row");
+					}
+					catch (const FProblem& Problem)
+					{ // about this row, not about the request
+						throw FError(Problem.Message);
+					}
+				});
+			});
+		}
+
+		// {"id": 7, "values": {...}}: a record and what changes on it.
+		bool IsChange(const FJson& One)
+		{
+			return One.contains("id") && One["id"].is_number_integer() && One.contains("values"); // untested (without "One.contains("id")"): a name that is not there would be read
+		}
+
+		// The same values for several records, or, as "each", its own for each of them: all of it or nothing.
 		FJson DoWrite(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
+			if (In.contains("each"))
+			{
+				Only(In, {"each"}, "write");
+				if (!In["each"].is_array())
+				{
+					Fail(400, "\"each\" is a list of records and what changes on them, like [{\"id\": 7, \"values\": {\"name\": \"Ada\"}}]");
+				}
+				bool bAll = true;
+				for (const FJson& One : In["each"])
+				{
+					if (One.size() != 2 || !IsChange(One))
+					{
+						Fail(400, "each of \"each\" is a record and what changes on it, like {\"id\": 7, \"values\": {\"name\": \"Ada\"}}");
+					}
+					bAll = DoWrite(Rq, Model, FJson{{"ids", FJson::array({One["id"]})}, {"values", One["values"]}})["ok"].get<bool>() && bAll;
+				}
+				return FJson{{"ok", bAll}};
+			}
 			Only(In, {"ids", "values"}, "write");
 			if (!In.contains("values"))
 			{
@@ -1210,6 +1493,82 @@ namespace Strata::Server
 			FJson Out = FJson::object();
 			Out["ok"] = static_cast<bool>(Base::Write(Records, ValsFrom(Rq, Model, In["values"], "\"values\"")));
 			return Out;
+		}
+
+		// The number one before (-1) or after (1) this one in an order.
+		int64_t Beside(int64_t Number, int64_t Step)
+		{
+			if (Number == (Step < 0 ? INT64_MIN : INT64_MAX))
+			{
+				throw FError("there is no number left to put a record there: give the records near it smaller numbers");
+			}
+			return Number + Step;
+		}
+
+		// Records put in the order given, by a whole number field that keeps it. `moved`, a record that was
+		// dragged, gets its new values first: {"id": 7, "values": {"stage_id": 3}}, all of it or nothing.
+		// The list may be the first part of a longer one, so the last keeps its number and those above get
+		// lower ones, and only where the order is not already right: what comes after them, which was not
+		// sent, stays after them. Two with the same number keep the order they have by the model's own.
+		FJson DoResequence(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			Only(In, {"ids", "field", "moved"}, "resequence");
+			st_id Dragged = 0;
+			if (In.contains("moved"))
+			{
+				const FJson& Moved = In["moved"];
+				if (!IsChange(Moved))
+				{
+					Fail(400, "\"moved\" is the record dragged and what changes on it, like {\"id\": 7, \"values\": {\"stage_id\": 3}}");
+				}
+				Dragged = Moved["id"].get<st_id>();
+				if (!Moved["values"].empty()) // untested (always so): no values change nothing
+				{
+					DoWrite(Rq, Model, FJson{{"ids", FJson::array({Moved["id"]})}, {"values", Moved["values"]}});
+				}
+			}
+			const std::string Name = In.contains("field") && In["field"].is_string() ? In["field"].get<std::string>() : "sequence";
+			const FRecordset Records = RecordsFrom(Rq, Model, In, false);
+			const int Slot = Model->Find(FindName(Name));
+			if (Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Seen(Model, Model->Fields[static_cast<size_t>(Slot)]))
+			{
+				Fail(400, "model '" + Model->NameS + "' keeps no order in a whole number field '" + Shown(Name) + "'");
+			}
+			const std::vector<st_id> Ids = Records.Ids();
+			const FContextScope Archived = Records.Env().WithContext({{"active_test", false}});
+			std::map<st_id, size_t> Place; // where each stands now
+			for (const st_id Id : Base::Search(Records, FDomain{{"id", ST_IN, FValue::Ids(Records)}}).Ids())
+			{
+				Place.emplace(Id, Place.size());
+			}
+			int64_t Below = 0, BelowWas = 0; // the number the next one down has now, and had
+			for (uint32_t Index = Records.Num(); Index-- > 0;)
+			{
+				const int64_t Was = Records[Index].Get(Name).AsInt();
+				int64_t Number = Was;
+				if (Index + 1 == Records.Num())
+				{
+					if (Index > 0 && Ids[Index] == Dragged)
+					{ // dragged to the very end: after the one that was last
+						Number = std::max(Was, Beside(Records[Index - 1].Get(Name).AsInt(), 1));
+					}
+				}
+				else
+				{
+					const bool bInOrder = Place[Ids[Index]] < Place[Ids[Index + 1]];
+					if (Was > Below || (Was == Below && !bInOrder))
+					{
+						Number = Was == BelowWas && bInOrder ? Below : Beside(Below, -1);
+					}
+				}
+				if (Number != Was)
+				{
+					Base::Write(Records[Index], Records.Env().Vals({{Name, FValue(Number)}}));
+				}
+				Below = Number;
+				BelowWas = Was;
+			}
+			return FJson{{"ok", true}};
 		}
 
 		FJson DoUnlink(FRequest& Rq, FModelClass* Model, const FJson& In)
@@ -1335,7 +1694,7 @@ namespace Strata::Server
 			{
 				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
 				{
-					if (const int Fi = Model->Find(Key); Fi >= 0 && !Seen(Model, Model->Fields[Fi]))
+					if (const int Fi = Model->Find(Key); Fi >= 0 && !Seen(Model, Model->Fields[static_cast<size_t>(Fi)])) // untested (without "Fi >= 0"): the values of a record are its fields'
 					{
 						continue;
 					}
@@ -1455,9 +1814,77 @@ namespace Strata::Server
 			return Out;
 		}
 
+		// Groups as a board's columns: the empty ones the field's group_expand method names join, all in
+		// its order, after the one of records without a value. "folded" says which start closed (Odoo's `fold`).
+		void Expand(FRequest& Rq, FModelClass* Model, const std::string& Key, const FDomain& Domain, size_t Totals, FJson& Groups, FJson& Out)
+		{
+			const int Slot = Model->Find(FindName(Key));
+			const FField* Field = Slot < 0 ? nullptr : &Model->Fields[static_cast<size_t>(Slot)];
+			Out["folded"] = FJson::array();
+			if (!Field || Field->Type != ST_F_MANY2ONE)
+			{
+				return; // a choice's columns are known to the client; a date's are those that have records
+			}
+			std::vector<st_id> Ids;
+			for (const FJson& Group : Groups)
+			{
+				if (Group[0].is_array())
+				{
+					Ids.push_back(Group[0][0].get<st_id>());
+				}
+			}
+			std::vector<st_id> Wanted = Ids;
+			if (Field->GroupExpandId)
+			{
+				const st_domain Raw = Domain.Raw();
+				st_value Asked{};
+				Asked.type = ST_PTR;
+				Asked.u.p = &Raw;
+				const st_value More = Rq.All(Model).CallDynamic(Field->GroupExpand, {FValue(Asked)}).Raw;
+				Wanted.insert(Wanted.end(), More.u.ids, More.u.ids + More.len);
+			}
+			const FRecordset Columns = Base::Search(Rq.All(Field->Co), FDomain{{"id", ST_IN, FValue::Ids(Wanted)}});
+			FJson Ordered = FJson::array();
+			std::set<st_id> Placed;
+			const auto Take = [&](const auto& Holds)
+			{
+				for (const FJson& Group : Groups)
+				{
+					if (Holds(Group[0]))
+					{
+						Ordered.push_back(Group);
+					}
+				}
+			};
+			Take([](const FJson& At)
+			{ return !At.is_array(); });
+			const int Fold = Field->Co->Find(FindName("fold"));
+			const bool bFolds = Fold >= 0 && Field->Co->Fields[static_cast<size_t>(Fold)].Type == ST_F_BOOL && Seen(Field->Co, Field->Co->Fields[static_cast<size_t>(Fold)]);
+			for (uint32_t Index = 0; Index < Columns.Num(); ++Index)
+			{
+				const st_id Id = Columns.Id(Index);
+				Placed.insert(Id);
+				if (std::find(Ids.begin(), Ids.end(), Id) == Ids.end())
+				{
+					FJson Empty = FJson::array({FJson::array({Id, DisplayName(Rq, Field->Co, Id)}), 0});
+					Empty.insert(Empty.end(), Totals - 1, FJson(nullptr));
+					Groups.push_back(std::move(Empty));
+				}
+				Take([Id](const FJson& At)
+				{ return At.is_array() && At[0] == Id; });
+				if (bFolds && Columns[Index].Get("fold").AsBool())
+				{
+					Out["folded"].push_back(Id);
+				}
+			}
+			Take([&](const FJson& At)
+			{ return At.is_array() && Placed.count(At[0].get<st_id>()) == 0; }); // records in a column the method did not name are not hidden
+			Groups = std::move(Ordered);
+		}
+
 		FJson DoReadGroup(FRequest& Rq, FModelClass* Model, const FJson& In)
 		{
-			Only(In, {"domain", "groupby", "aggregates", "limit", "offset"}, "read_group");
+			Only(In, {"domain", "groupby", "aggregates", "limit", "offset", "expand", "order"}, "read_group");
 			static const FJson Everything;
 			std::vector<std::string> KeyTexts, TotalTexts;
 			const auto Names = [&](const char* Key, std::vector<std::string>& Texts)
@@ -1512,6 +1939,20 @@ namespace Strata::Server
 				}
 				Domain.Offset(static_cast<uint32_t>(In["offset"].get<int64_t>()));
 			}
+			if (In.contains("order"))
+			{ // "amount:sum desc": the groups with the most first
+				if (!In["order"].is_string())
+				{
+					Fail(400, "\"order\" is a text, like \"amount_total:sum desc\"");
+				}
+				const std::string& Order = In["order"].get_ref<const std::string&>();
+				const std::string By = Order.substr(0, Order.find_first_of(" ,"));
+				if (std::find(KeyTexts.begin(), KeyTexts.end(), By) == KeyTexts.end() && std::find(TotalTexts.begin(), TotalTexts.end(), By) == TotalTexts.end())
+				{
+					Fail(400, "\"order\" names one of the \"groupby\" or \"aggregates\" asked for, not '" + Shown(By) + "'");
+				}
+				Domain.OrderBy(Order);
+			}
 			const st_domain Raw = Domain.Raw();
 			const st_value* Cells = nullptr;
 			uint32_t Rows = 0;
@@ -1530,7 +1971,7 @@ namespace Strata::Server
 					if (Cell.type == ST_REF && Column < Keys.size())
 					{ // a link: the record's id and its name, as a list shows it
 						const int Index = Model->Find(Intern(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
-						FModelClass* Others = Index >= 0 ? Model->Fields[Index].Co : nullptr;
+						FModelClass* Others = Index >= 0 ? Model->Fields[static_cast<size_t>(Index)].Co : nullptr;
 						Line.push_back(FJson::array({Cell.u.i, Others ? DisplayName(Rq, Others, Cell.u.i) : std::string()}));
 						continue;
 					}
@@ -1539,6 +1980,17 @@ namespace Strata::Server
 				Groups.push_back(std::move(Line));
 			}
 			FJson Out = FJson::object();
+			if (In.contains("expand"))
+			{
+				if (!In["expand"].is_boolean() || Keys.size() != 1 || In.contains("limit") || In.contains("offset"))
+				{
+					Fail(400, "\"expand\" is true or false, for one \"groupby\" and no \"limit\" or \"offset\"");
+				}
+				if (In["expand"].get<bool>())
+				{
+					Expand(Rq, Model, KeyTexts[0], Domain, Totals.size(), Groups, Out);
+				}
+			}
 			Out["groupby"] = KeyTexts;
 			Out["aggregates"] = TotalTexts;
 			Out["groups"] = std::move(Groups);
@@ -1587,7 +2039,7 @@ namespace Strata::Server
 			return Model && Core::Allowed(Rq.Env, Model, ST_PERM_READ) ? Model : nullptr;
 		}
 
-		// The menu, as a tree: [{"id", "name", "sequence", "action": {"model", "id"} or null, "children": [...]}].
+		// The menu, as a tree: [{"id", "name", "sequence", "action": {"model", "id", "res_model"} or null, "children": [...]}].
 		// Only what is there for the person asking: an entry kept for roles they hold none of is left
 		// out with everything under it, so is one that opens records they may not read, and so is one
 		// that opens nothing and has nothing left under it. The menu itself is read as the system,
@@ -1621,12 +2073,13 @@ namespace Strata::Server
 				}
 				if (Comma != std::string::npos)
 				{
-					const st_id ActionId = std::atoll(Action.c_str() + Comma + 1);
-					if (Action.substr(0, Comma) != "ir.actions.act_window" || !Opens(Rq, Actions.Browse({ActionId}).Exists()))
+					const st_id ActionId = Core::WholeNumber(std::string_view(Action).substr(Comma + 1)).value_or(0);
+					const FModelClass* Opened = Action.substr(0, Comma) == "ir.actions.act_window" ? Opens(Rq, Actions.Browse({ActionId}).Exists()) : nullptr;
+					if (!Opened)
 					{
 						continue;
 					}
-					Node["action"] = FJson{{"model", Action.substr(0, Comma)}, {"id", ActionId}};
+					Node["action"] = FJson{{"model", Action.substr(0, Comma)}, {"id", ActionId}, {"res_model", Opened->NameS}};
 					Opening.insert(Menu.Id());
 				}
 				Nodes[Menu.Id()] = std::move(Node);
@@ -1654,7 +2107,7 @@ namespace Strata::Server
 		FJson ActionJson(FRequest& Rq, const std::string& IdText)
 		{
 			const Strata::FEnv Env(Rq.Env->Raw());
-			const st_id Id = std::atoll(IdText.c_str());
+			const st_id Id = Core::WholeNumber(IdText).value_or(0);
 			const FRecordset Action = Env.Sudo()["ir.actions.act_window"].Browse({Id}).Exists();
 			if (!Opens(Rq, Action))
 			{ // the same answer for an action that is gone and for one that opens what the user may not read
@@ -1720,7 +2173,7 @@ namespace Strata::Server
 		const std::set<std::string>& BuiltIn()
 		{
 			static const std::set<std::string> Names{"search", "count", "read", "create", "write", "unlink", "copy", "default_get", "name_search",
-			                                         "onchange", "exists", "search_read", "fields_get", "read_group", "get_views"};
+			                                         "onchange", "exists", "search_read", "fields_get", "read_group", "get_views", "resequence", "export", "import"};
 			return Names;
 		}
 
@@ -1893,6 +2346,18 @@ namespace Strata::Server
 			{
 				return DoWrite(Rq, Model, In);
 			}
+			if (Action == "resequence")
+			{
+				return DoResequence(Rq, Model, In);
+			}
+			if (Action == "export")
+			{
+				return DoExport(Rq, Model, In);
+			}
+			if (Action == "import")
+			{
+				return DoImport(Rq, Model, In);
+			}
 			if (Action == "unlink")
 			{
 				return DoUnlink(Rq, Model, In);
@@ -2042,7 +2507,7 @@ namespace Strata::Server
 				}
 				if (Method == "apps" && Administers())
 				{
-					return AppsJson(Rq);
+					return AppsJson();
 				}
 				if (Method == "models")
 				{
@@ -2205,7 +2670,7 @@ namespace Strata::Server
 		const std::map<std::string, std::vector<std::string>>& Top()
 		{
 			static const std::map<std::string, std::vector<std::string>> Names{
-				{"actions", {"/<id>"}}, {"apps", {""}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}};
+				{"actions", {"/<id>"}}, {"apps", {"", "/look", "/<app>/install", "/<app>/upgrade", "/<app>/uninstall", "/<app>/run_anyway"}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}, {"sheets", {"/read", "/write"}}};
 			return Names;
 		}
 
@@ -2249,6 +2714,19 @@ namespace Strata::Server
 				return Reply(Parts[1] == "menus" ? MenusJson(Rq) : ActionJson(Rq, Parts[2]));
 			}
 
+			if (Parts.size() == 3 && Parts[1] == "sheets" && (Parts[2] == "read" || Parts[2] == "write"))
+			{ // turns a file into rows and rows into a file: no record is asked for
+				if (!bPost)
+				{
+					Fail(405, "use POST for files");
+				}
+				const FJson In = Parse(Body);
+				const FSpoken Language(In);
+				Parts[2] == "read" ? Only(In, {"data", "sheet", "separator", "context"}, "read") : Only(In, {"name", "rows", "format", "context"}, "write");
+				return Reply(Exchanged([&]
+				{ return Parts[2] == "read" ? Exchange::ReadFile(In) : Exchange::MakeFile(In); }));
+			}
+
 			FRequest Rq(Who);
 			if (Parts.size() <= 3)
 			{ // descriptions: nothing changes
@@ -2259,7 +2737,7 @@ namespace Strata::Server
 				}
 				else if (Parts.size() == 2 && Parts[1] == "apps" && Administers())
 				{
-					Out = AppsJson(Rq);
+					Out = AppsJson();
 				}
 				else if (Parts.size() == 2 && Parts[1] == "models")
 				{
@@ -2290,7 +2768,7 @@ namespace Strata::Server
 			const bool bPlainAction = Parts.size() == 4 && BuiltIn().count(Action) > 0;
 			if (!bCall && !bPlainAction)
 			{
-				Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, get_views, name_search, onchange, exists, read_group and call/<method>; there is no '" + Shown(Action) + "'");
+				Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, get_views, name_search, onchange, exists, read_group, resequence, export, import and call/<method>; there is no '" + Shown(Action) + "'");
 			}
 			if (!bPost)
 			{
@@ -2304,13 +2782,6 @@ namespace Strata::Server
 		}
 
 		// ---- who may ask -----------------------------------------------------------------------
-
-		std::string Lower(std::string Text)
-		{
-			std::transform(Text.begin(), Text.end(), Text.begin(), [](unsigned char Ch)
-			{ return static_cast<char>(std::tolower(Ch)); });
-			return Text;
-		}
 
 		// "localhost", "127.0.0.1:8700", "[::1]:8700": this computer, with or without a port.
 		bool LocalAuthority(const std::string& Given)
@@ -2415,6 +2886,11 @@ namespace Strata::Server
 		return Out;
 	}
 
+	void SetGatePatience(int Milliseconds)
+	{
+		GPatience = Milliseconds;
+	}
+
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
 	{
 		try
@@ -2423,9 +2899,11 @@ namespace Strata::Server
 			{ // the functions that read a request call themselves once per level (values inside commands inside values)
 				return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
 			}
-			// The gate: every request is somebody's. Only the session routes can be reached without
+			// Every request is somebody's. Only the session routes can be reached without
 			// being logged in, and a user who must choose a new password reaches nothing else.
 			const std::vector<std::string> Parts = SplitPath(Path);
+			Core::Auth::OnWaiting = &StepOut;
+			std::optional<FInside> Inside(std::in_place);
 			if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
 			{
 				return Session::Route(Method, Parts, Body, In);
@@ -2443,7 +2921,19 @@ namespace Strata::Server
 			{
 				return Session::ChangeFirst();
 			}
-			return Route(Who, Method, Path, Body);
+			const bool bApps = Parts.size() > 2 && Parts[1] == "apps";
+			if (bApps)
+			{ // it goes in by itself, and then waits until nobody is inside
+				Inside.reset();
+			}
+			FReply Out = bApps ? ChangeApps(Who, Method, Parts) : Route(Who, Method, Path, Body);
+			// untested (always so; never so): whoever is inside goes out and in again; outside, only the cookie is made
+			if (bApps)
+			{
+				Inside.emplace(); // untested: see above
+			}
+			Session::Renew(Out, Who, In);
+			return Out;
 		}
 		catch (const FProblem& Refusal)
 		{
@@ -2517,7 +3007,7 @@ namespace Strata::Server
 		}
 		Host::Api(); // the runtime is up before the first request arrives
 		httplib::Server& Http = Impl->Http;
-		Http.set_payload_max_length(32 * 1024 * 1024); // room for a large batch
+		Http.set_payload_max_length(size_t(32) * 1024 * 1024); // room for a large batch
 		// A login attempt that waits out a wrong password holds its thread asleep, and at most
 		// 2 * MostWaiting do at once: that many threads are added, so they are never all there are.
 		Http.new_task_queue = []
@@ -2652,6 +3142,7 @@ namespace Strata::Server
 				std::string Problems;
 				try
 				{
+					const FInside Inside;
 					Host::RunDueJobs(Problems);
 					Waited += EverySeconds;
 					if (Waited >= 3600)

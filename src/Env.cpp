@@ -2,6 +2,7 @@
 #include "Core.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -78,17 +79,10 @@ namespace Strata::Core
 			case ST_REF:
 				return std::to_string(IntValue);
 			case ST_FLOAT:
-			{
-				std::string Text = std::to_string(FloatValue);
-				while (Text.size() > 1 && Text.back() == '0')
-				{
-					Text.pop_back();
-				}
-				if (!Text.empty() && Text.back() == '.')
-				{
-					Text.pop_back();
-				}
-				return Text;
+			{ // the fewest digits that read back as the same number, never 1e+05; the widest double takes some 330
+				char Digits[400];
+				const std::to_chars_result End = std::to_chars(Digits, Digits + sizeof Digits, FloatValue, std::chars_format::fixed);
+				return std::string(Digits, End.ptr);
 			}
 			case ST_STR:
 				return StringValue;
@@ -339,7 +333,7 @@ namespace Strata::Core
 		Count = (Count + 7) & ~static_cast<size_t>(7);
 		if (Count > Left)
 		{
-			size_t Sz = std::max<size_t>(Count, 64 * 1024);
+			size_t Sz = std::max<size_t>(Count, size_t(64) * 1024);
 			Total += Sz;
 			Blocks.emplace_back(new char[Sz]);
 			Cur = Blocks.back().get();
@@ -575,7 +569,7 @@ namespace Strata::Core
 		const size_t Limit = GMemoryLimit.load(std::memory_order_relaxed);
 		if (Limit && MemoryUsed() + More > Limit)
 		{
-			throw FError("this work would hold more than " + std::to_string(Limit / (1024 * 1024)) +
+			throw FError("this work would hold more than " + std::to_string(Limit / (size_t(1024) * 1024)) +
 			             " MB of records in memory; go through them a batch at a time (ForEachBatch), ask the database for totals (ReadGroup), or raise the limit");
 		}
 	}
@@ -605,6 +599,7 @@ namespace Strata::Core
 		std::unique_ptr<IStore> Connection = std::move(Env->Conn);
 		const bool bOpen = Env->bInTx;
 		Env->bInTx = false;
+		Env->There.clear(); // from here others may delete them
 		Env->Savepoints.clear();
 		if (!Connection)
 		{
@@ -631,7 +626,7 @@ namespace Strata::Core
 		bWroteAccess = false;
 		if (bAccess)
 		{
-			Plan.reset();
+			ForgetPlan(); // untested: the count below has it worked out again too; this is for a commit the database refuses
 		}
 		try
 		{
@@ -657,7 +652,7 @@ namespace Strata::Core
 		if (bAccess)
 		{ // the change to the access tables is gone with the rest
 			bWroteAccess = false;
-			Plan.reset();
+			ForgetPlan(); // untested: the count below has it worked out again too
 			++SeenEpoch;
 		}
 		Finish(this, false);
@@ -695,7 +690,7 @@ namespace Strata::Core
 			Conn->RollbackTo(Name);
 			if (bWroteAccess)
 			{
-				Plan.reset(); // it may have been worked out from what was just taken back
+				ForgetPlan(); // it may have been worked out from what was just taken back
 				++Db->AccessGen;
 			}
 			Todo.clear();
@@ -705,10 +700,22 @@ namespace Strata::Core
 		Conn->Release(Name);
 	}
 
+	bool FEnv::IsThere(const FModelClass* Model, st_id Id) const
+	{
+		return Model->Abi.index < There.size() && There[Model->Abi.index].count(Id); // untested (never so; < as <=): not known only means the database is asked at once; and no model comes after the last
+	}
+	void FEnv::NoteThere(const FModelClass* Model, st_id Id)
+	{
+		There.resize(std::max<size_t>(There.size(), Caches.size()));
+		There[Model->Abi.index].insert(Id); // untested: not noted, the database is asked at once, which only takes longer
+	}
+
 	// Record sets handed out earlier stay usable: rows keep their place, only their values go.
 	void FEnv::Forget()
 	{
+		There.clear();
 		++SeenEpoch; // what storage said about the user's reach is asked again as well
+		Mine.reset();
 		for (auto& Cache : Caches)
 		{
 			if (!Cache)
@@ -793,8 +800,8 @@ namespace Strata::Core
 	{
 		FEnv* Env;
 		bool bWas;
-		explicit FAsSystem(FEnv* Env)
-			: Env(Env), bWas(Env->bSu)
+		explicit FAsSystem(FEnv* InEnv)
+			: Env(InEnv), bWas(InEnv->bSu)
 		{
 			Env->bSu = true;
 		}
@@ -812,8 +819,8 @@ namespace Strata::Core
 	{
 		FEnv* Env;
 		uint32_t Mark;
-		FUndo(FEnv* Env, bool bNeeded)
-			: Env(Env), Mark(bNeeded ? Env->Savepoint() : 0)
+		FUndo(FEnv* InEnv, bool bNeeded)
+			: Env(InEnv), Mark(bNeeded ? InEnv->Savepoint() : 0)
 		{
 		}
 		void Keep()
@@ -991,6 +998,85 @@ namespace Strata::Core
 		return Mine;
 	}
 
+	// How many of these the user may read: what a message may say there are. For the framework's own work on their behalf.
+	static size_t KnownTo(FEnv* Env, FModelClass* Co, const std::vector<st_id>& Ids)
+	{
+		const bool bWas = std::exchange(Env->bSu, false);
+		size_t Known = 0;
+		if (Allowed(Env, Co, ST_PERM_READ))
+		{
+			Known = ReadableOf(Env, Co, Ids).size();
+		}
+		Env->bSu = bWas; // untested: the refusal this is asked for ends the delete, which puts it back as well
+		return Known;
+	}
+
+	// Whether a list of links into `Co` may hold records its reader is not shown (ShownOf).
+	bool Narrowed(FEnv* Env, const FModelClass* Co)
+	{
+		return Co->ActiveSlot >= 0 || Ruled(Env, Co, ST_PERM_READ); // untested (always so): a list nothing is hidden from comes out as it was
+	}
+
+	// The records of a list that following the link shows: those the user may read and, as in Odoo,
+	// that are not archived, unless the context has `active_test` off.
+	static std::vector<st_id> ShownOf(FEnv* Env, FModelClass* Co, std::vector<st_id> Ids)
+	{
+		static const st_name ActiveTest = Intern("active_test");
+		if (Ruled(Env, Co, ST_PERM_READ)) // untested (always so): of a model without rules everything is readable: asked for nothing
+		{
+			Ids = ReadableOf(Env, Co, Ids);
+		}
+		const FVal* Test = Env->Ctx(ActiveTest);
+		if (Co->ActiveSlot < 0 || (Test && !Test->IntValue))
+		{
+			return Ids;
+		}
+		// speed: one read of `active` per list and column loaded; asked once for every list of a screen it would be one
+		FCache* Cache = Env->Cache(Co);
+		const uint32_t Slot = static_cast<uint32_t>(Co->ActiveSlot);
+		for (const st_id Id : Ids)
+		{
+			// untested: only faster
+			Cache->Row(Id); // known first, so that one read brings them all
+		}
+		std::erase_if(Ids, [&](st_id Id)
+		{
+			st_value Active{};
+			if (!CellGet(Env, Cache, Cache->Row(Id), Slot, &Active))
+			{
+				Env->Rethrow(); // untested: only after a failure of the database
+			}
+			return !Active.u.i; // nothing counts as no, as in a search
+		});
+		return Ids;
+	}
+
+	// Whether a field is a small value in a column of its own, cheap to read along with another.
+	static bool PlainColumn(const FField& Field)
+	{
+		switch (Field.Type)
+		{
+			case ST_F_CHAR:
+			case ST_F_SELECTION:
+			case ST_F_BOOL:
+			case ST_F_INT:
+			case ST_F_FLOAT:
+			case ST_F_MONETARY:
+			case ST_F_DATE:
+			case ST_F_DATETIME:
+			case ST_F_MANY2ONE:
+				return Field.Stored();
+			default: // a long text, a document, a list
+				return false;
+		}
+	}
+	// Whether values of a computed field wait to be worked out again.
+	static bool HasStale(const FEnv* Env, const FModelClass* Model, uint32_t Slot)
+	{
+		const auto It = Env->Todo.find({Model->Abi.index, Slot});
+		return It != Env->Todo.end() && !It->second.empty(); // untested (without "!It->second.empty()"): an empty one only keeps the column from being read along
+	}
+
 	static bool Prefetch(FEnv* Env, FCache* Cache, uint32_t Slot, uint32_t Around = UINT32_MAX)
 	{
 		const FField& Field = Cache->Cls->Fields[Slot];
@@ -1055,11 +1141,13 @@ namespace Strata::Core
 		{
 			return true;
 		}
-		if (!Env->Computed.empty())
-		{ // values on their way to storage go first, so what is read is what was written
+		const FField* Link = Field.Type == ST_F_ONE2MANY ? &Field.Co->Fields[static_cast<size_t>(Field.Co->Find(Field.Inverse))] : nullptr;
+		const bool bLinkWorkedOut = Link && Link->Computed(); // untested (without "Link->Computed()"): what waits is then written earlier than it has to be
+		if (!Env->Computed.empty() || bLinkWorkedOut)         // untested (always so): with nothing waiting there is nothing to do
+		{                                                     // values on their way to storage go first, so what is read is what was written; and links that wait to be worked out, for the list they make
 			try
 			{
-				WriteComputed(Env);
+				bLinkWorkedOut ? Flush(Env) : WriteComputed(Env);
 			}
 			catch (const std::exception& Exception)
 			{
@@ -1072,9 +1160,8 @@ namespace Strata::Core
 			try
 			{
 				// access: the rows were narrowed to what the user may read above; the list itself is narrowed when it is followed (RelGet)
-				FIdPairs Pairs = Field.Type == ST_F_ONE2MANY
-				                     ? Env->Store().Children(Field.Co->Table, Field.Co->Fields[Field.Co->Find(Field.Inverse)].Column, Ids)
-				                     : Env->Store().RelRead(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids);
+				FIdPairs Pairs = Link ? Env->Store().Children(Field.Co->Table, Link->Column, Ids)
+				                      : Env->Store().RelRead(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids);
 				std::unordered_map<st_id, std::vector<st_id>> Found;
 				for (const auto& [Mine, Other] : Pairs)
 				{
@@ -1102,26 +1189,47 @@ namespace Strata::Core
 		}
 		try
 		{
-			// speed: one query per field. Reading five fields of the same records asks storage five
-			// times; Odoo reads every plain stored column of the model in one query at the first read.
+			// The plain fields that were read before, by anyone, come in the same query: code that goes
+			// through records reads the same few of them each time. (Odoo reads every plain column of
+			// the model at the first read.)
+			std::vector<uint32_t> Slots{Slot};
+			std::vector<std::string> Columns{Field.Column};
+			if (PlainColumn(Field)) // untested: only faster: what is read along is what would be read a moment later
+			{
+				Cache->Cls->ReadBefore[Slot] = true;
+				for (const FField& Other : Cache->Cls->Fields)
+				{
+					if (Other.Slot != Slot && Cache->Cls->ReadBefore[Other.Slot] && !HasStale(Env, Cache->Cls, Other.Slot)) // untested (without "Other.Slot != Slot"): the same column twice, with the same value
+					{
+						Slots.push_back(Other.Slot);
+						Columns.push_back(Other.Column);
+					}
+				}
+			}
 			// access: the rows were narrowed to what the user may read above
-			auto Data = Env->Store().Read(Cache->Cls->Table, Ids, {Field.Column});
+			auto Data = Env->Store().Read(Cache->Cls->Table, Ids, Columns);
 			for (size_t Index = 0; Index < Rows.size(); ++Index)
 			{
 				if (Data[Index].empty())
 				{
 					Cache->Gone[Rows[Index]] = 1;
 					Cache->States[Slot][Rows[Index]] = 2;
+					continue;
 				}
-				else
+				for (size_t At = 0; At < Slots.size(); ++At)
 				{
+					if (At > 0 && Cache->States[Slots[At]][Rows[Index]] != 0) // untested: what was written goes out before anything is read, so both are the same value; kept for a value that cannot go out yet
+					{
+						// untested: as above
+						continue; // known already, maybe newer than what is stored
+					}
 					FVal Value;
 					std::string Err;
-					if (!Coerce(Field, Data[Index][0], Value, Err))
+					if (!Coerce(Cache->Cls->Fields[Slots[At]], Data[Index][At], Value, Err))
 					{
 						Value = FVal{};
 					}
-					Cache->Set(Rows[Index], Slot, Value);
+					Cache->Set(Rows[Index], Slots[At], Value);
 				}
 			}
 		}
@@ -1231,9 +1339,9 @@ namespace Strata::Core
 			const std::vector<st_id> All(Value.u.ids, Value.u.ids + Value.len);
 			try
 			{
-				if (Ruled(Env, Field.Co, ST_PERM_READ))
-				{ // a list shows the records the user may read
-					const std::vector<st_id> Mine = ReadableOf(Env, Field.Co, All);
+				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+				{
+					const std::vector<st_id> Mine = ShownOf(Env, Field.Co, All);
 					return Browse(Env, Cc, Mine.data(), static_cast<uint32_t>(Mine.size()));
 				}
 			}
@@ -1292,6 +1400,10 @@ namespace Strata::Core
 			{
 				throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' " + Err);
 			}
+			if (Value.Type == ST_STR && (Value.StringValue.find('\0') != std::string::npos || !IsUtf8(Value.StringValue)))
+			{ // neither can be kept by PostgreSQL, nor sent to a client
+				throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' takes UTF-8 text without zero bytes");
+			}
 			return Value;
 		}
 
@@ -1318,6 +1430,15 @@ namespace Strata::Core
 			{
 				throw FError("'" + Field.Label + "' is required on " + Model->Description);
 			}
+		}
+
+		// Whether nothing the database checks can refuse this value in this field: it may then wait
+		// and go out with others, and no error is put off to a later line. What can be refused: a link
+		// to a record that may be gone, and a text too long for the field's index (a third of a page).
+		bool IsCertain(const FEnv* Env, const FField& Field, const FVal& Value)
+		{
+			constexpr size_t LongestIndexed = 2000;
+			return Value.IsNull() || (Field.Type == ST_F_MANY2ONE ? Env->IsThere(Field.Co, Value.IntValue) : !Field.bIndex || Value.StringValue.size() <= LongestIndexed);
 		}
 
 		// Computed values wait here on their way to storage, so a batch goes out as one statement.
@@ -1357,12 +1478,6 @@ namespace Strata::Core
 						Together.push_back(&Other->second);
 						Columns.push_back(Model->Fields[Other->first.second].Column);
 					}
-				}
-				if (Together.size() == 1)
-				{
-					const FField& Field = Model->Fields[First->first.second];
-					Env->Store().UpdateEach(Model->Table, Field.Column, Field.Type, std::vector<std::pair<st_id, FVal>>(First->second.begin(), First->second.end()));
-					continue;
 				}
 				std::vector<st_id> Ids;
 				std::vector<std::vector<FVal>> Rows;
@@ -1459,6 +1574,7 @@ namespace Strata::Core
 			const FField& Field = Cls->Fields[Slot];
 			FCache* Cache = Env->Caches[Cls->Abi.index].get();
 			std::set<st_id>* Waiting = Field.Stored() ? &Env->Todo[{Cls->Abi.index, Slot}] : nullptr;
+			Invalidate(Env, Field.Watchers); // a link about to be worked out again: the lists it puts records in are read again, after it
 			std::vector<st_id> News;
 			for (st_id Id : Ids)
 			{
@@ -1562,7 +1678,7 @@ namespace Strata::Core
 						st_value Value{};
 						for (size_t Index = 0; Index < Field.Related.size(); ++Index)
 						{
-							const FField& Other = At->Cls->Fields[At->Cls->Find(Field.Related[Index])];
+							const FField& Other = At->Cls->Fields[static_cast<size_t>(At->Cls->Find(Field.Related[Index]))];
 							if (!CellGet(Env, At, AtRow, Other.Slot, &Value))
 							{
 								Env->Rethrow();
@@ -1623,17 +1739,14 @@ namespace Strata::Core
 				Detail::Throw(Kind, Failed);
 			}
 			WriteComputed(Env);
-			for (const auto& [Slot, Changed] : Assigned)
+			for (const auto& [Column, Changed] : Assigned)
 			{
-				if (!Cls->Fields[Slot].Watchers.empty())
-				{
-					Invalidate(Env, Cls->Fields[Slot].Watchers);
-				}
-				Touched(Env, Cls, {Slot}, Changed, EWhen::After);
+				Invalidate(Env, Cls->Fields[Column].Watchers); // a link that was worked out: the lists it puts records in
+				Touched(Env, Cls, {Column}, Changed, EWhen::After);
 			}
 		}
 
-		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value);
+		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value, bool bNew = false);
 
 		// A list of changes to the records of a to-many field, applied in order: Odoo's commands.
 		void ApplyCommands(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
@@ -1703,7 +1816,8 @@ namespace Strata::Core
 		}
 
 		// Applies a value written to a to-many field of one record: replace, add or remove links.
-		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
+		// A record just made has none yet, so there is nothing to take away from it first.
+		void WriteMany(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value, bool bNew)
 		{
 			if (Value.type == ST_COMMANDS)
 			{
@@ -1725,7 +1839,8 @@ namespace Strata::Core
 			{
 				throw FError("field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "' expects a list of record ids");
 			}
-			const uint32_t Op = Value.type == ST_NULL ? uint32_t(ST_IDS) : Value.type; // null clears the list
+			const uint32_t Given = Value.type == ST_NULL ? uint32_t(ST_IDS) : Value.type; // null clears the list
+			const uint32_t Op = bNew && Given == ST_IDS && Field.Type == ST_F_MANY2MANY ? uint32_t(ST_IDS_ADD) : Given;
 			const st_id Id = Cache->Ids[Row];
 
 			if (Field.Type == ST_F_MANY2MANY)
@@ -1735,15 +1850,15 @@ namespace Strata::Core
 				Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::Before);
 				if (Op == ST_IDS)
 				{
-					if (Ruled(Env, Field.Co, ST_PERM_READ))
-					{ // a new list replaces what its writer could see: links to records the rules hide from them stay (Odoo)
+					if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+					{                            // a new list replaces what its writer could see: links to hidden and archived records stay (Odoo)
 						// access: read to keep, never shown: the hidden links go back as they were
 						std::vector<st_id> Linked;
 						for (const auto& [Mine, Other] : Store.RelRead(Rel, {Id}))
 						{
 							Linked.push_back(Other);
 						}
-						const std::vector<st_id> Seen = ReadableOf(Env, Field.Co, Linked);
+						const std::vector<st_id> Seen = ShownOf(Env, Field.Co, Linked);
 						for (const st_id Other : Linked)
 						{
 							if (std::find(Seen.begin(), Seen.end(), Other) == Seen.end() && std::find(Ids.begin(), Ids.end(), Other) == Ids.end())
@@ -1753,11 +1868,19 @@ namespace Strata::Core
 						}
 					}
 					Store.RelRemove(Rel, {Id}, nullptr);
-					Store.RelAdd(Rel, Id, Ids);
 				}
-				else if (Op == ST_IDS_ADD)
+				if (Op == ST_IDS || Op == ST_IDS_ADD)
 				{
-					Store.RelAdd(Rel, Id, Ids);
+					const bool bCertain = Env->IsThere(Cache->Cls, Id) && std::all_of(Ids.begin(), Ids.end(), [&](st_id Other)
+					{ return Env->IsThere(Field.Co, Other); });
+					Store.RelAdd(Rel, Id, Ids, bCertain);
+					for (const st_id Other : Ids)
+					{
+						if (!Env->CreatedInBatch) // untested: noted or not, only the speed differs; in a batch it is not known yet
+						{
+							Env->NoteThere(Field.Co, Other); // untested: only faster, as NoteThere() says
+						}
+					}
 				}
 				else
 				{
@@ -1788,22 +1911,22 @@ namespace Strata::Core
 					Env->Rethrow();
 				}
 				std::vector<st_id> Current(Now.u.ids, Now.u.ids + (Now.type == ST_IDS ? Now.len : 0));
-				if (Ruled(Env, Field.Co, ST_PERM_READ))
-				{ // as for a many2many: the lines the rules hide from the writer are not theirs to drop
-					Current = ReadableOf(Env, Field.Co, Current);
+				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+				{                            // as for a many2many: the lines the writer is not shown are not dropped
+					Current = ShownOf(Env, Field.Co, Current);
 				}
-				for (st_id Id : Current)
+				for (st_id Line : Current)
 				{
-					if (std::find(Ids.begin(), Ids.end(), Id) == Ids.end())
+					if (std::find(Ids.begin(), Ids.end(), Line) == Ids.end())
 					{
-						Drop.push_back(Id);
+						Drop.push_back(Line);
 					}
 				}
-				for (st_id Id : Ids)
+				for (st_id Line : Ids)
 				{
-					if (std::find(Current.begin(), Current.end(), Id) == Current.end())
+					if (std::find(Current.begin(), Current.end(), Line) == Current.end()) // untested: giving a line its own parent again changes nothing
 					{
-						Add.push_back(Id);
+						Add.push_back(Line);
 					}
 				}
 			}
@@ -2009,7 +2132,7 @@ namespace Strata::Core
 					{
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
-					const FField& Field = Model->Fields[Fi];
+					const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
 					if (Model->IsLogField(Fi))
 					{
 						continue; // kept by the base model itself; what a caller gives is ignored, as in Odoo
@@ -2028,7 +2151,7 @@ namespace Strata::Core
 					}
 					else
 					{
-						Own[Fi] = &Kv.second;
+						Own[static_cast<size_t>(Fi)] = &Kv.second;
 					}
 				}
 
@@ -2037,9 +2160,9 @@ namespace Strata::Core
 				for (const auto& [Parent, Link] : Model->Delegates)
 				{
 					const int Li = Model->Find(Link);
-					if (!Own[Li] || Own[Li]->type == ST_NULL)
+					if (!Own[static_cast<size_t>(Li)] || Own[static_cast<size_t>(Li)]->type == ST_NULL)
 					{
-						FromParent[Li] = 1; // filled in below, with a new parent record
+						FromParent[static_cast<size_t>(Li)] = 1; // filled in below, with a new parent record
 					}
 				}
 				// A model that overrides default_get decides the defaults itself.
@@ -2094,25 +2217,22 @@ namespace Strata::Core
 				for (const uint32_t Slot : Model->MonetarySlots)
 				{
 					const int Currency = Model->Find(Model->Fields[Slot].CurrencyName);
-					if (Currency >= 0 && Row[Currency].Type == ST_REF)
-					{
-						RoundMoney(Env, Row[Currency].IntValue, Row[Slot]);
-					}
+					RoundMoney(Env, Row[static_cast<size_t>(Currency)].IntValue, Row[Slot]);
 				}
 				for (const auto& [Parent, Link] : Model->Delegates)
 				{
 					int Li = Model->Find(Link);
 					FRecordset Pmodel = ModelOf(Env, Parent);
-					const bool bGiven = !FromParent[Li];
+					const bool bGiven = !FromParent[static_cast<size_t>(Li)];
 					if (!bGiven)
 					{ // create the parent record through its own chain
 						FRecordset Created = Base::Create(Pmodel, MakeVals(Env, Passed[Parent]));
-						Row[Li].Type = ST_REF;
-						Row[Li].IntValue = Created.Id();
+						Row[static_cast<size_t>(Li)].Type = ST_REF;
+						Row[static_cast<size_t>(Li)].IntValue = Created.Id();
 					}
 					else if (!Passed[Parent].empty())
 					{
-						Base::Write(Pmodel.Browse({Own[Li]->u.i}), MakeVals(Env, Passed[Parent]));
+						Base::Write(Pmodel.Browse({Own[static_cast<size_t>(Li)]->u.i}), MakeVals(Env, Passed[Parent]));
 					}
 				}
 
@@ -2121,23 +2241,34 @@ namespace Strata::Core
 				{
 					if (Slot >= 0)
 					{
-						Row[Slot].Type = ST_DATETIME;
-						Row[Slot].IntValue = Env->TxNow;
+						Row[static_cast<size_t>(Slot)].Type = ST_DATETIME;
+						Row[static_cast<size_t>(Slot)].IntValue = Env->TxNow;
 					}
 				}
 				for (const int Slot : {Model->CreateUidSlot, Model->WriteUidSlot})
 				{
 					if (Slot >= 0)
 					{
-						Row[Slot] = ActingUser(Env);
+						Row[static_cast<size_t>(Slot)] = ActingUser(Env);
 					}
 				}
 				FRow Stored;
+				IStore::FInsertHint Hint;
+				Hint.bCertain = Model->Rules.empty(); // untested (left out): then every record goes out by itself, only slower
 				for (const FField& Field : Model->Fields)
 				{
 					if (!Field.bInherited && !IsMany(Field.Type) && Field.Stored())
 					{
-						Stored.emplace_back(Field.Column, Row[Field.Slot]);
+						const FVal& Value = Row[Field.Slot];
+						Stored.emplace_back(Field.Column, Value);
+						if (!Model->IsLogField(static_cast<int>(Field.Slot))) // untested (always so): the row then goes out by itself, only slower
+						{
+							Hint.bCertain = Hint.bCertain && IsCertain(Env, Field, Value); // untested (never so): the row then goes out by itself, only slower
+							if (Field.Type == ST_F_MANY2ONE && !Value.IsNull())            // untested (without "!Value.IsNull()"): a table too many to send first
+							{
+								Hint.Links.push_back(Field.Co->Table);
+							}
+						}
 					}
 				}
 
@@ -2151,7 +2282,18 @@ namespace Strata::Core
 					}
 					else
 					{
-						Id = Store.Insert(Model->Table, Stored);
+						Id = Store.Insert(Model->Table, Stored, Hint);
+						if (!Env->CreatedInBatch)      // untested: noted or not, only the speed differs; in a batch it is not known yet
+						{                              // the database took it, with every link it has; in a batch that is known at its end only
+							Env->NoteThere(Model, Id); // untested: only faster, as NoteThere() says
+							for (const FField& Field : Model->Fields)
+							{
+								if (!Hint.bCertain && Field.Type == ST_F_MANY2ONE && !Field.bInherited && Field.Stored() && !Row[Field.Slot].IsNull() && !Model->IsLogField(static_cast<int>(Field.Slot))) // untested: only faster, as NoteThere() says
+								{
+									Env->NoteThere(Field.Co, Row[Field.Slot].IntValue); // untested: as above
+								}
+							}
+						}
 					}
 				}
 				catch (const std::exception& Problem)
@@ -2171,6 +2313,7 @@ namespace Strata::Core
 						if (Field.Stored())
 						{
 							Env->Todo[{Model->Abi.index, Field.Slot}].insert(Id);
+							Invalidate(Env, Field.Watchers);
 						}
 						continue;
 					}
@@ -2190,9 +2333,29 @@ namespace Strata::Core
 				}
 				for (const FField& Field : Model->Fields)
 				{
-					if (!Field.bInherited && IsMany(Field.Type) && Own[Field.Slot] && Own[Field.Slot]->type != ST_NULL)
+					if (Field.bInherited || !IsMany(Field.Type) || Field.Computed())
 					{
-						WriteMany(Env, Cache, RowIndex, Field, *Own[Field.Slot]);
+						continue;
+					}
+					// What was given, or else what the model's own default_get says (a context holds no lists).
+					st_value Links{};
+					if (Own[Field.Slot])
+					{
+						Links = *Own[Field.Slot];
+					}
+					else if (Decided)
+					{
+						for (const auto& [Key, Value] : Decided->Items)
+						{
+							if (Key == Field.Name)
+							{
+								Links = Value;
+							}
+						}
+					}
+					if (Links.type != ST_NULL)
+					{
+						WriteMany(Env, Cache, RowIndex, Field, Links, true);
 					}
 				}
 				Touched(Env, Model, Given, {Id}, EWhen::After);
@@ -2247,6 +2410,16 @@ namespace Strata::Core
 				}
 				auto* Vals = reinterpret_cast<FValsObj*>(Rv);
 				RequireRight(Env, Model, ST_PERM_WRITE);
+				if (const FField* Link = Env->bSu ? nullptr : Model->ThroughLink())
+				{ // what belongs to a record is moved to another one only by who may change that one too
+					for (const auto& [Name, Value] : Vals->Items)
+					{
+						if (Name == Link->Name && Value.type == ST_REF + 0u) // untested (without "Value.type == ST_REF + 0u"): a link to nothing is refused either way: the field is required
+						{
+							RequireRows(Env, Link->Co, ST_PERM_WRITE, {Value.u.i}); // the right to the model is the one asked for above
+						}
+					}
+				}
 				// Under record rules the records are checked before the change, as in Odoo, and not
 				// after it (the owner's decision, 2026-12-11): a user may change a record into one
 				// they could not have changed, and it is out of their reach from then on.
@@ -2274,7 +2447,7 @@ namespace Strata::Core
 					{
 						throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
 					}
-					const FField& Field = Model->Fields[Fi];
+					const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
 					if (Model->IsLogField(Fi))
 					{
 						continue;
@@ -2357,18 +2530,24 @@ namespace Strata::Core
 						}
 					}
 				}
-				if (Model->WriteDateSlot >= 0 && !Vals->Items.empty())
+				static const st_name AsideMark = Intern("aside");
+				const bool bChanges = std::any_of(Written.begin(), Written.end(), [&](uint32_t Slot)
+				{
+					const std::vector<st_name>& Marks = Model->Fields[Slot].Marks;
+					return std::find(Marks.begin(), Marks.end(), AsideMark) == Marks.end();
+				});
+				if (Model->WriteDateSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
 				{
 					Env->Store();
 					FVal Now;
 					Now.Type = ST_DATETIME;
 					Now.IntValue = Env->TxNow;
-					Stored.emplace_back(Model->Fields[Model->WriteDateSlot].Column, Now);
+					Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteDateSlot)].Column, Now);
 					Own.emplace_back(static_cast<uint32_t>(Model->WriteDateSlot), std::move(Now));
 				}
-				if (Model->WriteUidSlot >= 0 && !Vals->Items.empty())
+				if (Model->WriteUidSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
 				{
-					Stored.emplace_back(Model->Fields[Model->WriteUidSlot].Column, ActingUser(Env));
+					Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteUidSlot)].Column, ActingUser(Env));
 					Own.emplace_back(static_cast<uint32_t>(Model->WriteUidSlot), ActingUser(Env));
 				}
 
@@ -2422,26 +2601,16 @@ namespace Strata::Core
 						// then sends them a batch to a statement, as computed values go.
 						std::vector<std::pair<uint32_t, const FVal*>> Later;
 						bool bLater = Ids.size() == 1 && Model->Rules.empty();
-						for (size_t Index = 0; bLater && Index < Stored.size(); ++Index)
+						for (const auto& [Slot, Value] : Own)
 						{
-							int Slot = -1;
-							for (const auto& [OwnSlot, Value] : Own)
+							const FField& Field = Model->Fields[Slot];
+							if (!Field.Stored())
 							{
-								if (Model->Fields[OwnSlot].Column == Stored[Index].first)
-								{
-									Slot = static_cast<int>(OwnSlot);
-								}
+								continue;
 							}
-							if (Slot < 0 && Model->WriteDateSlot >= 0 && Model->Fields[Model->WriteDateSlot].Column == Stored[Index].first)
-							{
-								Slot = Model->WriteDateSlot;
-							}
-							const uint32_t Type = Slot < 0 ? 0u : Model->Fields[Slot].Type;
 							// write_uid is a link, but always to the user doing the work, who exists: no rule can refuse it.
-							bLater = Slot >= 0 && !Model->Fields[Slot].Computed() &&
-							         (Slot == Model->WriteUidSlot || Type == ST_F_BOOL || Type == ST_F_INT || Type == ST_F_FLOAT || Type == ST_F_CHAR || Type == ST_F_TEXT || Type == ST_F_SELECTION || Type == ST_F_DATE ||
-							          Type == ST_F_DATETIME || Type == ST_F_MONETARY || Type == ST_F_HTML);
-							Later.emplace_back(static_cast<uint32_t>(Slot), &Stored[Index].second);
+							bLater = bLater && (static_cast<int>(Slot) == Model->WriteUidSlot || IsCertain(Env, Field, Value)); // untested (never so; without "static_cast<int>(Slot) == Model->WriteUidSlot"): the change then goes out by itself, only slower
+							Later.emplace_back(Slot, &Value);
 						}
 						if (bLater)
 						{
@@ -2500,7 +2669,7 @@ namespace Strata::Core
 						bool bReached = true;
 						for (size_t Step = 0; Step + 1 < Field.Related.size(); ++Step)
 						{
-							const FField& Link = At->Cls->Fields[At->Cls->Find(Field.Related[Step])];
+							const FField& Link = At->Cls->Fields[static_cast<size_t>(At->Cls->Find(Field.Related[Step]))];
 							st_value Value{};
 							if (!CellGet(Env, At, AtRow, Link.Slot, &Value))
 							{
@@ -2609,6 +2778,7 @@ namespace Strata::Core
 				{
 					RequireRight(Env, Model, ST_PERM_UNLINK);
 					RequireRows(Env, Model, ST_PERM_UNLINK, Ids);
+					const bool bUser = !Env->bSu;
 					// From here it is the framework's work: what goes with these records, or lets go of
 					// them, is not the user's to be refused (in Odoo the database does it).
 					const FAsSystem Framework(Env);
@@ -2642,8 +2812,9 @@ namespace Strata::Core
 						}
 						if (Hit.Field->Ondelete == ST_OD_RESTRICT)
 						{
-							throw FError("cannot delete this " + Model->Description + ": " + std::to_string(Hit.Ids.size()) + " " + Owner->Description +
-							             (Hit.Ids.size() == 1 ? " record still refers" : " records still refer") + " to it through '" + Hit.Field->Label + "'");
+							const size_t Known = bUser ? KnownTo(Env, Owner, Hit.Ids) : Hit.Ids.size();
+							throw FError("cannot delete this " + Model->Description + ": " +
+							             (Known == 0 ? std::string("it is still in use") : std::to_string(Known) + " " + Owner->Description + (Known == 1 ? " record still refers" : " records still refer") + " to it through '" + Hit.Field->Label + "'"));
 						}
 						Hits.push_back(std::move(Hit));
 					}
@@ -2656,8 +2827,10 @@ namespace Strata::Core
 					for (const FHit& Hit : Hits)
 					{
 						if (Hit.Field->Ondelete == ST_OD_CASCADE)
-						{ // through their own unlink, so overrides and their own rules apply
-							Base::Unlink(ModelOf(Env, Hit.Owner->Name).Browse(Hit.Ids.data(), static_cast<uint32_t>(Hit.Ids.size())));
+						{ // through their own unlink, so overrides and their own rules apply; what belongs to
+							// the record (its messages) goes with it, whoever may delete the record
+							const FRecordset Theirs = ModelOf(Env, Hit.Owner->Name).Browse(Hit.Ids.data(), static_cast<uint32_t>(Hit.Ids.size()));
+							Base::Unlink(Hit.Owner->Through == Hit.Field->Name ? Theirs.Sudo() : Theirs);
 							continue;
 						}
 						Touched(Env, Hit.Owner, {Hit.Field->Slot}, Hit.Ids, EWhen::After); // while the links are still there to follow
@@ -2689,6 +2862,10 @@ namespace Strata::Core
 						Touched(Env, Model, Slots, Ids, EWhen::Gone);
 					}
 					Store.Remove(Model->Table, Ids);
+					if (Mi < Env->There.size()) // untested (< as <=): no model comes after the last
+					{
+						Env->There[Mi].clear();
+					}
 					for (uint32_t Slot : Model->ComputedSlots)
 					{ // nothing is left to work out for them
 						auto It = Env->Todo.find({Mi, Slot});
@@ -2776,7 +2953,7 @@ namespace Strata::Core
 				throw FError("child_of and parent_of cannot be used in a rule");
 			}
 			const int Parent = Tree->Find(ParentName);
-			if (Parent < 0 || Tree->Fields[Parent].Type != ST_F_MANY2ONE || Tree->Fields[Parent].Co != Tree || !Tree->Fields[Parent].Stored() || Tree->Fields[Parent].bInherited)
+			if (Parent < 0 || Tree->Fields[static_cast<size_t>(Parent)].Type != ST_F_MANY2ONE || Tree->Fields[static_cast<size_t>(Parent)].Co != Tree || !Tree->Fields[static_cast<size_t>(Parent)].Stored() || Tree->Fields[static_cast<size_t>(Parent)].bInherited)
 			{
 				throw FError("model '" + Tree->NameS + "' has no 'parent_id' that makes a tree of its records, so child_of and parent_of cannot be used on it");
 			}
@@ -2790,7 +2967,7 @@ namespace Strata::Core
 				if (Op == ST_CHILD_OF)
 				{
 					FStoreTerm Below;
-					Below.Column = Tree->Fields[Parent].Column;
+					Below.Column = Tree->Fields[static_cast<size_t>(Parent)].Column;
 					Below.Op = ST_IN;
 					Below.Ids = Frontier;
 					// access: none, the whole tree is walked; the search the ids go into is narrowed by the rules
@@ -2873,7 +3050,7 @@ namespace Strata::Core
 			{
 				throw FError(NoSuchField(Model, Head));
 			}
-			const FField& Field = Model->Fields[Fi];
+			const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
 			if (GSearching)
 			{ // a search by a field kept from the user would tell what it holds, a guess at a time
 				RequireShown(GSearching, Model, Field);
@@ -2885,7 +3062,7 @@ namespace Strata::Core
 				Term.Link = std::make_shared<FStoreLink>();
 				Term.Link->Kind = FStoreLink::Parent;
 				Term.Link->Table = Pm->Table;
-				Term.Link->Column = Model->Fields[Model->Find(Field.ViaLink)].Column;
+				Term.Link->Column = Model->Fields[static_cast<size_t>(Model->Find(Field.ViaLink))].Column;
 				Term.Link->Terms.push_back(SearchTerm(Pm, Path, Op, Value));
 				return Term;
 			}
@@ -2926,7 +3103,7 @@ namespace Strata::Core
 				else if (Field.Type == ST_F_ONE2MANY)
 				{
 					Link->Kind = FStoreLink::Children;
-					Link->Column = Field.Co->Fields[Field.Co->Find(Field.Inverse)].Column;
+					Link->Column = Field.Co->Fields[static_cast<size_t>(Field.Co->Find(Field.Inverse))].Column;
 				}
 				else
 				{
@@ -2940,13 +3117,13 @@ namespace Strata::Core
 					Link->Terms.push_back(SearchTerm(Field.Co, Rest, Op, Value));
 				}
 				else
-				{ // the list itself: compared with record ids, or with null for "has none"
+				{ // the list itself: compared with record ids, or with null or False for "has none"
 					if (Op != ST_EQ && Op != ST_NE && !bLists)
 					{
 						throw FError(Where + " lists records; search it with =, !=, in or not in");
 					}
 					const bool bNegative = Op == ST_NE || Op == ST_NOT_IN;
-					if (!bLists && Value.type == ST_NULL)
+					if (Value.type == ST_NULL || (Value.type == ST_BOOL && !Value.u.i))
 					{
 						Link->bNegate = !bNegative;
 					}
@@ -2988,7 +3165,10 @@ namespace Strata::Core
 			}
 			else
 			{
-				Term.Value = Checked(Model, Field, Value);
+				// False stands for "has none", as Odoo writes it, where it is no value of the field's own.
+				const bool bOwn = Field.Type == ST_F_BOOL || Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
+				const bool bNone = !bOwn && Value.type == ST_BOOL && !Value.u.i;
+				Term.Value = bNone ? FVal{} : Checked(Model, Field, Value);
 			}
 			return Term;
 		}
@@ -3110,7 +3290,7 @@ namespace Strata::Core
 			if (!bArchivedToo)
 			{ // archived records stay out of sight
 				FStoreTerm Active;
-				Active.Column = Model->Fields[Model->ActiveSlot].Column;
+				Active.Column = Model->Fields[static_cast<size_t>(Model->ActiveSlot)].Column;
 				Active.Op = ST_EQ;
 				Active.Value.Type = ST_BOOL;
 				Active.Value.IntValue = 1;
@@ -3177,7 +3357,7 @@ namespace Strata::Core
 				{ // the order of the answer would tell it too
 					if (const int Fi = Model->Find(Domain.order[Index].field); Fi >= 0)
 					{
-						RequireShown(Env, Model, Model->Fields[Fi], " to order by");
+						RequireShown(Env, Model, Model->Fields[static_cast<size_t>(Fi)], " to order by");
 					}
 				}
 				const FStorePage Page = SearchPage(Model, Domain);
@@ -3205,7 +3385,7 @@ namespace Strata::Core
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, Domain);
 				Flush(Env);
 				// access: SearchTerms added the record rules
-				return Env->Store().Count(Model->Table, Terms);
+				return Env->Store().Count(Model->Table, Terms, Domain.limit);
 			}
 			catch (const std::exception& Exception)
 			{
@@ -3278,10 +3458,10 @@ namespace Strata::Core
 				return 1;
 			}
 			try
-			{ // a list read as ids shows the records the user may read, as following it does (RelGet)
-				if (Ruled(Env, Field.Co, ST_PERM_READ))
+			{                                // a list read as ids shows what following it shows (RelGet)
+				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
 				{
-					const std::vector<st_id> Mine = ReadableOf(Env, Field.Co, std::vector<st_id>(Out->u.ids, Out->u.ids + Out->len));
+					const std::vector<st_id> Mine = ShownOf(Env, Field.Co, std::vector<st_id>(Out->u.ids, Out->u.ids + Out->len));
 					auto* Kept = static_cast<st_id*>(Env->Arena.Alloc(std::max<size_t>(Mine.size(), 1) * sizeof(st_id)));
 					std::copy(Mine.begin(), Mine.end(), Kept);
 					Out->u.ids = Kept;
@@ -3587,15 +3767,15 @@ namespace Strata::Core
 				FCache* Cache = C(Record.cache);
 				FModelClass* Model = Cache->Cls;
 				const int Slot = Model->Find(FieldName);
-				if (Record.n != 1 || Slot < 0 || Model->Fields[Slot].Type != ST_F_INT || !Model->Fields[Slot].Stored() || Model->Fields[Slot].bInherited ||
-				    Model->Fields[Slot].Computed())
+				if (Record.n != 1 || Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Model->Fields[static_cast<size_t>(Slot)].Stored() || Model->Fields[static_cast<size_t>(Slot)].bInherited ||
+				    Model->Fields[static_cast<size_t>(Slot)].Computed())
 				{
 					throw FError("increment takes one record and a stored whole-number field of its model");
 				}
 				RequireRight(Env, Model, ST_PERM_WRITE);
 				RequireRows(Env, Model, ST_PERM_WRITE, {Cache->Ids[Record.rows[0]]});
 				WriteComputed(Env); // what waits goes first, so the order of changes holds
-				const int64_t Was = Env->Store().Increment(Model->Table, Model->Fields[Slot].Column, Cache->Ids[Record.rows[0]], By);
+				const int64_t Was = Env->Store().Increment(Model->Table, Model->Fields[static_cast<size_t>(Slot)].Column, Cache->Ids[Record.rows[0]], By);
 				Cache->Set(Record.rows[0], static_cast<uint32_t>(Slot), FVal::OfInt(Was + By));
 				*Before = Was;
 				return 1;
@@ -3641,8 +3821,8 @@ namespace Strata::Core
 				{
 					for (uint32_t Index = 0; Index < Count; ++Index)
 					{
-						const FRecordset Made = Base::Create(None, FVals(Values[Index]));
-						Rows.push_back(Made.Raw().rows[0]);
+						const FRecordset One = Base::Create(None, FVals(Values[Index]));
+						Rows.push_back(One.Raw().rows[0]);
 					}
 				}
 				catch (...)
@@ -3683,6 +3863,49 @@ namespace Strata::Core
 			return st_rs{};
 		}
 
+	} // namespace
+
+	std::string ZoneOf(FEnv* Env)
+	{
+		static const st_name Tz = Intern("tz");
+		const FVal* Given = Env->Ctx(Tz);
+		const std::string Zone = Given && Given->Type == ST_STR ? Given->StringValue : std::string();
+		try
+		{
+			return Zone.empty() ? Zone : std::string(std::chrono::locate_zone(Zone)->name());
+		}
+		catch (const std::runtime_error&)
+		{
+			throw FError("there is no time zone '" + Zone + "'");
+		}
+	}
+
+	namespace
+	{
+
+		// Grouping by a list of links: by each record linked to. Those the user is not shown count
+		// as no link, so that a group never tells of one.
+		FStoreGroup ByLinks(FEnv* Env, const FModelClass* Model, const FField& Field, const std::vector<FStoreTerm>& Terms)
+		{
+			RequireShown(Env, Model, Field);
+			FStoreGroup Group;
+			Group.Ftype = ST_F_MANY2ONE;
+			Group.Rel = FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2};
+			if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+			{
+				std::vector<st_id> Linked;
+				for (const std::vector<FVal>& One : Env->Store().Group(Model->Table, Terms, {Group}, {}, {})) // access: Terms hold the record rules
+				{
+					if (!One[0].IsNull())
+					{
+						Linked.push_back(One[0].IntValue);
+					}
+				}
+				Group.Only = ShownOf(Env, Field.Co, std::move(Linked));
+			}
+			return Group;
+		}
+
 		int STRATA_CALL ApiReadGroup(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, const st_name* GroupBy, uint32_t GroupCount, const st_name* Aggregates,
 		                             uint32_t AggregateCount, const st_value** Cells, uint32_t* RowCount)
 		{
@@ -3697,7 +3920,7 @@ namespace Strata::Core
 					{
 						throw FError(NoSuchField(Model, Name));
 					}
-					const FField& Field = Model->Fields[Index];
+					const FField& Field = Model->Fields[static_cast<size_t>(Index)];
 					RequireShown(Env, Model, Field);
 					if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
 					{
@@ -3705,12 +3928,20 @@ namespace Strata::Core
 					}
 					return Field;
 				};
+				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, *Domain);
+				Flush(Env);
 				std::vector<FStoreGroup> By;
 				std::vector<uint32_t> Types; // the field type of each column of the result; 0 for a count
 				for (uint32_t Index = 0; Index < GroupCount; ++Index)
 				{
 					const std::string Spec = NameOf(GroupBy[Index]);
 					const size_t Colon = Spec.find(':');
+					if (const int Links = Model->Find(Intern(Spec)); Links >= 0 && Model->Fields[static_cast<size_t>(Links)].Type == ST_F_MANY2MANY && !Model->Fields[static_cast<size_t>(Links)].Computed())
+					{
+						By.push_back(ByLinks(Env, Model, Model->Fields[static_cast<size_t>(Links)], Terms));
+						Types.push_back(ST_F_MANY2ONE);
+						continue;
+					}
 					const FField& Field = Own(Spec.substr(0, Colon), Spec);
 					FStoreGroup Group;
 					Group.Column = Field.Column;
@@ -3719,10 +3950,12 @@ namespace Strata::Core
 					{
 						Group.Granularity = Spec.substr(Colon + 1);
 						static const std::set<std::string> Known{"day", "week", "month", "quarter", "year"};
-						if ((Field.Type != ST_F_DATE && Field.Type != ST_F_DATETIME) || !Known.count(Group.Granularity))
+						const bool bHour = Field.Type == ST_F_DATETIME && Group.Granularity == "hour";
+						if ((Field.Type != ST_F_DATE && Field.Type != ST_F_DATETIME) || (!Known.count(Group.Granularity) && !bHour))
 						{
-							throw FError("'" + Spec + "': a date can be grouped by day, week, month, quarter or year; other fields take nothing after their name");
+							throw FError("'" + Spec + "': a date can be grouped by day, week, month, quarter or year, a moment by hour as well; other fields take nothing after their name");
 						}
+						Group.Zone = Field.Type == ST_F_DATETIME ? ZoneOf(Env) : std::string();
 					}
 					By.push_back(std::move(Group));
 					Types.push_back(Field.Type);
@@ -3766,11 +3999,20 @@ namespace Strata::Core
 					const bool bCounts = Totals.back().Fn == EAggregate::Filled || Totals.back().Fn == EAggregate::Different;
 					Types.push_back(bCounts ? 0 : (Totals.back().Fn == EAggregate::Average ? uint32_t(ST_F_FLOAT) : Field.Type));
 				}
-				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, *Domain);
 				FStorePage Page;
 				Page.Limit = Domain->limit;
 				Page.Offset = Domain->offset;
-				Flush(Env);
+				for (uint32_t Index = 0; Index < Domain->norder; ++Index)
+				{
+					const st_name Wanted = Domain->order[Index].field;
+					const auto Column = std::find(Aggregates, Aggregates + AggregateCount, Wanted) - Aggregates;
+					const auto Key = std::find(GroupBy, GroupBy + GroupCount, Wanted) - GroupBy;
+					if (Column == AggregateCount && Key == GroupCount)
+					{
+						throw FError("groups are ordered by what they are grouped by or by a total that is asked for, not by '" + NameOf(Wanted) + "'");
+					}
+					Page.ByResult.emplace_back(static_cast<uint32_t>(Key == GroupCount ? GroupCount + Column : Key), Domain->order[Index].desc != 0);
+				}
 				// access: SearchTerms added the record rules
 				const std::vector<std::vector<FVal>> Found = Env->Store().Group(Model->Table, Terms, By, Totals, Page);
 				const size_t Width = Types.size();
@@ -3812,6 +4054,53 @@ namespace Strata::Core
 			return 0;
 		}
 
+		// Lends an environment's connection, and so its transaction, to another one for as long as this lives.
+		struct FLoan
+		{
+			FEnv* Owner;
+			FEnv* Borrower;
+			// The borrower works for the same user, checked the same way; or for `Uid`, whose own access applies.
+			FLoan(FEnv* From, FEnv* To, st_id Uid = 0)
+				: Owner(From), Borrower(To)
+			{
+				Borrower->Conn = std::move(Owner->Conn);
+				Borrower->bInTx = true;
+				Borrower->TxNow = Owner->TxNow;
+				Borrower->NextSavepoint = Owner->NextSavepoint;
+				Borrower->bWroteAccess = Owner->bWroteAccess;
+				Borrower->Kept = Owner->Kept; // untested: without it they are read again, which only takes longer
+				if (Uid)
+				{
+					Borrower->SetWho(FPrincipal{Uid, false});
+				}
+				else
+				{
+					Borrower->Context = Owner->Context;
+					Borrower->SetWho(Owner->Who);
+					Borrower->bSu = Owner->bSu;
+					Borrower->Plan = Owner->Plan;
+					Borrower->bDraft = Owner->bDraft;
+				}
+				Owner->bLent = true;
+			}
+			FLoan(const FLoan&) = delete;
+			FLoan& operator=(const FLoan&) = delete;
+			~FLoan()
+			{
+				Borrower->Todo.clear();
+				Borrower->Computed.clear();
+				Owner->Conn = std::move(Borrower->Conn);
+				Borrower->bInTx = false;
+				Borrower->Savepoints.clear();
+				Owner->NextSavepoint = Borrower->NextSavepoint;
+				if (Borrower->bWroteAccess && !Owner->bWroteAccess)
+				{ // a batch changed an access table: the transaction is the owner's to commit
+					Owner->AccessWritten();
+				}
+				Owner->bLent = false;
+			}
+		};
+
 		int STRATA_CALL ApiForEachBatch(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, uint32_t Batch, int(STRATA_CALL* Fn)(st_env*, st_rs, void*), void* User)
 		{
 			const FEntry Env = Enter(RawEnv);
@@ -3823,6 +4112,7 @@ namespace Strata::Core
 					Batch = 1000;
 				}
 				Flush(Env);
+				// untested: a search that finds anything opened it already; kept for the one that does not
 				Env->Store(); // the batches are part of this environment's transaction
 				st_id Last = 0;
 				bool bMore = true;
@@ -3830,40 +4120,7 @@ namespace Strata::Core
 				while (bMore)
 				{
 					FEnv Child(Env->Db);
-					struct FLoan
-					{ // the connection, and so the transaction, goes to the batch's environment and comes back
-						FEnv* Owner;
-						FEnv* Borrower;
-						FLoan(FEnv* From, FEnv* To)
-							: Owner(From), Borrower(To)
-						{
-							Borrower->Conn = std::move(Owner->Conn);
-							Borrower->bInTx = true;
-							Borrower->TxNow = Owner->TxNow;
-							Borrower->Context = Owner->Context;
-							Borrower->NextSavepoint = Owner->NextSavepoint;
-							Borrower->SetWho(Owner->Who); // the same user, checked the same way
-							Borrower->bSu = Owner->bSu;
-							Borrower->Plan = Owner->Plan;
-							Borrower->bWroteAccess = Owner->bWroteAccess;
-							Borrower->bDraft = Owner->bDraft;
-							Owner->bLent = true;
-						}
-						~FLoan()
-						{
-							Borrower->Todo.clear();
-							Borrower->Computed.clear();
-							Owner->Conn = std::move(Borrower->Conn);
-							Borrower->bInTx = false;
-							Borrower->Savepoints.clear();
-							Owner->NextSavepoint = Borrower->NextSavepoint;
-							if (Borrower->bWroteAccess && !Owner->bWroteAccess)
-							{ // a batch changed an access table: the transaction is the owner's to commit
-								Owner->AccessWritten();
-							}
-							Owner->bLent = false;
-						}
-					} Loan(Env, &Child);
+					const FLoan Loan(Env, &Child);
 					std::vector<FStoreTerm> Terms = SearchTerms(&Child, Model, *Domain);
 					FStoreTerm After;
 					After.Column = "id";
@@ -3963,6 +4220,75 @@ namespace Strata::Core
 			catch (const std::exception& Exception)
 			{
 				Env->Fail(Exception);
+			}
+			return 0;
+		}
+
+		// The fields of the model declared with `Attr` switched on, of those the user may see.
+		int STRATA_CALL ApiFieldsWith(st_env* RawEnv, st_rs Records, st_name Attr, const st_name** Names, uint32_t* Count)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				const FModelClass* Model = C(Records.cache)->Cls;
+				std::vector<st_name> Found;
+				for (const FField& Field : Model->Fields)
+				{
+					if (std::find(Field.Marks.begin(), Field.Marks.end(), Attr) != Field.Marks.end() && FieldShown(Env, Model, Field))
+					{
+						Found.push_back(Field.Name);
+					}
+				}
+				st_name* Out = static_cast<st_name*>(Env->Arena.Alloc(Found.size() * sizeof(st_name) + 1));
+				std::copy(Found.begin(), Found.end(), Out);
+				*Names = Out;
+				*Count = static_cast<uint32_t>(Found.size());
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception); // untested: only when there is no memory left
+			}
+			return 0;
+		}
+
+		// Which of the records another user may do `Perm` to, by that user's own rights and rules.
+		int STRATA_CALL ApiUserMay(st_env* RawEnv, st_id Uid, st_rs Records, uint32_t Perm, const st_id** Ids, uint32_t* Count)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				FModelClass* Model = C(Records.cache)->Cls;
+				FStoreTerm Among;
+				Among.Column = "id";
+				Among.Op = ST_IN;
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
+				{
+					Among.Ids.push_back(Records.cache->ids[Records.rows[Index]]);
+				}
+				std::vector<st_id> Found;
+				Flush(Env); // a rule may read a stored computed value
+				Env->Store();
+				{
+					FEnv Other(Env->Db);
+					const FLoan Loan(Env, &Other, Uid);
+					if (Uid > 0 && Allowed(&Other, Model, Perm))
+					{
+						std::vector<FStoreTerm> Terms = RuleTerms(&Other, Model, Perm);
+						Terms.push_back(std::move(Among));
+						// access: this is the check: the other user's rules, asked of storage for exactly these records
+						Found = Other.Store().Search(Model->Table, Terms, FStorePage{});
+					}
+				}
+				st_id* Out = static_cast<st_id*>(Env->Arena.Alloc(Found.size() * sizeof(st_id) + 1));
+				std::copy(Found.begin(), Found.end(), Out);
+				*Ids = Out;
+				*Count = static_cast<uint32_t>(Found.size());
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception); // untested: only after a failure of the database
 			}
 			return 0;
 		}
@@ -4123,6 +4449,8 @@ namespace Strata::Core
 		Api.env_sudo = &ApiEnvSudo;
 		Api.has_group = &ApiHasGroup;
 		Api.check_access = &ApiCheckAccess;
+		Api.fields_with = &ApiFieldsWith;
+		Api.user_may = &ApiUserMay;
 	}
 
 	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values)
@@ -4144,7 +4472,7 @@ namespace Strata::Core
 	void DefineBaseApp(FAppDef& App)
 	{
 		App.Name = "base";
-		App.Version = "1.0";
+		App.Version = "1.1"; // untested: shown, and compared with nothing
 		App.Summary = "Built-in base model";
 		App.Models.emplace_back();
 		FModelDef& ModelDef = App.Models.back();

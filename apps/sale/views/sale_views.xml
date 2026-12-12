@@ -54,7 +54,7 @@
                             <field name="name" readonly="1"/>
                             <field name="partner_id"/>
                             <field name="partner_email"/>
-                            <field name="company_id"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
                         </group>
                         <group name="amounts">
                             <field name="amount"/>
@@ -72,6 +72,7 @@
                         </page>
                     </notebook>
                 </sheet>
+                <chatter/>
             </form>
         </field>
     </record>
@@ -81,6 +82,9 @@
         <field name="model">sale.order</field>
         <field name="arch" type="xml">
             <list>
+                <header>
+                    <button name="confirm" string="Confirm" type="object"/>
+                </header>
                 <field name="name"/>
                 <field name="partner_id"/>
                 <field name="state"/>
@@ -104,10 +108,51 @@
         </field>
     </record>
 
+    <record id="view_sale_order_graph" model="ir.ui.view">
+        <field name="name">sale.order.graph</field>
+        <field name="model">sale.order</field>
+        <field name="arch" type="xml">
+            <graph string="Orders">
+                <field name="partner_id"/>
+                <field name="state"/>
+                <field name="total_amount" type="measure"/>
+            </graph>
+        </field>
+    </record>
+    <record id="view_sale_order_pivot" model="ir.ui.view">
+        <field name="name">sale.order.pivot</field>
+        <field name="model">sale.order</field>
+        <field name="arch" type="xml">
+            <pivot string="Orders">
+                <field name="partner_id" type="row"/>
+                <field name="state" type="col"/>
+                <field name="total_amount" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <!-- The app's page on the Settings screen. -->
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.form.sale</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <app name="sale" string="Sales">
+                    <block title="Customers" name="customers_setting_container">
+                        <setting id="default_credit">
+                            <field name="default_credit"/>
+                        </setting>
+                    </block>
+                </app>
+            </xpath>
+        </field>
+    </record>
+
     <record id="action_orders" model="ir.actions.act_window">
         <field name="name">Orders</field>
         <field name="res_model">sale.order</field>
-        <field name="view_mode">list,form</field>
+        <field name="view_mode">list,graph,pivot,activity,form</field>
         <field name="help" type="html"><p>No orders yet. Create one and add its lines.</p></field>
     </record>
 

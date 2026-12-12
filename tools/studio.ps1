@@ -19,7 +19,7 @@ function Build([string]$Studio, [string]$Source, [string]$Out, [string]$Options)
     if ($from) { # the configure step stopped: its message spans several lines, all shown
         $lines[($from.LineNumber - 1)..([Math]::Min($lines.Count, $from.LineNumber + 15) - 1)] | ForEach-Object { Write-Host "  $_" }
     } else {
-        $lines | Select-String -Pattern "error|FAILED" | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line)" }
+        $lines | Select-String -Pattern "error|warning|FAILED" | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line)" }
     }
     return $false
 }

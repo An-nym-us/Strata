@@ -27,8 +27,19 @@ file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
 add_library(strata_core STATIC src/Registry.cpp src/Env.cpp src/Runtime.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
-  src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/Auth.cpp third_party/pugixml/pugixml.cpp)
-target_include_directories(strata_core PRIVATE third_party/nlohmann third_party/pugixml)
+  src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/Settings.cpp src/Auth.cpp src/Sheets.cpp third_party/pugixml/pugixml.cpp
+  third_party/miniz/miniz.c)
+target_include_directories(strata_core SYSTEM PRIVATE third_party/nlohmann third_party/pugixml third_party/miniz)
+# Excel workbooks are zip files, opened with miniz (third_party/miniz, MIT licence), built as C++ like the rest (two words changed for it).
+set_source_files_properties(third_party/miniz/miniz.c PROPERTIES LANGUAGE CXX)
+# Others' code is built as they ship it: its warnings are theirs, and -Wno-... after -Weverything quiets them.
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  set_source_files_properties(third_party/pugixml/pugixml.cpp PROPERTIES COMPILE_OPTIONS "/W3;/wd6054;/wd6326;/wd28182")
+  set_source_files_properties(third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "/W3;/wd4548;/wd6386;/wd28182") # 4548: its assert macro; 6386: its PNG writer, which nothing here calls; 28182: an output that is empty when there is nowhere to put it
+else()
+  set_source_files_properties(third_party/pugixml/pugixml.cpp PROPERTIES COMPILE_OPTIONS "-w")
+  set_source_files_properties(third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
+endif()
 
 # PostgreSQL storage uses libpq, PostgreSQL's own client library. Point CMake
 # at an installation with -DPostgreSQL_ROOT=<folder> if it is not found.
@@ -52,8 +63,8 @@ endif()
 # The remote interface (JSON over HTTP). It uses two header-only libraries kept
 # in third_party/: cpp-httplib and nlohmann/json.
 find_package(Threads REQUIRED)
-add_library(strata_server STATIC src/Server.cpp src/Session.cpp)
-target_include_directories(strata_server PRIVATE third_party/httplib third_party/nlohmann)
+add_library(strata_server STATIC src/Server.cpp src/Session.cpp src/Exchange.cpp)
+target_include_directories(strata_server SYSTEM PRIVATE third_party/httplib third_party/nlohmann)
 target_link_libraries(strata_server PUBLIC strata_core Threads::Threads)
 if(WIN32)
   target_link_libraries(strata_server PUBLIC ws2_32)
@@ -93,7 +104,8 @@ file(GLOB STRATA_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*.cpp
 add_executable(strata_tests ${STRATA_TEST_SOURCES} tests/fuzz/Harness.cpp ${STRATA_FUZZ_SOURCES})
 target_precompile_headers(strata_tests PRIVATE tests/Harness.h)
 target_link_libraries(strata_tests PRIVATE strata_server Threads::Threads)
-target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src" third_party/nlohmann third_party/pugixml)
+target_include_directories(strata_tests PRIVATE "${CMAKE_SOURCE_DIR}/apps" "${CMAKE_SOURCE_DIR}/src")
+target_include_directories(strata_tests SYSTEM PRIVATE third_party/nlohmann third_party/pugixml third_party/miniz)
 if(MSVC)
   target_compile_options(strata_tests PRIVATE /bigobj)
 endif()

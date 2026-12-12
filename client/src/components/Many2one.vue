@@ -8,10 +8,10 @@ import { useMatches } from './matches.js'
 
 export default {
   name: 'Many2one',
-  props: { field: Object, modelValue: [Object, Number], readonly: Boolean, required: Boolean, placeholder: String },
+  props: { field: Object, modelValue: [Object, Number], readonly: Boolean, required: Boolean, placeholder: String, within: Function },
   emits: ['update:modelValue'],
   setup(props, { emit }) {
-    const matches = useMatches(() => props.field.model, () => [])
+    const matches = useMatches(() => props.field.model, () => [], props.within)
     const name = computed(() => {
       const value = props.modelValue
       if (!value) {

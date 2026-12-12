@@ -106,8 +106,8 @@ int main(int ArgCount, char** Args)
 			return Env.Vals({{"name", "ENT/" + std::to_string(Index)},
 			                 {"journal", Journals[Index % 8]},
 			                 {"account", Index % 500},
-			                 {"debit", Index % 2 ? static_cast<double>(Index % 1000) + 0.25 : 0.0},
-			                 {"credit", Index % 2 ? 0.0 : static_cast<double>(Index % 1000) + 0.75},
+			                 {"debit", Index % 2 != 0 ? static_cast<double>(Index % 1000) + 0.25 : 0.0},
+			                 {"credit", Index % 2 != 0 ? 0.0 : static_cast<double>(Index % 1000) + 0.75},
 			                 {"day", FValue(Start + (Index % 2000))}});
 		};
 
@@ -129,8 +129,8 @@ int main(int ArgCount, char** Args)
 			return Chunk.Vals({{"name", "ENT/" + std::to_string(Number)},
 			                   {"journal", Journals[Number % 8]},
 			                   {"account", Number % 500},
-			                   {"debit", Number % 2 ? static_cast<double>(Number % 1000) + 0.25 : 0.0},
-			                   {"credit", Number % 2 ? 0.0 : static_cast<double>(Number % 1000) + 0.75},
+			                   {"debit", Number % 2 != 0 ? static_cast<double>(Number % 1000) + 0.25 : 0.0},
+			                   {"credit", Number % 2 != 0 ? 0.0 : static_cast<double>(Number % 1000) + 0.75},
 			                   {"day", FValue(Start + (Number % 2000))}});
 		});
 		Report("create, 10,000 to a call (CreateMany)", Seconds() - Began, static_cast<double>(Rows - Singles));

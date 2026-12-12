@@ -1,6 +1,8 @@
 // Passwords, tokens and base64 held to values worked out elsewhere.
 #include "Harness.h"
 
+using namespace Strata;
+
 // Passwords and tokens: OpenSSL's algorithms held to values worked out elsewhere
 // (RFC 9106's own test vector; Python's hashlib for Odoo's format).
 static void CryptoTests()
@@ -61,14 +63,15 @@ static void CryptoTests()
 	{
 		// Right texts for the password, at the limit and 8 KiB past it: only the size refuses one.
 		const std::string Salt = Crypto::RandomBytes(16);
-		const auto Kept = [&Salt](uint32_t MemoryKiB)
+		const auto Kept = [&Salt](uint32_t MemoryKiB, const char* Passes = ",t=1")
 		{
 			const std::string Hash = Crypto::Argon2id("correct horse", Salt, 1, MemoryKiB, 1, {}, {}, 32);
-			return "$argon2id$v=19$m=" + std::to_string(MemoryKiB) + ",t=1,p=1$" + Crypto::ToBase64(Salt, Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Hash, Crypto::EBase64::Plain);
+			return "$argon2id$v=19$m=" + std::to_string(MemoryKiB) + Passes + ",p=1$" + Crypto::ToBase64(Salt, Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Hash, Crypto::EBase64::Plain);
 		};
 		bool bReplace = false;
 		CHECK(Crypto::CheckPassword("correct horse", Kept(64 * 1024), bReplace) && bReplace);
 		CHECK(!Crypto::CheckPassword("correct horse", Kept(64 * 1024 + 8), bReplace));
+		CHECK(!Crypto::CheckPassword("correct horse", Kept(64 * 1024, ",x=1"), bReplace)); // nor one whose costs are named otherwise
 	});
 	Run("passwords: a kept password checks, a wrong one does not, and no two are kept alike", []
 	{
@@ -107,14 +110,12 @@ static void CryptoTests()
 		CHECK(!Crypto::FromBase64("+/8AAf4=", Crypto::EBase64::Passlib, Back));
 		CHECK(!Crypto::FromBase64("AA=A", Crypto::EBase64::Standard, Back));
 		// Read through OpenSSL, which would let some other characters pass as line ends: none does here.
-		for (const char* Not : {"AAAA-", "AAAA=-", "AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA\x1a"
-		                                                                                                "AA",
+		for (const char* Not : {"AAAA-", "AAAA=-", "AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA\032AA",
 		                        "AAAA\n", "AA_A"})
 		{
 			CHECK(!Crypto::FromBase64(Not, Crypto::EBase64::Passlib, Back));
 		}
-		for (const char* Not : {"AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA.A", "AA\x1a"
-		                                                                                     "AA",
+		for (const char* Not : {"AAA A", " AAAA", "AAAA\t", "AAAAA", "A", "AAAA===", "AA.A", "AA\032AA",
 		                        "A=AA"})
 		{
 			CHECK(!Crypto::FromBase64(Not, Crypto::EBase64::Standard, Back));

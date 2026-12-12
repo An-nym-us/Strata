@@ -1,6 +1,6 @@
 // What the screens take out of a view's XML.
-import { holds } from './pyexpr.js'
-import { findAll } from './xml.js'
+import { holds, written } from './pyexpr.js'
+import { findAll, walk } from './xml.js'
 
 // The fields a view shows, by name, for asking the server for just those.
 // The list inside a one2many field belongs to the other model and is left out.
@@ -30,6 +30,9 @@ export function listColumns(arch, fields) {
   return columns
 }
 
+// The fields a list has to ask for to draw these columns.
+export const columnNames = (columns) => columns.map((column) => column.name)
+
 // What a list or form offers of what the user may do: a view can leave out making, changing or
 // deleting (`create="0"`, `edit="0"`, `delete="0"`, as Odoo's views do) and never adds to it.
 export function offered(arch, may) {
@@ -51,29 +54,38 @@ function jsonAttr(node, name) {
 }
 
 // What a search view offers: the fields typed text is looked for in, the
-// filters, and the ways to group. A filter whose condition is not plain values
-// (it names the user, or today) is left out: this client cannot work it out.
-// So is one whose condition is not a list. A field is one the model has: a name
+// filters, and the ways to group. A condition may name uid, active_id and context (`names`);
+// a filter whose condition cannot be worked out, or is not a list, is left out. A field is one the model has: a name
 // like "constructor" is not taken from what every object has.
-export function searchParts(arch, fields) {
+export function searchParts(arch, fields, names = {}) {
   const parts = { textFields: [], filters: [], groups: [] }
+  if (!arch) {
+    return parts
+  }
   for (const node of findAll(arch, 'field')) {
     const field = Object.hasOwn(fields, node.attrs.name) ? fields[node.attrs.name] : null
     if (field && field.searchable && ['char', 'text', 'html'].includes(field.type)) {
       parts.textFields.push(field.name)
     }
   }
-  for (const node of findAll(arch, 'filter')) {
+  let set = 0 // filters between two <separator/>s are one set: of a set any may hold, of the sets all must
+  for (const node of walk(arch)) {
+    set += node.tag === 'separator' ? 1 : 0
+    if (node.tag !== 'filter') {
+      continue
+    }
     const label = node.attrs.string || node.attrs.name
     const context = jsonAttr(node, 'context')
-    const domain = jsonAttr(node, 'domain')
+    const domain = jsonAttr(node, 'domain') || written(node.attrs.domain, names, null)
     if (context && context.group_by) {
-      const name = String(context.group_by).split(':')[0]
+      const [name, part = ''] = String(context.group_by).split(':')
       if (Object.hasOwn(fields, name)) {
-        parts.groups.push({ name: node.attrs.name, label, field: name })
+        // A date is grouped by a part of it: by month where the view does not say.
+        const by = ['date', 'datetime'].includes(fields[name].type) ? part || 'month' : ''
+        parts.groups.push({ name: node.attrs.name, label, field: name, by })
       }
     } else if (Array.isArray(domain)) {
-      parts.filters.push({ name: node.attrs.name, label, domain })
+      parts.filters.push({ name: node.attrs.name, label, domain, set })
     }
   }
   return parts

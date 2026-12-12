@@ -1,6 +1,8 @@
 // The tables that hold many2many links: their column names, and one kept from an app that left.
 #include "Harness.h"
 
+using namespace Strata;
+
 // Relation tables with the columns named, as Odoo's res_groups_users_rel (gid, uid): both
 // sides of one table, and a model linked to itself.
 STRATA_STATIC_APP(AppTcols, "tcols", "1.0", "")
@@ -78,7 +80,9 @@ static void RelationColumnTests()
 			const FRecordset Chess = Base::Create(Groups, Env.Vals({{"name", "Chess"}, {"member_ids", FValue::Ids({Ada.Id(), Bob.Id()})}}));
 			const FRecordset Go = Base::Create(Groups, Env.Vals({{"name", "Go"}}));
 			Base::Write(Bob, Env.Vals({{"club_ids", FValue::Link(Go)}, {"mentor_ids", FValue::Link(Ada)}}));
-			AdaId = Ada.Id(), BobId = Bob.Id(), ChessId = Chess.Id();
+			AdaId = Ada.Id();
+			BobId = Bob.Id();
+			ChessId = Chess.Id();
 			Env.Commit();
 		}
 		{

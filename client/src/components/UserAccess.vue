@@ -6,7 +6,7 @@
 import { computed, inject, onMounted, reactive } from 'vue'
 
 import { api, session } from '../api.js'
-import { attempt, notify } from '../store.js'
+import { attempt, notify, sure } from '../store.js'
 import { problemText, t } from '../texts.js'
 import KeyList from './KeyList.vue'
 import ShownOnce from './ShownOnce.vue'
@@ -46,7 +46,7 @@ export default {
       }
     }
     const revoke = async (key) => {
-      if (!window.confirm(t('Revoke the key "{0}"? Whatever uses it stops working.', key.name))) {
+      if (!(await sure(t('Revoke the key "{0}"? Whatever uses it stops working.', key.name), t('Revoke'), true))) {
         return
       }
       await attempt(async () => {

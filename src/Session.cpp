@@ -28,20 +28,11 @@ namespace Strata::Server::Session
 		constexpr const char* DeviceCookie = "strata_device";
 		constexpr size_t LongestSecret = 1024; // a login, password or token longer than this is not one
 
-		std::string Lower(std::string Text)
-		{
-			std::transform(Text.begin(), Text.end(), Text.begin(), [](unsigned char Ch)
-			{
-				return static_cast<char>(Ch >= 'A' && Ch <= 'Z' ? Ch + 32 : Ch);
-			});
-			return Text;
-		}
-
 		std::string HeaderOf(const FHeaders& In, const char* Name)
 		{
 			for (const auto& [Key, Value] : In)
 			{
-				if (Lower(Key) == Name)
+				if (Core::Lower(Key) == Name)
 				{
 					return Value;
 				}
@@ -149,15 +140,35 @@ namespace Strata::Server::Session
 			Out["company_ids"] = User.Related("company_ids").Ids();
 			Out["allowed_company_ids"] = Core::WorkingIn(Core::Owner(Handle.get())); // the ones being worked in, the current one first
 			FJson Names = FJson::array();                                            // for the picker: the user's companies by name, whatever their roles let them read
-			const FRecordset Theirs = User.Related("company_ids");
-			for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
+			const std::vector<st_id> Theirs = User.Related("company_ids").Ids();
+			FJson Above = FJson::array(); // the companies theirs are branches of and that are not theirs: a name to show them under
+			for (const st_id Id : Core::WithParents(Core::Owner(Handle.get()), Theirs))
 			{
-				Names.push_back({{"id", Theirs[Index].Id()}, {"name", std::string(Base::DisplayName(Theirs[Index]))}});
+				const FRecordset One = Env.Sudo()["res.company"].Browse({Id});
+				const FRecordset Parent = One.Related("parent_id");
+				const bool bTheirs = std::find(Theirs.begin(), Theirs.end(), Id) != Theirs.end();
+				(bTheirs ? Names : Above).push_back({{"id", Id}, {"name", std::string(Base::DisplayName(One))}, {"parent_id", Parent.IsEmpty() ? FJson() : FJson(Parent.Id())}});
 			}
 			Out["companies"] = std::move(Names);
+			Out["parent_companies"] = std::move(Above);
 			Out["groups"] = User.Related("group_ids").Ids();
 			Out["is_admin"] = Env.HasGroup("base.group_system");
+			Out["may_export"] = Env.HasGroup("base.group_allow_export");
 			Out["must_change_password"] = Who.bMustChange;
+			Out["multi_company"] = Env.HasGroup("base.group_multi_company"); // the switch: off, the screens show no company
+			// How this person sees things: their own choice where they made one, else their company's.
+			const auto Text = [](const FValue& Value)
+			{ return Value.IsNull() ? FJson() : FJson(std::string(Value.AsStr())); };
+			FJson Shows = FJson::object();
+			Shows["theme"] = Text(Env.Setting("theme"));
+			Shows["tz"] = Text(Env.Setting("tz"));
+			for (const char* Format : {"date_format", "time_format", "number_format"})
+			{
+				const FValue Own = Env.Setting(std::string("own_") + Format);
+				Shows[Format] = Text(Own.IsNull() ? Env.Setting(Format) : Own);
+			}
+			Shows["password_minlength"] = std::max<int64_t>(Auth::MinPassword, Env.Setting("password_minlength").AsInt());
+			Out["settings"] = std::move(Shows);
 			return Out;
 		}
 
@@ -186,12 +197,20 @@ namespace Strata::Server::Session
 			return Auth::BySession(Token);
 		}
 		const std::string Given = HeaderOf(In, "authorization");
-		if (Lower(Given.substr(0, 7)) == "bearer " &&
+		if (Core::Lower(Given.substr(0, 7)) == "bearer " &&
 		    Given.size() < LongestSecret) // untested: a longer one is no key either; this only saves hashing it
 		{
 			return Auth::ByKey(std::string_view(Given).substr(7));
 		}
 		return {};
+	}
+
+	void Renew(FReply& Out, const Auth::FWho& Who, const FHeaders& In)
+	{
+		if (Who.bNoted)
+		{
+			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, CookieOf(In, SessionCookie), "/api", Auth::SessionLife()));
+		}
 	}
 
 	FReply LoginFirst()
@@ -239,7 +258,7 @@ namespace Strata::Server::Session
 				return Refuse(401, "Wrong login or password", "wrong_login");
 			}
 			FReply Out = Answer(Describe(Made.Who));
-			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Made.Token, "/api", Auth::SessionSeconds));
+			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Made.Token, "/api", Auth::SessionLife()));
 			Out.Headers.emplace_back("Set-Cookie", Cookie(DeviceCookie, Made.Device, "/api/session", Auth::DeviceSeconds));
 			return Out;
 		}
@@ -258,7 +277,9 @@ namespace Strata::Server::Session
 		}
 		if (What.empty())
 		{
-			return Answer(Describe(Who));
+			FReply Out = Answer(Describe(Who));
+			Renew(Out, Who, In);
+			return Out;
 		}
 		if (Who.bMustChange && What != "password")
 		{ // one gate for every route here, so a new one cannot be forgotten
@@ -315,18 +336,17 @@ namespace Strata::Server::Session
 					return Refuse(422, "the old password is wrong", "wrong_password");
 				case Auth::EResult::Refused:
 					return Refuse(422, Changed.Why, "weak_password");
-				default:
+				case Auth::EResult::Ok:
 					break;
 			}
 			Auth::FWho Now = Who;
 			Now.bMustChange = false;
 			Auth::KeepCompanies(Changed.Token, Who.Companies); // the session goes on where it was, under its new token
 			FReply Out = Answer(Describe(Now));
-			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Changed.Token, "/api", Auth::SessionSeconds));
+			Out.Headers.emplace_back("Set-Cookie", Cookie(SessionCookie, Changed.Token, "/api", Auth::SessionLife()));
 			return Out;
 		}
-		const Host::FEnvPtr Handle = Host::NewEnvAs(Who.Uid);
-		const bool bManages = Strata::FEnv(Handle.get()).HasGroup("base.group_erp_manager");
+		const bool bManages = Strata::FEnv(Host::NewEnvAs(Who.Uid).get()).HasGroup("base.group_erp_manager"); // nothing stays open while a wrong password is waited out
 		if (What == "password/give")
 		{ // a first password for a new user, or a new one for someone who forgot theirs
 			if (!bManages)
@@ -351,7 +371,7 @@ namespace Strata::Server::Session
 					return Refuse(422, "your own password is wrong", "wrong_password");
 				case Auth::EResult::Refused:
 					return Refuse(422, Done.Why, "weak_password");
-				default:
+				case Auth::EResult::Ok:
 					break;
 			}
 			FJson Out = FJson::object();

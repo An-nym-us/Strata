@@ -9,6 +9,7 @@ static int STRATA_CALL Define(const st_host_api*, st_appdef*)
 {
 	return 1;
 }
+extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void);
 extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void)
 {
 	static st_app_info Info{};

@@ -181,6 +181,25 @@ namespace Strata::Core
 			return Found->second.second;
 		}
 
+		// A view's text with each %(external id)d in it as the number of that record, as Odoo writes the
+		// action a button opens: <button type="action" name="%(action_tasks)d"/>.
+		std::string WithIds(FLoad& Load, const std::string& Text)
+		{
+			std::string Out;
+			size_t From = 0;
+			for (size_t At = Text.find("%("); At != std::string::npos; At = Text.find("%(", From))
+			{
+				const size_t End = Text.find(")d", At);
+				if (End == std::string::npos)
+				{
+					break;
+				}
+				Out += Text.substr(From, At - From) + std::to_string(RefId(Load, Text.substr(At + 2, End - At - 2)));
+				From = End + 2;
+			}
+			return Out + Text.substr(From);
+		}
+
 		const FField& FieldOf(const FLoad& Load, const FModelClass* Model, std::string_view Name)
 		{
 			const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
@@ -191,85 +210,21 @@ namespace Strata::Core
 			return Model->Fields[static_cast<size_t>(Slot)];
 		}
 
-		std::string_view Trimmed(std::string_view Text)
-		{
-			while (!Text.empty() && std::isspace(static_cast<unsigned char>(Text.front())))
-			{
-				Text.remove_prefix(1);
-			}
-			while (!Text.empty() && std::isspace(static_cast<unsigned char>(Text.back())))
-			{
-				Text.remove_suffix(1);
-			}
-			return Text;
-		}
-
 		// A value written as text, for a field of this type.
 		FValue TextValue(FLoad& Load, const FModelClass* Model, const FField& Field, std::string_view Given)
 		{
 			const bool bKeepSpace = Field.Type == ST_F_TEXT || Field.Type == ST_F_HTML;
 			const std::string Text(bKeepSpace ? Given : Trimmed(Given));
-			const auto Bad = [&](const char* Kind)
+			if (IsMany(Field.Type))
+			{
+				Load.Fail("field '" + NameOf(Field.Name) + "' of " + Model->NameS + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameOf(Field.Name) + "/id'");
+			}
+			FVal Value;
+			if (const char* Kind = FromText(Field.Type, Text, Value))
 			{
 				Load.Fail("'" + Text + "' is not " + Kind + " (field '" + NameOf(Field.Name) + "' of " + Model->NameS + ")");
-			};
-			char* End = nullptr;
-			switch (Field.Type)
-			{
-				case ST_F_BOOL:
-					if (Text == "1" || Text == "true" || Text == "True")
-					{
-						return FValue(true);
-					}
-					if (Text.empty() || Text == "0" || Text == "false" || Text == "False")
-					{
-						return FValue(false);
-					}
-					Bad("true or false");
-				case ST_F_INT:
-				case ST_F_MANY2ONE:
-				{
-					const long long Number = std::strtoll(Text.c_str(), &End, 10);
-					if (Text.empty() || *End)
-					{
-						Bad("a whole number");
-					}
-					return Field.Type == ST_F_MANY2ONE ? FValue::Ref(Number) : FValue(static_cast<int64_t>(Number));
-				}
-				case ST_F_FLOAT:
-				case ST_F_MONETARY:
-				{
-					const double Number = std::strtod(Text.c_str(), &End);
-					if (Text.empty() || *End)
-					{
-						Bad("a number");
-					}
-					return FValue(Number);
-				}
-				case ST_F_DATE:
-				{
-					FDateValue Day;
-					if (!FDateValue::Parse(Text, Day))
-					{
-						Bad("a date (write it like 2026-12-31)");
-					}
-					return FValue(Day);
-				}
-				case ST_F_DATETIME:
-				{
-					FDatetimeValue Moment;
-					if (!FDatetimeValue::Parse(Text, Moment))
-					{
-						Bad("a date and time (write it like 2026-12-31 18:30:00)");
-					}
-					return FValue(Moment);
-				}
-				case ST_F_ONE2MANY:
-				case ST_F_MANY2MANY:
-					Load.Fail("field '" + NameOf(Field.Name) + "' of " + Model->NameS + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameOf(Field.Name) + "/id'");
-				default:
-					return FValue(Load.Sdk.Hold(Text));
 			}
+			return Value.IsText() ? FValue(Load.Sdk.Hold(Text)) : FValue(Value.View());
 		}
 
 		// ---- eval="...": the small part of Python that data files use ---------------------
@@ -696,7 +651,9 @@ namespace Strata::Core
 					break;
 				case FPy::Str:
 					return TextValue(Load, Model, Field, Py.Text);
-				default:
+				case FPy::List:
+				case FPy::Dict:
+				case FPy::Call:
 					break;
 			}
 			Load.Fail("that value does not fit field '" + NameOf(Field.Name) + "' of " + Model->NameS);
@@ -812,7 +769,7 @@ namespace Strata::Core
 					{
 						Child.print(Markup, "", pugi::format_raw);
 					}
-					Value = FValue(Load.Sdk.Hold(Markup.str()));
+					Value = FValue(Load.Sdk.Hold(std::string_view(FieldNode.attribute("type").value()) == "xml" ? WithIds(Load, Markup.str()) : Markup.str()));
 				}
 				else
 				{
@@ -959,70 +916,6 @@ namespace Strata::Core
 
 		// ---- CSV --------------------------------------------------------------------------
 
-		std::vector<std::vector<std::string>> ParseCsv(std::string_view Bytes)
-		{
-			if (StartsWith(Bytes, "\xEF\xBB\xBF"))
-			{
-				Bytes.remove_prefix(3);
-			}
-			std::vector<std::vector<std::string>> Rows;
-			std::vector<std::string> Row;
-			std::string Cell;
-			bool bQuoted = false, bAny = false;
-			const auto EndRow = [&]
-			{
-				Row.push_back(std::move(Cell));
-				Cell.clear();
-				if (bAny)
-				{
-					Rows.push_back(std::move(Row));
-				}
-				Row.clear();
-				bAny = false;
-			};
-			for (size_t At = 0; At < Bytes.size(); ++At)
-			{
-				const char Ch = Bytes[At];
-				if (bQuoted)
-				{
-					if (Ch == '"' && At + 1 < Bytes.size() && Bytes[At + 1] == '"')
-					{
-						Cell += '"';
-						++At;
-					}
-					else if (Ch == '"')
-					{
-						bQuoted = false;
-					}
-					else
-					{
-						Cell += Ch;
-					}
-				}
-				else if (Ch == '"')
-				{
-					bQuoted = bAny = true;
-				}
-				else if (Ch == ',')
-				{
-					Row.push_back(std::move(Cell));
-					Cell.clear();
-					bAny = true;
-				}
-				else if (Ch == '\n')
-				{
-					EndRow();
-				}
-				else if (Ch != '\r')
-				{
-					Cell += Ch;
-					bAny = true;
-				}
-			}
-			EndRow();
-			return Rows;
-		}
-
 		// A CSV file is named after its model ("data/res.partner.tag.csv"). Its first
 		// line names the fields; the column "id" gives each record its external id, and
 		// a column "field/id" (or "field:id") names other records by theirs. An empty
@@ -1135,41 +1028,6 @@ namespace Strata::Core
 			}
 		}
 
-		// Whether a text is UTF-8 as JSON readers take it: no stray or overlong bytes, no
-		// surrogates, nothing past U+10FFFF. XML and Python texts arrive here unchecked.
-		bool IsUtf8(std::string_view Text)
-		{
-			static constexpr uint32_t Least[] = {0, 0, 0x80, 0x800, 0x10000}; // the smallest code each length may hold
-			for (size_t At = 0; At < Text.size();)
-			{
-				const unsigned char Lead = static_cast<unsigned char>(Text[At]);
-				const size_t Size = Lead < 0x80 ? 1 : (Lead >> 5) == 0x6 ? 2
-				                                  : (Lead >> 4) == 0xE   ? 3
-				                                  : (Lead >> 3) == 0x1E  ? 4
-				                                                         : 0;
-				if (Size == 0 || At + Size > Text.size())
-				{
-					return false;
-				}
-				uint32_t Code = Size == 1 ? Lead : Lead & (0x7Fu >> Size);
-				for (size_t Index = 1; Index < Size; ++Index)
-				{
-					const unsigned char Next = static_cast<unsigned char>(Text[At + Index]);
-					if ((Next & 0xC0) != 0x80)
-					{
-						return false;
-					}
-					Code = (Code << 6) | (Next & 0x3Fu);
-				}
-				if (Code < Least[Size] || Code > 0x10FFFF || (Code >= 0xD800 && Code <= 0xDFFF))
-				{
-					return false;
-				}
-				At += Size;
-			}
-			return true;
-		}
-
 		std::string JsonText(const std::string& Text)
 		{
 			std::string Out = "\"";
@@ -1227,9 +1085,10 @@ namespace Strata::Core
 						Out += (Out.empty() ? "" : ",") + JsonText(Py.Items[Index].Text) + ":" + PyJson(Py.Items[Index + 1]);
 					}
 					return "{" + Out + "}";
-				default:
-					throw FError("not a plain value");
+				case FPy::Call:
+					break;
 			}
+			throw FError("not a plain value");
 		}
 
 		// The records an app's files gave before and give no more go away, newest
@@ -1429,6 +1288,110 @@ namespace Strata::Core
 
 	} // namespace
 
+	std::vector<std::vector<std::string>> ParseCsv(std::string_view Bytes, char Separator, bool bEmptyLines, size_t Most)
+	{
+		if (Bytes.starts_with("\xEF\xBB\xBF"))
+		{
+			Bytes.remove_prefix(3);
+		}
+		std::vector<std::vector<std::string>> Rows;
+		std::vector<std::string> Row;
+		std::string Cell;
+		bool bQuoted = false, bAny = false;
+		size_t Count = 0; // values and lines so far
+		const auto EndRow = [&]
+		{
+			Row.push_back(std::exchange(Cell, {}));
+			if (bAny)
+			{
+				Rows.push_back(std::move(Row));
+			}
+			else if (bEmptyLines)
+			{
+				Rows.emplace_back();
+			}
+			Row.clear();
+			bAny = false;
+		};
+		for (size_t At = 0; At < Bytes.size() && Count <= Most; ++At)
+		{
+			const char Ch = Bytes[At];
+			Count += !bQuoted && (Ch == Separator || Ch == '\n') ? 1 : 0; // untested: room made ahead, and where to stop in a file far too long
+			if (bQuoted)
+			{
+				if (Bytes.substr(At).starts_with("\"\""))
+				{
+					Cell += '"';
+					++At;
+				}
+				else if (Ch == '"')
+				{
+					bQuoted = false;
+				}
+				else
+				{
+					Cell += Ch;
+				}
+			}
+			else if (Ch == '"' && Cell.empty())
+			{ // elsewhere it is a character like any other: 5" pipe
+				bQuoted = bAny = true;
+			}
+			else if (Ch == Separator)
+			{
+				Row.push_back(std::exchange(Cell, {}));
+				bAny = true;
+			}
+			else if (Ch == '\n')
+			{
+				EndRow();
+			}
+			else if (Ch != '\r')
+			{
+				Cell += Ch;
+				bAny = true;
+			}
+		}
+		if (bAny)
+		{
+			EndRow();
+		}
+		return Rows;
+	}
+
+	bool IsUtf8(std::string_view Text)
+	{
+		static constexpr uint32_t Least[] = {0, 0, 0x80, 0x800, 0x10000}; // the smallest code each length may hold
+		for (size_t At = 0; At < Text.size();)
+		{
+			const unsigned char Lead = static_cast<unsigned char>(Text[At]);
+			const size_t Size = Lead < 0x80 ? 1u : (Lead >> 5) == 0x6 ? 2u
+			                                   : (Lead >> 4) == 0xE   ? 3u
+			                                   : (Lead >> 3) == 0x1E  ? 4u
+			                                                          : 0u;
+			if (Size == 0 || At + Size > Text.size())
+			{
+				return false;
+			}
+			uint32_t Code = Size == 1 ? Lead : Lead & (0x7Fu >> Size);
+			for (size_t Index = 1; Index < Size; ++Index)
+			{
+				const unsigned char Next = static_cast<unsigned char>(Text[At + Index]);
+				if ((Next & 0xC0) != 0x80)
+				{
+					return false;
+				}
+				Code = (Code << 6) | (Next & 0x3Fu);
+			}
+			if (Code < Least[Size] || Code > 0x10FFFF || (Code >= 0xD800 && Code <= 0xDFFF))
+			{
+				return false;
+			}
+			At += Size;
+		}
+		return true;
+	}
+
 	bool PythonToJson(std::string_view Source, std::string& Json)
 	{
 		FLoad Nobody{nullptr, Strata::FEnv(nullptr), std::string(), std::string(), {}, {}};
@@ -1486,7 +1449,56 @@ namespace Strata::Core
 		return nullptr;
 	}
 
-	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade)
+	// Whether one of the app's definitions is part of a model, its own or that of a model it takes fields from.
+	static bool HasPart(const FModelClass& Model, const std::string& App)
+	{
+		return std::any_of(Model.Mro.begin(), Model.Mro.end(), [&](const FNode& Node)
+		{ return Node.Def ? Node.Def->App && Node.Def->App->Name == App : Node.Cls && Node.Cls != &Model && HasPart(*Node.Cls, App); });
+	}
+
+	// The stored computed fields of the models an app has a part in, where the records that are there need them worked
+	// out: none has a value, or (`Before`, the classes until now) the field is new or had another rule. That
+	// happens when they are read or the transaction ends, so after the app's migration steps, which still find the old values.
+	static void FillComputed(FEnv& Env, const std::string& App, const FRegistry* Before)
+	{
+		for (const auto& Model : Env.Reg->Models)
+		{
+			if (Model->bAbstract || !HasPart(*Model, App))
+			{
+				continue;
+			}
+			const FModelClass* Old = Before ? Before->Get(Model->Name) : nullptr;
+			for (const uint32_t Slot : Model->ComputedSlots)
+			{
+				const FField& Field = Model->Fields[Slot];
+				if (!Field.Stored())
+				{
+					continue;
+				}
+				const int At = Old ? Old->Find(Field.Name) : -1;
+				const FField* const Was = At >= 0 ? &Old->Fields[static_cast<size_t>(At)] : nullptr;
+				bool bFill = Before && !(Was && Was->Computed() && Was->Stored() && Was->ComputeName == Field.ComputeName && Was->Depends == Field.Depends);
+				if (!bFill && !IsMany(Field.Type))
+				{
+					FStoreTerm Valued;
+					Valued.Column = Field.Column;
+					Valued.Op = ST_NE;
+					bFill = !Env.Store().Count(Model->Table, {Valued}, 1); // access: none, whether any record has a value
+				}
+				if (bFill)
+				{
+					// access: none, an upgrade settles a changed stored field for every record
+					const std::vector<st_id> Ids = Env.Store().Search(Model->Table, {}, {});
+					if (!Ids.empty())
+					{
+						Env.Todo[{Model->Abi.index, Slot}].insert(Ids.begin(), Ids.end());
+					}
+				}
+			}
+		}
+	}
+
+	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const FSync& What)
 	{
 		FEnv Env(&Database);
 		const Strata::FEnv Sdk(&Env.Abi);
@@ -1513,7 +1525,7 @@ namespace Strata::Core
 				// A database without users (a new one, or one made before there were users) gets the
 				// system user with base. Until it exists, what is made names no one as its maker.
 				const bool bNoUsers = App->Name == "base" && NeedsBaseUsers(Sdk);
-				if (!bNew && !bOlder && !Upgrade.count(App->Name) && !bNoUsers)
+				if (!bNew && !bOlder && !What.Upgrade.count(App->Name) && !What.Fresh.count(App->Name) && !bNoUsers)
 				{
 					continue;
 				}
@@ -1532,19 +1544,15 @@ namespace Strata::Core
 						{
 							continue;
 						}
-						Step.Fn(Env.Raw());
-						if (Env.Abi.error)
-						{
-							const std::string Why = Env.Error;
-							Env.Abi.error = 0;
-							throw FError("app '" + App->Name + "', the step to version " + Step.Version + ": " + Why);
-						}
+						RunOwn(Env, Step.Fn, "app '" + App->Name + "', the step to version " + Step.Version);
 					}
 				}
+				FillComputed(Env, App->Name, What.Before);
 				FLoad Load{&Env, Sdk, App->Name, std::string(), {}, {}};
 				ReflectModels(Load);
 				LoadAppData(Load, *App);
 				ReflectRules(Load, *App);
+				SyncSettings(Env, *App);
 				if (!bNew)
 				{
 					DropUnseen(Load, false);
@@ -1566,11 +1574,19 @@ namespace Strata::Core
 				{
 					Base::Write(Modules.Browse({Rows[App->Name]}), Values);
 				}
+				if (What.Fresh.count(App->Name))
+				{
+					RunHooks(Env, *App, ST_HOOK_INSTALL);
+				}
+			}
+			for (size_t At = 0; What.bReady && At < Order.size(); ++At)
+			{
+				RunHooks(Env, *Order[At], ST_HOOK_READY);
 			}
 			// Apps that are mounted but not installed are listed too, so a client can offer them.
 			for (const FAppDef& App : Rt().Apps)
 			{
-				if (Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
+				if (!Rt().IsMounted(App) || Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}
@@ -1596,6 +1612,50 @@ namespace Strata::Core
 			{
 			}
 			throw;
+		}
+	}
+
+	const char* FromText(uint32_t Type, const std::string& Text, FVal& Out)
+	{
+		Out = FVal{};
+		char* End = nullptr;
+		const auto Read = [&](const char* Kind)
+		{ return Text.empty() || *End ? Kind : nullptr; };
+		switch (Type)
+		{
+			case ST_F_BOOL:
+				Out.Type = ST_BOOL;
+				Out.IntValue = Text == "1" || Text == "true" || Text == "True";
+				return Out.IntValue || Text.empty() || Text == "0" || Text == "false" || Text == "False" ? nullptr : "true or false";
+			case ST_F_INT:
+			case ST_F_MANY2ONE:
+				Out.Type = Type == ST_F_INT ? ST_INT : ST_REF;
+				Out.IntValue = std::strtoll(Text.c_str(), &End, 10);
+				return Read("a whole number");
+			case ST_F_FLOAT:
+			case ST_F_MONETARY:
+				Out.Type = ST_FLOAT;
+				Out.FloatValue = std::strtod(Text.c_str(), &End);
+				return Read("a number");
+			case ST_F_DATE:
+			{
+				FDateValue Day;
+				const bool bRead = FDateValue::Parse(Text, Day);
+				Out.Type = ST_DATE;
+				Out.IntValue = Day.Days;
+				return bRead ? nullptr : "a date (write it like 2026-12-31)";
+			}
+			case ST_F_DATETIME:
+			{
+				FDatetimeValue Moment;
+				const bool bRead = FDatetimeValue::Parse(Text, Moment);
+				Out.Type = ST_DATETIME;
+				Out.IntValue = Moment.Micros;
+				return bRead ? nullptr : "a date and time (write it like 2026-12-31 18:30:00)";
+			}
+			default:
+				Out = FVal::OfStr(Text);
+				return nullptr;
 		}
 	}
 
@@ -1652,6 +1712,7 @@ namespace Strata::Core
 		{
 			FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}};
 			DropRules(Load, App);
+			DropSettings(Env, App.Name);
 			DropUnseen(Load, true);
 			const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
 			if (!Row.IsEmpty())

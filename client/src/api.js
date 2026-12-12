@@ -1,6 +1,8 @@
 // Talks to the Strata server: JSON over HTTP, under /api.
 import { reactive } from 'vue'
 
+import { zoneName } from './moments.js'
+
 // What every request carries. `lang` is '' for the language the apps are written in.
 // `theme` is 'dark' unless someone chose 'light'. Who is logged in is the server's to say:
 // the session itself is a cookie scripts cannot read, and nothing of it is kept here.
@@ -32,10 +34,11 @@ function noteRefusal(status, code) {
   }
 }
 
-async function send(method, path, body) {
+// `quiet`: asked for by nobody in particular (once a minute), so the bar shows no line for it.
+async function send(method, path, body, quiet = false) {
   let response
   let data = null
-  session.pending += 1
+  session.pending += quiet ? 0 : 1
   try {
     try {
       response = await fetch(`/api${path}`, {
@@ -52,7 +55,7 @@ async function send(method, path, body) {
       // an answer without JSON: the status says what happened
     }
   } finally {
-    session.pending -= 1
+    session.pending -= quiet ? 0 : 1
   }
   if (!response.ok) {
     const code = (data && data.error && data.error.code) || ''
@@ -66,6 +69,8 @@ async function send(method, path, body) {
 function spoken(body = {}) {
   return session.lang ? { ...body, context: { ...(body.context || {}), lang: session.lang } } : body
 }
+// With the time zone as well, for what counts by days: they begin when they do where the person is.
+const there = (body) => ({ ...body, context: { ...(body.context || {}), tz: zoneName() } })
 
 export const api = {
   whoami: () => send('GET', '/session'),
@@ -88,6 +93,13 @@ export const api = {
   menus: () => (session.lang ? send('POST', '/menus', spoken()) : send('GET', '/menus')),
   action: (id) => (session.lang ? send('POST', `/actions/${id}`, spoken()) : send('GET', `/actions/${id}`)),
   // search, count, read, create, write, unlink, default_get, name_search,
-  // onchange, read_group, get_views, and `call/<method>`.
-  model: (model, action, body) => send('POST', `/models/${encodeURIComponent(model)}/${action}`, spoken(body)),
+  // onchange, read_group, get_views, export, import, and `call/<method>`.
+  model: (model, action, body, quiet) => send('POST', `/models/${encodeURIComponent(model)}/${action}`, spoken(['read_group', 'export', 'import'].includes(action) ? there(body) : body), quiet),
+  // The apps of the server, for administrators; what changes them ('look', 'sale/install') answers the new list.
+  apps: () => send('GET', '/apps'),
+  changeApps: (what) => send('POST', `/apps/${what}`, {}),
+  // A file the person chose, as rows of text ('read'), or rows as a file ('write').
+  sheets: (action, body) => send('POST', `/sheets/${action}`, spoken(body)),
+  // What a method gives, called on these records.
+  call: (model, ids, method, args, quiet) => api.model(model, `call/${encodeURIComponent(method)}`, { ids, args }, quiet).then((got) => got.result),
 }

@@ -1,0 +1,84 @@
+// An app at several versions (FIXTURE_STEP). Each step has what the one before has, and:
+//   1 (1.0)  a typed-in note, a service, a rule on names, a rule on another app's table
+//   2 (1.1)  a field filled by a step, a stored field worked out from the name, another rule on names
+//   3 (1.2)  the note is worked out from now on; a step that fails
+//   4 (1.3)  the same with a step that keeps the old notes, and none that fails
+//   5 (1.4)  a method that gives something else than it did
+#include <Strata/BaseModels.h>
+
+using namespace Strata;
+
+#if FIXTURE_STEP >= 5
+using FAnswer = bool;
+#else
+using FAnswer = int64_t;
+#endif
+static TMethod<FAnswer()> Step{"t_step"};     // which version answers
+static TMethod<int64_t()> Served{"t_served"}; // which version's service answers
+static TMethod<void()> ComputeLoud{"_compute_loud"}, ComputeNote{"_compute_note"};
+
+// The name this version's check refuses.
+#if FIXTURE_STEP == 1
+static constexpr const char* Refused = "first";
+#else
+static constexpr const char* Refused = "second";
+#endif
+
+// Kept for the whole database: the version that made it.
+struct FGrownService
+{
+	int64_t MadeBy = FIXTURE_STEP;
+};
+
+void StrataAppFiles(Strata::FApp&);
+void StrataAppFiles(Strata::FApp&)
+{
+}
+STRATA_APP()
+{
+	App.Service<FGrownService>("grown.service");
+	App.Model("grown.thing")
+		.Field("name", Char())
+		.Check("named", FDomain{{"name", ST_NE, Refused}}, "That name is not allowed in this version")
+		.Method(Step, [](TCall<FAnswer()>&)
+	{ return static_cast<FAnswer>(FIXTURE_STEP); })
+		.Method(Served, [](TCall<int64_t()>& Self)
+	{ return Self.Env().Service<FGrownService>("grown.service").MadeBy; });
+	App.Extend("res.partner").Field("grown", Char()).Check("not_grown_out", FDomain{{"name", ST_NE, "Grown out"}}, "Not that name while grown is installed");
+#if FIXTURE_STEP >= 2
+	App.Extend("grown.thing").Field("size", Integer()).Field("loud", Char().Compute(ComputeLoud).Depends({"name"}).Stored()).Method(ComputeLoud, [](TCall<void()>& Self)
+	{
+		for (const FRecordset One : Self)
+		{
+			One.Set("loud", std::string(One.Get("name").AsStr()) + "!");
+		}
+	});
+	App.Migrate("1.1", [](FEnv Env)
+	{ Base::Write(Base::Search(Env["grown.thing"], FDomain()), Env.Vals({{"size", 7}})); });
+#endif
+#if FIXTURE_STEP < 3
+	App.Extend("grown.thing").Field("note", Char());
+#else
+	App.Extend("grown.thing").Field("note", Char().Compute(ComputeNote).Depends({"name"}).Stored()).Method(ComputeNote, [](TCall<void()>& Self)
+	{
+		for (const FRecordset One : Self)
+		{
+			One.Set("note", "worked out");
+		}
+	});
+#endif
+#if FIXTURE_STEP == 3
+	App.Migrate("1.2", [](FEnv)
+	{ throw FError("this step fails on purpose"); });
+#endif
+#if FIXTURE_STEP >= 4
+	App.Extend("grown.thing").Field("kept", Char());
+	App.Migrate("1.3", [](FEnv Env)
+	{
+		for (const FRecordset One : Base::Search(Env["grown.thing"], FDomain()))
+		{
+			Base::Write(One, Env.Vals({{"kept", One.Get("note")}}));
+		}
+	});
+#endif
+}

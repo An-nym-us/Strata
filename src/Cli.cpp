@@ -522,6 +522,7 @@ STRATA_APP()
 		}
 		const std::string Command = "cmake --build \"" + Dir + "\" --target app_" + App;
 		std::cout << "rebuilding " << App << ": " << Command << std::endl;
+		// NOLINTNEXTLINE(bugprone-command-processor,concurrency-mt-unsafe): what reaches it is checked above, and one thread runs here
 		if (std::system(Command.c_str()) != 0)
 		{
 			std::cerr << "the rebuild of '" << App << "' failed; on Windows, run it from a Visual Studio developer prompt\n";
@@ -642,7 +643,7 @@ STRATA_APP()
 	}
 
 	Server::FServer* GServer = nullptr;
-	void OnStopSignal(int)
+	void OnStopSignal(int) noexcept
 	{
 		if (GServer)
 		{
@@ -711,7 +712,7 @@ STRATA_APP()
 			const bool bMore = Index + 1 < Args.size();
 			if (Args[Index] == "--port" && bMore)
 			{
-				Port = std::atoi(Args[++Index].c_str());
+				Port = static_cast<int>(Core::WholeNumber(Args[++Index]).value_or(0));
 				if (Port < 1 || Port > 65535)
 				{
 					std::cerr << "--port takes a number from 1 to 65535\n";

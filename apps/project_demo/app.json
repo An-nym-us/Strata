@@ -1,0 +1,7 @@
+{
+  "name": "project_demo",
+  "version": "1.0",
+  "summary": "Sample projects to try the Project app with, and a way to fill it with a million tasks",
+  "depends": ["project"],
+  "data": ["views/project_demo_views.xml", "data/project_demo.xml"]
+}

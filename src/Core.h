@@ -7,12 +7,14 @@
 
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -85,6 +87,9 @@ namespace Strata::Core
 	st_name FindName(std::string_view Text); // 0 if nothing has used this name yet; never adds it
 	std::string NameOf(st_name Name);
 	st_str NameView(st_name Name);
+
+	// A text with its letters A to Z made small, whatever the computer's language; other letters stay.
+	std::string Lower(std::string_view Text);
 	uint32_t MethodId(st_name Name, uint64_t Sig);
 	uint32_t MethodFind(st_name Name);
 	uint32_t MethodCount();
@@ -208,7 +213,6 @@ namespace Strata::Core
 		std::vector<FServiceDef> Services;
 		std::vector<FHookDef> Hooks;
 		std::vector<FSubDef> Subs;
-		std::vector<std::pair<st_name, FVal>> Settings;
 		// What it ships besides code; the bytes live in the app's library.
 		struct FFile
 		{
@@ -275,12 +279,22 @@ namespace Strata::Core
 		std::string Column;
 		bool bDescending = false;
 	};
+	// A many2many relation table, seen from one side: col1 holds this side's ids.
+	struct FRelSpec
+	{
+		std::string Table, Col1, Col2;
+	};
 	// Grouping done by the store.
 	struct FStoreGroup
 	{
 		std::string Column;
-		std::string Granularity; // for dates: "", day, week, month, quarter or year
+		std::string Granularity; // for dates: "", hour, day, week, month, quarter or year
 		uint32_t Ftype = 0;
+		std::string Zone; // for moments: the time zone whose clock says what a day is; none: UTC
+		// A list of links to group by, in place of a column: a record is in the group of each record
+		// it is linked to, and in the one for none when it has no link (of those in `Only`, if set).
+		FRelSpec Rel;
+		std::optional<std::vector<st_id>> Only;
 	};
 	enum class EAggregate : uint32_t
 	{
@@ -303,6 +317,8 @@ namespace Strata::Core
 		std::vector<FStoreOrder> Order; // none: by id
 		uint32_t Limit = 0;             // 0: no limit
 		uint32_t Offset = 0;
+		// Grouping: the columns of the result to order by before the groups themselves, and whether largest first.
+		std::vector<std::pair<uint32_t, bool>> ByResult;
 	};
 	// A rule the store keeps for a table: either no two rows share the values of
 	// `Unique`, or every row meets `Check` (a condition on a row with no value passes, as in SQL).
@@ -313,11 +329,6 @@ namespace Strata::Core
 		std::vector<FStoreTerm> Check;
 	};
 	using FRow = std::vector<std::pair<std::string, FVal>>;
-	// A many2many relation table, seen from one side: col1 holds this side's ids.
-	struct FRelSpec
-	{
-		std::string Table, Col1, Col2;
-	};
 	// Why a store refuses `Rel`: its table is already there with other columns (`Have`, listed
 	// with ", "), kept from an app that left or from an earlier version. Its rows would be read
 	// as links of other models, so the install stops instead.
@@ -351,21 +362,27 @@ namespace Strata::Core
 		virtual void EnsureReference(const std::string&, const std::string&, const std::string&, uint32_t)
 		{
 		}
-		virtual st_id Insert(const std::string& Table, const FRow& Row) = 0;
+		// The end of one made before: a link that Strata keeps right by itself.
+		virtual void DropReference(const std::string&, const std::string&)
+		{
+		}
+		// What is known of a row that is added, for a store that sends many together.
+		struct FInsertHint
+		{
+			bool bCertain = false;          // nothing the database checks can refuse it: it may go out later, with others
+			std::vector<std::string> Links; // the tables it links to: rows of theirs that wait go out before it
+		};
+		virtual st_id Insert(const std::string& Table, const FRow& Row, const FInsertHint& Hint) = 0;
+		st_id Insert(const std::string& Table, const FRow& Row)
+		{
+			return Insert(Table, Row, FInsertHint{});
+		}
 		// The same with an id the caller chose, which leaves the table's own numbering alone: for a
 		// record that only exists while a form is being worked out and is taken back right after.
 		virtual void InsertAt(const std::string& Table, st_id Id, const FRow& Row) = 0;
 		virtual void Update(const std::string& Table, const std::vector<st_id>& Ids, const FRow& Vals) = 0;
-		// One column, a different value for each record (an id appears once). `Ftype` is the field's type.
-		virtual void UpdateEach(const std::string& Table, const std::string& Column, uint32_t Ftype, const std::vector<std::pair<st_id, FVal>>& Values)
-		{
-			(void)Ftype;
-			for (const auto& [Id, Value] : Values)
-			{
-				Update(Table, {Id}, FRow{{Column, Value}});
-			}
-		}
 		// Several fields of many records, each record its own values: Rows[i] goes to Ids[i], in the order of Columns.
+		// An id appears once.
 		virtual void UpdateRows(const std::string& Table, const std::vector<std::string>& Columns, const std::vector<st_id>& Ids, const std::vector<std::vector<FVal>>& Rows)
 		{
 			for (size_t Index = 0; Index < Ids.size(); ++Index)
@@ -386,7 +403,8 @@ namespace Strata::Core
 		virtual std::vector<std::vector<FVal>> Read(const std::string& Table, const std::vector<st_id>& Ids,
 		                                            const std::vector<std::string>& Cols) = 0;
 		virtual std::vector<st_id> Search(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page) = 0;
-		virtual int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms) = 0;
+		// How many rows meet the terms; with `Most`, counting stops there.
+		virtual int64_t Count(const std::string& Table, const std::vector<FStoreTerm>& Terms, uint32_t Most = 0) = 0;
 		// One row per group: the group's values, then the totals. Groups come in the order of their values, none last.
 		virtual std::vector<std::vector<FVal>> Group(const std::string& Table, const std::vector<FStoreTerm>& Terms, const std::vector<FStoreGroup>& By,
 		                                             const std::vector<FStoreAggregate>& Aggregates, const FStorePage& Page) = 0;
@@ -404,13 +422,15 @@ namespace Strata::Core
 		}
 		// The rules of a table, all of them: a rule that is missing is added. Breaking
 		// one makes the change fail with a message that has the rule's name in double quotes.
+		// One that is no longer among them, or says something else now, goes.
 		virtual void EnsureConstraints(const std::string&, const std::vector<FStoreConstraint>&)
 		{
 		}
 		// Relation tables. Results are (col1 id, col2 id), sorted.
 		virtual void EnsureRelation(const FRelSpec& Rel) = 0;
 		virtual FIdPairs RelRead(const FRelSpec& Rel, const std::vector<st_id>& Ids1) = 0;
-		virtual void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2) = 0;
+		// `bCertain`: all of the records are known to be there (as FInsertHint says it of a row).
+		virtual void RelAdd(const FRelSpec& Rel, st_id Id1, const std::vector<st_id>& Ids2, bool bCertain = false) = 0;
 		// ids2 == nullptr removes every link of ids1.
 		virtual void RelRemove(const FRelSpec& Rel, const std::vector<st_id>& Ids1, const std::vector<st_id>* Ids2) = 0;
 		// For one2many: (parent id, child id) of the rows of `Table` whose `Column` is one of `Parents`, sorted.
@@ -477,10 +497,17 @@ namespace Strata::Core
 		bool bCopy = true;               // carried over when a record is duplicated
 		std::vector<std::string> Groups; // the roles (external ids) that see the field; none: everyone does
 		bool bCheckCompany = false;      // a link held to records that all the record's companies share (CheckCompanies)
-		std::string CurrencyField;       // Monetary: the many2one naming the currency
-		std::string Domain;              // links: which records a client offers, as declared
-		std::string DefaultMethod;       // the method that gives the default, if one does
+		std::vector<st_name> Marks;      // every attribute switched on for it, an app's own included (fields_with)
+		// A setting's own options (FRegistry::SetupSettings): one value for the whole database, the
+		// ir.config_parameter key it takes the place of, the role name it answers for.
+		bool bForDatabase = false;
+		std::string Replaces, ImpliedGroup;
+		std::string CurrencyField; // Monetary: the many2one naming the currency
+		std::string Domain;        // links: which records a client offers, as declared
+		std::string DefaultMethod; // the method that gives the default, if one does
 		uint32_t DefaultMethodId = 0;
+		std::string GroupExpand; // the method that gives the columns of a board grouped by this link, if one does
+		uint32_t GroupExpandId = 0;
 		// Relational fields, resolved once every model's fields are known.
 		FModelClass* Co = nullptr;              // the model the field refers to
 		st_name Inverse = 0;                    // one2many: the many2one on the other model
@@ -532,6 +559,13 @@ namespace Strata::Core
 
 	// Converts a value to the field's storage type; false with a message if it cannot.
 	bool Coerce(const FField& Field, const FVal& In, FVal& Out, std::string& Err);
+	// The rows of a CSV text: values between `Separator`, quoted with "" where they need it. Lines with
+	// nothing on them are left out, or with `bEmptyLines` kept as rows without values. It stops after
+	// `Most` values and lines, so that a file made of nothing but commas does not take the memory.
+	std::vector<std::vector<std::string>> ParseCsv(std::string_view Bytes, char Separator = ',', bool bEmptyLines = false, size_t Most = SIZE_MAX);
+	// Whether a text is UTF-8 as JSON readers and PostgreSQL take it: no stray or overlong bytes, no
+	// surrogates, nothing past U+10FFFF.
+	bool IsUtf8(std::string_view Text);
 
 	// A base of a model class: either one of its own definitions, or another model class.
 	struct FNode
@@ -553,6 +587,14 @@ namespace Strata::Core
 		bool bAbstract = false;
 		bool bTransient = false; // a wizard: its records are thrown away after a while
 		bool bLogAccess = true;  // keeps create_date, write_date, create_uid and write_uid
+		bool bByCode = false;    // its records are made, changed and deleted by code under sudo; a request only reads them
+		// A model whose records belong to one of another model, and who may read or change them is who may
+		// read or change that one (a message, an activity): the required link to it. 0: access of its own.
+		st_name Through = 0;
+		const FField* ThroughLink() const
+		{
+			return Through ? &Fields[static_cast<size_t>(Find(Through))] : nullptr;
+		}
 		// Fields the base model looks after itself; -1: the model has none.
 		int CreateDateSlot = -1, WriteDateSlot = -1, CreateUidSlot = -1, WriteUidSlot = -1, ActiveSlot = -1;
 		// Whether a field is one of the four that say who made a record and changed it last, and
@@ -564,6 +606,10 @@ namespace Strata::Core
 		st_name RecName = 0;
 		std::string OrderSpec;          // as declared: "name, id desc"
 		std::vector<FStoreOrder> Order; // the same, checked; empty: by id
+
+		// Plain stored fields that were read once, by slot: the next read of one of them brings the
+		// others along in the same query (Prefetch). Shared by every request, so it is only ever set.
+		std::unique_ptr<std::atomic<bool>[]> ReadBefore;
 
 		std::vector<FNode> Bases;
 		std::vector<FNode> Mro;
@@ -631,17 +677,45 @@ namespace Strata::Core
 		std::unordered_map<st_name, FModelClass*> ByName;
 		std::vector<const FAppDef*> Apps;
 		std::unordered_map<st_name, std::vector<FSubDef>> Subs;          // event subscribers of the installed apps
+		std::unordered_map<st_name, const FServiceDef*> Services;        // which app provides a service: the first that declares it
 		std::unordered_map<st_name, FField::FTargets> ContextDependents; // context key -> computed fields worked out from it
+		// The settings apps declare, by name: the fields of res.config.settings and res.users.settings.
+		struct FSetting
+		{
+			enum ELevel
+			{
+				Database, // one value
+				Company,  // one for each company that set it
+				User      // one for each user who set it
+			} Level = Company;
+			FModelClass* Model = nullptr;
+			uint32_t Slot = 0;
+			bool bSecret = false; // its value is never sent to a client, only whether there is one
+			const FField& Field() const
+			{
+				return Model->Fields[Slot];
+			}
+		};
+		std::map<st_name, FSetting> Settings;
+		std::map<std::string, st_name> Switches; // a role name a yes-or-no setting answers for -> the setting
 
 		FModelClass* Get(st_name Name) const
 		{
 			auto It = ByName.find(Name);
 			return It == ByName.end() ? nullptr : It->second;
 		}
+		// The setting of that name; nullptr for none.
+		const FSetting* SettingOf(st_name Key) const
+		{
+			const auto Found = Settings.find(Key);
+			return Found == Settings.end() ? nullptr : &Found->second;
+		}
 		void Add(const FModelDef& Def); // one definition; throws Strata::FError
 		void Setup();                   // resolve order, method chains and fields
 
 	private:
+		std::deque<FModelDef> Made; // the definitions of MakeOwnTables
+		void MakeOwnTables();
 		std::map<FModelClass*, std::vector<FNode>> Memo;
 		std::set<FModelClass*> Busy;
 		const std::vector<FNode>& Linearize(FModelClass* Model);
@@ -652,6 +726,7 @@ namespace Strata::Core
 		void SetupComputed();
 		void SetupConstraints();
 		void SetupRecordRules();
+		void SetupSettings();
 	};
 
 	// ---- environment: one request's working state ---------------------------------
@@ -737,6 +812,16 @@ namespace Strata::Core
 		std::vector<std::vector<uint8_t>> Hidden;
 	};
 
+	// The values kept for settings, read once and shared until one of them changes (KeptOf):
+	// those every company starts with and each company's own. A user's own are not here.
+	struct FSettings
+	{
+		uint64_t Gen = 0; // FDatabase::AccessGen when they were read
+		const FRegistry* Reg = nullptr;
+		std::map<st_name, std::map<st_id, FVal>> Values; // setting -> company (0: the one all start with) -> value
+		std::map<st_id, st_id> ParentOf;                 // branch -> its parent company
+	};
+
 	struct FEnv
 	{
 		st_env Abi{}; // must stay first
@@ -749,6 +834,8 @@ namespace Strata::Core
 		// The user's access, once needed (PlanOf). While this transaction has changed an access
 		// table itself (bWroteAccess) the plan is its own, read through its own transaction.
 		std::shared_ptr<const FAccessPlan> Plan;
+		std::shared_ptr<const FSettings> Kept;       // the settings, once needed (KeptOf); held the same way
+		std::optional<std::map<st_name, FVal>> Mine; // the user's own settings, once needed
 		bool bWroteAccess = false;
 		bool bPlanning = false; // the plan is being worked out right now
 		uint64_t SeenEpoch = 1; // goes up whenever what the user may read can have changed (FCache::Seen)
@@ -762,6 +849,11 @@ namespace Strata::Core
 		std::deque<FValsObj> Vals;
 		std::string Error;
 		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services;
+		// Records that are there until this transaction ends, by model index: it made them, or the
+		// database let a row link to them and keeps them since. A link to one cannot be refused.
+		std::vector<std::unordered_set<st_id>> There;
+		bool IsThere(const FModelClass* Model, st_id Id) const;
+		void NoteThere(const FModelClass* Model, st_id Id);
 		std::set<std::pair<uint32_t, st_id>> Deleting; // (model index, id) of records being deleted right now
 		// The environment's own connection and transaction. Both start at the first
 		// use of storage and end at commit or rollback.
@@ -830,12 +922,18 @@ namespace Strata::Core
 		uint32_t Savepoint();
 		void SavepointEnd(uint32_t Savepoint, bool bKeep);
 		void Forget(); // drops every cached value, so the next read asks storage again
-		// This transaction changed an access table: its own plan is worked out again, and
-		// everyone's once it commits.
+		// What was worked out from the access tables and the settings is worked out again when next needed.
+		void ForgetPlan()
+		{
+			Plan.reset();
+			Kept.reset();
+		}
+		// This transaction changed an access table or a setting: its own plan is worked out again,
+		// and everyone's once it commits.
 		void AccessWritten()
 		{
 			bWroteAccess = true;
-			Plan.reset();
+			ForgetPlan();
 			++SeenEpoch;
 		}
 		FCache* Cache(FModelClass* Cls);
@@ -922,9 +1020,20 @@ namespace Strata::Core
 	const std::string* TextFor(std::string_view Lang, std::string_view Namespace, std::string_view Key, std::string_view Source);
 	// Brings what is stored in line with the apps in `Order`: an app that is new to
 	// the database gets its data files loaded; one stored at an older version (or
-	// named in `Upgrade`) runs its migration steps and loads its data files again.
-	// One transaction: throws Strata::FError and changes nothing when a step fails.
-	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const std::set<std::string>& Upgrade);
+	// named in `Upgrade`) runs its migration steps, gets the stored computed fields that have no values
+	// yet (or are worked out in another way than in `Before`) filled, and loads its data files again. The
+	// apps in `Fresh` then run their install hooks, and with `bReady` every app its ready hooks.
+	// One transaction: throws Strata::FError and changes nothing when any of it fails.
+	struct FSync
+	{
+		std::set<std::string> Upgrade, Fresh;
+		const FRegistry* Before = nullptr;
+		bool bReady = false;
+	};
+	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const FSync& What);
+	// Runs a function of an app's own set-up (a hook, a migration step). What it says went wrong is thrown, after `Where`.
+	void RunOwn(FEnv& Env, st_hook_fn Fn, const std::string& Where);
+	void RunHooks(FEnv& Env, const FAppDef& App, uint32_t Kind);
 	// One data file of `App`, loaded as installing the app loads it: XML (record, menuitem,
 	// function, delete), or CSV when `File` ends in .csv (named after its model). Throws
 	// Strata::FError naming the app and the file; what it wrote is in Env's transaction.
@@ -997,6 +1106,7 @@ namespace Strata::Core
 	const FAccessPlan& PlanOf(FEnv* Env);
 	// Whether a record rule narrows `Perm` on the model for the environment's user. False under sudo.
 	bool Ruled(FEnv* Env, const FModelClass* Model, uint32_t Perm);
+	bool Narrowed(FEnv* Env, const FModelClass* Co);
 	// The record rules as conditions for the store, all to hold: every global rule, one of the
 	// rules switched on for the user's roles (if any is), and none of those forbidden to them.
 	// Empty under sudo and where no rule covers the operation. Rules inside are compiled with rules off.
@@ -1011,7 +1121,7 @@ namespace Strata::Core
 	// no longer theirs is dropped, and with nothing left the user works in their own company alone.
 	void WorkIn(FEnv* Env, const std::vector<st_id>& Companies, bool bKept = false);
 	// The companies the user is working in: what WorkIn said, or else all of theirs.
-	const std::vector<st_id>& WorkingIn(FEnv* Env);
+	std::vector<st_id> WorkingIn(FEnv* Env);
 	// Odoo's check_company, for records that can have several companies: each of `Records` may
 	// link, through its fields marked CheckCompany, only to records that every one of its companies
 	// shares. A model's companies are its company_ids or its one company_id (none: every
@@ -1040,6 +1150,9 @@ namespace Strata::Core
 	// of read, write, create and unlink on it. Whoever is allowed none is answered as for a model
 	// that does not exist. True under sudo.
 	bool KnowsModel(FEnv* Env, const FModelClass* Model);
+	// The time zone of the work ("tz" in the context, as in Odoo), by its name: whose clock says what
+	// a day is. Empty: UTC. Throws for a name there is no time zone of.
+	std::string ZoneOf(FEnv* Env);
 	// Whether the field is there for the environment's user. Not when it is secret (a password, a
 	// key, a token's hash: there for nobody outside), and not when it is kept for roles the user
 	// holds none of (FField::Groups). True under sudo: code reads and writes every field.
@@ -1057,6 +1170,29 @@ namespace Strata::Core
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is
 	// part of it (its contact, the roles it holds) are changed by the system only.
 	void RequireSystemForRoot(const st_env* Env);
+	// A value written as text ("true", "100", "2026-12-31"; FVal::Text writes it), for a field of
+	// this type that holds one value. Null when it was read into `Out`, else what it should have been.
+	const char* FromText(uint32_t Type, const std::string& Text, FVal& Out);
+
+	// ---- settings (Settings.cpp) ---------------------------------------------------------------
+
+	// The value of a setting for the company or the user the work is done for. Throws an FError when
+	// no installed app declares it. Any code may read any setting; what a person sees of them is
+	// decided where res.config.settings and res.users.settings give their values.
+	FVal ReadSetting(FEnv* Env, st_name Key);
+	// Keeps a value for that company or user. Outside sudo the user must be allowed to change it.
+	void WriteSetting(FEnv* Env, st_name Key, const FVal& Value);
+	// Whether the yes-or-no setting that answers for this role name is on; nothing when none does.
+	std::optional<bool> SwitchFor(FEnv* Env, const std::string& Role);
+	// Brings the rows of ir.setting in line with the settings an app declares now, as it is installed
+	// or upgraded: values that were kept stay, also when the app's default changed.
+	void SyncSettings(FEnv& Env, const FAppDef& App);
+	// These companies and every company above them: a branch works with what its parent shares.
+	std::vector<st_id> WithParents(FEnv* Env, const std::vector<st_id>& Companies);
+	// The app is leaving: its settings go, every company's and user's values with them.
+	void DropSettings(FEnv& Env, const std::string& App);
+	void DefineSettingMethods(FAppDef& App);
+
 	// Whether an external id's module, or an app's name, is one no app can have ("__export__",
 	// "__import__"): the only external ids made outside the system, as an app's ids say which records it owns.
 	inline bool IsOutsideApps(std::string_view Module)
@@ -1077,6 +1213,17 @@ namespace Strata::Core
 
 	// ---- the database and the process-wide runtime --------------------------------
 
+	// The services that were asked for. Kept by their declaration, not their name: a newer version of an
+	// app has another object behind the same name, and it must not be given the old one.
+	struct FServices
+	{
+		std::unordered_map<const FServiceDef*, void*> Made;
+		FServices() = default;
+		FServices(const FServices&) = delete;
+		FServices& operator=(const FServices&) = delete;
+		~FServices();
+	};
+
 	struct FDatabase
 	{
 		std::unique_ptr<IStore> Store; // the connection that changes tables and the list of installed apps
@@ -1089,13 +1236,12 @@ namespace Strata::Core
 		std::atomic<uint64_t> AccessGen{1};
 		std::mutex PlanMu;
 		std::unordered_map<st_id, std::shared_ptr<const FAccessPlan>> Plans;
-		std::unordered_map<st_name, FVal> Settings;                              // guarded by Runtime::SharedMu
-		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by Runtime::SharedMu
+		std::shared_ptr<const FSettings> Kept; // the latest settings read (KeptOf), guarded by PlanMu
+		FServices Services;                    // guarded by Runtime::SharedMu
 		// Connections that environments are not using at the moment.
 		std::mutex PoolMu;
 		std::vector<std::unique_ptr<IStore>> Idle;
 
-		~FDatabase();
 		std::unique_ptr<IStore> Lease();
 		void GiveBack(std::unique_ptr<IStore> Connection);
 		void Rebuild(const std::set<std::string>& Want); // throws Strata::FError, leaves state untouched on failure
@@ -1106,21 +1252,44 @@ namespace Strata::Core
 		st_host_api Api{};
 		std::deque<FAppDef> Apps;
 		std::unordered_map<std::string, FAppDef*> ByName;
-		std::unique_ptr<FDatabase> Database;                                     // the one database of this process
-		std::map<std::string, std::string> Unmounted;                            // library file name without extension: why it was refused
-		std::unordered_map<st_name, std::pair<void*, st_service_free>> Services; // guarded by SharedMu
+		std::unique_ptr<FDatabase> Database; // the one database of this process
+		struct FRefusal
+		{
+			std::string Path, App, Why; // App: as the library says, or else as its file is named ("sale-1.3" is sale)
+		};
+		std::map<std::string, FRefusal> Unmounted; // the libraries that were refused, by file name without extension
+		std::map<std::string, FAppDef*> Newer;     // by app: a newer version found while the app is in use; it takes over when the app is upgraded
+		struct FWeak
+		{
+			std::string Path, Missing; // the library, and the protections it was built without
+			bool bRuns = false;        // the administrator accepted that
+		};
+		std::map<std::string, FWeak> Weak; // library file name without extension
+		std::vector<std::string> Folders;  // the folders MountDir() looked through
+		std::set<std::string> Read;        // the libraries read so far, by path: Windows gives the same one again for a path
+		FServices Services;                // guarded by SharedMu
 		// Mounting, installing, opening and closing take `Mu` alone; opening an
 		// environment shares it. Environments then run without it: each keeps the
 		// model classes it was opened with, and those never change.
 		std::shared_mutex Mu;
-		std::mutex SharedMu; // settings, and services shared between environments
+		std::mutex SharedMu; // services shared between environments
 		// Texts per language, from the mounted apps' .po files: "Namespace,Key" to (source, text).
 		std::shared_mutex TextMu;
 		std::unordered_map<std::string, std::unordered_map<std::string, std::pair<std::string, std::string>>> Texts;
 
 		FRuntime();
 		~FRuntime();
+		// Takes an app in under its name. A newer version of one that is mounted takes its place, or
+		// waits in Newer while the open database has the app installed.
 		bool RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err);
+		// The newest version there is of an app, waiting or mounted; nullptr when there is none.
+		const std::string* NewestOf(const std::string& Name) const;
+		// The library that waits for an app takes the place of the one mounted; gives that one back.
+		FAppDef* TakeNewer(const std::string& Name);
+		bool IsMounted(const FAppDef& App) const // rather than a version another took the place of
+		{
+			return ByName.at(App.Name) == &App;
+		}
 		// The order apps are set up in: each after what it depends on and after the installed apps
 		// it names in "after"; where that leaves a choice, the first by name. Throws FError listing every problem.
 		std::vector<FAppDef*> Order(const std::set<std::string>& Want);
@@ -1154,7 +1323,19 @@ namespace Strata::Core
 	std::string BuildProblems(const FAppDef& App, const std::map<std::string, std::string>& Choices, std::vector<Host::FAppProblem>& Out);
 	// Everything wrong with starting these apps, every problem at once. `Off` gets the apps that are
 	// switched off, those that need one included. An Error means the database must not be opened.
-	std::vector<Host::FAppProblem> StartProblems(const FStoredApps& Stored, std::set<std::string>& Off);
+	// An app that an installed one has come to need since is added to `Stored.Installed`, with a note:
+	// it is installed along, as Odoo's upgrade does.
+	std::vector<Host::FAppProblem> StartProblems(FStoredApps& Stored, std::set<std::string>& Off);
+	// Reads one library file and mounts the app in it. One that was built without the protections this
+	// program has is refused without any of its code being run, unless `bAnyway`. The caller holds the runtime lock.
+	bool MountLibrary(const std::string& Path, std::string& Err, bool bAnyway = false);
+	// Mounts the libraries in a folder, the newest version of each app. Gives the names of the apps found.
+	// `bAgain`: only the files that were not read yet. The caller holds the runtime lock.
+	std::vector<std::string> MountFolder(const std::string& Dir, bool bAgain, std::vector<std::string>& Errors);
+	// Whether a library's file is there no more.
+	bool IsGone(const std::string& Path);
+	// Mounts the libraries built without protections that the administrator of this database accepted.
+	void MountAccepted(const FStoredApps& Stored);
 	// "memory", "memory:<name>" (kept for the life of the process, for tests of a restart) or "postgres...".
 	std::unique_ptr<IStore> MakeStore(const std::string& Storage);
 
@@ -1184,6 +1365,30 @@ namespace Strata::Core
 			Out.push_back(Cur);
 		}
 		return Out;
+	}
+
+	// A text without the space before and after it.
+	inline std::string_view Trimmed(std::string_view Text)
+	{
+		while (!Text.empty() && std::isspace(static_cast<unsigned char>(Text.front())))
+		{
+			Text.remove_prefix(1);
+		}
+		while (!Text.empty() && std::isspace(static_cast<unsigned char>(Text.back())))
+		{
+			Text.remove_suffix(1);
+		}
+		return Text;
+	}
+
+	// A whole number written in digits and nothing else ("42", "-7"); none for any other text.
+	inline std::optional<int64_t> WholeNumber(std::string_view Text)
+	{
+		int64_t Number = 0;
+		const char* const Begin = Text.data();
+		const char* const End = Begin + Text.size();
+		const auto [Stopped, Error] = std::from_chars(Begin, End, Number);
+		return Error == std::errc() && Stopped == End ? std::optional(Number) : std::nullopt;
 	}
 
 	// The value of an environment variable, empty when it is not set. The text is copied out at once:

@@ -107,6 +107,20 @@ ir.sequence.prefix char
 ir.sequence.suffix char
 ir.sequence.write_date datetime
 ir.sequence.write_uid link to res.users, is cleared
+ir.setting keeps the rule ir_setting_key_scope_uniq
+ir.setting.app char, required, indexed
+ir.setting.company_id link to res.company, goes with it
+ir.setting.create_date datetime
+ir.setting.create_uid link to res.users, is cleared
+ir.setting.is_secret boolean
+ir.setting.key char, required, indexed
+ir.setting.level selection, required: database, company, user
+ir.setting.scope char, required
+ir.setting.secret_value text
+ir.setting.user_id link to res.users, goes with it
+ir.setting.value text
+ir.setting.write_date datetime
+ir.setting.write_uid link to res.users, is cleared
 ir.ui.menu.action char
 ir.ui.menu.active boolean
 ir.ui.menu.create_date datetime
@@ -127,7 +141,7 @@ ir.ui.view.mode selection: primary, extension
 ir.ui.view.model char, indexed
 ir.ui.view.name char, required
 ir.ui.view.priority integer, required
-ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, activity, qweb
+ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, gantt, activity, qweb
 ir.ui.view.write_date datetime
 ir.ui.view.write_uid link to res.users, is cleared
 loyalty.card.create_date datetime
@@ -137,12 +151,125 @@ loyalty.card.partner_id link to res.partner, goes with it, required
 loyalty.card.points integer
 loyalty.card.write_date datetime
 loyalty.card.write_uid link to res.users, is cleared
+mail.activity.type.active boolean
+mail.activity.type.create_date datetime
+mail.activity.type.create_uid link to res.users, is cleared
+mail.activity.type.delay_count integer
+mail.activity.type.icon selection, required: call, meeting, todo, document, star
+mail.activity.type.name char, required
+mail.activity.type.sequence integer
+mail.activity.type.write_date datetime
+mail.activity.type.write_uid link to res.users, is cleared
+mail.notification.author_id link to res.users, is cleared
+mail.notification.create_date datetime
+mail.notification.create_uid link to res.users, is cleared
+mail.notification.is_read boolean
+mail.notification.message_id integer
+mail.notification.reason selection, required: mention, comment, assigned
+mail.notification.res_id integer, required, indexed
+mail.notification.res_model char, required
+mail.notification.user_id link to res.users, goes with it, required, indexed
+mail.notification.write_date datetime
+mail.notification.write_uid link to res.users, is cleared
+project.project.active boolean
+project.project.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+project.project.activity.create_date datetime
+project.project.activity.create_uid link to res.users, is cleared
+project.project.activity.date_deadline date, required, indexed
+project.project.activity.note text
+project.project.activity.res_id link to project.project, goes with it, required, indexed
+project.project.activity.summary char
+project.project.activity.user_id link to res.users, goes with it, required, indexed
+project.project.activity.write_date datetime
+project.project.activity.write_uid link to res.users, is cleared
+project.project.color integer
+project.project.company_id link to res.company, is cleared
+project.project.create_date datetime
+project.project.create_uid link to res.users, is cleared
+project.project.date date
+project.project.date_start date
+project.project.description html
+project.project.message.activity json
+project.project.message.author_id link to res.users, is cleared
+project.project.message.body text
+project.project.message.changes json
+project.project.message.create_date datetime
+project.project.message.create_uid link to res.users, is cleared
+project.project.message.edited_on datetime
+project.project.message.kind selection, required: comment, note, change, done
+project.project.message.mentions json
+project.project.message.res_id link to project.project, goes with it, required, indexed
+project.project.message.write_date datetime
+project.project.message.write_uid link to res.users, is cleared
+project.project.name char, required
+project.project.partner_id link to res.partner, is cleared
+project.project.privacy_visibility selection, required: followers, employees
+project.project.sequence integer
+project.project.user_id link to res.users, is cleared
+project.project.write_date datetime
+project.project.write_uid link to res.users, is cleared
+project.tags.color integer
+project.tags.create_date datetime
+project.tags.create_uid link to res.users, is cleared
+project.tags.name char, required
+project.tags.write_date datetime
+project.tags.write_uid link to res.users, is cleared
+project.task.active boolean
+project.task.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+project.task.activity.create_date datetime
+project.task.activity.create_uid link to res.users, is cleared
+project.task.activity.date_deadline date, required, indexed
+project.task.activity.note text
+project.task.activity.res_id link to project.task, goes with it, required, indexed
+project.task.activity.summary char
+project.task.activity.user_id link to res.users, goes with it, required, indexed
+project.task.activity.write_date datetime
+project.task.activity.write_uid link to res.users, is cleared
+project.task.allocated_hours float
+project.task.color integer
+project.task.company_id link to res.company, is cleared, indexed
+project.task.create_date datetime
+project.task.create_uid link to res.users, is cleared
+project.task.date_deadline datetime, indexed
+project.task.date_end datetime
+project.task.description html
+project.task.message.activity json
+project.task.message.author_id link to res.users, is cleared
+project.task.message.body text
+project.task.message.changes json
+project.task.message.create_date datetime
+project.task.message.create_uid link to res.users, is cleared
+project.task.message.edited_on datetime
+project.task.message.kind selection, required: comment, note, change, done
+project.task.message.mentions json
+project.task.message.res_id link to project.task, goes with it, required, indexed
+project.task.message.write_date datetime
+project.task.message.write_uid link to res.users, is cleared
+project.task.name char, required, indexed
+project.task.parent_id link to project.task, goes with it, indexed
+project.task.partner_id link to res.partner, is cleared
+project.task.planned_date_begin datetime, indexed
+project.task.priority selection, indexed: 0, 1, 2, 3
+project.task.project_id link to project.project, goes with it, indexed
+project.task.sequence integer
+project.task.stage_id link to project.task.type, keeps it from being deleted, indexed
+project.task.state selection, required, indexed: 01_in_progress, 02_changes_requested, 03_approved, 1_done, 1_canceled, 04_waiting_normal
+project.task.type.active boolean
+project.task.type.create_date datetime
+project.task.type.create_uid link to res.users, is cleared
+project.task.type.fold boolean
+project.task.type.name char, required
+project.task.type.sequence integer
+project.task.type.write_date datetime
+project.task.type.write_uid link to res.users, is cleared
+project.task.write_date datetime
+project.task.write_uid link to res.users, is cleared
 res.company.active boolean
 res.company.create_date datetime
 res.company.create_uid link to res.users, is cleared
 res.company.currency_id link to res.currency, keeps it from being deleted, required
 res.company.name char, required
-res.company.parent_id link to res.company, is cleared, indexed
+res.company.parent_id link to res.company, keeps it from being deleted, indexed
 res.company.partner_id link to res.partner, keeps it from being deleted, required
 res.company.sequence integer
 res.company.write_date datetime
@@ -189,12 +316,34 @@ res.groups.write_date datetime
 res.groups.write_uid link to res.users, is cleared
 res.partner keeps the rule res_partner_check_name
 res.partner.active boolean
+res.partner.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+res.partner.activity.create_date datetime
+res.partner.activity.create_uid link to res.users, is cleared
+res.partner.activity.date_deadline date, required, indexed
+res.partner.activity.note text
+res.partner.activity.res_id link to res.partner, goes with it, required, indexed
+res.partner.activity.summary char
+res.partner.activity.user_id link to res.users, goes with it, required, indexed
+res.partner.activity.write_date datetime
+res.partner.activity.write_uid link to res.users, is cleared
 res.partner.create_date datetime
 res.partner.create_uid link to res.users, is cleared
 res.partner.credit_limit float
 res.partner.email char
 res.partner.kind selection, required: person, company, reseller
 res.partner.lang char
+res.partner.message.activity json
+res.partner.message.author_id link to res.users, is cleared
+res.partner.message.body text
+res.partner.message.changes json
+res.partner.message.create_date datetime
+res.partner.message.create_uid link to res.users, is cleared
+res.partner.message.edited_on datetime
+res.partner.message.kind selection, required: comment, note, change, done
+res.partner.message.mentions json
+res.partner.message.res_id link to res.partner, goes with it, required, indexed
+res.partner.message.write_date datetime
+res.partner.message.write_uid link to res.users, is cleared
 res.partner.name char, indexed
 res.partner.parent_id link to res.partner, is cleared, indexed
 res.partner.phone char
@@ -240,6 +389,16 @@ res.users.session.write_uid link to res.users, is cleared
 res.users.share boolean
 res.users.write_date datetime
 res.users.write_uid link to res.users, is cleared
+sale.order.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+sale.order.activity.create_date datetime
+sale.order.activity.create_uid link to res.users, is cleared
+sale.order.activity.date_deadline date, required, indexed
+sale.order.activity.note text
+sale.order.activity.res_id link to sale.order, goes with it, required, indexed
+sale.order.activity.summary char
+sale.order.activity.user_id link to res.users, goes with it, required, indexed
+sale.order.activity.write_date datetime
+sale.order.activity.write_uid link to res.users, is cleared
 sale.order.amount float
 sale.order.company_id link to res.company, keeps it from being deleted, required
 sale.order.create_date datetime
@@ -251,6 +410,18 @@ sale.order.line.order_id link to sale.order, goes with it, required
 sale.order.line.price float
 sale.order.line.write_date datetime
 sale.order.line.write_uid link to res.users, is cleared
+sale.order.message.activity json
+sale.order.message.author_id link to res.users, is cleared
+sale.order.message.body text
+sale.order.message.changes json
+sale.order.message.create_date datetime
+sale.order.message.create_uid link to res.users, is cleared
+sale.order.message.edited_on datetime
+sale.order.message.kind selection, required: comment, note, change, done
+sale.order.message.mentions json
+sale.order.message.res_id link to sale.order, goes with it, required, indexed
+sale.order.message.write_date datetime
+sale.order.message.write_uid link to res.users, is cleared
 sale.order.name char, required
 sale.order.partner_id link to res.partner, keeps it from being deleted, required
 sale.order.state selection: draft, sale

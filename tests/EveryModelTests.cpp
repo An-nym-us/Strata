@@ -4,6 +4,8 @@
 // fields alone fails the test until MakeOne() is told how.
 #include "LoginWorld.h"
 
+using namespace Strata;
+
 namespace
 {
 	// Someone who asks, and what they answered to so far is checked against.
@@ -240,9 +242,9 @@ namespace
 			{
 				South = Base::Create(Env["res.company"], Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
 				const st_id Salesman = Env.Ref("sale.group_sale_salesman").Id();
-				const auto User = [&](const char* Login, st_id Role, st_id Own, std::initializer_list<st_id> Companies)
+				const auto User = [&](const char* Login, st_id Role, st_id Home, std::initializer_list<st_id> Companies)
 				{
-					return Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"password", SalPw}, {"group_ids", FValue::Ids({Role})}, {"company_id", FValue::Ref(Own)}, {"company_ids", FValue::Ids(Companies)}})).Id();
+					return Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"password", SalPw}, {"group_ids", FValue::Ids({Role})}, {"company_id", FValue::Ref(Home)}, {"company_ids", FValue::Ids(Companies)}})).Id();
 				};
 				const st_id Bob = User("bob", Salesman, South, {South});
 				User("duo", Env.Ref("sale.group_sale_manager").Id(), Company, {Company, South});

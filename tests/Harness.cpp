@@ -1,6 +1,8 @@
 // The tests' own program: lists the tests, runs one of them or all, and says how many checks held.
 #include "Harness.h"
 
+using namespace Strata;
+
 #ifdef STRATA_HAVE_POSTGRES
 #	include <libpq-fe.h>
 #endif
@@ -105,7 +107,7 @@ static void DropSchemas()
 
 // The columns of a table as PostgreSQL itself has them, by name, in storage written the way
 // FreshSchema writes it; empty for any other storage. This is the table, not what Strata says of it.
-FStrings StoredColumns(const std::string& Storage, const std::string& Table)
+FStrings StoredColumns([[maybe_unused]] const std::string& Storage, [[maybe_unused]] const std::string& Table)
 {
 	FStrings Out;
 #ifdef STRATA_HAVE_POSTGRES
@@ -146,7 +148,7 @@ int main(int argc, char** argv)
 		}
 		else if (Arg == "--only" && Index + 1 < argc)
 		{
-			GOnly = std::atoi(argv[++Index]);
+			GOnly = std::stoi(argv[++Index]);
 		}
 		else if (Arg == "--list")
 		{

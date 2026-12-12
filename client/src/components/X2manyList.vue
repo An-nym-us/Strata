@@ -7,6 +7,7 @@ import { computed, inject, onMounted, reactive } from 'vue'
 
 import { api } from '../api.js'
 import { isMany, isNumber } from '../format.js'
+import { formatNumber } from '../moments.js'
 import { attempt, loadViews } from '../store.js'
 import { listColumns } from '../views.js'
 
@@ -65,7 +66,7 @@ export default {
       }
       form.touched += 1
     }
-    return { state, lines, canEdit, add, remove, isNumber }
+    return { state, lines, canEdit, add, remove, isNumber, formatNumber }
   },
 }
 </script>
@@ -83,7 +84,7 @@ export default {
       <x2many-row v-for="line in lines" :key="line.key" :line="line" :columns="state.columns" :fields="state.fields" :model="field.model" :editable="canEdit" :removable="state.may.unlink === true" @remove="remove(line)"></x2many-row>
     </tbody>
   </table>
-  <div v-if="state.hiddenCount" class="muted lines-more">+ {{ state.hiddenCount.toLocaleString() }}</div>
+  <div v-if="state.hiddenCount" class="muted lines-more">+ {{ formatNumber(state.hiddenCount) }}</div>
   <button v-if="state.ready && canEdit && state.may.create" class="btn link" type="button" @click="add">{{ t('Add a line') }}</button>
 </div>
 </template>

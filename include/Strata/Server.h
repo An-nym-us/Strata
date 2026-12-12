@@ -63,6 +63,11 @@ namespace Strata::Server
 	// lists requests are matched against: a path that is not here is answered 404.
 	std::vector<std::string> Paths();
 
+	// How long a change of the apps waits for the work that is going on to end before it is refused.
+	inline constexpr int GatePatience = 30'000; // milliseconds
+	// For tests: a shorter wait.
+	void SetGatePatience(int Milliseconds);
+
 	// Searches return at most this many records unless the request sets "limit".
 	inline constexpr unsigned DefaultLimit = 100;
 

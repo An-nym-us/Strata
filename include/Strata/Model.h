@@ -295,6 +295,15 @@ namespace Strata
 				}
 				return *this;
 			}
+			// A method that gives the columns of a board grouped by this link: GroupExpand("_read_group_stage_ids").
+			STRATA_INLINE TFieldDecl& GroupExpand(std::string_view Method)
+			{
+				if (Spec)
+				{
+					Spec->GroupExpand(Method);
+				}
+				return *this;
+			}
 			STRATA_INLINE TFieldDecl& Digits(int Decimals)
 			{
 				if (Spec)
@@ -351,6 +360,69 @@ namespace Strata
 				if (Spec)
 				{
 					Spec->CheckCompany(bOn);
+				}
+				return *this;
+			}
+			// On a mixin's One2many: a table of its own for each model that takes the mixin.
+			STRATA_INLINE TFieldDecl& OwnTable(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->OwnTable(bOn);
+				}
+				return *this;
+			}
+			// The record's chatter tells every change of the field (Odoo's tracking=True).
+			STRATA_INLINE TFieldDecl& Tracking(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Tracking(bOn);
+				}
+				return *this;
+			}
+			// The people this link to res.users names follow the record, and the newly named are told.
+			STRATA_INLINE TFieldDecl& Assigns(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Assigns(bOn);
+				}
+				return *this;
+			}
+			// Kept beside the record: writing nothing else leaves its write_date and write_uid as they are.
+			STRATA_INLINE TFieldDecl& Aside(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->Aside(bOn);
+				}
+				return *this;
+			}
+			// A setting with one value for the whole database, not one per company.
+			STRATA_INLINE TFieldDecl& ForDatabase(bool bOn = true)
+			{
+				if (Spec)
+				{
+					Spec->ForDatabase(bOn);
+				}
+				return *this;
+			}
+			// The ir.config_parameter key a setting takes the place of.
+			STRATA_INLINE TFieldDecl& Replaces(std::string_view Key)
+			{
+				if (Spec)
+				{
+					Spec->Replaces(Key);
+				}
+				return *this;
+			}
+			// The role name everyone passes while a yes-or-no setting is on (Odoo's implied_group).
+			STRATA_INLINE TFieldDecl& ImpliedGroup(std::string_view Role)
+			{
+				if (Spec)
+				{
+					Spec->ImpliedGroup(Role);
 				}
 				return *this;
 			}
@@ -1375,13 +1447,18 @@ namespace Strata
 			{
 				Detail::TMemberSig<decltype(Fn)>::FClass::Prototype();
 			}
+			const auto* Key = Detail::TMethodSlot<Fn>::Key;
+			if (!Key)                                                           // untested (never so): see below
+			{                                                                   // untested: every method STRATA_METHOD declares has its key once the prototype is made
+				throw FError("that method is not declared with STRATA_METHOD"); // untested: every method STRATA_METHOD declares has its key once the prototype is made
+			}
 			if constexpr (std::is_void_v<FResult>)
 			{
-				(*Detail::TMethodSlot<Fn>::Key)(*this, std::forward<ArgTypes>(Args)...);
+				(*Key)(*this, std::forward<ArgTypes>(Args)...);
 			}
 			else
 			{
-				return FResult((*Detail::TMethodSlot<Fn>::Key)(*this, std::forward<ArgTypes>(Args)...));
+				return FResult((*Key)(*this, std::forward<ArgTypes>(Args)...));
 			}
 		}
 
@@ -1515,10 +1592,10 @@ namespace Strata
 				{
 					throw FError("a model class says which model it is with _name, or which one it adds to with _inherit");
 				}
-				bExtends = !Name || (Inherit && std::strcmp(Name, Inherit) == 0);
+				bExtends = !Name;
 			}
-			FModelBuilder Builder = bExtends ? App.Extend(Inherit) : App.Model(Name);
-			if (!bExtends && Inherit)
+			std::vector<std::string_view> Parents;
+			if (Name && Inherit)
 			{ // several parents are written in one text: _inherit = "mail.thread, portal.mixin"
 				std::string_view Rest = Inherit;
 				while (!Rest.empty())
@@ -1534,11 +1611,20 @@ namespace Strata
 					{
 						One.remove_suffix(1);
 					}
-					if (!One.empty())
+					if (One == Name)
+					{ // its own name among them: it adds to that model (_inherit = "res.partner, mail.thread")
+						bExtends = true;
+					}
+					else
 					{
-						Builder.Inherit(One);
+						Parents.push_back(One);
 					}
 				}
+			}
+			FModelBuilder Builder = bExtends ? App.Extend(Name ? Name : Inherit) : App.Model(Name);
+			for (const std::string_view Parent : Parents)
+			{
+				Builder.Inherit(Parent);
 			}
 			// A class made with TExtend sees the options of the class it extends: those are not its own.
 			if constexpr (!requires { typename M::FExtends; })
@@ -1566,6 +1652,10 @@ namespace Strata
 				if constexpr (requires { M::_transient; })
 				{
 					Builder.Transient(M::_transient);
+				}
+				if constexpr (requires { M::_by_code; })
+				{
+					Builder.ByCode(M::_by_code);
 				}
 				if constexpr (requires { M::_log_access; })
 				{

@@ -2,6 +2,8 @@
 #include "Harness.h"
 #include "fuzz/Fuzz.h"
 
+using namespace Strata;
+
 // A fuzz target's work that fails inside a callback the host runs (ForEachBatch): with a bug, or with a refusal.
 static void FuzzBatches(bool bBug)
 {

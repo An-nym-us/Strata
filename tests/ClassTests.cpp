@@ -2,6 +2,8 @@
 // computed fields, with small apps compiled into the tests.
 #include "Harness.h"
 
+using namespace Strata;
+
 namespace TestKeys
 {
 	inline TMethod<std::string_view()> Who{"t_who"};

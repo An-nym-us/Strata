@@ -1,6 +1,8 @@
 // What apps ship besides code: data files, upgrades, sequences, jobs, texts, views, menus and actions.
 #include "Harness.h"
 
+using namespace Strata;
+
 #define LOCTEXT_NAMESPACE "TData"
 struct FTSkill : TModel<FTSkill>
 {
@@ -257,6 +259,10 @@ STRATA_STATIC_APP(AppTdatabad3, "tdatabad3", "1.0", "tdata")
 	App.Migrate("1.0", [](FEnv)
 	{ throw FError("never called"); });
 }
+STRATA_STATIC_APP(AppTdatabad5, "tdatabad5", "1.0", "tdata")
+{
+	App.Data("data/list.xml", R"(<odoo><record id="a" model="t.team"><field name="name">A</field><field name="member_ids">team_x</field></record></odoo>)");
+}
 STRATA_STATIC_APP(AppTdatabad4, "tdatabad4", "1.0", "tdata")
 {
 	App.Data("data/eval.xml", R"(<odoo><record id="a" model="t.team"><field name="name">A</field><field name="size" eval="1 +"/></record></odoo>)");
@@ -410,6 +416,7 @@ static void DataTests()
 		}
 		CHECK(!Install({"tdatabad2"}, &Why) && Has(Why, "data/torn.xml") && Has(Why, "not well-formed XML") && Has(Why, "line 3"));
 		CHECK(!Install({"tdatabad3"}, &Why) && Has(Why, "data/t.team.csv line 2") && Has(Why, "'many' is not a whole number (field 'size' of t.team)"));
+		CHECK(!Install({"tdatabad5"}, &Why) && Has(Why, "field 'member_ids' of t.team lists records: give it with eval="));
 		CHECK(!Install({"tdatabad4"}, &Why) && Has(Why, "eval=\"1 +\"") && Has(Why, "there is more after the value"));
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "tdata"}));
 	});
@@ -823,9 +830,9 @@ static void ViewTests()
 			{"//a[b[c[d]]]", "its conditions in [ ] go more than two deep"},
 			{"//a//b//c//d//e", "it goes down (//) more than 3 times"},
 		};
-		for (const auto& [Expression, Why] : NotRun)
+		for (const auto& [Expression, Reason] : NotRun)
 		{
-			CHECK_ERROR(Why, Env.Atomic([&]
+			CHECK_ERROR(Reason, Env.Atomic([&]
 			{ Change(Expression); }));
 		}
 		CHECK_ERROR("is longer than 500 characters", Env.Atomic([&]
@@ -933,10 +940,10 @@ static void ViewTests()
 		const FRemote Menus = Get("/api/menus");
 		// Base's own Settings comes last; the app's menu is the first.
 		CHECK(Menus.Status == 200 && Menus.Body.size() == 2 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
-		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 3);
+		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 4);
 		const FJsonDoc Below = Menus.Body[0]["children"];
 		CHECK(Below.size() == 1 && Below[0]["name"] == "Teams"); // "Configuration" opens nothing and holds nothing: not sent
-		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}}));
+		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}, {"res_model", "t.team"}}));
 		const FRemote Action = Get("/api/actions/" + std::to_string(ActionId));
 		CHECK(Action.Status == 200 && Action.Body["name"] == "Teams" && Action.Body["res_model"] == "t.team" && Action.Body["target"] == "current" && Action.Body["limit"] == 80);
 		CHECK(Action.Body["view_mode"] == J(R"(["list", "form"])") && Action.Body["views"] == J(R"([[null, "list"], [null, "form"]])"));
@@ -969,6 +976,33 @@ static void ViewTests()
 		CHECK(bMenu && bView);
 	});
 
+	Run("the words between the tags of a view are gathered and translated, the space around them kept", [&]
+	{
+		Begin({"tdata"});
+		st_id ViewId = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			ViewId = Base::Create(Env["ir.ui.view"], Env.Vals({{"name", "words"}, {"model", "t.team"}, {"type", "form"}, {"priority", 99}, {"arch_db", "<form><p><field name=\"size\"/> Remote <b>Nobody's words</b></p></form>"}})).Id();
+			Base::Create(Env["ir.model.data"], Env.Vals({{"module", "tdata"}, {"name", "words_view"}, {"model", "ir.ui.view"}, {"res_id", ViewId}}));
+			Env.Commit();
+		}
+		const auto Shown = [&](const char* Lang)
+		{
+			const FRemote Got = Post("/api/models/t.team/get_views", JF((std::string(R"({"views": [[#, "form"]], "context": {"lang": ")") + Lang + "\"}}").c_str(), {ViewId}));
+			return Got.Status == 200 ? Got.Body["views"]["form"]["arch"].get<std::string>() : Got.Error();
+		};
+		CHECK_EQ(Shown("en"), std::string("<form><p><field name=\"size\"/> Remote <b>Nobody's words</b></p></form>"));
+		CHECK_EQ(Shown("fr"), std::string("<form><p><field name=\"size\"/> A distance <b>Nobody's words</b></p></form>"));
+		int Found = 0;
+		for (const Host::FTextInfo& Text : Host::ModelTexts("tdata"))
+		{
+			CHECK(!Text.Source.empty());
+			Found += Text.Namespace == "t.team" && Text.Key == "view.Nobody's words" && Text.Source == "Nobody's words" ? 1 : 0;
+		}
+		CHECK_EQ(Found, 1);
+	});
+
 	Run("an app that leaves takes its changes to other apps' screens with it", [&]
 	{
 		Begin({"tview"});
@@ -982,7 +1016,7 @@ static void ViewTests()
 	});
 }
 
-static const FArea GArea("data", {&AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTmodel, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3}, []
+static const FArea GArea("data", {&AppTdata, &AppTdatabad1, &AppTdatabad2, &AppTdatabad3, &AppTdatabad4, &AppTdatabad5, &AppTmodel, &AppTview, &AppTviewbad1, &AppTviewbad2, &AppTviewbad3}, []
 {
 	DataTests();
 	ViewTests();

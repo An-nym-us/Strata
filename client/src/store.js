@@ -3,15 +3,22 @@
 import { reactive } from 'vue'
 
 import { api, session } from './api.js'
+import { forgetFields } from './exchange.js'
+import { setFormats } from './moments.js'
+import { written } from './pyexpr.js'
 import { parseXml } from './xml.js'
 
 export const state = reactive({
   ready: false,
   languages: [], // besides the one the apps are written in
   menus: [],
-  message: null, // { kind: 'error' | 'ok', text }
+  message: null, // { kind: 'error' | 'ok' | 'warning', text, undo: null | what takes it back, also: null | { label, run } }
+  question: null, // asked before something is done: { title, text, go, hard, reply } (sure())
   names: {}, // model -> { id: display name }
+  tints: {}, // model -> { id: number of its colour }
   pages: {}, // a form's address -> which page of each of its notebooks is open, to come back to
+  drafts: {}, // what was typed in a record's chatter and not sent yet, by "model,id"
+  inbox: false, // whether an app installed has messages and activities: the bar's bell and clock show then
   slide: 'same', // the way the next screen comes in: 'forward', 'back' or 'same' (motion.js)
   saved: false, // a record was saved a moment ago: the form shows its tick
   epoch: 0, // goes up when what the screens show may all have changed (other companies): they are drawn anew
@@ -35,14 +42,37 @@ export function flashSaved() {
 const aboutSelf = new Set(['res.users', 'res.company'])
 export async function selfMayHaveChanged(model) {
   if (aboutSelf.has(model)) {
-    session.user = await api.whoami()
+    know(await api.whoami())
   }
 }
 
-export function notify(text, kind = 'error') {
-  state.message = { kind, text }
+export function notify(text, kind = 'error', undo = null, also = null) {
+  state.message = { kind, text, undo, also }
   clearTimeout(messageTimer)
-  messageTimer = setTimeout(() => (state.message = null), kind === 'error' ? 9000 : 2500)
+  messageTimer = setTimeout(() => (state.message = null), also ? 12000 : kind === 'error' ? 9000 : undo ? 7000 : 2500)
+}
+
+// Asks before something is done, in the app's own dialog: true when the person goes on. `go` is what
+// the button says, `hard` is for what cannot be taken back. "Delete it? It is gone." asks the first
+// sentence large, and says the rest under it.
+export function sure(question, go, hard = false) {
+  const [title, ...rest] = question.split(/(?<=\?)\s+/)
+  return new Promise((done) => {
+    const reply = (said) => {
+      state.question = null
+      done(said)
+    }
+    state.question = { title, text: rest.join(' '), go, hard, reply }
+  })
+}
+
+// Says what was just done, with a button that takes it back while the message shows. `also`: what
+// else could be done about it, { label, run }; the message is then a warning.
+export const offerUndo = (text, undo, also = null) => notify(text, also ? 'warning' : 'ok', undo, also)
+export function answer(what) {
+  const run = state.message && (what === 'also' ? state.message.also.run : state.message.undo)
+  state.message = null
+  return run ? attempt(run) : undefined
 }
 
 // Runs something that asks the server; a refusal shows in the message bar.
@@ -59,16 +89,28 @@ export async function attempt(work) {
 function forget() {
   actions.clear()
   screens.clear()
+  forgetFields()
   state.names = {}
+  state.tints = {}
   state.pages = {}
+  state.drafts = {}
   state.menus = []
   state.ready = false
+}
+
+// What the server says of the person, taken over: who they are, how they read dates and numbers, their colours.
+function know(user) {
+  session.user = user
+  setFormats(user.settings)
+  if (user.settings && user.settings.theme) {
+    setTheme(user.settings.theme)
+  }
 }
 
 // Someone is logged in: the server says who, and unless it wants a new password first, the menu is read.
 async function entered() {
   forget()
-  session.user = await api.whoami()
+  know(await api.whoami())
   session.changing = false
   if (!session.user.must_change_password) {
     await start()
@@ -101,7 +143,7 @@ export async function changePassword(old, fresh) {
 // Works in other companies from now on: the server keeps the choice, and every screen is
 // drawn anew, since which records there are depends on it.
 export async function workIn(companies) {
-  session.user = await api.companies(companies)
+  know(await api.companies(companies))
   state.names = {}
   state.epoch += 1
 }
@@ -115,6 +157,7 @@ export async function logOut() {
 export async function start() {
   const info = await api.info()
   state.languages = info.languages || []
+  state.inbox = info.inbox === true
   if (session.lang && !state.languages.includes(session.lang)) {
     session.lang = ''
   }
@@ -122,11 +165,36 @@ export async function start() {
   state.ready = true
 }
 
-// Dark unless light was chosen; kept for the next visit.
+// Dark unless light was chosen. The browser remembers it only for the screen before anyone is logged in.
 export function setTheme(theme) {
   session.theme = theme === 'light' ? 'light' : 'dark'
   localStorage.setItem('strata.theme', session.theme)
   document.documentElement.dataset.theme = session.theme
+}
+
+// The person chooses their colours: shown at once, and kept by the server as their own setting,
+// so it is theirs wherever they log in.
+export async function chooseTheme(theme) {
+  setTheme(theme)
+  if (session.user) {
+    await attempt(() => api.model('res.users.settings', 'call/set_values', { args: [{ theme: session.theme }] }))
+  }
+}
+
+// Settings were saved: what the server says of the person, the menus and every view may all
+// read differently now (a switch shows or hides fields), so all of it is asked for again.
+export async function settingsChanged() {
+  know(await api.whoami())
+  actions.clear()
+  screens.clear()
+  forgetFields()
+  state.menus = await api.menus()
+}
+
+// Apps came or went: the languages there are and whether there is an inbox may differ too.
+export async function appsChanged() {
+  await settingsChanged()
+  await start()
 }
 
 export async function setLanguage(lang) {
@@ -134,12 +202,14 @@ export async function setLanguage(lang) {
   localStorage.setItem('strata.lang', lang)
   actions.clear()
   screens.clear()
+  forgetFields()
   state.menus = await api.menus()
 }
 
+// `id`: an action's number, or a model's name for its records with no action of their own.
 export function loadAction(id) {
   if (!actions.has(id)) {
-    actions.set(id, api.action(id))
+    actions.set(id, typeof id === 'string' ? Promise.resolve({ id, name: id, res_model: id, view_mode: ['list'], views: [], search_view_id: null, domain: [], context: {}, help: '', limit: 80 }) : api.action(id))
     actions.get(id).catch(() => actions.delete(id))
   }
   return actions.get(id)
@@ -170,17 +240,30 @@ export function loadViews(model, views) {
   return screens.get(key)
 }
 
-// The views an action's screens need: its list and form, and the search panel.
+// The kinds of view this client draws for an action, besides the form each opens a record in.
+export const DRAWN = ['list', 'kanban', 'calendar', 'gantt', 'graph', 'pivot', 'activity']
+
+// An action with its conditions and context worked out for the person, and for the record it was
+// opened for (`active`, 0 for none): what Odoo writes as uid, active_id and context in them.
+export function bindAction(action, active) {
+  const names = { uid: session.user ? session.user.uid : 0, active_id: active || null, active_ids: active ? [active] : [], context: {} }
+  const context = action.context || written(action.context_text, names, {})
+  names.context = { ...context, active_id: active || null }
+  const kinds = action.view_mode.filter((kind) => DRAWN.includes(kind))
+  return { ...action, context, domain: action.domain || written(action.domain_text, names, []), names, kinds: kinds.length ? kinds : ['list'], active }
+}
+
+// The views an action's screens need: each kind it offers, its form, and the search panel.
 export function loadActionViews(action) {
   const idOf = (type) => {
     const pair = action.views.find((view) => view[1] === type)
     return pair && pair[0] ? pair[0] : false
   }
-  return loadViews(action.res_model, [
-    [idOf('list'), 'list'],
-    [idOf('form'), 'form'],
-    [action.search_view_id || false, 'search'],
-  ])
+  const offered = action.view_mode.filter((kind) => DRAWN.includes(kind))
+  if (!offered.includes('list') && offered.length) {
+    offered.push('list') // the records behind a bar of a chart are listed, also where the action has no list
+  }
+  return loadViews(action.res_model, [...(offered.length ? offered : ['list']).map((kind) => [idOf(kind), kind]), [idOf('form'), 'form'], [action.search_view_id || false, 'search']])
 }
 
 // ---- the names of records shown as tags: asked for together, kept ----------------------
@@ -221,6 +304,42 @@ export function nameOf(model, id) {
   return '...'
 }
 
+// The number of the colour a record has (its `color` field), for tags: asked for together and kept.
+// 0, no colour, until the answer comes and for records that have none. `colored` is said of the field
+// that links to them (fields_get).
+const tinted = new Map()
+
+async function fetchTints(model) {
+  const ids = [...tinted.get(model)]
+  tinted.delete(model)
+  const known = { ...(state.tints[model] || {}) }
+  ids.forEach((id) => (known[id] = 0))
+  try {
+    for (const record of (await api.model(model, 'search', { domain: [['id', 'in', ids]], fields: ['color'] })).records) {
+      known[record.id] = record.color || 0
+    }
+  } catch {
+    // records without a colour are drawn plain
+  }
+  state.tints[model] = known
+}
+
+export function tintOf({ model, colored }, id) {
+  if (!colored) {
+    return 0 // its records have no colour to ask for
+  }
+  const known = state.tints[model]
+  if (known && id in known) {
+    return known[id]
+  }
+  if (!tinted.has(model)) {
+    tinted.set(model, new Set())
+    setTimeout(() => fetchTints(model), 0)
+  }
+  tinted.get(model).add(id)
+  return 0
+}
+
 export function rememberName(model, id, name) {
   state.names[model] = { ...(state.names[model] || {}), [id]: name }
 }
@@ -234,6 +353,18 @@ export function firstAction(menu) {
   }
   for (const child of menu.children || []) {
     const found = firstAction(child)
+    if (found) {
+      return found
+    }
+  }
+  return null
+}
+
+// Where a model's records are found from the menu: { action, root } of the first entry that lists them, or null.
+export function firstMenuOf(menus, model, root = null) {
+  for (const menu of menus) {
+    const under = root || menu.id
+    const found = menu.action && menu.action.res_model === model ? { action: menu.action.id, root: under } : firstMenuOf(menu.children || [], model, under)
     if (found) {
       return found
     }

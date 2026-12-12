@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- A button on the project form that fills it with tasks, to see how the screens do with many. -->
+    <record id="edit_project_demo" model="ir.ui.view">
+        <field name="name">project.project.form.demo</field>
+        <field name="model">project.project</field>
+        <field name="inherit_id" ref="project.edit_project"/>
+        <field name="arch" type="xml">
+            <xpath expr="//header" position="inside">
+                <button name="fill_ten_thousand" string="Add 10,000 Tasks" type="object" confirm="Ten thousand made-up tasks are added to this project."/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

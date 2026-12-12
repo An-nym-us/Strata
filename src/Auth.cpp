@@ -20,6 +20,8 @@
 
 namespace Strata::Core::Auth
 {
+
+	std::atomic<void (*)(bool)> OnWaiting{nullptr};
 	namespace
 	{
 		constexpr int64_t Second = 1000000; // microseconds
@@ -31,14 +33,10 @@ namespace Strata::Core::Auth
 			Strata::FEnv Env{Handle.get()};
 		};
 
-		std::string Lower(std::string_view Text)
+		// How long a session lasts without being used, in seconds: what the settings say, a day at the least.
+		int64_t LifeOf(const Strata::FEnv& Env)
 		{
-			std::string Out(Text);
-			std::transform(Out.begin(), Out.end(), Out.begin(), [](unsigned char Ch)
-			{
-				return static_cast<char>(Ch >= 'A' && Ch <= 'Z' ? Ch + 32 : Ch);
-			});
-			return Out;
+			return std::max<int64_t>(1, Env.Setting("session_days").AsInt()) * 24 * 3600;
 		}
 
 		// ---- the slowdown ------------------------------------------------------------------
@@ -52,59 +50,51 @@ namespace Strata::Core::Auth
 		std::mutex GMu;
 		std::unordered_map<std::string, FTries> GTries;
 		int GWaiting[2] = {0, 0}; // others, known browsers
-		std::function<double()> GNow;
-		std::function<void(double)> GSleep;
+		double RealNow()
+		{
+			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		}
+		void RealSleep(double Seconds)
+		{
+			std::this_thread::sleep_for(std::chrono::duration<double>(Seconds));
+		}
+		std::function<double()> GNow = RealNow;
+		std::function<void(double)> GSleep = RealSleep;
 		std::atomic<uint64_t> GChecks{0};
-		constexpr size_t MostKeys = 10000;
+		size_t GMostKeys = MostKeys;
 		constexpr double ForgetAfter = 15 * 60;
 
-		double Now()
+		// What has been tried for `Key` so far. The caller holds GMu. The table does not grow without
+		// end: a key that is not in it yet takes the place of the one that failed longest ago.
+		FTries& TriesOf(const std::string& Key)
 		{
-			return GNow ? GNow() : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		}
-
-		// The caller holds GMu. Keeps the table from growing without end: failures older than
-		// ForgetAfter go first, then the oldest.
-		void MakeRoom(double At)
-		{
-			if (GTries.size() < MostKeys)
+			if (!GTries.contains(Key) && GTries.size() >= GMostKeys)
 			{
-				return;
-			}
-			std::erase_if(GTries, [At](const auto& Entry)
-			{
-				return At - Entry.second.Last > ForgetAfter;
-			});
-			while (GTries.size() >= MostKeys)
-			{
-				GTries.erase(std::min_element(GTries.begin(), GTries.end(), [](const auto& Left, const auto& Right)
+				GTries.erase(std::ranges::min_element(GTries, {}, [](const auto& Entry)
 				{
-					return Left.second.Last < Right.second.Last;
+					return Entry.second.Last;
 				}));
 			}
+			return GTries[Key];
 		}
 
 		// Runs one password check for `Key` after the delay its earlier failures earned. The delay
 		// is fixed when the attempt arrives, so failures that come in meanwhile cannot make it
-		// longer: someone guessing at a login cannot keep its owner out. False in bRan: too many
-		// attempts were already waiting.
-		bool Slowed(const std::string& Key, bool bKnown, const std::function<bool()>& Check, bool& bRan)
+		// longer: someone guessing at a login cannot keep its owner out. Nothing: too many attempts
+		// were already waiting, and the check did not run.
+		std::optional<bool> Slowed(const std::string& Key, bool bKnown, const std::function<bool()>& Check)
 		{
 			double Wait = 0;
 			std::shared_ptr<std::mutex> One;
 			{
 				std::lock_guard Lock(GMu);
-				const double At = Now();
-				MakeRoom(At);
-				FTries& Tries = GTries[Key];
-				if (Tries.Failures && At - Tries.Last > ForgetAfter)
+				const double At = GNow();
+				FTries& Tries = TriesOf(Key);
+				if (At - Tries.Last > ForgetAfter)
 				{
 					Tries.Failures = 0;
 				}
-				if (Tries.Failures)
-				{
-					Wait = Tries.Last + std::min(std::ldexp(1.0, std::min(Tries.Failures - 1, 10)), LongestWait) - At;
-				}
+				Wait = Tries.Failures ? Tries.Last + std::min(std::ldexp(1.0, std::min(Tries.Failures - 1, 10)), LongestWait) - At : 0;
 				if (!Tries.One)
 				{
 					Tries.One = std::make_shared<std::mutex>();
@@ -114,26 +104,26 @@ namespace Strata::Core::Auth
 				{
 					if (GWaiting[bKnown] >= MostWaiting)
 					{
-						bRan = false;
-						return false;
+						return std::nullopt;
 					}
 					++GWaiting[bKnown];
 				}
 			}
 			if (Wait > 0)
 			{
-				if (GSleep)
+				const auto Say = OnWaiting.load();
+				if (Say) // untested (always so): only a server lets people log in, and it says this when it starts
 				{
-					GSleep(Wait);
+					Say(true);
 				}
-				else
+				GSleep(Wait);
+				if (Say) // untested (always so): only a server lets people log in, and it says this when it starts
 				{
-					std::this_thread::sleep_for(std::chrono::duration<double>(Wait));
+					Say(false);
 				}
 				std::lock_guard Lock(GMu);
 				--GWaiting[bKnown];
 			}
-			bRan = true;
 			bool bOk = false;
 			{
 				std::lock_guard Turn(*One);
@@ -146,13 +136,9 @@ namespace Strata::Core::Auth
 			}
 			else
 			{
-				FTries& Tries = GTries[Key];
+				FTries& Tries = TriesOf(Key);
 				++Tries.Failures;
-				Tries.Last = Now();
-				if (!Tries.One)
-				{
-					Tries.One = One;
-				}
+				Tries.Last = GNow();
 			}
 			return bOk;
 		}
@@ -177,16 +163,9 @@ namespace Strata::Core::Auth
 
 		bool IsPasswordOf(const FRecordset& User, std::string_view Password, bool& bReplace)
 		{
-			bReplace = false;
 			const bool bMay = !User.IsEmpty() && User.Id() != 1 && User.Get("active").AsBool() && !Password.empty();
 			const std::string Kept(bMay ? User.Get("password").AsStr() : std::string_view());
-			if (Kept.empty())
-			{
-				bool bUnused = false;
-				Hashed(Password, NobodysPassword(), bUnused);
-				return false;
-			}
-			return Hashed(Password, Kept, bReplace);
+			return Hashed(Password, Kept.empty() ? NobodysPassword() : Kept, bReplace);
 		}
 
 		FRecordset UserByLogin(const Strata::FEnv& Env, std::string_view Login)
@@ -209,35 +188,25 @@ namespace Strata::Core::Auth
 			return Token;
 		}
 
+		// What a slowed check says: nothing when it did not run.
+		EResult Answered(std::optional<bool> Check)
+		{
+			return !Check ? EResult::Busy : *Check ? EResult::Ok
+			                                       : EResult::Wrong;
+		}
+
 		FRecordset Row(const Strata::FEnv& Env, std::string_view Token, const char* Kind)
 		{
 			return Token.empty() ? Env["res.users.session"]
 			                     : Base::Search(Env["res.users.session"], FDomain{{"token_hash", ST_EQ, Crypto::Sha256Hex(Token)}, {"kind", ST_EQ, Kind}});
 		}
 
-		// The key a user's own password checks count under once they are logged in: apart from
-		// the login's, so wrong guesses from outside do not delay them.
-		std::string OwnKey(const FRecordset& User)
-		{
-			return Lower(User.Get("login").AsStr()) + "\nown";
-		}
 		// A check of a user's own password once they are logged in (to change it, to make a key, to
-		// give someone else a password), slowed under their own count. `Then` runs, as the system,
-		// when the password was right.
+		// give someone else a password), counted apart from the login's, so that wrong guesses from
+		// outside do not delay them. `Then` runs, as the system, when the password was right.
 		EResult WithOwnPassword(st_id Uid, std::string_view Password, const std::function<void(Strata::FEnv&, const FRecordset&)>& Then)
 		{
-			std::string Key;
-			{
-				FSystem Sys;
-				const FRecordset User = Sys.Env["res.users"].Browse({Uid}).Exists();
-				if (User.IsEmpty())
-				{
-					return EResult::Wrong;
-				}
-				Key = OwnKey(User);
-			}
-			bool bRan = false;
-			const bool bOk = Slowed(Key, true, [&]
+			return Answered(Slowed("own\n" + std::to_string(Uid), true, [&]
 			{
 				FSystem Sys;
 				const FRecordset User = Sys.Env["res.users"].Browse({Uid}).Exists();
@@ -248,15 +217,13 @@ namespace Strata::Core::Auth
 				}
 				Then(Sys.Env, User);
 				return true;
-			}, bRan);
-			return !bRan ? EResult::Busy : bOk ? EResult::Ok
-			                                   : EResult::Wrong;
+			}));
 		}
 
 		// The password was right, but what was asked was not acceptable: Why says so.
 		FChange Settled(FChange Out)
 		{
-			if (Out.Result == EResult::Ok && !Out.Why.empty())
+			if (!Out.Why.empty())
 			{
 				Out.Result = EResult::Refused;
 			}
@@ -268,17 +235,18 @@ namespace Strata::Core::Auth
 		void Renew(Strata::FEnv& Env, const FRecordset& User, std::string_view New, FChange& Out)
 		{
 			Base::Write(User, Env.Vals({{"password", New}, {"must_change_password", false}}));
-			Out.Token = Open(Env, User.Id(), "session", SessionSeconds);
+			Out.Token = Open(Env, User.Id(), "session", LifeOf(Env));
 			Env.Commit();
 		}
 		constexpr const char* SameAsBefore = "the new password is the old one";
 	} // namespace
 
-	void SetClock(std::function<double()> NowFn, std::function<void(double)> SleepFn)
+	void SetClock(std::function<double()> NowFn, std::function<void(double)> SleepFn, size_t Most)
 	{
 		std::lock_guard Lock(GMu);
-		GNow = std::move(NowFn);
-		GSleep = std::move(SleepFn);
+		GNow = NowFn ? std::move(NowFn) : RealNow;
+		GSleep = SleepFn ? std::move(SleepFn) : RealSleep;
+		GMostKeys = Most;
 		GTries.clear();
 	}
 
@@ -289,10 +257,6 @@ namespace Strata::Core::Auth
 
 	FWho BySession(std::string_view Token)
 	{
-		if (Token.empty())
-		{
-			return {};
-		}
 		// speed: every request asks storage for its session and its user (two or three
 		// statements). Remembering a session in the process for a few seconds would save them.
 		FSystem Sys;
@@ -304,21 +268,24 @@ namespace Strata::Core::Auth
 		const int64_t At = FDatetimeValue::Now().Micros;
 		const int64_t Seen = Session.Get("last_seen").AsDatetime().Micros;
 		const FRecordset User = Session.Related("user_id");
-		if (At - Seen > SessionSeconds * Second || User.IsEmpty() || !User.Get("active").AsBool())
+		const int64_t Life = LifeOf(Sys.Env);
+		const bool bOver = At - Seen > Life * Second, bLongAgo = At - Seen > TouchSeconds * Second;
+		if (bOver || !User.Get("active").AsBool())
 		{
 			Base::Unlink(Session);
 			Sys.Env.Commit();
 			return {};
 		}
-		FWho Who{User.Id(), User.Get("must_change_password").AsBool(), false, {}};
+		FWho Who{User.Id(), User.Get("must_change_password").AsBool(), false, false, {}};
 		const FValue Kept = Session.Get("companies");
 		if (!Kept.IsNull())
 		{ // written by KeepCompanies alone: a list of ids
 			Who.Companies = nlohmann::json::parse(Kept.AsStr()).get<std::vector<st_id>>();
 		}
-		if (At - Seen > TouchSeconds * Second)
+		if (bLongAgo)
 		{
-			Base::Write(Session, Sys.Env.Vals({{"last_seen", FValue(FDatetimeValue{At})}, {"expires", FValue(FDatetimeValue{At + SessionSeconds * Second})}}));
+			Who.bNoted = true;
+			Base::Write(Session, Sys.Env.Vals({{"last_seen", FValue(FDatetimeValue{At})}, {"expires", FValue(FDatetimeValue{At + Life * Second})}}));
 			Sys.Env.Commit();
 		}
 		return Who;
@@ -326,10 +293,6 @@ namespace Strata::Core::Auth
 
 	FWho ByKey(std::string_view Key)
 	{
-		if (Key.size() < 8)
-		{
-			return {};
-		}
 		FSystem Sys;
 		const FRecordset Rows = Base::Search(Sys.Env["res.users.apikeys"], FDomain{{"index", ST_EQ, Key.substr(0, 8)}});
 		const std::string Hash = Crypto::Sha256Hex(Key);
@@ -348,12 +311,13 @@ namespace Strata::Core::Auth
 			}
 			const FValue Expires = One.Get("expiration_date");
 			const FRecordset User = One.Related("user_id");
-			if ((!Expires.IsNull() && Expires.AsDatetime().Micros <= At) || User.IsEmpty() || User.Id() == 1 || !User.Get("active").AsBool() ||
-			    User.Get("must_change_password").AsBool())
+			// untested: to the microsecond
+			const bool bOver = !Expires.IsNull() && Expires.AsDatetime().Micros <= At;
+			if (bOver || User.Id() == 1 || !User.Get("active").AsBool() || User.Get("must_change_password").AsBool())
 			{
 				return {};
 			}
-			return FWho{User.Id(), false, true};
+			return FWho{User.Id(), false, true, false, {}};
 		}
 		return {};
 	}
@@ -364,23 +328,20 @@ namespace Strata::Core::Auth
 		const std::string Name = Lower(Login);
 		// A browser that logged in as this user before has a counter of its own, so a flood of
 		// wrong guesses from elsewhere does not delay the user at their own browser.
-		std::string Key = Name;
-		bool bKnown = false;
+		std::string Key = "login\n" + Name;
 		st_id OldDevice = 0;
-		if (!Device.empty())
 		{
 			FSystem Sys;
 			const FRecordset Known = Row(Sys.Env, Device, "device");
-			if (!Known.IsEmpty() && Known.Get("expires").AsDatetime().Micros > FDatetimeValue::Now().Micros &&
-			    Lower(Known.Related("user_id").Get("login").AsStr()) == Name)
+			// untested: to the microsecond
+			const bool bLasts = !Known.IsEmpty() && Known.Get("expires").AsDatetime().Micros > FDatetimeValue::Now().Micros;
+			if (bLasts && Lower(Known.Related("user_id").Get("login").AsStr()) == Name)
 			{
-				bKnown = true;
 				OldDevice = Known.Id();
-				Key += "\n" + Crypto::Sha256Hex(Device);
+				Key = "device\n" + Crypto::Sha256Hex(Device);
 			}
 		}
-		bool bRan = false;
-		const bool bOk = Slowed(Key, bKnown, [&]
+		Out.Result = Answered(Slowed(Key, OldDevice != 0, [&]
 		{
 			FSystem Sys;
 			const FRecordset User = UserByLogin(Sys.Env, Login);
@@ -395,64 +356,53 @@ namespace Strata::Core::Auth
 			}
 			const FDatetimeValue At = FDatetimeValue::Now();
 			const FRecordset Stale = Base::Search(Sys.Env["res.users.session"], FDomain{{"user_id", ST_EQ, FValue::Ref(User.Id())}, {"expires", ST_LT, FValue(At)}});
-			if (!Stale.IsEmpty())
-			{
-				Base::Unlink(Stale);
-			}
-			if (OldDevice)
-			{
-				Base::Unlink(Sys.Env["res.users.session"].Browse({OldDevice}).Exists());
-			}
-			Out.Who = FWho{User.Id(), User.Get("must_change_password").AsBool(), false};
-			Out.Token = Open(Sys.Env, User.Id(), "session", SessionSeconds);
+			Base::Unlink(Stale);
+			Base::Unlink(Sys.Env["res.users.session"].Browse({OldDevice}).Exists());
+			Out.Who = FWho{User.Id(), User.Get("must_change_password").AsBool(), false, false, {}};
+			Out.Token = Open(Sys.Env, User.Id(), "session", LifeOf(Sys.Env));
 			Out.Device = Open(Sys.Env, User.Id(), "device", DeviceSeconds);
 			Sys.Env.Commit();
 			return true;
-		}, bRan);
-		Out.Result = !bRan ? EResult::Busy : bOk ? EResult::Ok
-		                                         : EResult::Wrong;
+		}));
 		return Out;
 	}
 
 	void Logout(std::string_view Token)
 	{
 		FSystem Sys;
-		const FRecordset Session = Row(Sys.Env, Token, "session");
-		if (!Session.IsEmpty())
-		{
-			Base::Unlink(Session);
-			Sys.Env.Commit();
-		}
+		Base::Unlink(Row(Sys.Env, Token, "session"));
+		Sys.Env.Commit();
 	}
 
 	void KeepCompanies(std::string_view Token, const std::vector<st_id>& Companies)
 	{
 		FSystem Sys;
-		const FRecordset Session = Row(Sys.Env, Token, "session");
-		if (!Session.IsEmpty())
-		{
-			Base::Write(Session, Sys.Env.Vals({{"companies", FValue(nlohmann::json(Companies).dump())}}));
-			Sys.Env.Commit();
-		}
+		Base::Write(Row(Sys.Env, Token, "session"), Sys.Env.Vals({{"companies", FValue(nlohmann::json(Companies).dump())}}));
+		Sys.Env.Commit();
 	}
 
-	std::string PasswordProblem(std::string_view Login, std::string_view New)
+	int64_t SessionLife()
 	{
+		FSystem Sys;
+		return LifeOf(Sys.Env);
+	}
+
+	// Why a text is not acceptable as a user's new password; empty when it is.
+	static std::string PasswordProblem(const Strata::FEnv& Env, std::string_view Login, std::string_view New)
+	{
+		// What the settings ask for, and never under MinPassword whatever is kept there.
+		const size_t Least = static_cast<size_t>(std::max<int64_t>(MinPassword, Env.Setting("password_minlength").AsInt()));
 		const size_t Characters = static_cast<size_t>(std::count_if(New.begin(), New.end(), [](unsigned char Ch)
 		{
 			return (Ch & 0xC0) != 0x80; // a UTF-8 character's first byte
 		}));
-		if (Characters < MinPassword)
+		if (Characters < Least)
 		{
-			return "a password has " + std::to_string(MinPassword) + " characters or more";
+			return "a password has " + std::to_string(Least) + " characters or more";
 		}
 		if (Lower(New) == Lower(Login))
 		{
 			return "the password may not be the login";
-		}
-		if (Lower(New) == "admin")
-		{
-			return "the password may not be 'admin'";
 		}
 		return {};
 	}
@@ -462,7 +412,7 @@ namespace Strata::Core::Auth
 		FChange Out;
 		Out.Result = WithOwnPassword(Uid, Old, [&](Strata::FEnv& Env, const FRecordset& User)
 		{
-			Out.Why = New == Old ? SameAsBefore : PasswordProblem(User.Get("login").AsStr(), New);
+			Out.Why = New == Old ? SameAsBefore : PasswordProblem(Env, User.Get("login").AsStr(), New);
 			if (Out.Why.empty())
 			{
 				Renew(Env, User, New, Out);
@@ -482,7 +432,7 @@ namespace Strata::Core::Auth
 			Out.Why = "this password was chosen already: log in with it";
 			return Out;
 		}
-		Out.Why = PasswordProblem(User.Get("login").AsStr(), New);
+		Out.Why = PasswordProblem(Sys.Env, User.Get("login").AsStr(), New);
 		bool bReplace = false;
 		if (Out.Why.empty() && IsPasswordOf(User, New, bReplace))
 		{
@@ -496,13 +446,13 @@ namespace Strata::Core::Auth
 		return Out;
 	}
 
-	FChange GivePassword(st_id ByUid, std::string_view OwnPassword, st_id UserId, std::string_view New)
+	FChange GivePassword(st_id ByUid, std::string_view OwnPassword, st_id ToUid, std::string_view New)
 	{
 		FChange Out;
 		Out.Result = WithOwnPassword(ByUid, OwnPassword, [&](Strata::FEnv& Env, const FRecordset&)
 		{
-			const FRecordset User = Env["res.users"].Browse({UserId}).Exists();
-			Out.Why = User.IsEmpty() || UserId == 1 ? "there is no such user who can log in" : PasswordProblem(User.Get("login").AsStr(), New);
+			const FRecordset User = Env["res.users"].Browse({ToUid}).Exists();
+			Out.Why = User.IsEmpty() || ToUid == 1 ? "there is no such user who can log in" : PasswordProblem(Env, User.Get("login").AsStr(), New);
 			if (Out.Why.empty())
 			{
 				Base::Write(User, Env.Vals({{"password", New}, {"must_change_password", true}}));
@@ -526,7 +476,7 @@ namespace Strata::Core::Auth
 			Err = "there is no user with the login '" + std::string(Login) + "' who can log in";
 			return false;
 		}
-		Err = PasswordProblem(Login, New);
+		Err = PasswordProblem(Sys.Env, Login, New);
 		if (!Err.empty())
 		{
 			return false;
@@ -544,8 +494,6 @@ namespace Strata::Core::Auth
 			// 20 random bytes, as Odoo's keys: long enough that its plain SHA-256 cannot be guessed
 			// back, so checking a key at every request stays cheap.
 			Out.Key = Crypto::Hex(Crypto::RandomBytes(20));
-			Out.Name = std::string(Name);
-			Out.Expires = Expires;
 			Out.Id = Base::Create(Env["res.users.apikeys"], Env.Vals({{"name", Name},
 			                                                          {"user_id", FValue::Ref(Uid)},
 			                                                          {"index", std::string_view(Out.Key).substr(0, 8)},
@@ -566,10 +514,8 @@ namespace Strata::Core::Auth
 		{
 			const FRecordset One = Rows[Index];
 			FKey Key;
-			Key.Result = EResult::Ok;
 			Key.Id = One.Id();
 			Key.Name = std::string(One.Get("name").AsStr());
-			Key.Scope = std::string(One.Get("scope").AsStr());
 			Key.Created = One.Get("create_date").IsNull() ? 0 : One.Get("create_date").AsDatetime().Micros;
 			Key.Expires = One.Get("expiration_date").IsNull() ? 0 : One.Get("expiration_date").AsDatetime().Micros;
 			Out.push_back(std::move(Key));
