@@ -203,12 +203,42 @@ struct FMailMessage : Strata::TModel<FMailMessage>
 	Strata::FSelection Kind = Selection("kind", {{"comment", "Comment"}, {"note", "Note"}, {"change", "Change"}, {"done", "Activity done"}}).Required().Default("comment");
 	Strata::FText Body = Text("body").String("Text");
 	Strata::FMany2one AuthorId = Many2one("author_id", "res.users").String("Author");
-	Strata::FJson Mentions = Json("mentions").Help("The people the text names: their numbers and names.");
+	// The people the text names, as they were written down: their numbers and names. It never leaves as it is.
+	Strata::FJson Named = Json("named").Secret();
+	Strata::FJson Mentions = Json("mentions").Compute("_compute_mentions").Depends({"named"}).Help("The people the text names, of those the reader may see: their numbers and names.");
 	Strata::FJson Activity = Json("activity").Help("Of an activity that was done: its type, icon, summary and what was said of it.");
 	Strata::FDatetime EditedOn = Datetime("edited_on").String("Edited on");
 	// What changed, as it was written: every tracked field, whoever may see it. It never leaves as it is.
 	Strata::FJson Changes = Json("changes").Secret();
 	Strata::FJson Tracking = Json("tracking").String("Changes").Compute("_compute_tracking").Depends({"changes"}).Help("What changed: of each field the reader may see, its old and its new value.");
+
+	// A person the reader may not see (of another company) is left out, as in any list of users.
+	STRATA_METHOD("_compute_mentions", ComputeMentions)
+	void ComputeMentions_Implementation()
+	{
+		std::vector<st_id> Ids;
+		for (FMailMessage& Message : *this)
+		{
+			for (const Mail::FDocument& One : Mail::ListIn(Message.Sudo(), "named"))
+			{
+				Ids.push_back(One.value("id", st_id{0}));
+			}
+		}
+		const Strata::FRecordset People = Env().Sudo(false)["res.users"];
+		const Strata::FRecordset Seen = Ids.empty() || !Mail::MayReadSome(People) ? People.Browse(nullptr, 0) : People.Browse(Ids).Exists();
+		for (FMailMessage& Message : *this)
+		{
+			Mail::FDocument Kept = Mail::FDocument::array();
+			for (Mail::FDocument& One : Mail::ListIn(Message.Sudo(), "named"))
+			{
+				if (Seen.Contains(One.value("id", st_id{0})))
+				{
+					Kept.push_back(std::move(One));
+				}
+			}
+			Message.Mentions = Env().Hold(Kept.dump());
+		}
+	}
 
 	STRATA_METHOD("_compute_tracking", ComputeTracking)
 	void ComputeTracking_Implementation()
@@ -227,8 +257,8 @@ struct FMailMessage : Strata::TModel<FMailMessage>
 				{
 					continue;
 				}
-				// What the record links to now is shown with it, whoever reads it (as Odoo does); what it
-				// linked to before may be out of the reader's reach, and is not named then.
+				// The one record it links to now is shown with it, whoever reads it (as Odoo does); what it
+				// linked to before, and each record of a list, is named only to a reader who may open it.
 				const Strata::FRecordset Record = Message.Sudo().Related("res_id");
 				if (Links(One["old"]) || Links(One["new"]))
 				{
@@ -252,15 +282,15 @@ private:
 		return Value.is_object() || Value.is_array();
 	}
 	// Leaves out of a kept value the linked records that the reader (`Linked`, their model as the
-	// reader sees it) may not open, except for those in `Now`.
+	// reader sees it) may not open; a single link to the record in `Now` stays.
 	static void Narrow(Mail::FDocument& Value, const Strata::FRecordset& Linked, const Strata::FRecordset& Now)
 	{
 		const auto bHidden = [&](const Mail::FDocument& Link)
 		{
 			const st_id Id = Link.value("id", st_id{0});
-			return !Now.Contains(Id) && (!Mail::MayReadSome(Linked) || Linked.Browse({Id}).Exists().IsEmpty());
+			return !Mail::MayReadSome(Linked) || Linked.Browse({Id}).Exists().IsEmpty();
 		};
-		if (Value.is_object() && bHidden(Value))
+		if (Value.is_object() && !Now.Contains(Value.value("id", st_id{0})) && bHidden(Value))
 		{
 			Value = nullptr;
 		}
@@ -296,7 +326,7 @@ struct FMailThread : Strata::TModel<FMailThread>
 		}
 		const std::string_view Text = Written(Body);
 		const std::map<st_id, std::string> Named = NamedIn(Text, Mentions);
-		const Strata::FRecordset Message = AddMessage({{"kind", Kind}, {"body", Text}, {"mentions", MentionsText(Named)}});
+		const Strata::FRecordset Message = AddMessage({{"kind", Kind}, {"body", Text}, {"named", MentionsText(Named)}});
 		std::set<st_id> Told;
 		for (const auto& [Uid, Name] : Named)
 		{
@@ -332,11 +362,11 @@ struct FMailThread : Strata::TModel<FMailThread>
 		{
 			Told.insert(Uid);
 		}
-		for (const Mail::FDocument& One : Mail::ListIn(Message, "mentions"))
+		for (const Mail::FDocument& One : Mail::ListIn(Message, "named"))
 		{
 			Told.erase(One.value("id", st_id{0}));
 		}
-		Strata::Base::Write(Message, Env().Vals({{"body", Text}, {"mentions", MentionsText(Named)}, {"edited_on", Strata::Now()}}));
+		Strata::Base::Write(Message, Env().Vals({{"body", Text}, {"named", MentionsText(Named)}, {"edited_on", Strata::Now()}}));
 		Mail::Tell(*this, Told, "mention", MessageId);
 		return true;
 	}
@@ -413,21 +443,21 @@ struct FMailThread : Strata::TModel<FMailThread>
 		}
 		bool bPlain = true;
 		std::set<st_id> Given = GivenTo(Vals, bPlain);
-		std::set<st_id> Who = Given;
-		if (const st_id Maker = Env().Uid(); Maker != 1) // the system follows nothing
+		const st_id Maker = Env().Uid();
+		if (!Vals.Has("message_follower_ids") && Maker != 1) // the system follows nothing
 		{
-			Who.insert(Maker);
-		}
-		if (!Vals.Has("message_follower_ids"))
-		{
-			Vals.Set("message_follower_ids", Strata::FValue::Ids(std::vector<st_id>(Who.begin(), Who.end())));
+			Vals.Set("message_follower_ids", Strata::FValue::Ids({Maker}));
 		}
 		const Strata::FRecordset Made = Super(Vals);
 		if (!bPlain) // untested: always asking the record would only be slower
 		{            // only the record itself says whom it was given to
 			Given = PeopleOf(Made.Sudo(), Sudo().FieldsWith("assigns"))[0];
-			Strata::Cast<FMailThread>(Made).Follow(Given);
 		}
+		Given.erase(Maker); // untested: without it the maker is asked after and linked once more, which only takes longer
+		// Whether each of them can open the record is known only now that it is there.
+		// speed: a second write of the followers for each record given to somebody else; one who
+		// plainly can open it (no record rules on the model) could go in with the values.
+		Given = Strata::Cast<FMailThread>(Made).Follow(Given);
 		Mail::Tell(Made, Given, "assigned", 0);
 		return Made;
 	}
@@ -486,8 +516,7 @@ struct FMailThread : Strata::TModel<FMailThread>
 			std::set_difference(Have[Index].begin(), Have[Index].end(), Had[Index].begin(), Had[Index].end(), std::inserter(New, New.end()));
 			if (!New.empty()) // untested (always so): nobody is then told of nothing
 			{
-				Strata::Cast<FMailThread>((*this)[Index]).Follow(New);
-				Mail::Tell((*this)[Index], New, "assigned", 0);
+				Mail::Tell((*this)[Index], Strata::Cast<FMailThread>((*this)[Index]).Follow(New), "assigned", 0);
 			}
 		}
 		return bDone;
@@ -640,15 +669,18 @@ private:
 		const auto Silent = Env().WithContext({{"tracking_disable", true}});
 		Strata::Base::Write(Sudo(), Env().Vals({{"message_follower_ids", Links}}));
 	}
-	void Follow(const std::set<st_id>& People) const
+	// Makes followers of those of `People` who can open the record, and says who they are: nobody
+	// follows, or is told of, a record that is not theirs to see.
+	std::set<st_id> Follow(const std::set<st_id>& People) const
 	{
 		std::vector<st_id> Real;
-		std::copy_if(People.begin(), People.end(), std::back_inserter(Real), [](st_id Uid)
-		{ return Uid > 1; }); // the system follows nothing
-		if (!Real.empty())    // untested (always so): nobody is then added
+		std::copy_if(People.begin(), People.end(), std::back_inserter(Real), [&](st_id Uid)
+		{ return !AllowedFor(Uid).IsEmpty(); }); // the system user opens nothing as a user would, and so follows nothing
+		if (!Real.empty())                       // untested (always so): nobody is then added
 		{
 			LinkFollowers(Strata::FValue::Link(Env()["res.users"].Browse(Real)));
 		}
+		return std::set<st_id>(Real.begin(), Real.end());
 	}
 
 	// The people a message names, by number: those given that its text really names ("@Eva") and who
@@ -808,7 +840,8 @@ struct FMailNotification : Strata::TModel<FMailNotification>
 	STRATA_METHOD("mark_read", MarkRead)
 	bool MarkRead_Implementation()
 	{
-		if (Mine(Strata::FDomain{{"id", ST_IN, Strata::FValue::Ids(Ids())}}).Num() != Num())
+		// An entry about a record the person can no longer open is not in the inbox they are shown: not theirs to mark either.
+		if (Reachable(Mine(Strata::FDomain{{"id", ST_IN, Strata::FValue::Ids(Ids())}})).size() != Num())
 		{
 			throw Strata::FAccessError(LOCTEXT("NotYourEntry", "That is not in your inbox."));
 		}

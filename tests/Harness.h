@@ -202,6 +202,9 @@ inline bool Fresh(const FStrings& Apps, std::string* Why = nullptr)
 
 // Storage in a schema no test and no earlier run has used: named by this process and a count.
 std::string FreshSchema(const char* Name);
+// Ends every connection the program has to storage written the way FreshSchema writes it, as a
+// PostgreSQL that restarts does; nothing for any other storage.
+void DropConnections(const std::string& Storage);
 // Where a test keeps its records: in memory, or on PostgreSQL in a schema of its own.
 inline std::string Storage(const char* Name)
 {

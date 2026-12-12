@@ -501,7 +501,12 @@ namespace Strata::Core
 	}
 
 	FEnv::FEnv(FDatabase* Database)
-		: Db(Database), Reg(Database->Reg)
+		: FEnv(Database, Database->Reg)
+	{
+	}
+
+	FEnv::FEnv(FDatabase* Database, std::shared_ptr<FRegistry> Classes)
+		: Db(Database), Reg(std::move(Classes))
 	{
 		++Db->OpenEnvs;
 		Caches.resize(Reg->Models.size());
@@ -973,6 +978,38 @@ namespace Strata::Core
 		{
 			throw FError(NoSuchField(Model, NameOf(Field.Name)) + Tail);
 		}
+	}
+
+	const FVal* ContextDefault(FEnv* Env, const FModelClass* Model, const FField& Field)
+	{
+		for (size_t At = Env->Context.size(); At-- > 0;)
+		{
+			for (const auto& [Name, Value] : Env->Context[At])
+			{
+				if (Name != Field.ContextDefault)
+				{
+					continue;
+				}
+				if (At + 1 != Env->Asked)
+				{
+					return &Value;
+				}
+				if (Env->bSu || Model->bByCode || !FieldShown(Env, Model, Field)) // untested (without "Model->bByCode"): rows that only code makes are made under sudo, which is left out already
+				{
+					break; // not the sender's to say
+				}
+				if (Field.Type == ST_F_MANY2ONE && Field.Co && (Value.Type == ST_INT || Value.Type == ST_REF) && Value.IntValue > 0)
+				{
+					RequireRight(Env, Field.Co, ST_PERM_READ);
+					if (Ruled(Env, Field.Co, ST_PERM_READ)) // untested (always so): asking after the rows of a model without rules only takes longer
+					{
+						RequireRows(Env, Field.Co, ST_PERM_READ, {Value.IntValue});
+					}
+				}
+				return &Value;
+			}
+		}
+		return nullptr;
 	}
 
 	// The records of a list a user under record rules may read, in the list's order: what
@@ -2096,6 +2133,46 @@ namespace Strata::Core
 			return Who;
 		}
 
+		// What a field of a new record starts with: the value given; else what default_get said, for
+		// a model that overrides it (`Decided`); else the context's default, the field's own
+		// default method, or the default declared with the field.
+		FVal StartValue(FEnv* Env, FCache* Cache, const FField& Field, const st_value* Given, const FValsObj* Decided)
+		{
+			FModelClass* Model = Cache->Cls;
+			if (Given)
+			{
+				return Checked(Model, Field, *Given);
+			}
+			if (Decided)
+			{
+				FVal Value;
+				for (const auto& [Key, Said] : Decided->Items)
+				{
+					if (Key == Field.Name)
+					{
+						Value = Checked(Model, Field, Said);
+					}
+				}
+				return Value;
+			}
+			if (const FVal* FromContext = Env->Context.empty() ? nullptr : ContextDefault(Env, Model, Field))
+			{
+				return Checked(Model, Field, FromContext->View());
+			}
+			if (!Field.DefaultMethodId)
+			{
+				return Model->Defaults[Field.Slot];
+			}
+			// a method gives the default; it is called on the model, with no records
+			st_call Ask{Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
+			st_value Said{};
+			if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Said))
+			{
+				Env->Rethrow();
+			}
+			return Checked(Model, Field, Said);
+		}
+
 		st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
 		{
 			const FEntry Env = Enter(Call->env);
@@ -2178,39 +2255,7 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					FVal Value;
-					if (Own[Field.Slot])
-					{
-						Value = Checked(Model, Field, *Own[Field.Slot]);
-					}
-					else if (Decided)
-					{
-						for (const auto& [Key, Given] : Decided->Items)
-						{
-							if (Key == Field.Name)
-							{
-								Value = Checked(Model, Field, Given);
-							}
-						}
-					}
-					else if (const FVal* FromContext = Env->Context.empty() ? nullptr : Env->Ctx(Field.ContextDefault))
-					{ // {"default_<field>": value} in the context, as in Odoo
-						Value = Checked(Model, Field, FromContext->View());
-					}
-					else if (Field.DefaultMethodId)
-					{ // a method gives the default; it is called on the model, with no records
-						st_call Ask{Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
-						st_value Given{};
-						if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Given))
-						{
-							Env->Rethrow();
-						}
-						Value = Checked(Model, Field, Given);
-					}
-					else
-					{
-						Value = Model->Defaults[Field.Slot];
-					}
+					FVal Value = StartValue(Env, Cache, Field, Own[Field.Slot], Decided);
 					RequireValue(Env, Model, Field, Value);
 					Row[Field.Slot] = std::move(Value);
 				}
@@ -4119,7 +4164,7 @@ namespace Strata::Core
 				std::vector<uint32_t> Warm; // fields the function read in the batches so far: they come with the search
 				while (bMore)
 				{
-					FEnv Child(Env->Db);
+					FEnv Child(Env->Db, Env->Reg);
 					const FLoan Loan(Env, &Child);
 					std::vector<FStoreTerm> Terms = SearchTerms(&Child, Model, *Domain);
 					FStoreTerm After;
@@ -4270,7 +4315,7 @@ namespace Strata::Core
 				Flush(Env); // a rule may read a stored computed value
 				Env->Store();
 				{
-					FEnv Other(Env->Db);
+					FEnv Other(Env->Db, Env->Reg);
 					const FLoan Loan(Env, &Other, Uid);
 					if (Uid > 0 && Allowed(&Other, Model, Perm))
 					{
@@ -4451,6 +4496,18 @@ namespace Strata::Core
 		Api.check_access = &ApiCheckAccess;
 		Api.fields_with = &ApiFieldsWith;
 		Api.user_may = &ApiUserMay;
+	}
+
+	void Lend(FEnv& Owner, FEnv& Borrower, const std::function<void()>& Work)
+	{
+		Flush(&Owner);
+		Owner.Store(); // the work is part of the owner's transaction
+		{
+			const FLoan Loan(&Owner, &Borrower);
+			Work();
+			Flush(&Borrower);
+		}
+		Owner.Forget(); // what the work changed is read again when asked for
 	}
 
 	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values)

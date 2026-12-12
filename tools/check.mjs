@@ -16,6 +16,9 @@
 //   repeats    no block of code is written twice
 //   rights     says which lines of tests/snapshots (who may do what, what is stored) changed since the last commit
 //   format     the C++ is formatted as .clang-format says
+//   length     no function of the host, the SDK, the apps or the benchmarks is longer than 60 lines, but
+//              those listed in tools/long-functions.txt, which were when the rule came: none is added to
+//              that list and none on it grows (`--shorter` takes off what was split since)
 //   client     the web client's unit tests pass
 // With --all:
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
@@ -34,10 +37,10 @@
 //   fuzz       every reader of outside text gets random inputs for 30 seconds under AddressSanitizer
 //              (tools/fuzz.ps1), starting from every input kept for it; a find fails the check
 //
-// It also prints the biggest files and longest functions: nothing fails on size,
-// but that is where bloat shows first. And where the code is marked as worth making faster.
+// It also prints the biggest files and longest functions (tests included),
+// and where the code is marked as worth making faster.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { probe } from './breaks.mjs'
@@ -48,6 +51,13 @@ const files = projectFiles()
 const results = []
 const report = (name, problems, note = '') => {
   results.push({ name, ok: problems.length === 0, problems, note })
+  if (all) {
+    // The long run says each part as it ends: if a later part stops the script, what came before is not lost.
+    console.log(`${problems.length ? 'FAIL' : 'ok  '}  ${name}`)
+    for (const problem of problems.slice(0, 25)) {
+      console.log(`        ${problem}`)
+    }
+  }
 }
 
 // ---- index ------------------------------------------------------------------------------
@@ -517,7 +527,7 @@ if (all) {
         } else if (run.status !== status) {
           problems.push(`strata_probe ${rule} was not stopped (ended with ${ended(run)}, expected 0x${status.toString(16)})`)
         }
-        const loose = spawnSync(join(builtDir, bare), [rule], { encoding: 'utf8', timeout: 20000 })
+        const loose = spawnSync(join(builtDir, 'fixtures', 'strata_probe_bare.exe'), [rule], { encoding: 'utf8', timeout: 20000 })
         if (loose.status === status) {
           problems.push(`strata_probe_bare ${rule} was stopped too (${ended(loose)}): the probe does not show the protection`)
         }
@@ -537,7 +547,7 @@ if (all) {
   }
 }
 
-// ---- sizes: nothing fails here, it is where to look ---------------------------------------
+// ---- sizes: where to look ----------------------------------------------------------------
 const sizes = files
   .filter((file) => isCpp(file) || isScript(file) || file.endsWith('.css'))
   .map((file) => ({ file, lines: read(file).split('\n').length }))
@@ -554,11 +564,45 @@ for (const file of files.filter(isCpp)) {
     const depth = lines[open].length - lines[open].trimStart().length
     const close = lines.findIndex((line, index) => index > open && /^\}/.test(line.trimStart()) && line.length - line.trimStart().length === depth)
     if (close > open) {
-      longest.push({ name: `${file}: ${[...symbol.parents, symbol.name].join('::')}`, lines: close - open + 1 })
+      longest.push({ file, name: `${file}: ${[...symbol.parents, symbol.name].join('::')}`, lines: close - symbol.line + 1 })
     }
   }
 }
 longest.sort((left, right) => right.lines - left.lines)
+
+// ---- length -----------------------------------------------------------------------------
+// A function is 60 lines at the most, from its declaration to its closing brace (the owner,
+// 2026-12-12); a test case is not held to it. The list holds the ones that were longer when the
+// rule came, with their length: a function that is not on it, or is longer than it says, fails.
+{
+  const most = 60
+  const listFile = 'tools/long-functions.txt'
+  const head = read(listFile).split('\n').filter((line) => line.startsWith('#'))
+  const known = new Map(read(listFile).split('\n').filter((line) => line && !line.startsWith('#')).map((line) => [line.slice(0, line.lastIndexOf(' ')), Number(line.slice(line.lastIndexOf(' ') + 1))]))
+  const now = new Map()
+  for (const entry of longest.filter((one) => /^(src|include|apps|bench)\//.test(one.file) && one.lines > most)) {
+    now.set(entry.name, Math.max(entry.lines, now.get(entry.name) || 0)) // functions of one name in a file: the longest
+  }
+  if (process.argv.includes('--shorter')) {
+    for (const [name, lines] of [...known]) {
+      now.has(name) ? known.set(name, Math.min(lines, now.get(name))) : known.delete(name)
+    }
+    writeFileSync(join(root, listFile), `${[...head, ...[...known].map(([name, lines]) => `${name} ${lines}`)].join('\n')}\n`)
+  }
+  const problems = []
+  for (const [name, lines] of now) {
+    if (!known.has(name)) {
+      problems.push(`${name} is ${lines} lines; a function is ${most} at the most: split it`)
+    } else if (lines > known.get(name)) {
+      problems.push(`${name} grew from ${known.get(name)} to ${lines} lines; it was to be split, not added to`)
+    }
+  }
+  const behind = [...known].filter(([name, lines]) => (now.get(name) || 0) < lines).map(([name]) => name)
+  if (behind.length) {
+    problems.push(`${listFile} is behind (${behind.slice(0, 3).join(', ')}${behind.length > 3 ? ', ...' : ''}): run node tools/check.mjs --shorter`)
+  }
+  report('length', problems, `${known.size} functions from before the rule are still longer than ${most} lines`)
+}
 
 // ---- say it -----------------------------------------------------------------------------
 console.log('')

@@ -64,6 +64,25 @@ function changedLines(file, since) {
   return lines
 }
 
+// The tests whose own lines are new or changed since `since`, by name: they were written for what changed,
+// and so each of them that passes by a break is asked about it, before the others and beyond their number.
+function touchedTests(since) {
+  const names = new Set()
+  for (const file of projectFiles().filter((one) => /^tests\/[^/]+\.cpp$/.test(one))) {
+    const lines = changedLines(file, since)
+    const said = read(file).split('\n')
+    let name = null
+    said.forEach((line, at) => {
+      const begun = /^\tRun\("((?:[^"\\]|\\.)*)"/.exec(line)
+      name = begun ? begun[1].replace(/\\(.)/g, '$1') : name
+      if (name && (!lines || lines.has(at + 1))) {
+        names.add(name)
+      }
+    })
+  }
+  return names
+}
+
 // The lines that are only built on Linux: what stands under the `#else` of a question for Windows. The
 // breaks are built in on Windows, so no test here can pass by them; they are counted and said.
 function linuxLines(text) {
@@ -333,7 +352,8 @@ if (broken.length) {
 // others pass by (the tests written for it), in memory before PostgreSQL.
 // What is known is written down as it is found, so that a run that is stopped was not for nothing.
 const keepNotes = () => writeFileSync(last, JSON.stringify([...before]))
-const MOST = { memory: 5, postgres: 2 } // tests asked about one break by itself
+const MOST = { memory: 5, postgres: 2 } // tests asked about one break by itself, besides those written with the change
+const touched = whole ? new Set() : touchedTests(option('--since') || 'HEAD')
 const byFile = Map.groupBy(breaks, (one) => one.file)
 // How much a test is about a stretch of code: what few other tests pass by counts for more than what all of them do.
 const passers = new Map(breaks.map((one) => [one.id, tries.filter((test) => test.breaks.has(one.id)).length]))
@@ -359,7 +379,9 @@ await inParallel(
     const around = byFile.get(one.file)
     // Over the whole code PostgreSQL is asked only about what memory never reaches: it would double the hours.
     const ranked = (whole && all.some((test) => !test.place) ? all.filter((test) => !test.place) : all).map((test) => ({ test, near: likely(one, test), worth: worth(around, test) })).sort((a, b) => a.near - b.near || a.test.place - b.test.place || b.worth - a.worth).map(({ test }) => test)
-    const reached = [...ranked.filter((test) => !test.place).slice(0, MOST.memory), ...ranked.filter((test) => test.place).slice(0, MOST.postgres)]
+    const written = ranked.filter((test) => touched.has(test.name))
+    const others = ranked.filter((test) => !touched.has(test.name))
+    const reached = [...written, ...others.filter((test) => !test.place).slice(0, MOST.memory), ...others.filter((test) => test.place).slice(0, MOST.postgres)]
     one.reached = new Set(ranked.map((test) => test.name)).size
     one.noticed = []
     for (const test of reached) {

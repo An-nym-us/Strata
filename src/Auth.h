@@ -63,7 +63,8 @@ namespace Strata::Core::Auth
 	};
 	// Checks a login and password and opens a session. `Device` is the device token the browser
 	// sent, if any. A wrong password delays the next attempt on that login (doubling up to
-	// LongestWait); the right one is never refused, only answered after the delay already running.
+	// LongestWait), and so does an attempt that is not answered yet; the right one is never
+	// refused, only answered after the delay already running.
 	FLogin Login(std::string_view Login, std::string_view Password, std::string_view Device);
 	// Ends a session.
 	void Logout(std::string_view Token);
@@ -112,11 +113,14 @@ namespace Strata::Core::Auth
 	// changes to the apps go ahead meanwhile. No environment is open then.
 	extern std::atomic<void (*)(bool)> OnWaiting;
 
-	// How many logins and browsers the slowdown keeps failures of at once.
+	// From how many logins and browsers with failures on, the slowdown looks for those whose quarter
+	// of an hour is over and forgets them. None is forgotten before that.
 	inline constexpr size_t MostKeys = 10000;
 	// For tests: the clock the slowdown reads (seconds), how it waits and how many keys it keeps.
 	// Empty functions put the real ones back. Also forgets every failure counted so far.
 	void SetClock(std::function<double()> Now, std::function<void(double)> Sleep, size_t Most = MostKeys);
+	// For tests: how many logins and browsers the slowdown keeps failures of now.
+	size_t SlowedKeys();
 	// For tests: how many password checks (real or dummy) ran since the last call.
 	uint64_t PasswordChecks();
 } // namespace Strata::Core::Auth

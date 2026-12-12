@@ -105,6 +105,33 @@ static void DropSchemas()
 #endif
 }
 
+void DropConnections([[maybe_unused]] const std::string& Storage)
+{
+#ifdef STRATA_HAVE_POSTGRES
+	const size_t From = Storage.find('['), To = Storage.find(']');
+	if (Storage.rfind("postgres[", 0) != 0 || To == std::string::npos)
+	{
+		return;
+	}
+	const std::string Named = "strata:" + Storage.substr(From + 1, To - From - 1);
+	const char* Values[] = {Named.c_str()};
+	PGconn* Connection = PQconnectdb(GPostgres.c_str());
+	PQclear(PQexecParams(Connection, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1", 1, nullptr, Values, nullptr, nullptr, 0));
+	for (int Tries = 0; Tries < 200; ++Tries) // they end a moment after they are told to
+	{
+		PGresult* Left = PQexecParams(Connection, "SELECT 1 FROM pg_stat_activity WHERE application_name = $1", 1, nullptr, Values, nullptr, nullptr, 0);
+		const int Count = PQntuples(Left);
+		PQclear(Left);
+		if (!Count)
+		{
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	PQfinish(Connection);
+#endif
+}
+
 // The columns of a table as PostgreSQL itself has them, by name, in storage written the way
 // FreshSchema writes it; empty for any other storage. This is the table, not what Strata says of it.
 FStrings StoredColumns([[maybe_unused]] const std::string& Storage, [[maybe_unused]] const std::string& Table)

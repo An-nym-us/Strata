@@ -388,6 +388,14 @@ namespace Strata
 
 		FConstraint LoginKey = Unique("login_key", {"login"}, "You can not have two users with the same login!");
 
+		// Not Odoo's, where every employee reads every user: a person reads the users who work in a
+		// company that person is working in, themself among them; who manages users reads them all
+		// (the owner, 2026-12-12). A user's contact stays everyone's, as in Odoo.
+		FRecordRule EmployeeRule = Rule("res_users_rule_employee", FLocText("Base", "RuleUsersShared", "Users of the companies the user works in"),
+		                                FDomain{{"company_ids", ST_IN, UserCompanies}})
+		                               .OnFor({"base.group_user"});
+		FRecordRule ManagerRule = Rule("res_users_rule_erp_manager", FLocText("Base", "RuleUsersAll", "Every user"), FDomain()).OnFor({"base.group_erp_manager"});
+
 		// A user made without a list of companies works in their own company. (Odoo starts the
 		// list at the maker's current company and then refuses a user whose company is another.)
 		STRATA_METHOD("create", OnCreate)

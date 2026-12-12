@@ -664,14 +664,14 @@ namespace Strata::Server::Exchange
 					One.Update = Had.Id();
 					return;
 				}
-				if (!Had.IsEmpty() && !Had.Sudo().Exists().IsEmpty()) // untested (without "!Had.IsEmpty()"): nothing is not there either
+				// One refusal in the same words for an id that is badly formed, that another record holds (of
+				// another model, or one the person may not open) and that an upgrade of an installed app would
+				// take for its own: it does not say that there is a record out of reach.
+				const size_t Dot = Full.find('.');
+				const bool bHeld = !Had.IsEmpty() && !Had.Sudo().Exists().IsEmpty(); // untested (without "!Had.IsEmpty()"): nothing is not there either
+				if (Dot == 0 || Dot + 1 == Full.size() || bHeld || !Base::Search(Work.Sudo()["ir.module.module"], FDomain{{"name", ST_EQ, Full.substr(0, Dot)}}).IsEmpty())
 				{
-					throw FError(FLocText::Format(LOCTEXT("IdTaken", "The external id '{0}' is taken"), Said));
-				}
-				const std::string App = Full.substr(0, Full.find('.'));
-				if (!Base::Search(Work.Sudo()["ir.module.module"], FDomain{{"name", ST_EQ, App}}).IsEmpty())
-				{ // an upgrade of that app would take the record for its own
-					throw FError(FLocText::Format(LOCTEXT("IdTaken", "The external id '{0}' is taken"), Said));
+					throw FError(FLocText::Format(LOCTEXT("IdNotUsable", "The external id '{0}' cannot be used"), Said));
 				}
 				if (!Given.insert(Full).second)
 				{
@@ -956,7 +956,8 @@ namespace Strata::Server::Exchange
 			RequireRight(Env, Model, ST_PERM_CREATE);
 		}
 		const Strata::FEnv Work(Env->Raw());
-		// As Odoo: nobody is told of records made by an import, unless the person asks for it.
+		// As Odoo: nobody is told of records made by an import and nothing is noted in the history of
+		// those it changes, unless the person asks for it (the owner, 2026-12-12: "Back to Odoo's way").
 		const FContextScope Quietly = Work.WithContext({{"import_file", true}, {"tracking_disable", !FlagOf(In, "tracking")}});
 		FImport Reader{Env, Rows, OneOf(In, "dates", {"iso", "dmy", "mdy"}), OneOf(In, "decimal", {".", ","}), ClockOf(Env)};
 		const std::vector<FParsed> Parsed = Reader.Records(Model, Columns, 0, Rows.size());

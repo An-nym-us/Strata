@@ -45,6 +45,7 @@ STRATA_STATIC_APP(AppDmiss, "dmiss", "1.0", "nowhere")
 STRATA_STATIC_APP(AppDalong, "dalong", "1.0", "")
 {
 	App.Model("d.along").Field("name", Char());
+	App.Data("data/friend.xml", R"(<odoo><record id="friend" model="res.partner"><field name="name">Along's friend</field></record></odoo>)");
 	App.OnInstall([](FEnv Env)
 	{ Base::Create(Env["d.along"], Env.Vals({{"name", "made when installed"}})); });
 }
@@ -507,6 +508,80 @@ static void DependencyTests()
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
 			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 2);
+		}
+		Shut();
+	});
+
+	Run("apps: one is installed after the database server dropped every connection there was", [&]
+	{
+		CHECK(Reopen());
+		{
+			auto Handle = Host::NewEnv(); // one that waits in the pool afterwards
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["res.users"], FDomain()) > 0, true);
+		}
+		DropConnections(Storage);
+		std::string Why;
+		CHECK_EQ(std::string(Install({"dalong"}, &Why) ? "" : Why), std::string());
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 1);
+		}
+		Shut();
+	});
+
+	Run("at start: an app whose removal was cut short after its models went has its records taken away", [&]
+	{
+		CHECK(Reopen() && Install({"dalong"}));
+		const auto State = [&]
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			return std::string(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "dalong"}}).Get("state").AsStr());
+		};
+		const auto Friends = [&]
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			return Base::SearchCount(Env["res.partner"], FDomain{{"name", ST_EQ, "Along's friend"}}) + (Env.Ref("dalong.friend", false).IsEmpty() ? 0 : 10);
+		};
+		CHECK_EQ(State(), std::string("installed"));
+		CHECK_EQ(Friends(), 11);
+		Shut();
+		// As a server leaves it that stopped after the list of apps was saved and before the app's records went.
+		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
+		std::set<std::string> Without(Kept.begin(), Kept.end());
+		CHECK_EQ(Without.erase("dalong"), size_t(1));
+		Core::MakeStore(Storage)->SaveApps(Without);
+		CHECK(Reopen());
+		CHECK_EQ(State(), std::string("uninstalled"));
+		CHECK_EQ(Friends(), 0); // what it brought along went with it
+		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
+		Shut();
+	});
+
+	Run("at start: an app written down as installed whose setting-up was cut short is set up as a new one", [&]
+	{
+		CHECK(Reopen());
+		Shut();
+		// As a server leaves it that stopped after the list of apps was saved and before the app's data was.
+		const std::vector<std::string> Kept = Core::MakeStore(Storage)->LoadApps();
+		std::set<std::string> With(Kept.begin(), Kept.end());
+		With.insert("dalong");
+		Core::MakeStore(Storage)->SaveApps(With);
+		CHECK(Reopen());
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 1); // what its install makes
+		}
+		Shut();
+		CHECK(Reopen()); // once, not at every start
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain()), 1);
 		}
 		Shut();
 	});

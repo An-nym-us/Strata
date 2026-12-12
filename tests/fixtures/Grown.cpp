@@ -4,6 +4,8 @@
 //   3 (1.2)  the note is worked out from now on; a step that fails
 //   4 (1.3)  the same with a step that keeps the old notes, and none that fails
 //   5 (1.4)  a method that gives something else than it did
+// From step 3 on a text is worded differently, and translated as such. Every step counts how
+// often it was installed, and from step 4 on declares its steps as 1.3, 1.1, 1.2, each relying on the one before.
 #include <Strata/BaseModels.h>
 
 using namespace Strata;
@@ -37,6 +39,11 @@ void StrataAppFiles(Strata::FApp&)
 STRATA_APP()
 {
 	App.Service<FGrownService>("grown.service");
+#if FIXTURE_STEP < 3
+	App.Texts("fr", "msgctxt \"Grown,Thing\"\nmsgid \"Grown thing\"\nmsgstr \"Chose grandie\"\n");
+#else
+	App.Texts("fr", "msgctxt \"Grown,Thing\"\nmsgid \"A thing that grew\"\nmsgstr \"Une chose qui a grandi\"\n");
+#endif
 	App.Model("grown.thing")
 		.Field("name", Char())
 		.Check("named", FDomain{{"name", ST_NE, Refused}}, "That name is not allowed in this version")
@@ -44,6 +51,28 @@ STRATA_APP()
 	{ return static_cast<FAnswer>(FIXTURE_STEP); })
 		.Method(Served, [](TCall<int64_t()>& Self)
 	{ return Self.Env().Service<FGrownService>("grown.service").MadeBy; });
+	App.OnInstall([](FEnv Env)
+	{
+		const FRecordset Kept = Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "grown.installed"}});
+		if (Kept.IsEmpty())
+		{
+			Base::Create(Env["ir.config_parameter"], Env.Vals({{"key", "grown.installed"}, {"value", "1"}}));
+		}
+		else
+		{
+			Base::Write(Kept, Env.Vals({{"value", std::string(Kept.Get("value").AsStr()) + "+1"}}));
+		}
+	});
+#if FIXTURE_STEP >= 4
+	App.Extend("grown.thing").Field("kept", Char());
+	App.Migrate("1.3", [](FEnv Env)
+	{
+		for (const FRecordset One : Base::Search(Env["grown.thing"], FDomain()))
+		{
+			Base::Write(One, Env.Vals({{"kept", One.Get("kept").AsStr() == "second" ? One.Get("note") : FValue("before its turn")}}));
+		}
+	});
+#endif
 	App.Extend("res.partner").Field("grown", Char()).Check("not_grown_out", FDomain{{"name", ST_NE, "Grown out"}}, "Not that name while grown is installed");
 #if FIXTURE_STEP >= 2
 	App.Extend("grown.thing").Field("size", Integer()).Field("loud", Char().Compute(ComputeLoud).Depends({"name"}).Stored()).Method(ComputeLoud, [](TCall<void()>& Self)
@@ -70,14 +99,12 @@ STRATA_APP()
 #if FIXTURE_STEP == 3
 	App.Migrate("1.2", [](FEnv)
 	{ throw FError("this step fails on purpose"); });
-#endif
-#if FIXTURE_STEP >= 4
-	App.Extend("grown.thing").Field("kept", Char());
-	App.Migrate("1.3", [](FEnv Env)
+#elif FIXTURE_STEP >= 4
+	App.Migrate("1.2", [](FEnv Env)
 	{
 		for (const FRecordset One : Base::Search(Env["grown.thing"], FDomain()))
 		{
-			Base::Write(One, Env.Vals({{"kept", One.Get("note")}}));
+			Base::Write(One, Env.Vals({{"kept", One.Get("size").AsInt() == 7 ? "second" : "too early"}}));
 		}
 	});
 #endif

@@ -161,11 +161,26 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(Create("grown.thing", R"({"name": "one", "note": "typed by hand"})").Status, 200);
 		CHECK_EQ(Grow(Folder, "grown-1.1"), std::string());
 		CHECK_EQ(Thing("loud"), "one!"); // a new stored field is worked out for the records there are
+		CHECK_EQ(Host::Translate("fr", "Grown", "Thing", "Grown thing"), std::string("Chose grandie"));
 		CHECK(Has(Grow(Folder, "grown-1.2"), "this step fails on purpose"));
 		CHECK_EQ(Thing("note"), "typed by hand");
+		CHECK_EQ(Host::Translate("fr", "Grown", "Thing", "Grown thing"), std::string("Chose grandie")); // the version that goes on keeps its texts
 		CHECK_EQ(Grow(Folder, "grown-1.3"), std::string());
 		CHECK_EQ(Thing("kept"), "typed by hand");
 		CHECK_EQ(Thing("note"), "worked out");
+		AsSystem([](FEnv& Env) // set up as a new app once, however often it was upgraded
+		{ CHECK_EQ(std::string(Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "grown.installed"}}).Get("value").AsStr()), std::string("1")); });
+	});
+
+	Run("apps: an upgrade over several versions runs their steps the oldest first, in whatever order the app declares them", [&]
+	{
+		const FFolder Folder;
+		Folder.Put("grown-1.0");
+		Look();
+		Begin({"grown"});
+		CHECK_EQ(Create("grown.thing", R"({"name": "one", "note": "typed by hand"})").Status, 200);
+		CHECK_EQ(Grow(Folder, "grown-1.3"), std::string());
+		CHECK_EQ(Thing("kept"), "typed by hand");
 	});
 
 	Run("apps: a newer version found when the server starts is taken, and its new stored fields are worked out", [&]
@@ -312,7 +327,14 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK(!Host::Uninstall("thooked", Why) && Has(Why, "app 'thooked': this hook fails on purpose"));
 		CHECK_EQ(Create("t.hooked", R"({"name": "still there"})").Status, 200);
 		CHECK_EQ(HookRan(ST_HOOK_UNINSTALL), 0);
+		// What its hook did is undone as well when the removal fails after it.
+		CHECK(Install({"tkeepout"}));
+		GFails = -1; // the last thing done: the app is written down as removed
+		CHECK(!Host::Uninstall("thooked", Why) && Has(Why, "not written down"));
+		CHECK_EQ(Create("t.hooked", R"({"name": "and still"})").Status, 200);
+		CHECK_EQ(HookRan(ST_HOOK_UNINSTALL), 0);
 		GFails = 0;
+		CHECK(Host::Uninstall("tkeepout", Why));
 		CHECK(Host::Uninstall("thooked", Why));
 		CHECK_EQ(HookRan(ST_HOOK_UNINSTALL), 1);
 		CHECK_EQ(Host::Installed(), Before);
@@ -343,6 +365,20 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(FEnv(Later.get()).Service<FOfDatabase>("t.database").Value, 0);
 		CHECK_EQ(FEnv(Later.get()).Service<FOfProcess>("t.process").Value, 3);
 		CHECK_EQ(FOfProcess::Made, 1);
+		// An app that leaves takes its database-wide service along: when it comes back it starts with a new one.
+		FEnv(Later.get()).Service<FOfDatabase>("t.database").Value = 5;
+		const int Freed = FOfDatabase::Freed;
+		std::string Why;
+		CHECK(Install({"tcoin"})); // another app's coming leaves it as it is
+		{
+			const Host::FEnvPtr Meanwhile = Host::NewEnv();
+			CHECK(FOfDatabase::Freed == Freed && FEnv(Meanwhile.get()).Service<FOfDatabase>("t.database").Value == 5);
+		}
+		CHECK(Host::Uninstall("tserved", Why));
+		CHECK_EQ(FOfDatabase::Freed, Freed + 1);
+		CHECK(Install({"tserved"}));
+		const Host::FEnvPtr Again = Host::NewEnv();
+		CHECK_EQ(FEnv(Again.get()).Service<FOfDatabase>("t.database").Value, 0);
 	});
 
 	Run("apps: one that cannot be removed goes on as it was, and a record of its own that is in use stays", [&]

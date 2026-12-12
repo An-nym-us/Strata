@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -351,6 +352,12 @@ namespace Strata::Core
 		virtual void Savepoint(const std::string& Name) = 0;
 		virtual void RollbackTo(const std::string& Name) = 0; // the savepoint stays until released
 		virtual void Release(const std::string& Name) = 0;
+		// Asks the server for nothing, to learn whether the connection still answers: one that
+		// waited long may have been dropped (a restart, a firewall, a timeout) with no word of it.
+		virtual bool Alive()
+		{
+			return true; // untested: a store without a connection (memory) would only be fetched again, the same one
+		}
 		// False once a connection is broken or stuck mid-transaction; it is then not used again.
 		virtual bool Reusable()
 		{
@@ -862,6 +869,9 @@ namespace Strata::Core
 		int64_t TxNow = 0; // when the transaction began: every record it touches gets this time
 		// Context values in force, newest last; each entry is one WithContext().
 		std::deque<std::vector<std::pair<st_name, FVal>>> Context;
+		// Which of them a request gave (counted from 1; 0: none): what it holds was chosen by
+		// whoever sent the request, so its default_<field> values are checked before use (ContextDefault).
+		size_t Asked = 0;
 		st_id DefaultCompany = 0; // the first company there is, once looked up
 		// The companies the user is working in (Odoo's allowed_company_ids), the current one
 		// first; none: all of theirs. Set by WorkIn, which checks them.
@@ -905,7 +915,10 @@ namespace Strata::Core
 		std::vector<FComputed> Computed;
 
 		explicit FEnv(FDatabase* Database); // the system's, until SetWho says otherwise
-		FEnv(const FEnv&) = delete;         // Abi.main and SudoAbi.main point into the object itself
+		// One that works with these classes, not the database's newest: what an environment opens
+		// beside itself (a batch, another user's access) sees the models it sees, also after an app change.
+		FEnv(FDatabase* Database, std::shared_ptr<FRegistry> Classes);
+		FEnv(const FEnv&) = delete; // Abi.main and SudoAbi.main point into the object itself
 		FEnv& operator=(const FEnv&) = delete;
 		~FEnv(); // changes that were not committed are thrown away
 		// Works for `Principal` from now on; what apps read of it (uid, flags) follows.
@@ -1082,8 +1095,16 @@ namespace Strata::Core
 	inline constexpr int WidestView = 1000;
 	inline constexpr size_t LongestView = 1000000;
 	// After an app left: its data records in the models that stay go with it, and its record
-	// rules, with the switches its code gave.
-	void DropAppData(FDatabase& Database, const FAppDef& App);
+	// rules, with the switches its code gave. In `Env`'s transaction, which the caller commits.
+	void DropAppRecords(FEnv& Env, const FAppDef& App);
+	// When a database is opened: an app the list of installed apps no longer has, whose own row
+	// still says "installed", was being removed when the server stopped, after its models went
+	// and before its records did. They go now (its record rules would otherwise hide records).
+	void DropLeftovers(FDatabase& Database);
+	// Runs `Work` with `Borrower` on `Owner`'s connection, inside its transaction: what both did is
+	// committed, or undone, as one. The two may see different classes (an app being removed: its
+	// own hook works with its models, what follows without them).
+	void Lend(FEnv& Owner, FEnv& Borrower, const std::function<void()>& Work);
 	void DefineBaseApp(FAppDef& App);
 	void DefineBaseModels(FAppDef& App); // currencies, companies, users, roles, external ids, sequences and the rest
 	// The definition of one of an app's own models, for the host to add methods to; throws when the app has none.
@@ -1093,6 +1114,10 @@ namespace Strata::Core
 	// Whether the environment's user holds the role `Xmlid`, directly or through roles it is built on
 	// (Odoo's has_group). Read under sudo. False for no such role, and for no user (uid 0).
 	bool HasGroup(FEnv* Env, std::string_view Xmlid);
+	// Whether holding the role `Role` can only give its holder more: neither it nor a role it is
+	// built on forbids or removes anything, in an access row or a rule, or is a role for sharing.
+	// `Su` reads as the system.
+	bool RoleOnlyAdds(const Strata::FEnv& Su, st_id Role);
 	// The sentence of the record rule with this ir.rule id, in the language of the request (GLang):
 	// the text kept under the key the app declared it with ("Namespace,Key"), else the sentence as
 	// written. A rule no installed app declares is given by its stored name.
@@ -1165,11 +1190,22 @@ namespace Strata::Core
 	// the one an unknown field gets.
 	// `Tail` is what the message for an unknown field ends with at that place, if anything.
 	void RequireShown(FEnv* Env, const FModelClass* Model, const FField& Field, const char* Tail = "");
+	// What the context gives a field as its default ({"default_<field>": value}, as in Odoo), or
+	// null. One that came with a request (FEnv::Asked) counts only for what its user does
+	// themself: not for records made for them under sudo or by code alone (a note in the chatter,
+	// an inbox entry), not for a field they are not shown, and a link only to a record they may
+	// read, which is refused as the same link given as a value would be.
+	const FVal* ContextDefault(FEnv* Env, const FModelClass* Model, const FField& Field);
 	// What a user is told about records the rules keep from them, and about ones that do not exist.
 	std::string OutOfReach(const FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids);
 	// Throws unless the environment is the system's: the system user (id 1) and everything that is
 	// part of it (its contact, the roles it holds) are changed by the system only.
 	void RequireSystemForRoot(const st_env* Env);
+	// Refuses, outside the system's own work, to leave the database with nobody who could put
+	// things right again: no active user who holds the Settings role, itself or through a role
+	// built on it (the owner, 2026-12-12: nobody should lock everyone out by accident). Called
+	// after a change of users or roles that could have done so.
+	void RequireAdministrator(const Strata::FEnv& Env);
 	// A value written as text ("true", "100", "2026-12-31"; FVal::Text writes it), for a field of
 	// this type that holds one value. Null when it was read into `Out`, else what it should have been.
 	const char* FromText(uint32_t Type, const std::string& Text, FVal& Out);
@@ -1238,11 +1274,17 @@ namespace Strata::Core
 		std::unordered_map<st_id, std::shared_ptr<const FAccessPlan>> Plans;
 		std::shared_ptr<const FSettings> Kept; // the latest settings read (KeptOf), guarded by PlanMu
 		FServices Services;                    // guarded by Runtime::SharedMu
+		// Frees the database-wide services no installed app declares any more: an app that comes
+		// back, or whose install failed, starts with a new one, not with what the last one remembered.
+		void FreeServicesGone();
 		// Connections that environments are not using at the moment.
 		std::mutex PoolMu;
 		std::vector<std::unique_ptr<IStore>> Idle;
 
 		std::unique_ptr<IStore> Lease();
+		// The connection that changes tables (Store), opened again if the server dropped it since
+		// its last use; the connections that waited beside it are then let go as well.
+		IStore& Awake();
 		void GiveBack(std::unique_ptr<IStore> Connection);
 		void Rebuild(const std::set<std::string>& Want); // throws Strata::FError, leaves state untouched on failure
 	};
@@ -1286,6 +1328,8 @@ namespace Strata::Core
 		const std::string* NewestOf(const std::string& Name) const;
 		// The library that waits for an app takes the place of the one mounted; gives that one back.
 		FAppDef* TakeNewer(const std::string& Name);
+		// Undoes TakeNewer: `Older` runs again, its texts with it, and the newer one waits.
+		void PutBack(const std::string& Name, FAppDef* Older);
 		bool IsMounted(const FAppDef& App) const // rather than a version another took the place of
 		{
 			return ByName.at(App.Name) == &App;

@@ -197,7 +197,7 @@ project.project.message.create_date datetime
 project.project.message.create_uid link to res.users, is cleared
 project.project.message.edited_on datetime
 project.project.message.kind selection, required: comment, note, change, done
-project.project.message.mentions json
+project.project.message.named json
 project.project.message.res_id link to project.project, goes with it, required, indexed
 project.project.message.write_date datetime
 project.project.message.write_uid link to res.users, is cleared
@@ -241,7 +241,7 @@ project.task.message.create_date datetime
 project.task.message.create_uid link to res.users, is cleared
 project.task.message.edited_on datetime
 project.task.message.kind selection, required: comment, note, change, done
-project.task.message.mentions json
+project.task.message.named json
 project.task.message.res_id link to project.task, goes with it, required, indexed
 project.task.message.write_date datetime
 project.task.message.write_uid link to res.users, is cleared
@@ -340,7 +340,7 @@ res.partner.message.create_date datetime
 res.partner.message.create_uid link to res.users, is cleared
 res.partner.message.edited_on datetime
 res.partner.message.kind selection, required: comment, note, change, done
-res.partner.message.mentions json
+res.partner.message.named json
 res.partner.message.res_id link to res.partner, goes with it, required, indexed
 res.partner.message.write_date datetime
 res.partner.message.write_uid link to res.users, is cleared
@@ -418,7 +418,7 @@ sale.order.message.create_date datetime
 sale.order.message.create_uid link to res.users, is cleared
 sale.order.message.edited_on datetime
 sale.order.message.kind selection, required: comment, note, change, done
-sale.order.message.mentions json
+sale.order.message.named json
 sale.order.message.res_id link to sale.order, goes with it, required, indexed
 sale.order.message.write_date datetime
 sale.order.message.write_uid link to res.users, is cleared

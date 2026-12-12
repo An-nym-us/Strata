@@ -199,7 +199,8 @@ namespace Strata::Core
 						{
 							Run("CREATE SCHEMA IF NOT EXISTS " + Ident(Schema), "creating the schema");
 						}
-						Run("SET search_path TO " + Ident(Schema), "selecting the schema");
+						// The schema also names the connection in pg_stat_activity: whoever looks after the server sees whose it is.
+						Run("SET search_path TO " + Ident(Schema) + "; SET application_name TO " + Ident("strata:" + Schema), "selecting the schema");
 					}
 					if (bFirst)
 					{
@@ -258,6 +259,11 @@ namespace Strata::Core
 			{
 				const FRes Result(PQexec(Conn, ("RELEASE SAVEPOINT " + Ident(Name)).c_str())); // what is held stays held: it belongs to the transaction now
 				Check(Result, "ending a savepoint");
+			}
+			bool Alive() override
+			{
+				const FRes Result(PQexec(Conn, "SELECT 1"));
+				return PQresultStatus(Result.get()) == PGRES_TUPLES_OK; // untested (never so): a new connection every time would only take longer
 			}
 			bool Reusable() override
 			{

@@ -1,13 +1,18 @@
 field   ir.setting.secret_value is never sent
 field   mail.message.changes is never sent
+field   mail.message.named is never sent
 field   project.project.message.changes is never sent
+field   project.project.message.named is never sent
 field   project.task.message.changes is never sent
+field   project.task.message.named is never sent
 field   res.partner.message.changes is never sent
+field   res.partner.message.named is never sent
 field   res.partner.revenue for [sale.group_sale_salesman]
 field   res.users.apikeys.key is never sent
 field   res.users.password is never sent
 field   res.users.session.token_hash is never sent
 field   sale.order.message.changes is never sent
+field   sale.order.message.named is never sent
 model   mail.notification is written by its own methods alone, whatever the rights say
 model   project.project.activity is for whoever may open, or change, the record in its res_id
 model   project.project.message is for whoever may open, or change, the record in its res_id
@@ -91,6 +96,8 @@ rule    res.company: base.res_company_rule_employee for [base.group_user] read w
 rule    res.company: base.res_company_rule_erp_manager for [base.group_erp_manager] read write create unlink where []
 rule    res.currency.rate: base.res_currency_rate_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'parent_of', company_ids)]
 rule    res.partner: base.res_partner_rule for [] read write create unlink where ['|', ('company_ids', '=', False), ('company_ids', 'parent_of', company_ids)]
+rule    res.users: base.res_users_rule_employee for [base.group_user] read write create unlink where [('company_ids', 'in', company_ids)]
+rule    res.users: base.res_users_rule_erp_manager for [base.group_erp_manager] read write create unlink where []
 rule    sale.order.line: sale.sale_order_line_comp_rule for [] read write create unlink where [('order_id.company_id', 'in', company_ids)]
 rule    sale.order.line: sale.sale_order_line_personal_rule for [sale.group_sale_salesman] read write create unlink where ['|', ('order_id.user_id', '=', user.id), ('order_id.user_id', '=', False)]
 rule    sale.order.line: sale.sale_order_line_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []

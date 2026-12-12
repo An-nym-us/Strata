@@ -363,6 +363,10 @@ static void StaticTests()
 		CHECK_EQ(std::string(TestKeys::Who(Second)), std::string("B2>A2>A1"));
 		// An environment opened before the install keeps the classes it started with.
 		CHECK_EQ(std::string(TestKeys::Who(OldB)), std::string("B2>A1"));
+		std::string InBatches; // and so does what it opens beside itself
+		OldB.Env()["t.b"].ForEachBatch(FDomain(), 10, [&](const FRecordset& Batch)
+		{ InBatches += std::string(TestKeys::Who(Batch[0])); });
+		CHECK_EQ(InBatches, std::string("B2>A1"));
 		// Fields come along with the inherited model.
 		CHECK(Host::Field("t.b", "ref").bFound);
 		CHECK(Host::Field("t.b", "b_only").bFound);

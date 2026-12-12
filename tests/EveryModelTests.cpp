@@ -26,7 +26,8 @@ namespace
 			std::string Name, Comodel;
 			uint32_t Type = 0;
 			bool bStored = false, bRequired = false, bMany = false;
-			bool bPart = false; // the record is a part of the one it links to, and goes with it
+			bool bPart = false;     // the record is a part of the one it links to, and goes with it
+			bool bComputed = false; // worked out from other fields
 		};
 		std::vector<FFieldFacts> Fields;
 	};
@@ -47,7 +48,10 @@ namespace
 			for (const Core::FField& Field : Model->Fields)
 			{
 				Facts.Fields.push_back({Core::NameOf(Field.Name), Field.Comodel ? Core::NameOf(Field.Comodel) : "", Field.Type, Field.Stored() && !Field.bInherited, Field.Required(),
-				                        Field.Type == ST_F_ONE2MANY || Field.Type == ST_F_MANY2MANY, Field.Type == ST_F_MANY2ONE && Field.Required() && Field.Ondelete == ST_OD_CASCADE && !Field.bInherited});
+				                        Field.Type == ST_F_ONE2MANY || Field.Type == ST_F_MANY2MANY,
+				                        // a model that is reached through one record (a message, an activity) is a part of that one alone
+				                        Field.Type == ST_F_MANY2ONE && Field.Required() && Field.Ondelete == ST_OD_CASCADE && !Field.bInherited && (!Model->Through || Field.Name == Model->Through),
+				                        Field.Computed()});
 			}
 			Out.push_back(std::move(Facts));
 		}
@@ -126,7 +130,8 @@ namespace
 
 	// Makes one record of a model as the system, from what its fields need; `Nth` makes texts
 	// that must differ differ. Throws when the model wants more than that.
-	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth = 0);
+	// With `Company`, a model that says which company a record is of makes it of that one.
+	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth = 0, st_id Company = 0);
 
 	// A value for a field that must have one.
 	FValue Needed(FEnv& Env, const FModelFacts::FFieldFacts& Field, const std::vector<std::pair<std::string, std::string>>& Choices, int Nth, int Depth)
@@ -159,7 +164,7 @@ namespace
 		}
 	}
 
-	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth)
+	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth, st_id Company)
 	{
 		if (Depth > 4)
 		{
@@ -185,6 +190,10 @@ namespace
 		for (const Core::FField& Field : Class->Fields)
 		{
 			const std::string Name = Core::NameOf(Field.Name);
+			if (Company && Name == "company_id" && !Field.Computed() && Field.Type == ST_F_MANY2ONE)
+			{
+				Vals.Set(Name, FValue::Ref(Company));
+			}
 			const bool bWrites = !Field.Computed() && Field.Type != ST_F_ONE2MANY && Field.Type != ST_F_MANY2MANY;
 			const bool bName = Name == "name" || Name == "login";
 			if (!bWrites || Vals.Has(Name) || !((Field.Required() && !Field.bHasDefault && Field.DefaultMethod.empty()) || bName))
@@ -564,8 +573,183 @@ static void EveryModelTests()
 	});
 }
 
+namespace
+{
+	const TMethod<int64_t(std::string_view, std::string_view, FValue)> PostMessage{"message_post"};
+
+	// The wall's world: beside everything else, of every model that belongs to a company a record
+	// of South alone, marked in its texts, with a comment, something to do and a change of its name.
+	struct FWalledWorld : FEveryWorld
+	{
+		static constexpr const char* Mark = "zqxwall";
+		std::map<std::string, std::vector<st_id>> Walled; // by model
+		FStrings Left;                                    // models no such record could be made of, and why
+		std::deque<std::string> Texts;
+
+		static bool Belongs(const FModelFacts& Model)
+		{
+			const bool bCompany = std::any_of(Model.Fields.begin(), Model.Fields.end(), [](const FModelFacts::FFieldFacts& Field)
+			{ return Field.Name == "company_id" && Field.bStored && Field.Comodel == "res.company"; });
+			// Users and companies are told of by rules of their own (ROADMAP, "Several companies"). A number
+			// sequence of another company is read by every user, as in Odoo: problem 167, the owner's to decide.
+			static const std::set<std::string> Apart{"res.users", "res.company", "ir.sequence"};
+			return !Model.bTransient && !Apart.count(Model.Name) && (bCompany || Model.Name == "res.partner");
+		}
+		// Puts the record `Id` behind the wall, with what is said and planned on it.
+		void Wall(FEnv& Env, const FModelFacts& Model, st_id Id)
+		{
+			static const std::set<std::string> Marked{"name", "note", "description", "summary", "comment", "ref", "street", "city"};
+			const FRecordset One = Env[Model.Name].Browse({Id});
+			FVals Vals = Env.Vals({});
+			bool bChatter = false;
+			for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+			{
+				bChatter = bChatter || Field.Name == "message_ids";
+				if (Field.Name == (Model.Name == "res.partner" ? "company_ids" : "company_id") && !Field.bComputed)
+				{
+					Vals.Set(Field.Name, Field.bMany ? FValue::Ids({South}) : FValue::Ref(South));
+				}
+				else if (Field.Type == ST_F_MANY2ONE && Field.bStored && !Field.bComputed && Walled.count(Field.Comodel))
+				{ // what is behind the wall links to what is behind it: a task to its project, which gives it its company
+					Vals.Set(Field.Name, FValue::Ref(Walled[Field.Comodel].back()));
+				}
+				if (Field.bStored && (Field.Type == ST_F_CHAR || Field.Type == ST_F_TEXT) && Marked.count(Field.Name))
+				{
+					Vals.Set(Field.Name, FValue(std::string_view(Texts.emplace_back(std::string(Mark) + " " + Field.Name))));
+				}
+			}
+			Base::Write(One, Vals);
+			if (Model.Name != "res.partner" && One.Get("company_id").AsInt() != South)
+			{
+				throw FError("it is not South's");
+			}
+			if (bChatter)
+			{
+				PostMessage(One, Texts.emplace_back(std::string(Mark) + " said"), "comment", FValue::Ids(std::vector<st_id>{}));
+				Base::Create(Env[Model.Name + ".activity"], Env.Vals({{"res_id", FValue::Ref(Id)}, {"summary", std::string_view(Texts.emplace_back(std::string(Mark) + " to do"))}, {"date_deadline", "2026-12-20"}}));
+				Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(Sal)}, {"res_model", Model.Name}, {"res_id", FValue::Ref(Id)}, {"reason", "mention"}}));
+			}
+		}
+		FWalledWorld()
+		{
+			MultiCompany(true);
+			for (const FModelFacts& Model : EveryModel())
+			{
+				if (!Belongs(Model))
+				{
+					continue;
+				}
+				AsSystem([&](FEnv& Env)
+				{
+					try
+					{
+						const st_id Id = MakeOne(Env, Model.Name, 7, 0, South);
+						Wall(Env, Model, Id);
+						Env.Commit();
+						Walled[Model.Name].push_back(Id);
+					}
+					catch (const FError& Why)
+					{
+						Env.Rollback();
+						Left.push_back(Model.Name + ": " + Why.what());
+					}
+				});
+			}
+		}
+	};
+
+	// What is asked of a model to read it, each way with each body that way takes.
+	std::vector<std::pair<std::string, FJsonDoc>> WaysToRead(const FModelFacts& Model, const std::vector<st_id>& Walled)
+	{
+		const FJsonDoc Ids = Walled.empty() ? FJsonDoc::array({1}) : FJsonDoc(Walled);
+		const FJsonDoc Named = FJsonDoc::array({FJsonDoc::array({"name", "ilike", "qxwal"})}); // not the mark itself: a refusal may repeat what was asked
+		std::vector<std::pair<std::string, FJsonDoc>> Out{
+			{"search", FJsonDoc::object()}, {"search", {{"domain", Named}}}, {"count", {{"domain", Named}}}, {"read", {{"ids", Ids}}}, {"exists", {{"ids", Ids}}}, {"search_read", {{"limit", 100000}, {"context", {{"active_test", false}}}}}, {"search_read", {{"domain", Named}}}, {"name_search", {{"name", "qxwal"}}}, {"name_search", {{"name", ""}, {"limit", 100000}}}, {"default_get", FJsonDoc::object()}, {"fields_get", FJsonDoc::object()}, {"get_views", J(R"({"views": [[false, "form"], [false, "list"], [false, "search"]]})")}, {"export", {{"fields", {"id"}}, {"format", "csv"}}}, {"read_group", {{"groupby", FJsonDoc::array()}, {"aggregates", {"__count"}}}}, {"call/display_name", {{"ids", Ids}}}};
+		for (const FModelFacts::FFieldFacts& Field : Model.Fields)
+		{
+			if (Field.bStored && (Field.Type == ST_F_MANY2ONE || Field.Type == ST_F_CHAR))
+			{
+				Out.push_back({"read_group", {{"groupby", FJsonDoc::array({Field.Name})}, {"aggregates", {"__count"}}, {"context", {{"active_test", false}}}}});
+				Out.push_back({"export", {{"fields", {Field.Name}}, {"format", "csv"}}});
+			}
+		}
+		for (const std::string& Method : Model.Methods)
+		{ // on the walled records themselves: a method is no way round the wall
+			if (Method != "unlink" && Method != "write" && Method != "create" && Method != "copy")
+			{
+				Out.push_back({"call/" + Method, {{"ids", Ids}}});
+			}
+		}
+		return Out;
+	}
+} // namespace
+
+// The owner, 2026-12-12: "when a user is assigned a company, they shoudl have no knowlege that
+// other comapines exist". Whatever is asked, the mark of the other company's records is in no answer.
+static void CompanyWallTests()
+{
+	Run("company wall: what belongs to another company alone is in no answer to one who does not work there, whatever they ask", [&]
+	{
+		FWalledWorld W;
+		const std::vector<FModelFacts> Models = EveryModel();
+		Hold(W.Walled.count("sale.order") && W.Walled.count("res.partner") && W.Walled.size() >= 3, "the wall", "too little is behind it: " + std::to_string(W.Walled.size()) + " models");
+		for (const std::string& Why : W.Left)
+		{
+			Hold(false, "the wall", "no record of South alone could be made: " + Why);
+		}
+		int Asked = 0;
+		const auto Clean = [&](const FRemote& Got, const std::string& Where)
+		{
+			++Asked;
+			std::string Text = Got.Body.dump();
+			if (Got.Body.is_object() && Got.Body.contains("data") && Got.Body["data"].is_string())
+			{ // a file: read as what it holds
+				std::string Bytes;
+				Text += Core::Crypto::FromBase64(Got.Body["data"].get<std::string>(), Core::Crypto::EBase64::Standard, Bytes) ? Bytes : std::string();
+			}
+			const size_t At = Text.find(FWalledWorld::Mark);
+			Hold(Got.Status < 500, Where, "failed: " + Text);
+			Hold(At == std::string::npos, Where, "tells of what belongs to South alone: " + (At == std::string::npos ? std::string() : Text.substr(At > 100 ? At - 100 : 0, 260)));
+		};
+		// The mark is there to be found: who works in both companies reads it.
+		const FRemote Duos = On(W.People[2].Who, "sale.order", "search_read", {{"context", {{"allowed_company_ids", {W.Company, W.South}}}}});
+		Hold(W.People[2].Name == "duo" && Duos.Body.dump().find(FWalledWorld::Mark) != std::string::npos, "duo", "does not find the marked order: the test would notice nothing");
+		for (const FWhoAsks& One : W.People)
+		{
+			if (One.Name != "sal" && One.Name != "nia")
+			{
+				continue; // the two who work in the first company alone: with a role, and with none
+			}
+			for (const FModelFacts& Model : Models)
+			{
+				const auto Found = W.Walled.find(Model.Name);
+				for (const auto& [Action, Body] : WaysToRead(Model, Found == W.Walled.end() ? std::vector<st_id>() : Found->second))
+				{
+					Clean(On(One.Who, Model.Name, Action, Body), One.Name + " " + Model.Name + "/" + Action + " " + Shorten(Body.dump()));
+					FJsonDoc There = Body; // and said to be working where they do not work
+					There["context"] = {{"allowed_company_ids", {W.South}}};
+					Clean(On(One.Who, Model.Name, Action, There), One.Name + " " + Model.Name + "/" + Action + " as if in South");
+				}
+				Clean(AskAs(One.Who, "GET", "/api/models/" + Model.Name), One.Name + " GET " + Model.Name);
+			}
+			for (const char* Path : {"/api", "/api/menus", "/api/models", "/api/session"})
+			{
+				Clean(AskAs(One.Who, "GET", Path), One.Name + " GET " + Path);
+			}
+			for (int Id = 1; Id < 40; ++Id)
+			{
+				Clean(AskAs(One.Who, "GET", "/api/actions/" + std::to_string(Id)), One.Name + " GET action " + std::to_string(Id));
+			}
+			Clean(On(One.Who, "mail.notification", "call/inbox", {{"args", {false, 0}}}), One.Name + " inbox");
+			Clean(On(One.Who, "mail.notification", "call/systray", {{"args", {"2026-12-12"}}}), One.Name + " tray");
+		}
+		CHECK(Asked > 2000);
+	});
+}
+
 static const FArea GArea("every", {}, []
 {
 	EveryPathTests();
 	EveryModelTests();
+	CompanyWallTests();
 });

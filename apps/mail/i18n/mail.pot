@@ -80,13 +80,18 @@ msgid "Author"
 msgstr ""
 
 #: model mail.message
+msgctxt "mail.message,field.named"
+msgid "Named"
+msgstr ""
+
+#: model mail.message
 msgctxt "mail.message,field.mentions"
 msgid "Mentions"
 msgstr ""
 
 #: model mail.message
 msgctxt "mail.message,help.mentions"
-msgid "The people the text names: their numbers and names."
+msgid "The people the text names, of those the reader may see: their numbers and names."
 msgstr ""
 
 #: model mail.message

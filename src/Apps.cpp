@@ -574,7 +574,7 @@ namespace Strata::Host
 				throw FError("a database is open: check that one with no storage named, or close it first");
 			}
 			// "": the database in use, which the first use opens empty in memory, as every other call does.
-			FStoredApps Stored = ReadStoredApps(Storage.empty() ? *Runtime.Db().Store : *MakeStore(Storage));
+			FStoredApps Stored = ReadStoredApps(Storage.empty() ? Runtime.Db().Awake() : *MakeStore(Storage));
 			MountAccepted(Stored);
 			std::set<std::string> Off;
 			Out = StartProblems(Stored, Off);
@@ -743,12 +743,15 @@ namespace Strata::Host
 			{
 				throw FError("there is no library '" + Name + "' that was refused for the protections it was built without");
 			}
+			// The choice is stored first: a library that runs without it would be gone at the next
+			// start, and with it whatever was installed from it meanwhile.
 			const std::string Path = Weak->second.Path, Choice = WeakChoice(Weak->second.Missing);
-			if (!MountLibrary(Path, Err, true))
+			KeepChoices(Runtime.Db().Awake(), {{Name, Choice}});
+			if (!MountLibrary(Path, Err, true)) // untested: the library was read when it was refused; only a file that went away since fails here
 			{
-				return false;
+				KeepChoices(Runtime.Db().Awake(), {{Name, std::string()}}); // untested: as above
+				return false;                                               // untested: as above
 			}
-			KeepChoices(*Runtime.Db().Store, {{Name, Choice}});
 			return true;
 		}
 		catch (const std::exception& Exception)

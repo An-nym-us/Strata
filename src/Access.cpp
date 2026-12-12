@@ -30,6 +30,7 @@ namespace Strata::Core
 		TMethod<void()> CheckAccessRows{"_check_access_rows"};           // ir.model.access: the roles of its rows
 		TMethod<void()> CheckRuleRoles{"_check_rule_roles"};             // ir.rule: the roles it is switched on for
 		TMethod<void()> ComputeAccessSummary{"_compute_access_summary"}; // res.groups: what the role may do, to show
+		TMethod<void()> CheckAdministrator{"_check_administrator"};      // res.users, res.groups: somebody is left who administers
 
 		// One thing a role can allow, remove or forbid: an operation on a model (by its
 		// ir.model id), or a record rule (Operation 0, by its ir.rule id).
@@ -491,6 +492,15 @@ namespace Strata::Core
 			{ return NameOf(Item.first) == "user_ids"; });
 		}
 	} // namespace
+
+	bool RoleOnlyAdds(const Strata::FEnv& Su, st_id Role)
+	{
+		std::vector<st_id> All = BasesOf(Su, Role);
+		All.push_back(Role);
+		const FDomain Taking = FDomain{{"share", ST_EQ, true}} || FDomain{{"forbid_rule_ids", ST_NE, FValue()}} || FDomain{{"remove_rule_ids", ST_NE, FValue()}};
+		const bool bRows = !Base::Search(Su["ir.model.access"], FDomain{{"group_id", ST_IN, FValue::Ids(All)}, {"mode", ST_NE, "allow"}}).IsEmpty();
+		return !bRows && Base::Search(Su["res.groups"], FDomain{{"id", ST_IN, FValue::Ids(All)}} && Taking).IsEmpty();
+	}
 
 	std::string RuleSentence(FEnv* Env, st_id Rule)
 	{
@@ -1280,6 +1290,20 @@ namespace Strata::Core
 		}
 	}
 
+	void RequireAdministrator(const Strata::FEnv& Env)
+	{
+		if (IsSuperuser(Env.Raw()))
+		{
+			return;
+		}
+		const Strata::FEnv Su = Env.Sudo();
+		const std::vector<st_id> Roles = WithBuiltOn(Su, {Su.Ref("base.group_system").Id()});
+		if (Base::Search(Su["res.users"], FDomain{{"group_ids", ST_IN, FValue::Ids(Roles)}}.Limit(1)).IsEmpty())
+		{
+			throw FError(FLocText("Base", "KeepAnAdministrator", "This would leave nobody to administer the database. At least one active user must hold the Settings role."));
+		}
+	}
+
 	namespace
 	{
 		// What a role may do, as the Settings screen shows it (res.groups' access_summary): for each
@@ -1361,48 +1385,84 @@ namespace Strata::Core
 		}
 	} // namespace
 
+	namespace
+	{
+		// res.groups: what a role is checked for when it is saved or deleted, and what it may do, to show.
+		void DefineRoleMethods(FAppDef& App)
+		{
+			FModelBuilder(ModelDefOf(App, "res.groups"))
+				.Method(ComputeAccessSummary, [](TCall<void()>& Self)
+			{
+				const Strata::FEnv Su = Self.Env().Sudo();
+				for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+				{
+					Self[Index].Set("access_summary", FValue(RoleSummary(Su, Self.Id(Index))));
+				}
+			}).Method(CheckRoles, [](TCall<void()>& Self)
+			{ CheckSaved(Self.Env(), Self.Ids()); })
+				.Constrains("_check_role", {"rule_groups", "forbid_rule_ids", "remove_rule_ids"})
+				// A new base reaches every role built on this one too: each is checked against its bases as they are now.
+				// (A forbid added to the role itself is not checked against them: the forbid wins over their allows.)
+				.Method(CheckBases, [](TCall<void()>& Self)
+			{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Ids())); })
+				.Constrains("_check_implied_ids", {"implied_ids"})
+				.Method(CheckBuiltOnThis, [](TCall<void()>& Self)
+			{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids())); })
+				.Constrains("_check_implied_by_ids", {"implied_by_ids"})
+				.Method(CheckAdministrator, [](TCall<void()>& Self)
+			{ RequireAdministrator(Self.Env()); })
+				.Constrains("_check_administrator", {"user_ids", "implied_ids"})
+				.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+			{ return SaveRoles(Self.Browse(nullptr, 0), Vals, [&]
+			  { return Self.Super(Vals); }); })
+				.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+			{
+				RequireOwnRoles(Self, OnlyUsers(Vals));
+				bool bDone = false;
+				SaveRoles(Self, Vals, [&]
+				{
+					bDone = Self.Super(Vals);
+					return FRecordset(Self);
+				});
+				return bDone;
+			}).Method(Base::Unlink, [](TCall<bool()>& Self)
+			{
+				RequireOwnRoles(Self, false);
+				RequireAppBasesKept(Self.Related("implied_by_ids"));
+				KeepRootRoles(Self);
+				const Strata::FEnv Env = Self.Env();
+				const bool bDone = Self.Super();
+				RequireAdministrator(Env);
+				return bDone;
+			});
+		}
+
+		// The models only the system writes (SystemKept).
+		void DefineSystemKept(FAppDef& App)
+		{
+			for (const auto& [Model, Why] : SystemKept)
+			{
+				FModelBuilder(ModelDefOf(App, Model))
+					.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+				{
+					RequireSystemKept(Self);
+					return Self.Super(Vals);
+				}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+				{
+					RequireSystemKept(Self);
+					return Self.Super(Vals);
+				}).Method(Base::Unlink, [](TCall<bool()>& Self)
+				{
+					RequireSystemKept(Self);
+					return Self.Super();
+				});
+			}
+		}
+	} // namespace
+
 	void DefineAccessMethods(FAppDef& App)
 	{
-		FModelBuilder(ModelDefOf(App, "res.groups"))
-			.Method(ComputeAccessSummary, [](TCall<void()>& Self)
-		{
-			const Strata::FEnv Su = Self.Env().Sudo();
-			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
-			{
-				Self[Index].Set("access_summary", FValue(RoleSummary(Su, Self.Id(Index))));
-			}
-		}).Method(CheckRoles, [](TCall<void()>& Self)
-		{ CheckSaved(Self.Env(), Self.Ids()); })
-			.Constrains("_check_role", {"rule_groups", "forbid_rule_ids", "remove_rule_ids"})
-			// A new base reaches every role built on this one too: each is checked against its bases as they are now.
-			// (A forbid added to the role itself is not checked against them: the forbid wins over their allows.)
-			.Method(CheckBases, [](TCall<void()>& Self)
-		{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Ids())); })
-			.Constrains("_check_implied_ids", {"implied_ids"})
-			.Method(CheckBuiltOnThis, [](TCall<void()>& Self)
-		{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids())); })
-			.Constrains("_check_implied_by_ids", {"implied_by_ids"})
-			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
-		{ return SaveRoles(Self.Browse(nullptr, 0), Vals, [&]
-		  { return Self.Super(Vals); }); })
-			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
-		{
-			RequireOwnRoles(Self, OnlyUsers(Vals));
-			bool bDone = false;
-			SaveRoles(Self, Vals, [&]
-			{
-				bDone = Self.Super(Vals);
-				return FRecordset(Self);
-			});
-			return bDone;
-		}).Method(Base::Unlink, [](TCall<bool()>& Self)
-		{
-			RequireOwnRoles(Self, false);
-			RequireAppBasesKept(Self.Related("implied_by_ids"));
-			KeepRootRoles(Self);
-			return Self.Super();
-		});
-
+		DefineRoleMethods(App);
 		FModelBuilder(ModelDefOf(App, "ir.model.data"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{ return SaveChecked(Self, [&]
@@ -1443,24 +1503,11 @@ namespace Strata::Core
 			}
 			CheckSaved(Self.Env(), Roles);
 		}).Constrains("_check_rule_roles", {"groups"});
-
-		for (const auto& [Model, Why] : SystemKept)
-		{
-			FModelBuilder(ModelDefOf(App, Model))
-				.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
-			{
-				RequireSystemKept(Self);
-				return Self.Super(Vals);
-			}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
-			{
-				RequireSystemKept(Self);
-				return Self.Super(Vals);
-			}).Method(Base::Unlink, [](TCall<bool()>& Self)
-			{
-				RequireSystemKept(Self);
-				return Self.Super();
-			});
-		}
+		DefineSystemKept(App);
+		// res.users: after a change of who is active or of someone's roles, an administrator is left.
+		FModelBuilder(ModelDefOf(App, "res.users")).Method(CheckAdministrator, [](TCall<void()>& Self)
+		{ RequireAdministrator(Self.Env()); })
+			.Constrains("_check_administrator", {"active", "group_ids"});
 	}
 
 } // namespace Strata::Core

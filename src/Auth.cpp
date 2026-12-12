@@ -44,11 +44,12 @@ namespace Strata::Core::Auth
 		struct FTries
 		{
 			int Failures = 0;
-			double Last = 0;                 // when the last failure was
-			std::shared_ptr<std::mutex> One; // attempts on one key are checked one at a time
+			int Inside = 0;  // attempts that arrived and are not answered yet
+			double Last = 0; // the moment the last attempt to arrive could start
+			std::mutex One;  // attempts on one key are checked one at a time
 		};
 		std::mutex GMu;
-		std::unordered_map<std::string, FTries> GTries;
+		std::unordered_map<std::string, std::shared_ptr<FTries>> GTries;
 		int GWaiting[2] = {0, 0}; // others, known browsers
 		double RealNow()
 		{
@@ -62,44 +63,68 @@ namespace Strata::Core::Auth
 		std::function<void(double)> GSleep = RealSleep;
 		std::atomic<uint64_t> GChecks{0};
 		size_t GMostKeys = MostKeys;
+		double GSwept = 0; // when the table was last read through for what is over
 		constexpr double ForgetAfter = 15 * 60;
+		constexpr double SweepEvery = 60;
 
-		// What has been tried for `Key` so far. The caller holds GMu. The table does not grow without
-		// end: a key that is not in it yet takes the place of the one that failed longest ago.
-		FTries& TriesOf(const std::string& Key)
+		// What has been tried for `Key` so far. The caller holds GMu. Failures are never dropped
+		// while their quarter of an hour runs, however many other logins are tried meanwhile: once
+		// the table holds GMostKeys it is read through, a minute apart at the least, and what is
+		// over goes. What can be in it at once is bounded by how many passwords the server can
+		// check in a quarter of an hour.
+		std::shared_ptr<FTries> TriesOf(const std::string& Key, double At)
 		{
-			if (!GTries.contains(Key) && GTries.size() >= GMostKeys)
+			if (!GTries.contains(Key) && GTries.size() >= GMostKeys && At - GSwept > SweepEvery) // untested (without "GTries.size() >= GMostKeys"; > as >=): reading the table through sooner only takes longer
 			{
-				GTries.erase(std::ranges::min_element(GTries, {}, [](const auto& Entry)
+				GSwept = At;
+				// Never one that is being checked: it arrived a moment ago.
+				std::erase_if(GTries, [At](const auto& Entry)
 				{
-					return Entry.second.Last;
-				}));
+					return At - Entry.second->Last > ForgetAfter; // untested (> as >=): the very second it is over does not matter
+				});
 			}
-			return GTries[Key];
+			std::shared_ptr<FTries>& Tries = GTries[Key];
+			if (!Tries)
+			{
+				Tries = std::make_shared<FTries>();
+			}
+			return Tries;
 		}
 
-		// Runs one password check for `Key` after the delay its earlier failures earned. The delay
-		// is fixed when the attempt arrives, so failures that come in meanwhile cannot make it
-		// longer: someone guessing at a login cannot keep its owner out. Nothing: too many attempts
-		// were already waiting, and the check did not run.
+		// An attempt on `Key` is over: it no longer waits inside, and its outcome is counted. A
+		// right password forgets the failures before it.
+		void Finished(const std::string& Key, FTries& Tries, bool bOk)
+		{
+			std::lock_guard Lock(GMu);
+			--Tries.Inside;
+			Tries.Failures = bOk ? 0 : Tries.Failures + 1;
+			if (bOk && !Tries.Inside) // untested (without "!Tries.Inside"): needs a right password to land while a wrong one still waits its turn
+			{
+				GTries.erase(Key);
+			}
+		}
+
+		// Runs one password check for `Key` after the delay earned by its earlier failures and by
+		// the attempts that arrived before this one and are not answered yet: guesses sent together
+		// wait one behind the other, as if each of the others had failed. The delay is fixed when
+		// the attempt arrives, so what comes in after it cannot make it longer: someone guessing at
+		// a login cannot keep its owner out. Nothing: too many attempts were already waiting, and
+		// the check did not run.
 		std::optional<bool> Slowed(const std::string& Key, bool bKnown, const std::function<bool()>& Check)
 		{
 			double Wait = 0;
-			std::shared_ptr<std::mutex> One;
+			std::shared_ptr<FTries> Tries;
 			{
 				std::lock_guard Lock(GMu);
 				const double At = GNow();
-				FTries& Tries = TriesOf(Key);
-				if (At - Tries.Last > ForgetAfter)
+				Tries = TriesOf(Key, At);
+				if (At - Tries->Last > ForgetAfter)
 				{
-					Tries.Failures = 0;
+					Tries->Failures = 0;
 				}
-				Wait = Tries.Failures ? Tries.Last + std::min(std::ldexp(1.0, std::min(Tries.Failures - 1, 10)), LongestWait) - At : 0;
-				if (!Tries.One)
-				{
-					Tries.One = std::make_shared<std::mutex>();
-				}
-				One = Tries.One;
+				const int Before = Tries->Failures + Tries->Inside;
+				const double Start = Before ? std::max(At, Tries->Last + std::min(std::ldexp(1.0, std::min(Before - 1, 10)), LongestWait)) : At;
+				Wait = Start - At;
 				if (Wait > 0)
 				{
 					if (GWaiting[bKnown] >= MostWaiting)
@@ -108,6 +133,8 @@ namespace Strata::Core::Auth
 					}
 					++GWaiting[bKnown];
 				}
+				Tries->Last = Start;
+				++Tries->Inside;
 			}
 			if (Wait > 0)
 			{
@@ -125,21 +152,17 @@ namespace Strata::Core::Auth
 				--GWaiting[bKnown];
 			}
 			bool bOk = false;
+			try
 			{
-				std::lock_guard Turn(*One);
+				std::lock_guard Turn(Tries->One);
 				bOk = Check();
 			}
-			std::lock_guard Lock(GMu);
-			if (bOk)
+			catch (...) // untested: a check throws only when the database fails under it
 			{
-				GTries.erase(Key);
+				Finished(Key, *Tries, false); // untested: as above. A check that could not be made counts as one that failed
+				throw;                        // untested: as above
 			}
-			else
-			{
-				FTries& Tries = TriesOf(Key);
-				++Tries.Failures;
-				Tries.Last = GNow();
-			}
+			Finished(Key, *Tries, bOk);
 			return bOk;
 		}
 
@@ -247,7 +270,14 @@ namespace Strata::Core::Auth
 		GNow = NowFn ? std::move(NowFn) : RealNow;
 		GSleep = SleepFn ? std::move(SleepFn) : RealSleep;
 		GMostKeys = Most;
+		GSwept = 0;
 		GTries.clear();
+	}
+
+	size_t SlowedKeys()
+	{
+		std::lock_guard Lock(GMu);
+		return GTries.size();
 	}
 
 	uint64_t PasswordChecks()
@@ -328,7 +358,7 @@ namespace Strata::Core::Auth
 		const std::string Name = Lower(Login);
 		// A browser that logged in as this user before has a counter of its own, so a flood of
 		// wrong guesses from elsewhere does not delay the user at their own browser.
-		std::string Key = "login\n" + Name;
+		std::string Key = "login\n" + Crypto::Sha256Hex(Name); // untested: any text that tells logins apart does; this one is as short for a name of any length
 		st_id OldDevice = 0;
 		{
 			FSystem Sys;

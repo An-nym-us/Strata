@@ -79,14 +79,19 @@ msgid "Author"
 msgstr "Auteur"
 
 #: model mail.message
+msgctxt "mail.message,field.named"
+msgid "Named"
+msgstr "Personnes citées, telles qu'écrites"
+
+#: model mail.message
 msgctxt "mail.message,field.mentions"
 msgid "Mentions"
 msgstr "Personnes citées"
 
 #: model mail.message
 msgctxt "mail.message,help.mentions"
-msgid "The people the text names: their numbers and names."
-msgstr "Les personnes que le texte cite : leurs numéros et leurs noms."
+msgid "The people the text names, of those the reader may see: their numbers and names."
+msgstr "Les personnes que le texte cite, parmi celles que le lecteur peut voir : leurs numéros et leurs noms."
 
 #: model mail.message
 msgctxt "mail.message,field.activity"

@@ -158,6 +158,31 @@ static const FArea GArea("storage", {}, []
 		W.Store->Commit();
 	});
 
+	Run("transactions: an environment lent another's works inside it, on what waited there, and what it did is read afterwards", [&]
+	{
+		Begin({});
+		auto Handle = Host::NewEnv();
+		Strata::FEnv Env(Handle.get());
+		Core::FEnv* Mine = Core::Owner(Env.Raw());
+		// A role's full name is worked out from its name and stored: until then it waits where the name was written.
+		const FRecordset One = Base::Create(Env["res.groups"], Env.Vals({{"name", "first"}}));
+		Base::Write(One, Env.Vals({{"name", "second"}})); // waits in this environment
+		{
+			Core::FEnv Other(Mine->Db);
+			const Strata::FEnv Theirs(&Other.Abi);
+			Core::Lend(*Mine, Other, [&]
+			{
+				const FRecordset Found = Base::Search(Theirs["res.groups"], FDomain{{"full_name", ST_EQ, "second"}});
+				CHECK(Found.Num() == 1 && Found.Id() == One.Id());
+				Base::Write(Found, Theirs.Vals({{"name", "third"}})); // waits in the other one
+			});
+		}
+		CHECK_EQ(std::string(One.Get("name").AsStr()), std::string("third"));
+		CHECK_EQ(Base::Search(Env["res.groups"], FDomain{{"full_name", ST_EQ, "third"}}).Num(), 1u);
+		Env.Rollback();
+		CHECK(One.Exists().IsEmpty()); // one transaction: the lender's
+	});
+
 	Run("storage: links that wait go into their own tables, each way round", [&]
 	{
 		FStoreWorld W;

@@ -490,6 +490,28 @@ namespace Strata::Core
 		}
 	}
 
+	void FDatabase::FreeServicesGone()
+	{
+		std::set<const FServiceDef*> Declared;
+		for (const auto& [Name, Service] : Reg->Services)
+		{
+			Declared.insert(Service);
+		}
+		std::lock_guard Lock(Rt().SharedMu);
+		std::erase_if(Services.Made, [&](const auto& One)
+		{
+			if (Declared.count(One.first))
+			{
+				return false;
+			}
+			if (One.first->Free) // untested: an app written with the headers always gives one; the interface allows none
+			{
+				One.first->Free(One.second);
+			}
+			return true;
+		});
+	}
+
 	// ---- runtime -----------------------------------------------------------------------
 
 	FRuntime::FRuntime()
@@ -654,6 +676,15 @@ namespace Strata::Core
 		return Was;
 	}
 
+	void FRuntime::PutBack(const std::string& Name, FAppDef* Older)
+	{
+		Newer[Name] = std::exchange(ByName[Name], Older);
+		for (const FAppDef::FFile& Table : Older->Texts)
+		{ // where the newer version worded a text differently, the older one's own wording is the one it asks with
+			AddTexts(*this, Table.Name, Table.Bytes);
+		}
+	}
+
 	// The database is kept in memory unless Host::Open() chose other storage first.
 	FDatabase& FRuntime::Db()
 	{
@@ -682,6 +713,17 @@ namespace Strata::Core
 		return Store->Connect();
 	}
 
+	IStore& FDatabase::Awake()
+	{
+		if (!Store->Alive()) // untested (always so): a new connection every time would only take longer
+		{
+			Store = Store->Connect();
+			std::lock_guard Lock(PoolMu);
+			Idle.clear();
+		}
+		return *Store;
+	}
+
 	void FDatabase::GiveBack(std::unique_ptr<IStore> Connection)
 	{
 		constexpr size_t KeptIdle = 8; // more than this are closed instead of kept waiting
@@ -696,20 +738,10 @@ namespace Strata::Core
 		}
 	}
 
-	void FDatabase::Rebuild(const std::set<std::string>& Want)
+	// A table for every model that holds records, with its columns, indexes and rules.
+	static void EnsureTables(IStore& Store, const FRegistry& Next)
 	{
-		std::vector<FAppDef*> Order = Rt().Order(Want);
-		auto Next = std::make_shared<FRegistry>();
-		for (FAppDef* AppDef : Order)
-		{
-			Next->Apps.push_back(AppDef);
-			for (const FModelDef& ModelDef : AppDef->Models)
-			{
-				Next->Add(ModelDef);
-			}
-		}
-		Next->Setup();
-		for (const auto& Model : Next->Models)
+		for (const auto& Model : Next.Models)
 		{
 			if (Model->bAbstract)
 			{
@@ -723,12 +755,12 @@ namespace Strata::Core
 					Cols.push_back({Field.Column, Field.Type, Field.Required(), Field.Digits});
 				}
 			}
-			Store->EnsureTable(Model->Table, Cols);
+			Store.EnsureTable(Model->Table, Cols);
 			for (const FField& Field : Model->Fields)
 			{
 				if (Field.bIndex && !Field.bInherited && Field.Stored() && !IsMany(Field.Type))
 				{
-					Store->EnsureIndex(Model->Table, Field.Column);
+					Store.EnsureIndex(Model->Table, Field.Column);
 				}
 			}
 			std::vector<FStoreConstraint> Rules;
@@ -736,9 +768,14 @@ namespace Strata::Core
 			{
 				Rules.push_back(Rule.Store);
 			}
-			Store->EnsureConstraints(Model->Table, Rules);
+			Store.EnsureConstraints(Model->Table, Rules);
 		}
-		for (const auto& Model : Next->Models)
+	}
+
+	// The link tables of lists, and the references between tables: none is made to a record that is not there.
+	static void EnsureLinks(IStore& Store, const FRegistry& Next)
+	{
+		for (const auto& Model : Next.Models)
 		{
 			if (Model->bAbstract)
 			{
@@ -748,33 +785,38 @@ namespace Strata::Core
 			{
 				if (!Field.bInherited && Field.Type == ST_F_MANY2MANY && !Field.Computed())
 				{
-					Store->EnsureRelation(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2});
+					Store.EnsureRelation(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2});
 					// The links go with the records on either side, and none is made to a record that is not there.
-					Store->EnsureReference(Field.RelTable, Field.RelCol1, Model->Table, ST_OD_CASCADE);
-					Store->EnsureReference(Field.RelTable, Field.RelCol2, Field.Co->Table, ST_OD_CASCADE);
+					Store.EnsureReference(Field.RelTable, Field.RelCol1, Model->Table, ST_OD_CASCADE); // untested: a record's own links are taken away with it by BaseUnlink already; this is the database's second guard
+					Store.EnsureReference(Field.RelTable, Field.RelCol2, Field.Co->Table, ST_OD_CASCADE);
 				}
 			}
 		}
-		for (const auto& Model : Next->Models)
+		for (const auto& Model : Next.Models)
 		{
 			for (const auto& [Owner, Slot] : Model->Referrers)
 			{
 				if (Owner->IsLogField(static_cast<int>(Slot)))
 				{ // who made and changed a record: always somebody who is there, and cleared when a user is deleted (BaseUnlink),
 					// so that not every row of every table pays PostgreSQL for two checks (the owner's decision, 2026-12-11)
-					Store->DropReference(Owner->Table, Owner->Fields[Slot].Column);
+					Store.DropReference(Owner->Table, Owner->Fields[Slot].Column); // untested: only a database from before that decision has such a check to drop
 					continue;
 				}
-				Store->EnsureReference(Owner->Table, Owner->Fields[Slot].Column, Model->Table, Owner->Fields[Slot].Ondelete);
+				Store.EnsureReference(Owner->Table, Owner->Fields[Slot].Column, Model->Table, Owner->Fields[Slot].Ondelete);
 				// Finding the records that point at one (an order's lines, what a delete touches) must not read the whole table.
 				// Not for create_uid and write_uid, as in Odoo: every table has them, every insert would pay for two
 				// more indexes, and users are archived rather than deleted.
-				Store->EnsureIndex(Owner->Table, Owner->Fields[Slot].Column);
+				Store.EnsureIndex(Owner->Table, Owner->Fields[Slot].Column); // untested: an index only makes the finding faster
 			}
 		}
+	}
+
+	// Notes on each model the records that switched-off apps' data files made in it.
+	static void MarkOffRecords(IStore& Store, const FRegistry& Next, const std::set<std::string>& Off)
+	{
 		// What switched-off apps' data files put in the models that stay (views that change other apps'
 		// screens, menus, actions, jobs, records) is kept out of every search until they are back.
-		const FModelClass* ExternalIds = Next->Get(Intern("ir.model.data"));
+		const FModelClass* ExternalIds = Next.Get(Intern("ir.model.data"));
 		if (!Off.empty() && ExternalIds)
 		{
 			FStoreTerm OffApps;
@@ -788,15 +830,34 @@ namespace Strata::Core
 				OffApps.Parts.push_back(std::move(One));
 			}
 			// access: none, the system reads which records switched-off apps made
-			for (const std::vector<FVal>& Row : Store->Read(ExternalIds->Table, Store->Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
+			for (const std::vector<FVal>& Row : Store.Read(ExternalIds->Table, Store.Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
 			{
-				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next->Get(Intern(Row[0].Text())) : nullptr;
+				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next.Get(Intern(Row[0].Text())) : nullptr;
 				if (Model && Model != ExternalIds)
 				{
 					Model->OffRecords.push_back(static_cast<st_id>(Row[1].IntValue));
 				}
 			}
 		}
+	}
+
+	void FDatabase::Rebuild(const std::set<std::string>& Want)
+	{
+		Awake(); // it may have waited for days since the last change of apps
+		std::vector<FAppDef*> Order = Rt().Order(Want);
+		auto Next = std::make_shared<FRegistry>();
+		for (FAppDef* AppDef : Order)
+		{
+			Next->Apps.push_back(AppDef);
+			for (const FModelDef& ModelDef : AppDef->Models)
+			{
+				Next->Add(ModelDef);
+			}
+		}
+		Next->Setup();
+		EnsureTables(*Store, *Next);
+		EnsureLinks(*Store, *Next);
+		MarkOffRecords(*Store, *Next, Off);
 		// Everything succeeded: swap. Environments already open keep the old registry.
 		for (FAppDef* AppDef : Order)
 		{
@@ -813,6 +874,7 @@ namespace Strata::Core
 		Staying.insert(Off.begin(), Off.end());
 		Store->SaveApps(Staying);
 		Reg = std::move(Next);
+		FreeServicesGone();
 		++AccessGen; // the models and the rules apps declare changed: every user's access is worked out again
 		Installed = Want;
 	}
@@ -1265,21 +1327,25 @@ namespace Strata::Host
 					throw FError("app '" + App + "' is still needed by '" + Other + "'");
 				}
 			}
-			{ // a hook that fails keeps the app as it is: what it had to put away is still there
-				Core::FEnv Env(&Database);
-				RunHooks(Env, *Runtime.ByName[App], ST_HOOK_UNINSTALL);
-				Env.Commit();
-			}
 			const std::set<std::string> Before = Database.Installed;
 			std::set<std::string> Want = Before;
 			Want.erase(App);
+			// The app's own hook and the taking away of its records are one transaction: when either
+			// fails the app is as it was, with nothing its hook did. The hook works with the classes
+			// the app is part of, which this environment keeps; what follows works without them.
+			Core::FEnv WithApp(&Database);
 			try
 			{
-				Database.Rebuild(Want);                      // stored data is kept; only the models and behaviour go away
-				DropAppData(Database, *Runtime.ByName[App]); // but what its data files put in models that stay goes with it
+				Database.Rebuild(Want); // stored data is kept; only the models and behaviour go away
+				RunHooks(WithApp, *Runtime.ByName[App], ST_HOOK_UNINSTALL);
+				Core::FEnv Without(&Database);
+				Lend(WithApp, Without, [&]
+				{ DropAppRecords(Without, *Runtime.ByName[App]); }); // what its data files put in models that stay goes with it
+				WithApp.Commit();
 			}
 			catch (...)
 			{
+				WithApp.Rollback();
 				Database.Rebuild(Before);
 				throw;
 			}
@@ -1372,7 +1438,7 @@ namespace Strata::Host
 			{ // the older libraries go on; the newer ones still wait
 				for (const auto& [Name, Older] : Was)
 				{
-					Runtime.Newer[Name] = std::exchange(Runtime.ByName[Name], Older);
+					Runtime.PutBack(Name, Older);
 				}
 				Database.Rebuild(Before);
 				throw;
@@ -1533,6 +1599,24 @@ namespace Strata::Host
 		return Ran;
 	}
 
+	// A database just opened with the apps `Want`, of which it had `Had` the last time: apps new
+	// to it get their data, apps whose version moved on are upgraded, and what a removal that was
+	// cut short left behind goes.
+	static void SyncOpened(FRuntime& Runtime, const std::set<std::string>& Want, const std::set<std::string>& Had)
+	{
+		DropLeftovers(*Runtime.Database);
+		FSync What;
+		for (const std::string& Name : Want)
+		{
+			// untested (without "!Had.empty()"; without "Name != "base""): in a new database every app is set up as new anyway, and base is in every list
+			if (!Had.empty() && Name != "base" && !Had.count(Name))
+			{
+				What.Fresh.insert(Name); // installed along: an installed app has come to need it
+			}
+		}
+		SyncApps(*Runtime.Database, Runtime.Order(Want), What);
+	}
+
 	bool Open(const std::string& Storage, std::string& Err)
 	{
 		try
@@ -1570,16 +1654,8 @@ namespace Strata::Host
 			Fresh->Rebuild(Want);
 			Runtime.Database = std::move(Fresh);
 			try
-			{ // apps new to this database get their data; apps whose version moved on are upgraded
-				FSync What;
-				for (const std::string& Name : Want)
-				{
-					if (!Had.empty() && Name != "base" && !Had.count(Name))
-					{
-						What.Fresh.insert(Name); // installed along: an installed app has come to need it
-					}
-				}
-				SyncApps(*Runtime.Database, Runtime.Order(Want), What);
+			{
+				SyncOpened(Runtime, Want, Had);
 			}
 			catch (...)
 			{

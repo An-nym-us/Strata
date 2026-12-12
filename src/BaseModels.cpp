@@ -91,7 +91,7 @@ namespace Strata::Core
 					continue;
 				}
 				st_value Value{};
-				if (const FVal* FromContext = Env->Ctx(Field.ContextDefault))
+				if (const FVal* FromContext = ContextDefault(Env, Model, Field))
 				{
 					Value = FromContext->View();
 				}
@@ -767,7 +767,10 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			KeepSystemUser(Self, nullptr);
-			return Self.Super();
+			const Strata::FEnv Env = Self.Env();
+			const bool bDone = Self.Super();
+			RequireAdministrator(Env);
+			return bDone;
 		});
 		FModelBuilder(ModelDefOf(App, "res.partner")).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 		{

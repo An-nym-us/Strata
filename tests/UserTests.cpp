@@ -8,6 +8,20 @@ STRATA_STATIC_APP(AppTunder, "__tunder", "1.0", "")
 {
 }
 
+// Roles of four kinds: one that only adds, one that forbids, one built on that, and one for sharing.
+STRATA_STATIC_APP(AppTnewrole, "tnewrole", "1.0", "")
+{
+	App.Data("security/roles.xml", R"(<odoo>
+    <record id="role_plain" model="res.groups"><field name="name">Plain</field><field name="implied_ids" eval="[Command.link(ref('base.group_user'))]"/></record>
+    <record id="role_no" model="res.groups"><field name="name">No new contacts</field></record>
+    <record id="role_on_no" model="res.groups"><field name="name">Built on no</field><field name="implied_ids" eval="[Command.link(ref('role_no'))]"/></record>
+    <record id="role_share" model="res.groups"><field name="name">Sharing</field><field name="share" eval="True"/></record>
+    <record id="role_blind" model="res.groups"><field name="name">Blind</field><field name="forbid_rule_ids" eval="[Command.link(ref('base.res_partner_rule'))]"/></record>
+    <record id="role_less" model="res.groups"><field name="name">Less</field><field name="implied_ids" eval="[Command.link(ref('base.group_user'))]"/><field name="remove_rule_ids" eval="[Command.link(ref('base.res_company_rule_employee'))]"/></record>
+    <record id="no_new_contacts" model="ir.model.access"><field name="name">no new contacts</field><field name="model_id" ref="base.model_res_partner"/><field name="group_id" ref="role_no"/><field name="perm_create" eval="True"/><field name="mode">forbid</field></record>
+</odoo>)");
+}
+
 static void UserTests()
 {
 
@@ -109,6 +123,130 @@ static void UserTests()
 		CHECK(!Env.Ref("base.user_admin").Get("must_change_password").AsBool());
 		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User")); // from base's file: follows it
 		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived()).Num(), 2u);                        // no second system user
+	});
+
+	Run("an upgrade gives the administrator the roles it brings, except any that could take something away", [&]
+	{
+		Begin({"tnewrole"});
+		const FStrings Roles{"role_plain", "role_no", "role_on_no", "role_share", "role_blind", "role_less"};
+		const auto Held = [&]
+		{
+			FStrings Out;
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const std::vector<st_id> Has = Env.Ref("base.user_admin").Related("group_ids").Ids();
+			for (const std::string& Role : Roles)
+			{
+				if (std::find(Has.begin(), Has.end(), Env.Ref("tnewrole." + Role).Id()) != Has.end())
+				{
+					Out.push_back(Role);
+				}
+			}
+			return Out;
+		};
+		CHECK_EQ(Held(), FStrings{}); // an install gives what its files say, and these say nothing
+		std::string Err;
+		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		CHECK_EQ(Held(), FStrings{}); // roles that were there before the upgrade are not news
+		{                             // as if the version before had none of them
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			std::vector<st_id> Theirs;
+			for (const std::string& Role : Roles)
+			{
+				Theirs.push_back(Env.Ref("tnewrole." + Role).Id());
+			}
+			Base::Unlink(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "tnewrole"}} && (FDomain{{"model", ST_EQ, "res.groups"}} || FDomain{{"model", ST_EQ, "ir.model.access"}})));
+			Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"name", ST_EQ, "no new contacts"}}));
+			Base::Unlink(Env["res.groups"].Browse(Theirs));
+			Env.Commit();
+		}
+		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		CHECK_EQ(Held(), FStrings{"role_plain"});
+		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		CHECK_EQ(Held(), FStrings{"role_plain"}); // and the others are not news the next time
+	});
+
+	Run("nobody locks everyone out: the last active user with the Settings role keeps it, stays active and stays", [&]
+	{
+		CHECK(Start(Storage("lastadmin")));
+		st_id Admin = 2; // not a constant: the ways below take its address, and a constant has none of its own in a lambda
+		constexpr const char* Nobody = "This would leave nobody to administer the database";
+		st_id Settings = 0, Bea = 0, Chief = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Settings = Env.Ref("base.group_system").Id();
+			Bea = Base::Create(Env["res.users"], Env.Vals({{"name", "Bea"}, {"login", "bea"}, {"group_ids", FValue::Ids({Env.Ref("base.group_erp_manager").Id()})}})).Id();
+			Chief = Base::Create(Env["res.groups"], Env.Vals({{"name", "Chief"}, {"implied_ids", FValue::Ids({Settings})}})).Id();
+			Env.Commit();
+		}
+		// Each way of losing the administrator, by the administrator: allowed or not, and undone either way.
+		const std::vector<std::pair<const char*, std::function<void(FEnv&)>>> Ways{
+			{"gives up the role", [&](FEnv& Env)
+		{ Base::Write(Env["res.users"].Browse({Admin}), Env.Vals({{"group_ids", FValue::Ids(&Settings, 1, ST_IDS_REMOVE)}})); }},
+			{"is taken off the role", [&](FEnv& Env)
+		{ Base::Write(Env["res.groups"].Browse({Settings}), Env.Vals({{"user_ids", FValue::Ids(&Admin, 1, ST_IDS_REMOVE)}})); }},
+			{"is archived", [&](FEnv& Env)
+		{ Base::Write(Env["res.users"].Browse({Admin}), Env.Vals({{"active", false}})); }},
+			{"is deleted", [&](FEnv& Env)
+		{ Base::Unlink(Env["res.users"].Browse({Admin})); }},
+		};
+		const auto Refused = [&](st_id Who)
+		{
+			FStrings Out;
+			for (const auto& [What, Do] : Ways)
+			{
+				auto Handle = Who ? Host::NewEnvAs(Who) : Host::NewEnv();
+				FEnv Env(Handle.get());
+				try
+				{
+					Env.Atomic([&]
+					{ Do(Env); });
+				}
+				catch (const FError& Error)
+				{
+					CHECK(Has(Error.what(), Nobody));
+					Out.push_back(What);
+				}
+				Env.Rollback();
+			}
+			return Out;
+		};
+		const FStrings All{"gives up the role", "is taken off the role", "is archived", "is deleted"};
+		CHECK_EQ(Refused(Admin), All);    // the only one there is
+		CHECK_EQ(Refused(Bea), All);      // and not by someone else who manages users either
+		CHECK_EQ(Refused(0), FStrings{}); // the system's own work is not held to it
+		const auto AsSystem = [&](const std::function<void(FEnv&)>& Do)
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Do(Env);
+			Env.Commit();
+		};
+		// An archived second administrator is none; an active one is, and then the first may go.
+		AsSystem([&](FEnv& Env)
+		{ Base::Write(Env["res.users"].Browse({Bea}), Env.Vals({{"group_ids", FValue::Ids(&Settings, 1, ST_IDS_ADD)}, {"active", false}})); });
+		CHECK_EQ(Refused(Admin), All);
+		AsSystem([&](FEnv& Env)
+		{ Base::Write(Env["res.users"].Browse({Bea}), Env.Vals({{"active", true}})); });
+		CHECK_EQ(Refused(Admin), FStrings{});
+		// Holding a role built on Settings counts as holding it; such a role is then not deleted or built on less.
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({Bea}), Env.Vals({{"group_ids", FValue::Ids(&Settings, 1, ST_IDS_REMOVE)}}));
+			Base::Write(Env["res.users"].Browse({Admin}), Env.Vals({{"group_ids", FValue::Ids({Chief})}}));
+		});
+		auto Handle = Host::NewEnvAs(Admin);
+		FEnv Env(Handle.get());
+		CHECK_ERROR(Nobody, Env.Atomic([&]
+		{ Base::Unlink(Env["res.groups"].Browse({Chief})); }));
+		CHECK_ERROR(Nobody, Env.Atomic([&]
+		{ Base::Write(Env["res.groups"].Browse({Chief}), Env.Vals({{"implied_ids", FValue::Ids(std::vector<st_id>{})}})); }));
+		CHECK_ERROR(Nobody, Env.Atomic([&]
+		{ Base::Write(Env["res.users"].Browse({Admin}), Env.Vals({{"group_ids", FValue::Ids(std::vector<st_id>{})}})); }));
+		Base::Write(Env["res.users"].Browse({Bea}), Env.Vals({{"group_ids", FValue::Ids(&Chief, 1, ST_IDS_ADD)}}));
+		Base::Write(Env["res.users"].Browse({Admin}), Env.Vals({{"group_ids", FValue::Ids(std::vector<st_id>{})}})); // bea holds it now
 	});
 
 	Run("create_uid and write_uid name the user who did the work; what a caller gives for them is ignored", [&]
@@ -598,7 +736,7 @@ static void UserTests()
 	});
 }
 
-static const FArea GArea("users", {}, []
+static const FArea GArea("users", {&AppTnewrole}, []
 {
 	UserTests();
 });

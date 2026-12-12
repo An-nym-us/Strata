@@ -145,6 +145,7 @@ namespace Strata::Core
 			std::string App, File;
 			std::set<std::string> Seen;                                           // "app.id" of every record the files gave
 			std::unordered_map<std::string, std::pair<std::string, st_id>> Known; // external id: (model, record)
+			std::vector<st_id> NewRoles;                                          // the roles the files gave that the database did not have
 
 			[[noreturn]] void Fail(const std::string& Why) const
 			{
@@ -715,6 +716,10 @@ namespace Strata::Core
 			{
 				RecordId = Base::Create(Records, Values).Id();
 				Base::Create(Load.Sdk["ir.model.data"], Load.Sdk.Vals({{"module", Full.substr(0, Dot)}, {"name", Full.substr(Dot + 1)}, {"model", Model->NameS}, {"res_id", static_cast<int64_t>(RecordId)}}));
+				if (Model->NameS == "res.groups")
+				{
+					Load.NewRoles.push_back(RecordId);
+				}
 			}
 			Load.Known[Full] = {Model->NameS, RecordId};
 		}
@@ -1394,7 +1399,7 @@ namespace Strata::Core
 
 	bool PythonToJson(std::string_view Source, std::string& Json)
 	{
-		FLoad Nobody{nullptr, Strata::FEnv(nullptr), std::string(), std::string(), {}, {}};
+		FLoad Nobody{nullptr, Strata::FEnv(nullptr), std::string(), std::string(), {}, {}, {}};
 		try
 		{
 			Json = PyJson(FPyReader(Nobody, Source).Whole());
@@ -1408,7 +1413,7 @@ namespace Strata::Core
 
 	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes)
 	{
-		FLoad Load{&Env, Strata::FEnv(&Env.Abi), App, std::string(), {}, {}};
+		FLoad Load{&Env, Strata::FEnv(&Env.Abi), App, std::string(), {}, {}, {}};
 		LoadFile(Load, {File, Bytes});
 	}
 
@@ -1498,108 +1503,160 @@ namespace Strata::Core
 		}
 	}
 
-	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const FSync& What)
+	namespace
 	{
-		FEnv Env(&Database);
-		const Strata::FEnv Sdk(&Env.Abi);
-		try
+		// What ir.module.module says of the apps: the row of each, its state and its version.
+		struct FAppRows
 		{
-			const FRecordset Modules = Sdk["ir.module.module"];
+			FRecordset Modules;
 			std::unordered_map<std::string, st_id> Rows;
 			std::unordered_map<std::string, std::pair<std::string, std::string>> Stored; // name: (state, version)
-			const FRecordset All = Base::Search(Modules, FDomain());
+		};
+
+		FAppRows AppRows(const Strata::FEnv& Sdk)
+		{
+			FAppRows Out{Sdk["ir.module.module"], {}, {}};
+			const FRecordset All = Base::Search(Out.Modules, FDomain());
 			for (uint32_t Index = 0; Index < All.Num(); ++Index)
 			{
 				const FRecordset Row = All[Index];
 				const std::string Name(Row.Get("name").AsStr());
-				Rows[Name] = Row.Id();
-				Stored[Name] = {std::string(Row.Get("state").AsStr()), std::string(Row.Get("latest_version").AsStr())};
+				Out.Rows[Name] = Row.Id();
+				Out.Stored[Name] = {std::string(Row.Get("state").AsStr()), std::string(Row.Get("latest_version").AsStr())};
 			}
-			std::set<std::string> Installed;
-			for (FAppDef* App : Order)
+			return Out;
+		}
+
+		// The app's own steps from the version the database has, `From`, up to the app's, the oldest first.
+		void RunSteps(FEnv& Env, const FAppDef& App, const std::string& From)
+		{
+			std::vector<FAppDef::FMigration> Steps = App.Migrations;
+			std::stable_sort(Steps.begin(), Steps.end(), [](const FAppDef::FMigration& Left, const FAppDef::FMigration& Right)
+			{ return CompareVersions(Left.Version, Right.Version) < 0; }); // untested (< as <=): only two steps of one version could show it
+			for (const FAppDef::FMigration& Step : Steps)
 			{
-				Installed.insert(App->Name);
-				const auto Had = Stored.find(App->Name);
-				const bool bNew = Had == Stored.end() || Had->second.first != "installed";
-				const bool bOlder = !bNew && CompareVersions(Had->second.second, App->Version) < 0;
-				// A database without users (a new one, or one made before there were users) gets the
-				// system user with base. Until it exists, what is made names no one as its maker.
-				const bool bNoUsers = App->Name == "base" && NeedsBaseUsers(Sdk);
-				if (!bNew && !bOlder && !What.Upgrade.count(App->Name) && !What.Fresh.count(App->Name) && !bNoUsers)
+				if (CompareVersions(Step.Version, From) <= 0 || CompareVersions(Step.Version, App.Version) > 0)
 				{
 					continue;
 				}
-				if (bNoUsers)
-				{
-					Env.SetWho(FPrincipal{0, true});
-				}
-				if (bOlder)
-				{
-					std::vector<FAppDef::FMigration> Steps = App->Migrations;
-					std::stable_sort(Steps.begin(), Steps.end(), [](const FAppDef::FMigration& Left, const FAppDef::FMigration& Right)
-					{ return CompareVersions(Left.Version, Right.Version) < 0; });
-					for (const FAppDef::FMigration& Step : Steps)
-					{
-						if (CompareVersions(Step.Version, Had->second.second) <= 0 || CompareVersions(Step.Version, App->Version) > 0)
-						{
-							continue;
-						}
-						RunOwn(Env, Step.Fn, "app '" + App->Name + "', the step to version " + Step.Version);
-					}
-				}
-				FillComputed(Env, App->Name, What.Before);
-				FLoad Load{&Env, Sdk, App->Name, std::string(), {}, {}};
-				ReflectModels(Load);
-				LoadAppData(Load, *App);
-				ReflectRules(Load, *App);
-				SyncSettings(Env, *App);
-				if (!bNew)
-				{
-					DropUnseen(Load, false);
-				}
-				else if (App->Name == "base")
-				{
-					BaseFirstInstall(Sdk);
-				}
-				if (bNoUsers)
-				{
-					BaseUsers(Env); // the uid is 1 again from here
-				}
-				const FVals Values = Sdk.Vals({{"name", App->Name}, {"shortdesc", App->Summary}, {"summary", App->Summary}, {"state", "installed"}, {"latest_version", App->Version}});
-				if (Had == Stored.end())
-				{
-					Base::Create(Modules, Values);
-				}
-				else
-				{
-					Base::Write(Modules.Browse({Rows[App->Name]}), Values);
-				}
-				if (What.Fresh.count(App->Name))
-				{
-					RunHooks(Env, *App, ST_HOOK_INSTALL);
-				}
+				RunOwn(Env, Step.Fn, "app '" + App.Name + "', the step to version " + Step.Version);
 			}
-			for (size_t At = 0; What.bReady && At < Order.size(); ++At)
+		}
+
+		// The administrator gets the roles an upgrade brought (the owner, 2026-12-12), but none that
+		// could take something away from them: a role that forbids or removes, one for sharing, or
+		// one built on such a role.
+		void GiveNewRoles(const FLoad& Load)
+		{
+			for (const st_id Role : Load.NewRoles)
 			{
-				RunHooks(Env, *Order[At], ST_HOOK_READY);
+				if (RoleOnlyAdds(Load.Sdk, Role))
+				{
+					Base::Write(Load.Sdk.Ref("base.user_admin", false), Load.Sdk.Vals({{"group_ids", FValue::Ids(&Role, 1, ST_IDS_ADD)}}));
+				}
 			}
-			// Apps that are mounted but not installed are listed too, so a client can offer them.
+		}
+
+		// One app of the database brought in line with its code: the steps of an upgrade, its models,
+		// data files, rules and settings, and its row. Nothing, when it is installed in this version
+		// and nobody asked for it.
+		void SyncApp(FEnv& Env, const Strata::FEnv& Sdk, const FAppDef& App, const FAppRows& Apps, const FSync& What)
+		{
+			const auto Had = Apps.Stored.find(App.Name);
+			const bool bNew = Had == Apps.Stored.end() || Had->second.first != "installed"; // untested (without "Had == Apps.Stored.end()"): the row that is not there would be read
+			const bool bOlder = !bNew && CompareVersions(Had->second.second, App.Version) < 0;
+			// A database without users (a new one, or one made before there were users) gets the
+			// system user with base. Until it exists, what is made names no one as its maker.
+			const bool bNoUsers = App.Name == "base" && NeedsBaseUsers(Sdk); // untested (without "App.Name == "base""): by the time another app is set up, base has made the users
+			// untested (without "!bNoUsers"): only a database from before there were users is set up already and has none
+			if (!bNew && !bOlder && !What.Upgrade.count(App.Name) && !What.Fresh.count(App.Name) && !bNoUsers)
+			{
+				return;
+			}
+			if (bNoUsers)
+			{
+				Env.SetWho(FPrincipal{0, true});
+			}
+			if (bOlder)
+			{
+				RunSteps(Env, App, Had->second.second);
+			}
+			FillComputed(Env, App.Name, What.Before);
+			FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}, {}};
+			ReflectModels(Load);
+			LoadAppData(Load, App);
+			ReflectRules(Load, App);
+			SyncSettings(Env, App);
+			if (!bNew)
+			{
+				DropUnseen(Load, false);
+				GiveNewRoles(Load);
+			}
+			else if (App.Name == "base")
+			{
+				BaseFirstInstall(Sdk);
+			}
+			if (bNoUsers)
+			{
+				BaseUsers(Env); // the uid is 1 again from here
+			}
+			const FVals Values = Sdk.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "installed"}, {"latest_version", App.Version}});
+			if (Had == Apps.Stored.end())
+			{
+				Base::Create(Apps.Modules, Values);
+			}
+			else
+			{
+				Base::Write(Apps.Modules.Browse({Apps.Rows.at(App.Name)}), Values);
+			}
+			// Its own row says whether it was ever set up to the end: an app listed as installed whose
+			// setting-up was cut short (the server stopped half way) is set up as a new one.
+			if (What.Fresh.count(App.Name) || bNew)
+			{
+				RunHooks(Env, App, ST_HOOK_INSTALL);
+			}
+		}
+
+		// Apps that are mounted but not installed are listed too, so a client can offer them.
+		void ListOthers(const FDatabase& Database, const Strata::FEnv& Sdk, const FAppRows& Apps, const std::set<std::string>& Installed)
+		{
 			for (const FAppDef& App : Rt().Apps)
 			{
 				if (!Rt().IsMounted(App) || Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}
-				const auto Had = Stored.find(App.Name);
-				if (Had == Stored.end())
+				const auto Had = Apps.Stored.find(App.Name);
+				if (Had == Apps.Stored.end())
 				{
-					Base::Create(Modules, Sdk.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "uninstalled"}}));
+					Base::Create(Apps.Modules, Sdk.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "uninstalled"}}));
 				}
 				else if (Had->second.first == "installed")
 				{
-					Base::Write(Modules.Browse({Rows[App.Name]}), Sdk.Vals({{"state", "uninstalled"}}));
+					Base::Write(Apps.Modules.Browse({Apps.Rows.at(App.Name)}), Sdk.Vals({{"state", "uninstalled"}}));
 				}
 			}
+		}
+	} // namespace
+
+	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const FSync& What)
+	{
+		FEnv Env(&Database);
+		const Strata::FEnv Sdk(&Env.Abi);
+		try
+		{
+			const FAppRows Apps = AppRows(Sdk);
+			std::set<std::string> Installed;
+			for (const FAppDef* App : Order)
+			{
+				Installed.insert(App->Name);
+				SyncApp(Env, Sdk, *App, Apps, What);
+			}
+			for (size_t At = 0; What.bReady && At < Order.size(); ++At)
+			{
+				RunHooks(Env, *Order[At], ST_HOOK_READY);
+			}
+			ListOthers(Database, Sdk, Apps, Installed);
 			Env.Commit();
 		}
 		catch (...)
@@ -1704,34 +1761,39 @@ namespace Strata::Core
 		return Out;
 	}
 
-	void DropAppData(FDatabase& Database, const FAppDef& App)
+	void DropAppRecords(FEnv& Env, const FAppDef& App)
+	{
+		const Strata::FEnv Sdk(&Env.Abi);
+		FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}, {}};
+		DropRules(Load, App);
+		DropSettings(Env, App.Name);
+		DropUnseen(Load, true);
+		const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
+		if (!Row.IsEmpty())
+		{
+			Base::Write(Row, Sdk.Vals({{"state", "uninstalled"}}));
+		}
+	}
+
+	void DropLeftovers(FDatabase& Database)
 	{
 		FEnv Env(&Database);
 		const Strata::FEnv Sdk(&Env.Abi);
-		try
+		const FRecordset Rows = Base::Search(Sdk["ir.module.module"], FDomain{{"state", ST_EQ, "installed"}});
+		for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 		{
-			FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}};
-			DropRules(Load, App);
-			DropSettings(Env, App.Name);
-			DropUnseen(Load, true);
-			const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
-			if (!Row.IsEmpty())
+			const std::string Name(Rows[Index].Get("name").AsStr());
+			if (Database.Installed.count(Name) || Database.Off.count(Name))
 			{
-				Base::Write(Row, Sdk.Vals({{"state", "uninstalled"}}));
+				continue;
 			}
-			Env.Commit();
+			// Its library may be gone as well: what goes under its name needs the name alone.
+			const auto Mounted = Rt().ByName.find(Name);
+			FAppDef Gone;
+			Gone.Name = Name; // untested: used only when the library has gone too, and a test's apps are always there
+			DropAppRecords(Env, Mounted == Rt().ByName.end() ? Gone : *Mounted->second);
 		}
-		catch (...)
-		{
-			try
-			{
-				Env.Rollback();
-			}
-			catch (...)
-			{
-			}
-			throw;
-		}
+		Env.Commit();
 	}
 
 } // namespace Strata::Core

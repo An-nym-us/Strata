@@ -295,27 +295,101 @@ static void LoginTests()
 		CHECK_EQ(In("sal", "a guess").Status, 401);
 		const auto Began = std::chrono::steady_clock::now();
 		CHECK_EQ(In("sal", "a guess").Status, 401);
-		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() > 0.9);
+		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() > 0.5); // a second from when the guess before it began
 	});
 
-	Run("logins: the failures of so many logins are kept and no more; the one that failed longest ago makes room", [&]
+	Run("logins: guesses at other logins, however many, make room for none whose quarter of an hour still runs", [&]
 	{
 		FLoginWorld W;
-		W.OwnClock(3);
+		W.OwnClock(2); // from two logins on, what is over is looked for
 		for (const char* Login : {"one", "two", "three", "four"})
 		{
 			CHECK_EQ(In(Login, "a guess").Status, 401);
 			W.Time += 0.125;
 		}
 		CHECK(W.Waits.empty());
-		CHECK_EQ(In("one", "a guess").Status, 401); // was forgotten for four; two goes now
-		CHECK(W.Waits.empty());
-		CHECK_EQ(In("three", "a guess").Status, 401); // still known, and stays so
-		CHECK(W.Waits == (std::vector<double>{0.75}));
-		CHECK_EQ(In("two", "a guess").Status, 401); // four goes, which failed before one did
-		CHECK_EQ(W.Waits.size(), size_t(1));
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(4));
+		CHECK_EQ(In("one", "a guess").Status, 401); // not forgotten for the others
+		CHECK(W.Waits == (std::vector<double>{0.5}));
+		W.Time += 15 * 60 - 0.25; // the others' time is over, one's is not
+		CHECK_EQ(In("five", "a guess").Status, 401);
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(2));
+		W.Time += 0.5; // now one's is over too, but the table was read through less than a minute ago
+		CHECK_EQ(In("six", "a guess").Status, 401);
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(3));
+		W.Time += 60;
+		CHECK_EQ(In("seven", "a guess").Status, 401);
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(3)); // five, six, seven
+		W.Time += 16 * 60;
+		W.Waits.clear();
+		CHECK_EQ(In("five", "a guess").Status, 401); // a login that is in the table is no reason to read through it
+		CHECK(W.Waits.empty() && Core::Auth::SlowedKeys() == 3);
+		W.OwnClock(1); // the tests' clock starts over, and so does what is remembered
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(0));
+		W.Time = 1000;
 		CHECK_EQ(In("one", "a guess").Status, 401);
-		CHECK(W.Waits == (std::vector<double>{0.75, 0.25}));
+		W.Time += 16 * 60;
+		CHECK_EQ(In("two", "a guess").Status, 401);
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(1));
+		W.OwnClock();
+	});
+
+	Run("logins: guesses that arrive together wait one behind the other, as if each of the others had failed", [&]
+	{
+		FLoginWorld W;
+		std::mutex Mu;
+		std::condition_variable Go;
+		bool bOpen = false;
+		std::vector<double> Waits;
+		std::atomic<int> Busy{0}, Refused{0};
+		Core::Auth::SetClock([]
+		{ return 5000.0; },
+		                     [&](double Wait)
+		{
+			std::unique_lock Lock(Mu);
+			Waits.push_back(Wait);
+			Go.wait(Lock, [&]
+			{ return bOpen; });
+		});
+		const auto Sleeping = [&]
+		{
+			std::lock_guard Lock(Mu);
+			return Waits.size();
+		};
+		std::vector<std::thread> Threads;
+		for (int Index = 0; Index < 6; ++Index) // nobody has guessed at nia before
+		{
+			Threads.emplace_back([&]
+			{
+				const int Status = In("nia", "a guess").Status;
+				Busy += Status == 503;
+				Refused += Status == 401;
+			});
+		}
+		for (int Tries = 0; Tries < 4000 && (Sleeping() < 4 || Busy < 1 || Refused < 1); ++Tries)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		CHECK_EQ(Refused.load(), 1); // one went ahead; the rest of a burst is not that many guesses for free
+		CHECK_EQ(Busy.load(), 1);
+		{
+			std::lock_guard Lock(Mu);
+			std::ranges::sort(Waits);
+			CHECK(Waits == (std::vector<double>{1, 3, 7, 15}));
+			bOpen = true;
+		}
+		Go.notify_all();
+		for (std::thread& Thread : Threads)
+		{
+			Thread.join();
+		}
+		CHECK_EQ(Refused.load(), 5);
+		// The right password at that moment is in the same line, and ends the count for who comes after.
+		W.OwnClock();
+		W.Time = 6000;
+		CHECK_EQ(In("nia", NiaPw).Status, 200);
+		CHECK_EQ(Core::Auth::SlowedKeys(), size_t(0));
+		W.OwnClock();
 	});
 
 	Run("logins: what reached the tables some other way lets nobody in who may not", [&]

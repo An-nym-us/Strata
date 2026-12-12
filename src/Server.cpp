@@ -2179,6 +2179,26 @@ namespace Strata::Server
 
 		FJson ActOn(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In);
 
+		// The context a request gave, in force for as long as this lives, and marked as the
+		// request's own (FEnv::Asked): what it says is the sender's choice, not the server's.
+		struct FAskedContext
+		{
+			Core::FEnv* Env;
+			size_t Was;
+			uint32_t Mark;
+			FAskedContext(Core::FEnv* Of, const FVals& Values) : Env(Of), Was(Of->Asked), Mark(GApi->context_push(Of->Raw(), Values.Raw()))
+			{
+				Env->Asked = Mark;
+			}
+			FAskedContext(const FAskedContext&) = delete;
+			FAskedContext& operator=(const FAskedContext&) = delete;
+			~FAskedContext()
+			{
+				Env->Asked = Was; // untested: only a batch whose next call's own code sets a default in the same place would show it
+				GApi->context_pop(Env->Raw(), Mark);
+			}
+		};
+
 		// Any action may come with "context": what travels with the work, as in Odoo
 		// ({"active_test": false, "default_partner_id": 7, "date": "2026-01-31"}).
 		FJson Act(FRequest& Rq, FModelClass* Model, const std::string& Action, const FJson& In)
@@ -2199,21 +2219,17 @@ namespace Strata::Server
 				{ // who a request is for is its session's business alone
 					Fail(403, "\"" + Item.key() + "\" cannot be given in the context: a request works for the user who is logged in");
 				}
+				if (Item.key() == "tracking_disable")
+				{ // only the server's own code and apps may keep a change out of a record's history
+					Fail(403, "\"tracking_disable\" cannot be given in the context: what changes is always noted");
+				}
 				if (Item.value().is_array() || Item.value().is_object())
 				{
 					continue; // lists and objects in a context are for the client; allowed_company_ids alone is read, below
 				}
 				Values.Set(Item.key(), FValue(Loose(Rq, Item.value(), "\"" + Item.key() + "\" in the context")));
 			}
-			struct FPushed
-			{
-				st_env* Env;
-				uint32_t Mark;
-				~FPushed()
-				{
-					GApi->context_pop(Env, Mark);
-				}
-			} Pushed{Rq.Env->Raw(), GApi->context_push(Rq.Env->Raw(), Values.Raw())};
+			const FAskedContext Pushed(Rq.Env, Values);
 			struct FWorking
 			{ // the companies the request worked in before this action said its own
 				Core::FEnv* Env;

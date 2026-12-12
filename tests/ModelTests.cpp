@@ -62,6 +62,10 @@ struct FTTask : TModel<FTTask>
 	STRATA_METHOD("_default_priority", DefaultPriority)
 	int64_t DefaultPriority_Implementation()
 	{
+		if (Env().Context("t_no_priority").AsBool())
+		{
+			throw FError("no priority can be worked out");
+		}
 		return 3;
 	}
 };
@@ -851,6 +855,10 @@ static void FieldTests()
 		FTTask Open = Tasks.Create({{"name", "Open"}});
 		FTTask Done = Tasks.Create({{"name", "Done"}, {"priority", 9}, {"due", "2020-01-01"}});
 		CHECK(Open.Due == Today() + 7 && Open.Priority == 3 && Open.Active); // from the methods
+		{
+			const FContextScope Scope = Env.WithContext({{"t_no_priority", true}});
+			CHECK_ERROR("no priority can be worked out", Tasks.Create({{"name", "No default"}})); // a default that fails stops the create
+		}
 		CHECK(Done.Due == FDateValue::Of(2020, 1, 1) && Done.Priority == 9); // a given value wins
 		Done.Active = false;
 		CHECK_EQ(NamesOf(Tasks.Search(FDomain())), (FStrings{"Open"}));

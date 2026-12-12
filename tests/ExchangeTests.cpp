@@ -574,7 +574,11 @@ static void WordTests()
 		CHECK_EQ(W.Import({"id", "name"}, FRows{{"mine.trip", "T"}})["created"], 1);
 		const auto Stop = [&](const char* Xid)
 		{ return On(W.Nia, "t.stop", "import", {{"fields", {"id", "name"}}, {"rows", FRows{{Xid, "S"}}}, {"mode", "save"}}).Body; };
-		CHECK(Has(Stop("mine.trip").dump(), "'mine.trip' is taken") && Has(Stop("lines.hidden").dump(), "'lines.hidden' is taken"));
+		// The same words for each, and for an id that is none: they do not say that there is a record out of reach.
+		for (const char* Xid : {"mine.trip", "lines.hidden", "mine.", ".trip"})
+		{
+			CHECK(Has(Stop(Xid).dump(), (std::string("The external id '") + Xid + "' cannot be used").c_str()));
+		}
 		const FJsonDoc Gone = On(W.Admin, "t.trip", "search", {{"domain", FRows{{"name", "=", "T"}}}}).Body["ids"];
 		CHECK_EQ(On(W.Admin, "t.trip", "unlink", {{"ids", Gone}}).Status, 200);
 		CHECK_EQ(Stop("mine.trip")["created"], 1);
@@ -779,8 +783,8 @@ static void ImportTests()
 		const FJsonDoc First = W.Read({W.Trip}, {"city_id", "city_ids", "paid", "name"})[0];
 		CHECK(First["city_id"].is_null() && First["city_ids"].empty() && First["paid"] == false && First["name"] == "First");
 		// One that is another model's, one in an app's name, a record there is not.
-		CHECK(W.Import({"id", "name"}, FRows{{"base.main_company", "X"}}).dump().find("is taken") != std::string::npos);
-		CHECK(W.Import({"id", "name"}, FRows{{"texchange.mine", "X"}}).dump().find("is taken") != std::string::npos);
+		CHECK(W.Import({"id", "name"}, FRows{{"base.main_company", "X"}}).dump().find("cannot be used") != std::string::npos);
+		CHECK(W.Import({"id", "name"}, FRows{{"texchange.mine", "X"}}).dump().find("cannot be used") != std::string::npos);
 		CHECK_EQ(W.Import({".id", "name"}, FRows{{"99999", "X"}})["saved"], false);
 		const FJsonDoc Lines = On(W.Admin, "t.stop", "search", {{"domain", {{"trip_id", "=", W.Trip}}}}).Body["ids"];
 		CHECK_EQ(W.Import({".id", "stop_ids/.id", "stop_ids/minutes"}, FRows{{std::to_string(W.Trip), Lines[0].dump(), "55"}, {"", "", ""}})["saved"], true);

@@ -28,7 +28,7 @@ static void WireTests()
 		CHECK(!LogIn("sal", SalPw).empty()); // and the password is what it was
 
 		// A7: a request works for the user who is logged in, in a company of theirs.
-		for (const char* Forged : {R"({"context": {"uid": 1}})", R"({"context": {"su": true}})", R"({"context": {"superuser": true}})", R"({"context": {"company_id": 99999}})"})
+		for (const char* Forged : {R"({"context": {"uid": 1}})", R"({"context": {"su": true}})", R"({"context": {"superuser": true}})", R"({"context": {"tracking_disable": true}})", R"({"context": {"company_id": 99999}})"})
 		{
 			CHECK_EQ(On(Sal, "sale.order", "search", J(Forged)).Status, 403);
 		}

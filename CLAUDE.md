@@ -18,6 +18,9 @@ Three rules keep this project from growing by repetition. They apply to every ch
   from its name has a comment above it saying what it does. The index is made from these and nothing else.
 - C++ is in Unreal Engine style and formatted by `.clang-format`; the index reads the code line by line
   and depends on that formatting.
+- A function is 60 lines at the most, from its declaration to its closing brace (test cases apart). The
+  ones that were longer when the rule came are listed in `tools/long-functions.txt`; a function that is
+  touched is split until it fits, and `node tools/check.mjs --shorter` then takes it off the list.
 
 ## Tests: only those that notice something
 
@@ -47,7 +50,7 @@ The quick checks: the index is current, no file names the computer it was writte
 with the code and have not lost a section, every app's files are listed and translated, host code reads
 storage directly only where a comment starting `// access:` says which access check covers it, the server's files
 never make the system's environment (a request is always a user's), no block of code
-is written twice, the C++ is formatted, the client's unit tests pass. `--all` adds the client build, the
+is written twice, the C++ is formatted, no function is longer than 60 lines but the listed old ones, the client's unit tests pass. `--all` adds the client build, the
 C++ build and tests (in memory, on PostgreSQL when `STRATA_PG_ROOT` and `STRATA_TEST_POSTGRES` are set),
 that some test notices every changed line of C++ being broken, every screen of the client opened in a real browser as
 each kind of user, that the translation files hold the texts the code has now, the whole suite again under the address and
