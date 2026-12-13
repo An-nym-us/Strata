@@ -550,6 +550,60 @@ static void BoardTests()
 		{ CHECK_ERROR("groups are ordered by what they are grouped by", Env["project.task"].ReadGroup(FDomain().OrderBy("name"), {"state"}, {"__count"})); });
 	});
 
+	Run("project: uninstalled, nothing of it is left in the database, and what others keep is untouched", [&]
+	{
+		const std::string Storage = GPostgres.empty() ? std::string("memory") : FreshSchema("wholegone");
+		CHECK(Start(Storage));
+		CHECK(Install({"contacts"}));
+		const auto Stored = [&](const char* Table)
+		{ return StoredColumns(Storage, Table); };
+		const FStrings PartnerBefore = Stored("res_partner");
+		int64_t Ids = 0;
+		AsSystem([&](FEnv& Env)
+		{ Ids = Base::SearchCount(Env["ir.model.data"], FDomain{}); });
+		CHECK(Install({"project"}));
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Task = Base::Create(Env["project.task"], Env.Vals({{"name", "Paint it"}, {"user_ids", FValue::Ids({2})}}));
+			FIrModelData::Assign(Env, "__export__.one_task", Task);
+			CHECK(Base::SearchCount(Env["mail.notification"], FDomain{{"res_model", ST_EQ, "project.task"}}) > 0);
+			Base::Create(Env["res.partner"], Env.Vals({{"name", "Stays"}}));
+			Env.Commit();
+		});
+		std::vector<Host::FDeletedRecords> Deleted;
+		std::string Why;
+		CHECK(Host::WhatUninstallDeletes("project", Deleted, Why));
+		const auto Task = std::find_if(Deleted.begin(), Deleted.end(), [](const Host::FDeletedRecords& One)
+		{ return One.Model == "project.task"; });
+		CHECK(Task != Deleted.end() && Task->Description == "Task" && Task->Count == 1);
+		CHECK(std::none_of(Deleted.begin(), Deleted.end(), [](const Host::FDeletedRecords& One)
+		{ return One.Model == "res.partner" || One.Model == "mail.notification"; }));
+		if (!GPostgres.empty())
+		{
+			CHECK(!Stored("project_task").empty() && !Stored("project_task_message").empty());
+		}
+		CHECK(Host::Uninstall("project", Why));
+		CHECK_EQ(Why, std::string());
+		CHECK_EQ(Stored("res_partner"), PartnerBefore); // the columns it added are gone, and no other
+		for (const char* Table : {"project_task", "project_project", "project_task_message", "project_tags"})
+		{
+			CHECK_EQ(Stored(Table), FStrings{});
+		}
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain{{"res_model", ST_LIKE, "project"}}), 0);
+			CHECK_EQ(Base::SearchCount(Env["ir.model.data"], FDomain{}), Ids);
+			CHECK_EQ(Base::SearchCount(Env["ir.model"], FDomain{{"model", ST_LIKE, "project."}}), 0);
+			CHECK_EQ(Base::SearchCount(Env["res.partner"], FDomain{{"name", ST_EQ, "Stays"}}), 1);
+		});
+		CHECK(Install({"project"}));
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK_EQ(Base::SearchCount(Env["project.task"], FDomain{}.WithArchived()), 0);
+			CHECK(!Base::Create(Env["project.task"], Env.Vals({{"name", "A new one"}})).IsEmpty());
+		});
+	});
+
 	Run("project: a read-only field is not set from outside, on any way a value comes in", [&]
 	{
 		const FProjectWorld W;

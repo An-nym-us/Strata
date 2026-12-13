@@ -331,15 +331,78 @@ namespace Strata::Server
 		return Out;
 	}
 
+	// What uninstalling an app would delete, for the question that is asked first: its models that have
+	// records, with how many, the most first.
+	static FReply WhatGoes(const std::string& App)
+	{
+		std::vector<Host::FDeletedRecords> Deleted;
+		std::string Err;
+		if (!Host::WhatUninstallDeletes(App, Deleted, Err))
+		{
+			Fail(422, Err);
+		}
+		std::ranges::stable_sort(Deleted, std::ranges::greater{}, &Host::FDeletedRecords::Count);
+		FJson Out = FJson::object();
+		Out["records"] = FJson::array();
+		for (const Host::FDeletedRecords& One : Deleted)
+		{
+			if (One.Count)
+			{
+				Out["records"].push_back({{"model", One.Model}, {"description", One.Description}, {"count", One.Count}});
+			}
+		}
+		return Reply(Out);
+	}
+
+	// Uninstalling deletes all the app keeps, for good: whoever asks for it has to name the app once more.
+	static void RequireConfirmed(const std::string& App, const std::string& Body)
+	{
+		const FJson Given = FJson::parse(Body, nullptr, false);
+		if (!Given.contains("confirm") || Given["confirm"] != App)
+		{
+			Fail(422, "uninstalling '" + App + "' deletes all its records for good: confirm it with its name, {\"confirm\": \"" + App + "\"}");
+		}
+	}
+
+	// Does one thing to the apps; what it found goes into `Out`. False when it could not be done, with the reason.
+	static bool CarryOut(const std::string& Action, const std::string& App, FJson& Out, std::string& Err)
+	{
+		if (Action == "look" && App.empty())
+		{
+			std::vector<std::string> Errors; // each is in the list too, as a refused library
+			Out["found"] = Host::LookAgain(Errors);
+			return true;
+		}
+		if (!App.empty() && Action == "install")
+		{
+			return Host::Install({App}, Err);
+		}
+		if (!App.empty() && Action == "upgrade")
+		{
+			return Host::Upgrade({App}, Err);
+		}
+		if (!App.empty() && Action == "uninstall")
+		{
+			return Host::Uninstall(App, Err);
+		}
+		if (!App.empty() && Action == "run_anyway")
+		{
+			return Host::RunWeak(App, Err);
+		}
+		Fail(404, "under /api/apps there are look, <app>/install, <app>/upgrade, <app>/what_goes, <app>/uninstall and <app>/run_anyway");
+	}
+
 	// POST /api/apps/look                  looks through the folder again, for new apps and newer versions
 	// POST /api/apps/<app>/install         with the apps it needs
 	// POST /api/apps/<app>/upgrade         to the newer version that waits; without one, its data files again
-	// POST /api/apps/<app>/uninstall
+	// POST /api/apps/<app>/what_goes       what uninstalling it would delete; changes nothing
+	// POST /api/apps/<app>/uninstall       {"confirm": "<app>"}: the app and all it keeps
 	// POST /api/apps/<app>/run_anyway      a library that was refused for the protections it was built without
 	// Only for administrators (Settings), to anyone else there is no such path. A library is never
 	// taken from a request: only the folder on the server is looked at. Answers {"apps": [...], "found": [...]}.
-	FReply ChangeApps(const Core::Auth::FWho& Who, const std::string& Method, const std::vector<std::string>& Parts)
+	FReply ChangeApps(const Core::Auth::FWho& Who, const std::string& Method, const std::vector<std::string>& Parts, const std::string& Body)
 	{
+		const std::string Action = Parts.size() > 4 ? "" : Parts.back(), App = Parts.size() == 4 ? Parts[2] : "";
 		{
 			const FInside Inside;
 			const FRequest Rq(Who);
@@ -347,43 +410,23 @@ namespace Strata::Server
 			{
 				Fail(404, NoSuchPath(Parts[1]));
 			}
+			if (Method != "POST")
+			{
+				Fail(405, "use POST to change the apps");
+			}
+			if (Action == "what_goes" && !App.empty())
+			{
+				return WhatGoes(App);
+			}
 		}
-		if (Method != "POST")
+		if (Action == "uninstall" && !App.empty())
 		{
-			Fail(405, "use POST to change the apps");
+			RequireConfirmed(App, Body);
 		}
-		const std::string Action = Parts.back(), App = Parts.size() == 4 ? Parts[2] : "";
 		FJson Out = FJson::object();
 		std::string Err;
-		bool bDone = false;
 		const FAlone Alone;
-		if (Parts.size() == 3 && Action == "look")
-		{
-			std::vector<std::string> Errors; // each is in the list too, as a refused library
-			Out["found"] = Host::LookAgain(Errors);
-			bDone = true;
-		}
-		else if (Action == "install" && !App.empty())
-		{
-			bDone = Host::Install({App}, Err);
-		}
-		else if (Action == "upgrade" && !App.empty())
-		{
-			bDone = Host::Upgrade({App}, Err);
-		}
-		else if (Action == "uninstall" && !App.empty())
-		{
-			bDone = Host::Uninstall(App, Err);
-		}
-		else if (Action == "run_anyway" && !App.empty())
-		{
-			bDone = Host::RunWeak(App, Err);
-		}
-		else
-		{
-			Fail(404, "under /api/apps there are look, <app>/install, <app>/upgrade, <app>/uninstall and <app>/run_anyway");
-		}
-		if (!bDone)
+		if (!CarryOut(Action, App, Out, Err))
 		{
 			Fail(422, Err);
 		}

@@ -1,1 +1,1 @@
-<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>
+<kanban><field name="name"/><card><field name="kind"/></card></kanban>

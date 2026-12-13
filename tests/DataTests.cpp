@@ -590,13 +590,15 @@ static void DataTests()
 		CHECK(Greeted.Status == 200 && Greeted.Body["result"] == "Bonjour de l'equipe Core (7 personnes)");
 	});
 
-	Run("an app that leaves takes its data out of the models that stay; back again, it finds its own", [&]
+	Run("an app that leaves takes all its data along; back again, it starts afresh", [&]
 	{
 		Begin({"tdata"});
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
 			Base::Create(Env["ir.sequence"], Env.Vals({{"name", "Acme members"}, {"code", "t.member"}}));
+			Base::Create(Env["t.team"], Env.Vals({{"name", "Made by hand"}}));
+			Base::Write(Env.Ref("tdata.team_core"), Env.Vals({{"name", "Renamed"}}));
 			Env.Commit();
 		}
 		std::string Err;
@@ -607,7 +609,8 @@ static void DataTests()
 			CHECK(Env.Ref("tdata.seq_member", false).IsEmpty());
 			CHECK_EQ(NamesOf(Base::Search(Env["ir.sequence"], FDomain{{"code", ST_EQ, "t.member"}})), (FStrings{"Acme members"})); // made by hand: stays
 			CHECK(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "tdata"}}).Get("state").AsStr() == "uninstalled");
-			CHECK_EQ(Base::SearchCount(Env["ir.model.data"], FDomain{{"module", ST_EQ, "tdata"}, {"model", ST_EQ, "t.team"}}), int64_t(4)); // its own tables are kept
+			CHECK_EQ(Base::SearchCount(Env["ir.model.data"], FDomain{{"module", ST_EQ, "tdata"}, {"model", ST_EQ, "t.team"}}), int64_t(0));
+			CHECK_EQ(Base::SearchCount(Env["ir.model"], FDomain{{"model", ST_EQ, "t.team"}}), int64_t(0));
 		}
 		CHECK(Install({"tdata"}));
 		{
@@ -759,7 +762,18 @@ static void ViewTests()
 		// A view others build on cannot be changed so that their changes no longer fit.
 		CHECK_ERROR("view 't.team.form.budget': the element <field name=\"code\" position=\"after\"> was not found", Env.Atomic([&]
 		{ Base::Write(Env.Ref("tdata.team_form"), Env.Vals({{"arch", R"(<form><field name="name"/></form>)"}})); }));
-		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><templates><t t-name="card"><field name="kind"/></t></templates></kanban>)"}}).Type == "kanban");
+		CHECK(!Views.Create({{"name", "of no model"}, {"arch", "<form/>"}}).IsEmpty());
+		CHECK(!Views.Create({{"name", "Odoo's older word"}, {"model", "t.team"}, {"type", "list"}, {"priority", 90}, {"arch", R"(<tree><field name="name"/></tree>)"}}).IsEmpty());
+		CHECK_ERROR("it is a <tree>, but its type says 'form'", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"type", "form"}, {"arch", R"(<tree><field name="name"/></tree>)"}}); }));
+		CHECK_ERROR("it is a <form>, but its type says 'list'", Env.Atomic([&]
+		{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"type", "list"}, {"arch", R"(<form><field name="name"/></form>)"}}); }));
+		for (const char* Arch : {R"(<kanban><templates><t t-name="card"><field name="name"/></t></templates></kanban>)", R"(<kanban><card><field name="name" t-if="kind"/></card></kanban>)", R"(<form><t><field name="name"/></t></form>)", R"(<kanban><templates/></kanban>)"})
+		{
+			CHECK_ERROR("is QWeb, which Strata does not use", Env.Atomic([&]
+			{ Views.Create({{"name", "odd"}, {"model", "t.team"}, {"arch", Arch}}); }));
+		}
+		CHECK(Views.Create({{"name", "fine"}, {"model", "t.team"}, {"arch", R"(<kanban><field name="name"/><card><field name="kind"/></card></kanban>)"}}).Type == "kanban");
 		// The names a saved view mentions are looked up, never added to the names the process keeps for
 		// good: views refused one after another, each naming something new, would take memory without end.
 		CHECK_ERROR("has no field 'never_named_7c1f'", Env.Atomic([&]

@@ -570,7 +570,7 @@ static void LibraryTests()
 		CHECK_EQ(Base::Search(Env["res.partner.tag"], FDomain{{"name", ST_LIKE, "Team "}}).Num(), uint32_t(Threads));
 	});
 
-	Run("removing an app removes its behaviour and keeps the data", [&]
+	Run("removing an app removes its behaviour and its data, and leaves the others' alone", [&]
 	{
 		FShop Shop;
 		FEnv& Env = Shop.Env;
@@ -592,15 +592,9 @@ static void LibraryTests()
 		FRecordset Bob = Base::Search(Partners, FDomain{{"name", ST_EQ, "Bob"}});
 		CHECK(Bob.Num() == 1 && Base::Unlink(Bob));
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, "Bob"}}).Num(), 0u);
-		if (!GPostgres.empty())
-		{
-			// Ada's orders are still stored, though no installed app knows them. The database
-			// itself still guards them, and the refused delete takes her loyalty card with it nowhere.
-			FRecordset Cards = FEnv(Handle.get())["loyalty.card"];
-			CHECK_ERROR("database error while deleting records", Base::Unlink(Partners.Browse({AdaId})));
-			CHECK_EQ(Base::Search(Cards, FDomain{}).Num(), 1u);
-			CHECK_EQ(Partners.Browse({AdaId}).Get(Contacts::Name), std::string_view("Ada"));
-		}
+		// Ada's order went with the app, and her loyalty card, another app's, did not.
+		FRecordset Cards = FEnv(Handle.get())["loyalty.card"];
+		CHECK_EQ(Base::Search(Cards, FDomain{}).Num(), 1u);
 		FEnv(Handle.get()).Commit();
 		auto Again = Host::NewEnv();
 		CHECK_EQ(Base::Search(FEnv(Again.get())["res.partner"], FDomain{{"name", ST_EQ, "Bob"}}).Num(), 0u);

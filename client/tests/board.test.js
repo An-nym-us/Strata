@@ -109,7 +109,7 @@ test('a board takes its parts from the view', () => {
   const parts = boardParts(
     parseXml(
       `<kanban default_group_by="stage_id" highlight_color="color" quick_create="false" type="action" action="12"><field name="gone"/><progressbar field="state" colors='{"z": "success"}'/>` +
-        `<templates><t t-name="menu"><a type="open">Open</a></t><t t-name="card"><field name="name"/></t></templates></kanban>`,
+        `<menu><a type="open">Open</a></menu><card><field name="name"/></card></kanban>`,
     ),
     FIELDS,
   )

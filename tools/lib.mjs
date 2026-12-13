@@ -25,34 +25,68 @@ export function clangFormat() {
   return candidates.find((candidate) => candidate && spawnSync(candidate, ['--version'], { encoding: 'utf8' }).status === 0)
 }
 
-// The state of the project at `since` with the renames of tools/renamed.txt already made in it, as a git tree:
-// compared with that, a line in which only a name changed is the same line. Each rename is one old name and one
-// new name that nothing had before, so that nothing but a name can hide behind one: where the old state already
-// used the new name beside the old one, this fails.
-export function renamedBaseline(since) {
-  const names = read('tools/renamed.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' '))
-  const git = (args, options = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, ...options })
-  const code = git(['ls-tree', '-r', '--name-only', since]).split('\n').filter((file) => /^(src|include|apps|tests|bench)\/.*\.(cpp|h)$/.test(file))
-  const texts = new Map(code.map((file) => [file, git(['show', `${since}:${file}`]).replace(/\r\n/g, '\n')]))
-  const has = (name) => [...texts.values()].some((text) => new RegExp(`\\b${name}\\b`).test(text))
-  const now = names.filter(([old]) => has(old)) // the ones made before `since` are in it already
-  for (const [old, name] of now) {
-    if (has(name)) {
-      throw new Error(`tools/renamed.txt: '${name}' was in use before '${old}' was renamed to it; choose a name that is free`)
+// The same C++ with names changed as `wanted` says (a Map, old to new). Texts and comments are left as they are.
+export function renamedCode(text, wanted) {
+  const pattern = /R"([^\s()\\]{0,16})\([\s\S]*?\)\1"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|\b[A-Za-z_]\w*\b/g
+  return text.replace(pattern, (found) => wanted.get(found) ?? found)
+}
+
+// The renames tools/renamed.txt has and the state at `since` had not yet: [old, new, where] each; `where` is a
+// pattern for the files it is for, when a name means something else in others.
+export function renamesSince(since) {
+  const listed = (text) => text.split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
+  const before = spawnSync('git', ['show', `${since}:tools/renamed.txt`], { cwd: root, encoding: 'utf8' })
+  const old = new Set(before.status === 0 ? listed(before.stdout) : [])
+  return listed(read('tools/renamed.txt')).filter((line) => !old.has(line)).map((line) => line.split(' '))
+}
+
+// The renames among these that are for `file`, as a Map from old to new: one that names the file goes first.
+export function renamesFor(file, renames) {
+  const wanted = new Map()
+  for (const [old, name, where] of renames) {
+    if (where ? new RegExp(where).test(file) : !wanted.has(old)) {
+      wanted.set(old, name)
     }
   }
+  return wanted
+}
+
+// What stands in the way of these renames in these files ([file, text] each): a new name that a file has already.
+export function renameClashes(texts, renames) {
+  const said = []
+  for (const [file, text] of texts) {
+    const words = new Set()
+    renamedCode(text, { get: (word) => void words.add(word) })
+    for (const [old, name] of renamesFor(file, renames)) {
+      if (words.has(old) && words.has(name)) {
+        said.push(`'${name}' is in use in ${file} already, beside '${old}'`)
+      }
+    }
+  }
+  return said
+}
+
+// The state of the project at `since` with the renames made since then already in it, as a git tree: compared
+// with that, a line in which only a name changed is the same line. A new name is one its files had not yet, so that nothing but a name can hide behind one.
+export function renamedBaseline(since) {
+  const now = renamesSince(since)
   if (!now.length) {
     return since
   }
-  const wanted = new Map(now)
-  const pattern = new RegExp(`\\b(${now.map(([old]) => old).join('|')})\\b`, 'g')
+  const git = (args, options = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, ...options })
+  const code = git(['ls-tree', '-r', '--name-only', since]).split('\n').filter((file) => /^(src|include|apps|tests|bench)\/.*\.(cpp|h)$/.test(file))
+  const texts = new Map(code.map((file) => [file, git(['show', `${since}:${file}`]).replace(/\r\n/g, '\n')]))
+  const clashes = renameClashes(texts, now)
+  if (clashes.length) {
+    throw new Error(`tools/renamed.txt: ${clashes[0]}; choose a name that is free`)
+  }
   const tool = clangFormat()
   const index = join(tmpdir(), `strata-renamed-${process.pid}`)
   const env = { ...process.env, GIT_INDEX_FILE: index }
   try {
     git(['read-tree', since], { env })
     for (const [file, text] of texts) {
-      const made = text.replace(pattern, (found) => wanted.get(found))
+      const made = renamedCode(text, renamesFor(file, now))
       if (made !== text) {
         const laid = tool ? execFileSync(tool, [`--assume-filename=${join(root, file)}`], { input: made, encoding: 'utf8', maxBuffer: 1 << 28 }) : made
         const blob = git(['hash-object', '-w', '--stdin'], { input: laid }).trim()

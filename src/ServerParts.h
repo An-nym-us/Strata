@@ -249,11 +249,12 @@ namespace Strata::Server
 	// POST /api/apps/look                  looks through the folder again, for new apps and newer versions
 	// POST /api/apps/<app>/install         with the apps it needs
 	// POST /api/apps/<app>/upgrade         to the newer version that waits; without one, its data files again
-	// POST /api/apps/<app>/uninstall
+	// POST /api/apps/<app>/what_goes       what uninstalling it would delete; changes nothing
+	// POST /api/apps/<app>/uninstall       {"confirm": "<app>"}: the app and all it keeps
 	// POST /api/apps/<app>/run_anyway      a library that was refused for the protections it was built without
 	// Only for administrators (Settings), to anyone else there is no such path. A library is never
 	// taken from a request: only the folder on the server is looked at. Answers {"apps": [...], "found": [...]}.
-	FReply ChangeApps(const Core::Auth::FWho& Who, const std::string& Method, const std::vector<std::string>& Parts);
+	FReply ChangeApps(const Core::Auth::FWho& Who, const std::string& Method, const std::vector<std::string>& Parts, const std::string& Body);
 
 	FJson DoSearch(FRequest& Rq, FModelClass* Model, const FJson& In);
 

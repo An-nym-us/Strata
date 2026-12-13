@@ -312,7 +312,7 @@ namespace Strata::Server
 	const std::map<std::string, std::vector<std::string>>& Top()
 	{
 		static const std::map<std::string, std::vector<std::string>> Names{
-			{"actions", {"/<id>"}}, {"apps", {"", "/look", "/<app>/install", "/<app>/upgrade", "/<app>/uninstall", "/<app>/run_anyway"}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}, {"sheets", {"/read", "/write"}}};
+			{"actions", {"/<id>"}}, {"apps", {"", "/look", "/<app>/install", "/<app>/upgrade", "/<app>/what_goes", "/<app>/uninstall", "/<app>/run_anyway"}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}, {"sheets", {"/read", "/write"}}};
 		return Names;
 	}
 

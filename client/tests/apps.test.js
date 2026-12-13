@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-const { broughtAlong, inUse, titleOf } = await import('../src/apps.js')
+const { broughtAlong, inUse, namesApp, titleOf } = await import('../src/apps.js')
 
 test('installing an app brings what it needs and is not there yet, followed through', () => {
   const apps = [
@@ -17,4 +17,9 @@ test('installing an app brings what it needs and is not there yet, followed thro
   assert.deepEqual(broughtAlong(apps[0], apps), [])
   assert.deepEqual(apps.map(inUse), [true, false, false, true, false, false])
   assert.equal(titleOf('project_demo_more'), 'Project demo more')
+})
+
+test('apps: an app is uninstalled only when its own name was typed', () => {
+  assert.ok(namesApp('equipment', 'equipment') && namesApp(' Equipment ', 'equipment'))
+  assert.ok(!namesApp('', 'equipment') && !namesApp('equip', 'equipment') && !namesApp('sale', 'equipment'))
 })

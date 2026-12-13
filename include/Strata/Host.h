@@ -94,7 +94,16 @@ namespace Strata::Host
 	bool Open(const std::string& Storage, std::string& Err);
 	bool Close(std::string& Err); // refused while environments are open
 	bool Install(const std::vector<std::string>& Apps, std::string& Err);
+	// Takes an app away with all it keeps: its tables, the columns it added to other apps' tables, and the
+	// records its files brought. There is no way back but a backup. It is all done or, when something fails, nothing.
 	bool Uninstall(const std::string& App, std::string& Err);
+	// What Uninstall would delete: each of the app's own models and how many records it has. Changes nothing.
+	struct FDeletedRecords
+	{
+		std::string Model, Description;
+		int64_t Count = 0;
+	};
+	bool WhatUninstallDeletes(const std::string& App, std::vector<FDeletedRecords>& Deleted, std::string& Err);
 	// Loads the data files of installed apps again, and runs the migration steps
 	// of any whose stored version is older than the one mounted. A newer library
 	// that waits (LookAgain) takes over first; when that fails, the one before it

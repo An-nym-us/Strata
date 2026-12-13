@@ -97,7 +97,7 @@ export const api = {
   model: (model, action, body, quiet) => send('POST', `/models/${encodeURIComponent(model)}/${action}`, spoken(['read_group', 'export', 'import'].includes(action) ? there(body) : body), quiet),
   // The apps of the server, for administrators; what changes them ('look', 'sale/install') answers the new list.
   apps: () => send('GET', '/apps'),
-  changeApps: (what) => send('POST', `/apps/${what}`, {}),
+  changeApps: (what, body = {}) => send('POST', `/apps/${what}`, body),
   // A file the person chose, as rows of text ('read'), or rows as a file ('write').
   sheets: (action, body) => send('POST', `/sheets/${action}`, spoken(body)),
   // What a method gives, called on these records.

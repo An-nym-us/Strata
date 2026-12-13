@@ -1058,8 +1058,8 @@ A view that measures something that cannot be added up, or groups by something n
 arrows). The fields inside are what a bar and its card show. With more than 1,000 records in sight their numbers are
 shown instead, counted by the database.
 
-**A board** is a kanban view, in Odoo's XML: a `<templates>` with a `<t t-name="card">`,
-`default_group_by`, `highlight_color`, `quick_create`, `<progressbar>`. Two things on the server are for it:
+**A board** is a kanban view: its card is written in `<card>` and the menu of a card in `<menu>` (there is no QWeb:
+no layout holds code), with `default_group_by`, `highlight_color`, `quick_create`, `<progressbar>`. Two things on the server are for it:
 
 | | |
 | --- | --- |
@@ -1341,8 +1341,10 @@ The Apps screen (home, for whoever holds Settings) lists every app in the folder
 Uninstall. Nobody is logged out. A library is never taken from a browser. A newer version is a file of its own beside the
 old one (`sale-1.3.dll` beside `sale.dll`), because a library in use cannot be overwritten; it runs from the moment
 Upgrade is pressed, and the older file can go once the server has been started again. Uninstalling takes away the
-app's screens, menus and what it added to other apps; its own tables stay. Other people's open pages show the old menus
-until they are loaded again.
+app's screens, menus and what it added to other apps, and deletes its tables with all their records: the screen says how
+many of what, and asks for the app's name to be typed. There is no way back but a backup. Other people's open pages show
+the old menus until they are loaded again. (An app whose file is missing when the server starts is another matter: the
+server does not start until an administrator switches the app off, and its records are kept.)
 
 ## Use it from a host program
 
@@ -1496,7 +1498,8 @@ memory.
 | Request | Body | Answer |
 | --- | --- | --- |
 | `GET /api`, `/api/apps`, `/api/models` | | the server, its apps (administrators only), the models that are the user's |
-| `POST /api/apps/look`, `/api/apps/<app>/install`, `upgrade`, `uninstall`, `run_anyway` | `{}` | `{"apps": [...]}`, every app with its state, the version that waits and why one is refused (administrators only) |
+| `POST /api/apps/<app>/what_goes` | `{}` | `{"records": [{"model", "description", "count"}]}`: what uninstalling it would delete (administrators only) |
+| `POST /api/apps/look`, `/api/apps/<app>/install`, `upgrade`, `uninstall`, `run_anyway` | `{}`; for `uninstall`, `{"confirm": "<app>"}` | `{"apps": [...]}`, every app with its state, the version that waits and why one is refused (administrators only) |
 | `GET /api/models/<model>` | | fields (type, label, choices, ...) and methods (arguments, result) |
 | `POST /api/models/<model>/search` | `{"domain": [["name", "like", "A%"]], "order": "name desc", "offset": 0, "limit": 100, "fields": ["name"]}` | `{"ids": [...], "more": false, "records": [...]}` |
 | `POST /api/models/<model>/count` | `{"domain": [...]}` | `{"count": 42}` |

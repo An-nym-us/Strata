@@ -113,6 +113,13 @@ STRATA_STATIC_APP(AppTcoin, "tcoin", "1.0", "")
 	App.Data("views/coined.xml", R"(<odoo><record id="coined_form" model="ir.ui.view"><field name="name">t.coined.form</field><field name="model">t.coined</field><field name="arch" type="xml"><form><field name="name" help="100 %(of it"/></form></field></record></odoo>)");
 }
 
+// An app that adds a column to another's table and keeps links to its records.
+STRATA_STATIC_APP(AppTadds, "tadds", "1.0", "")
+{
+	App.Model("t.added").Field("name", Char()).Field("partner_ids", Many2many("res.partner").Relation("t_added_partner_rel", "added_id", "partner_id"));
+	App.Extend("res.partner").Field("t_rating", Integer());
+}
+
 // An app that keeps the list of apps from being written while a test says so.
 struct FKeepModule : TModel<FKeepModule>
 {
@@ -133,7 +140,7 @@ STRATA_STATIC_APP(AppTkeepOut, "tkeepout", "1.0", "")
 	App.Register<FKeepModule>();
 }
 
-static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTkeepOut}, []
+static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTadds, &AppTkeepOut}, []
 {
 	const auto Look = []
 	{
@@ -340,6 +347,58 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(Host::Installed(), Before);
 	});
 
+	Run("apps: an uninstall that fails gives back every table, column and link; one that does not leaves none", [&]
+	{
+		const std::string Storage = GPostgres.empty() ? std::string("memory") : FreshSchema("givesback");
+		CHECK(Start(Storage));
+		CHECK(Install({"tadds", "tkeepout"}));
+		st_id Person = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Person = Base::Create(Env["res.partner"], Env.Vals({{"name", "Rated"}, {"t_rating", 5}})).Id();
+			Base::Create(Env["t.added"], Env.Vals({{"name", "one"}, {"partner_ids", FValue::Ids({Person})}}));
+			Base::Create(Env["ir.ui.view"], Env.Vals({{"name", "made by hand"}, {"model", "t.added"}, {"arch", "<form><field name=\"name\"/></form>"}}));
+			Env.Commit();
+		});
+		const auto Views = [](FEnv& Env)
+		{ return Base::SearchCount(Env["ir.ui.view"], FDomain{{"name", ST_EQ, "made by hand"}}); };
+		std::string Why;
+		GFails = -1;
+		CHECK(!Host::Uninstall("tadds", Why) && Has(Why, "not written down"));
+		GFails = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK_EQ(Env["res.partner"].Browse({Person}).Get("t_rating").AsInt(), 5);
+			const FRecordset Added = Base::Search(Env["t.added"], FDomain{});
+			CHECK(Added.Num() == 1 && NamesOf(Added.Related("partner_ids")) == (FStrings{"Rated"}));
+			CHECK_EQ(Views(Env), 1);
+		});
+		CHECK(Host::Uninstall("tadds", Why));
+		if (!GPostgres.empty())
+		{
+			const FStrings Columns = StoredColumns(Storage, "res_partner");
+			CHECK(std::find(Columns.begin(), Columns.end(), "name") != Columns.end() && std::find(Columns.begin(), Columns.end(), "t_rating") == Columns.end());
+			CHECK(StoredColumns(Storage, "t_added").empty() && StoredColumns(Storage, "t_added_partner_rel").empty());
+		}
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK_EQ(Views(Env), 0);
+			CHECK_EQ(Env["res.partner"].Browse({Person}).Get("name").AsStr(), std::string_view("Rated"));
+		});
+		CHECK(Install({"tadds"})); // it starts afresh, and the same numbers mean other records
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK_EQ(Env["res.partner"].Browse({Person}).Get("t_rating").AsInt(), 0);
+			CHECK(Base::Search(Env["t.added"], FDomain{}).IsEmpty());
+			CHECK(Base::Create(Env["t.added"], Env.Vals({{"name", "two"}})).Related("partner_ids").IsEmpty());
+		});
+		// An app with models that only others build on, which keep no records themselves.
+		CHECK(Install({"mail"}));
+		std::vector<Host::FDeletedRecords> Deleted;
+		CHECK(Host::WhatUninstallDeletes("mail", Deleted, Why) && !Deleted.empty());
+		CHECK(Host::Uninstall("mail", Why));
+	});
+
 	Run("apps: a service is kept for the request, the database or the program, and freed with it", [&]
 	{
 		const int Requests = FOfRequest::Freed, Databases = FOfDatabase::Freed, Processes = FOfProcess::Freed;
@@ -524,12 +583,42 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Body, "grown")["newer"], "1.2");
 
 		// Removed, its models are gone; nothing runs on the older version any more, so the newest is the one there is.
-		Got = Change("grown/uninstall");
+		// First it is asked what goes, and the app is named once more: it is for good.
+		CHECK_EQ(Change("grown/what_goes").Body["records"], J(R"([{"model": "grown.thing", "description": "grown.thing", "count": 1}])"));
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/count", FJsonDoc::object()).Body["count"], 1);
+		CHECK(Change("grown/look").Status == 404 && Change("what_goes").Status == 404);
+		CHECK_EQ(Change("loyalty/install").Status, 200);
+		CHECK_EQ(Change("loyalty/what_goes").Body, J(R"({"records": []})")); // it keeps none yet
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", J(R"({"values": {"name": "S-what", "partner_id": 1, "line_ids": [[0, 0, {"name": "a", "price": 1}], [0, 0, {"name": "b", "price": 2}], [0, 0, {"name": "c", "price": 3}], [0, 0, {"name": "d", "price": 3}], [0, 0, {"name": "e", "price": 3}]]}})")).Status, 200);
+		CHECK_EQ(AskAs(Root, "POST", "/api/apps/thide/uninstall", J(R"({"confirm": "thide"})")).Status, 200); // it needs sale
+		for (int Number = 0; Number < 9; ++Number)
+		{ // more orders than lines, whichever of the two is looked at first
+			CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", J(R"({"values": {"name": "S-none", "partner_id": 1}})")).Status, 200);
+		}
+		const FJsonDoc Goes = Change("sale/what_goes").Body["records"];
+		CHECK(Goes.size() >= 2 && Goes[0]["count"] >= 10);
+		for (size_t Index = 0; Index < Goes.size(); ++Index)
+		{ // the most first, and none of which there is nothing
+			CHECK(Goes[Index]["count"] > 0 && (Index == 0 || Goes[Index]["count"] <= Goes[Index - 1]["count"]));
+		}
+		const auto Uninstall = [&](const std::string& App, const char* Body)
+		{ return AskAs(Root, "POST", "/api/apps/" + App + "/uninstall", J(Body)); };
+		for (const char* Body : {"{}", R"({"confirm": true})", R"({"confirm": "leaf"})", R"(["grown"])"})
+		{
+			Got = Uninstall("grown", Body);
+			CHECK(Got.Status == 422 && Has(Got.Error(), "deletes all its records for good: confirm it with its name"));
+		}
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/count", FJsonDoc::object()).Body["count"], 1);
+		const Server::FHeaders Sal = LogIn("sal", SalPw); // who does not administer is told of none of it
+		CHECK(AskAs(Sal, "POST", "/api/apps/grown/what_goes", FJsonDoc::object()).Status == 404 && AskAs(Sal, "POST", "/api/apps/grown/uninstall", J(R"({"confirm": "grown"})")).Status == 404);
+		Got = Uninstall("grown", R"({"confirm": "grown"})");
 		CHECK(AppIn(Got.Body, "grown")["state"] == "uninstalled" && AppIn(Got.Body, "grown")["version"] == "1.2" && AppIn(Got.Body, "grown")["newer"] == "");
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/search", FJsonDoc::object()).Status, 404);
-		CHECK_EQ(Change("grown/uninstall").Status, 422);
+		CHECK(Has(Uninstall("grown", R"({"confirm": "grown"})").Error(), "is not installed") && Has(Change("grown/what_goes").Error(), "is not installed"));
 		CHECK_EQ(Change("nowhere/install").Status, 422);
-		CHECK_EQ(Change("base/uninstall").Status, 422);
+		CHECK(Has(Uninstall("base", R"({"confirm": "base"})").Error(), "the base app cannot be removed") && Change("base/what_goes").Status == 422);
+		// Back again, it starts afresh: what it kept went with it.
+		CHECK_EQ(AppIn(Change("grown/install").Body, "grown")["state"], Change("grown/install").Status == 200 ? "installed" : "uninstalled");
 	});
 
 	Run("apps: of several versions in the folder the newest is mounted, whichever is read first", []
@@ -558,7 +647,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 	{
 		FLoginWorld World;
 		const Server::FHeaders Root = LogIn("admin", AdminPw);
-		const FRemote Got = AskAs(Root, "POST", "/api/apps/contacts/uninstall", FJsonDoc::object());
+		const FRemote Got = AskAs(Root, "POST", "/api/apps/contacts/uninstall", J(R"({"confirm": "contacts"})"));
 		CHECK_EQ(Got.Status, 422);
 		CHECK(Has(Got.Error(), "app 'contacts' is still needed by 'sale'"));
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Body, "contacts")["needed_by"][0], "sale");
@@ -610,7 +699,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 				std::this_thread::yield();
 			}
 			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/install", FJsonDoc::object()).Status, 200);
-			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/uninstall", FJsonDoc::object()).Status, 200);
+			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/uninstall", J(R"({"confirm": "loyalty"})")).Status, 200);
 		}
 		bStop = true;
 		for (std::thread& Person : People)

@@ -43,63 +43,6 @@ namespace Strata::Core
 		constexpr Oid OidBool = 16, OidBytea = 17, OidInt8 = 20, OidInt2 = 21, OidInt4 = 23, OidFloat4 = 700, OidFloat8 = 701, OidDate = 1082,
 					  OidTimestamp = 1114, OidTimestampTz = 1184, OidNumeric = 1700, OidJsonb = 3802;
 
-		// The column types Odoo itself uses, so a table reads the same from either side.
-		const char* SqlType(uint32_t Ftype, int Digits = -1)
-		{
-			switch (Ftype)
-			{
-				case ST_F_BOOL:
-					return "boolean";
-				case ST_F_INT:
-				case ST_F_MANY2ONE:
-					return "bigint";
-				case ST_F_FLOAT:
-					return Digits >= 0 ? "numeric" : "double precision";
-				case ST_F_MONETARY:
-					return "numeric";
-				case ST_F_DATE:
-					return "date";
-				case ST_F_DATETIME:
-					return "timestamp";
-				case ST_F_BINARY:
-					return "bytea";
-				case ST_F_JSON:
-					return "jsonb";
-				default:
-					return "text";
-			}
-		}
-
-		// Statement parameters in text form. The server works out each one's type
-		// from the column it is compared with or stored in.
-		// A value in the text form PostgreSQL reads; not for null.
-		std::string AsText(const FVal& Value)
-		{
-			switch (Value.Type)
-			{
-				case ST_BOOL:
-					return Value.IntValue ? "t" : "f";
-				case ST_INT:
-				case ST_REF:
-					return std::to_string(Value.IntValue);
-				case ST_FLOAT:
-				{ // the shortest text that names this very number: 0.1 is kept as 0.1 in a numeric column
-					char Buf[40];
-					return std::string(Buf, std::to_chars(Buf, Buf + sizeof Buf, Value.FloatValue).ptr);
-				}
-				case ST_DATE:
-					return FDateValue{Value.IntValue}.ToString();
-				case ST_DATETIME:
-					return FDatetimeValue{Value.IntValue}.ToString();
-				case ST_BYTES:
-				{ // bytea reads its bytes as hexadecimal after "\x"
-					return "\\x" + Crypto::Hex(Value.StringValue);
-				}
-				default:
-					return Value.StringValue;
-			}
-		}
-
 		struct FParams
 		{
 			std::deque<std::string> Texts;
@@ -123,7 +66,7 @@ namespace Strata::Core
 				}
 				else
 				{
-					Push(AsText(Value));
+					Push(Wire::AsText(Value));
 				}
 			}
 			// Values as a text[] literal: `ValueAt` gives each.
@@ -144,7 +87,7 @@ namespace Strata::Core
 						continue;
 					}
 					Text += '"';
-					for (char Ch : AsText(Value))
+					for (char Ch : Wire::AsText(Value))
 					{
 						if (Ch == '"' || Ch == '\\')
 						{
@@ -503,6 +446,23 @@ namespace Strata::Core
 			}
 
 			// Only what is missing is created, so a table that is already right is not locked.
+			void DeleteStored(const FStoredParts& Parts) override
+			{
+				Run("SET LOCAL lock_timeout = '10s'", "deleting an app's data"); // untested: rather than wait for ever for a table somebody works on
+				std::string Tables;
+				for (const std::string& Table : Parts.Tables)
+				{
+					Tables += (Tables.empty() ? "" : ", ") + Ident(Table);
+				}
+				if (!Tables.empty())
+				{
+					Run("DROP TABLE IF EXISTS " + Tables, "deleting an app's tables"); // all at once, since they may refer to each other; refused while a table that stays refers to one
+				}
+				for (const auto& [Table, Column] : Parts.Columns)
+				{
+					Run("ALTER TABLE " + Ident(Table) + " DROP COLUMN IF EXISTS " + Ident(Column), "deleting a column an app added");
+				}
+			}
 			void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) override
 			{
 				KnownTypes.erase(Table); // its columns may change here
@@ -527,7 +487,7 @@ namespace Strata::Core
 					}
 					for (const FColumnSpec* Column : Missing)
 					{
-						Run("ALTER TABLE " + Ident(Table) + " ADD COLUMN IF NOT EXISTS " + Ident(Column->Name) + " " + SqlType(Column->Type, Column->Digits), "adding a column");
+						Run("ALTER TABLE " + Ident(Table) + " ADD COLUMN IF NOT EXISTS " + Ident(Column->Name) + " " + Wire::SqlType(Column->Type, Column->Digits), "adding a column");
 					}
 				});
 			}
@@ -551,11 +511,11 @@ namespace Strata::Core
 					case ST_INT:
 					case ST_REF:
 					case ST_FLOAT:
-						return AsText(Value);
+						return Wire::AsText(Value);
 					case ST_DATE:
-						return "'" + AsText(Value) + "'::date";
+						return "'" + Wire::AsText(Value) + "'::date";
 					case ST_DATETIME:
-						return "'" + AsText(Value) + "'::timestamp";
+						return "'" + Wire::AsText(Value) + "'::timestamp";
 					default:
 					{
 						char* Quoted = PQescapeLiteral(Conn, Value.StringValue.data(), Value.StringValue.size());

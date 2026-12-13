@@ -141,7 +141,7 @@ ir.ui.view.mode selection: primary, extension
 ir.ui.view.model char, indexed
 ir.ui.view.name char, required
 ir.ui.view.priority integer, required
-ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, gantt, activity, qweb
+ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, gantt, activity
 ir.ui.view.write_date datetime
 ir.ui.view.write_uid link to res.users, is cleared
 loyalty.card.create_date datetime

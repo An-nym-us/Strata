@@ -579,6 +579,19 @@ static void DependencyTests()
 		CHECK(Reopen());
 		CHECK_EQ(State(), std::string("uninstalled"));
 		CHECK_EQ(Friends(), 0); // what it brought along went with it
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["ir.model"], FDomain{{"model", ST_EQ, "d.along"}}), int64_t(0));
+		}
+		CHECK(Install({"dalong"}));
+		{ // its own table went too: there is what it makes when it is installed, once
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain{}), int64_t(1));
+		}
+		std::string Err;
+		CHECK(Host::Uninstall("dalong", Err));
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		Shut();
 	});

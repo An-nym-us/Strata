@@ -685,6 +685,12 @@ namespace Strata::Core
 		}
 	}
 
+	void FDatabase::LetIdleConnectionsGo()
+	{
+		const std::lock_guard Lock(PoolMu);
+		Idle.clear(); // untested: see Uninstall
+	}
+
 	void FDatabase::GiveBack(std::unique_ptr<IStore> Connection)
 	{
 		if (!Connection || !Connection->Reusable())
@@ -801,25 +807,30 @@ namespace Strata::Core
 		}
 	}
 
+	std::shared_ptr<FRegistry> MakeRegistry(const std::set<std::string>& Apps)
+	{
+		auto Made = std::make_shared<FRegistry>();
+		for (FAppDef* AppDef : Rt().Order(Apps))
+		{
+			Made->Apps.push_back(AppDef);
+			for (const FModelDef& ModelDef : AppDef->Models)
+			{
+				Made->Add(ModelDef);
+			}
+		}
+		Made->Setup();
+		return Made;
+	}
+
 	void FDatabase::Rebuild(const std::set<std::string>& Want)
 	{
 		Awake(); // it may have waited for days since the last change of apps
-		std::vector<FAppDef*> Order = Rt().Order(Want);
-		auto Next = std::make_shared<FRegistry>();
-		for (FAppDef* AppDef : Order)
-		{
-			Next->Apps.push_back(AppDef);
-			for (const FModelDef& ModelDef : AppDef->Models)
-			{
-				Next->Add(ModelDef);
-			}
-		}
-		Next->Setup();
+		const std::shared_ptr<FRegistry> Next = MakeRegistry(Want);
 		EnsureTables(*Store, *Next);
 		EnsureLinks(*Store, *Next);
 		MarkOffRecords(*Store, *Next, Off);
 		// Everything succeeded: swap. Environments already open keep the old registry.
-		for (FAppDef* AppDef : Order)
+		for (const FAppDef* AppDef : Next->Apps)
 		{
 			for (const FSubDef& Sub : AppDef->Subs)
 			{
@@ -833,7 +844,7 @@ namespace Strata::Core
 		std::set<std::string> Staying = Want; // a switched-off app stays installed
 		Staying.insert(Off.begin(), Off.end());
 		Store->SaveApps(Staying);
-		Reg = std::move(Next);
+		Reg = Next;
 		FreeServicesGone();
 		++AccessGen; // the models and the rules apps declare changed: every user's access is worked out again
 		Installed = Want;
@@ -1251,67 +1262,6 @@ namespace Strata::Host
 			{
 				Database.Rebuild(Before); // the app does not stay half installed
 				throw;
-			}
-			return true;
-		}
-		catch (const std::exception& Exception)
-		{
-			Err = Exception.what();
-			return false;
-		}
-	}
-
-	bool Uninstall(const std::string& App, std::string& Err)
-	{
-		try
-		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
-			FDatabase& Database = Runtime.Db();
-			if (App == "base")
-			{
-				throw FError("the base app cannot be removed");
-			}
-			if (!Database.Installed.count(App))
-			{
-				throw FError("app '" + App + "' is " + (Database.Off.count(App) ? "switched off: switch it on first" : "not installed"));
-			}
-			std::set<std::string> Others = Database.Installed;
-			Others.insert(Database.Off.begin(), Database.Off.end()); // a switched-off app still needs what it needs
-			for (const std::string& Other : Others)
-			{
-				const auto It = Runtime.ByName.find(Other);
-				const std::vector<std::string> Deps = It == Runtime.ByName.end() ? std::vector<std::string>() : It->second->Depends;
-				if (std::find(Deps.begin(), Deps.end(), App) != Deps.end())
-				{
-					throw FError("app '" + App + "' is still needed by '" + Other + "'");
-				}
-			}
-			const std::set<std::string> Before = Database.Installed;
-			std::set<std::string> Want = Before;
-			Want.erase(App);
-			// The app's own hook and the taking away of its records are one transaction: when either
-			// fails the app is as it was, with nothing its hook did. The hook works with the classes
-			// the app is part of, which this environment keeps; what follows works without them.
-			Core::FEnv WithApp(&Database);
-			try
-			{
-				Database.Rebuild(Want); // stored data is kept; only the models and behaviour go away
-				RunHooks(WithApp, *Runtime.ByName[App], ST_HOOK_UNINSTALL);
-				Core::FEnv Without(&Database);
-				Lend(WithApp, Without, [&]
-				{ DropAppRecords(Without, *Runtime.ByName[App]); }); // what its data files put in models that stay goes with it
-				WithApp.Commit();
-			}
-			catch (...)
-			{
-				WithApp.Rollback();
-				Database.Rebuild(Before);
-				throw;
-			}
-			if (Runtime.Newer.count(App))
-			{ // nothing runs on the older one any more
-				Runtime.TakeNewer(App);
 			}
 			return true;
 		}

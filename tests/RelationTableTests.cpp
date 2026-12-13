@@ -121,7 +121,7 @@ static void RelationColumnTests()
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 	});
 
-	Run("a relation table kept from an app that left is not taken over under other column names", [&]
+	Run("a relation table goes with the app that made it, and another app may then use its name", [&]
 	{
 		const std::string Storage = GPostgres.empty() ? std::string("memory") : FreshSchema("relreuse");
 		CHECK(Start(Storage));
@@ -135,15 +135,20 @@ static void RelationColumnTests()
 			Env.Commit();
 		}
 		std::string Why;
-		CHECK(Host::Uninstall("trelx", Why)); // its tables stay, the link in t_any_rel too
-		CHECK(!Install({"trely"}, &Why) && Has(Why, "'t_any_rel'") && Has(Why, "(x1, x2)") && Has(Why, "(y1, y2)"));
-		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
-		CHECK(Install({"trelx"})); // the app that made the table takes it back, with its link
+		CHECK(Host::Uninstall("trelx", Why)); // its tables go, t_any_rel among them
+		CHECK(Install({"trely"}, &Why));      // it keeps the same name under columns of its own
+		CHECK(Host::Uninstall("trely", Why));
+		CHECK(Install({"trelx"}));
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
-			CHECK_EQ(NamesOf(Env["t.ra"].Browse({AId}).Related("rb_ids")), (FStrings{"B"}));
+			CHECK(Env["t.ra"].Browse({AId}).Exists().IsEmpty()); // it starts afresh
 		}
+		// A table that something else made under other columns is refused, never read as the other side.
+		Host::Close(Why);
+		const std::unique_ptr<Core::IStore> Store = Core::MakeStore(GPostgres.empty() ? std::string("memory") : FreshSchema("relother"));
+		Store->EnsureRelation({"t_any_rel", "x1", "x2"});
+		CHECK_ERROR("(x1, x2)", Store->EnsureRelation({"t_any_rel", "y1", "y2"}));
 	});
 }
 

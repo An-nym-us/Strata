@@ -265,7 +265,7 @@ static void DeclarationTests()
 		{
 			CHECK(Has(Save("<form><field name=\"tag_ids\"><" + std::string(Kind) + "><field name=\"nowhere\"/></" + Kind + "></field></form>"), "model 't.day' has no field 'nowhere'"));
 		}
-		CHECK_EQ(Save("<form><field name=\"tag_ids\"><t><field name=\"nowhere\"/></t></field></form>"), std::string()); // a template: not a view
+		CHECK_EQ(Save("<form><field name=\"tag_ids\"><div><field name=\"nowhere\"/></div></field></form>"), std::string()); // not a view
 	});
 }
 

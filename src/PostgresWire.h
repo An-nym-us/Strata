@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Core.h"
+#include "Crypto.h"
 
 #include <bit>
 #include <charconv>
@@ -13,6 +14,61 @@
 
 namespace Strata::Core::Wire
 {
+	// The column types Odoo itself uses, so a table reads the same from either side.
+	inline const char* SqlType(uint32_t Ftype, int Digits = -1)
+	{
+		switch (Ftype)
+		{
+			case ST_F_BOOL:
+				return "boolean";
+			case ST_F_INT:
+			case ST_F_MANY2ONE:
+				return "bigint";
+			case ST_F_FLOAT:
+				return Digits >= 0 ? "numeric" : "double precision";
+			case ST_F_MONETARY:
+				return "numeric";
+			case ST_F_DATE:
+				return "date";
+			case ST_F_DATETIME:
+				return "timestamp";
+			case ST_F_BINARY:
+				return "bytea";
+			case ST_F_JSON:
+				return "jsonb";
+			default:
+				return "text";
+		}
+	}
+
+	// A value in the text form PostgreSQL reads; not for null.
+	inline std::string AsText(const FVal& Value)
+	{
+		switch (Value.Type)
+		{
+			case ST_BOOL:
+				return Value.IntValue ? "t" : "f";
+			case ST_INT:
+			case ST_REF:
+				return std::to_string(Value.IntValue);
+			case ST_FLOAT:
+			{ // the shortest text that names this very number: 0.1 is kept as 0.1 in a numeric column
+				char Buf[40];
+				return std::string(Buf, std::to_chars(Buf, Buf + sizeof Buf, Value.FloatValue).ptr);
+			}
+			case ST_DATE:
+				return FDateValue{Value.IntValue}.ToString();
+			case ST_DATETIME:
+				return FDatetimeValue{Value.IntValue}.ToString();
+			case ST_BYTES:
+			{ // bytea reads its bytes as hexadecimal after "\x"
+				return "\\x" + Crypto::Hex(Value.StringValue);
+			}
+			default:
+				return Value.StringValue;
+		}
+	}
+
 	// PostgreSQL counts from 2000-01-01, Strata from 1970-01-01.
 	constexpr int64_t EpochDays = 10957, EpochMicros = EpochDays * 86400000000LL;
 

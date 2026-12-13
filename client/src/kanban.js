@@ -10,8 +10,8 @@ export const PAGE = 40 // cards a column starts with, and how many more come as 
 // What the view says: { card, menu: their elements, fields: the names it needs, groupBy, color,
 // progress: { field, tones, sum } | null, opens: the action a card opens or '', quick }.
 export function boardParts(arch, fields) {
-  const named = (name) => findAll(arch, 't').find((node) => node.attrs['t-name'] === name) || null
-  const card = named('card') || named('kanban-box') || { tag: 't', attrs: {}, children: [{ tag: 'field', attrs: { name: 'name' }, children: [] }] }
+  const part = (name) => arch.children.find((node) => node.tag === name) || null
+  const card = part('card') || { tag: 'card', attrs: {}, children: [{ tag: 'field', attrs: { name: 'name' }, children: [] }] }
   const names = new Set()
   for (const node of findAll(arch, 'field')) {
     if (Object.hasOwn(fields, node.attrs.name)) {
@@ -32,7 +32,7 @@ export function boardParts(arch, fields) {
   const off = (value) => ['0', 'false', 'False'].includes(value)
   return {
     card,
-    menu: named('menu'),
+    menu: part('menu'),
     fields: [...names],
     groupBy: arch.attrs.default_group_by || '',
     color,

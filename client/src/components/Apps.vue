@@ -7,7 +7,7 @@ import { useRouter } from 'vue-router'
 
 import { api, session } from '../api.js'
 import { colorOf } from '../appicon.js'
-import { inUse, titleOf, broughtAlong } from '../apps.js'
+import { inUse, titleOf, broughtAlong, namesApp } from '../apps.js'
 import { staggerOf } from '../motion.js'
 import { appsChanged, attempt, notify } from '../store.js'
 import { t } from '../texts.js'
@@ -21,6 +21,7 @@ export default {
     const busy = reactive({ name: '', what: '' }) // the app being changed, and how
     const done = ref('') // the app that was just changed: its card lights up
     const asking = ref(null) // { app, what }: what is asked before it is done
+    const named = ref('') // the app's name as it was typed to confirm
     const router = useRouter()
 
     const byName = (list) => [...list].sort((one, other) => titleOf(one.name).localeCompare(titleOf(other.name)))
@@ -48,10 +49,19 @@ export default {
         notify(got.found.length ? t('Found: {0}', got.found.map(titleOf).join(', ')) : t('Nothing new in the folder.'), 'ok')
       }
     }
+    // Uninstalling deletes all the app keeps: the question says what, and the app's name is typed to go on.
+    const askUninstall = async (app) => {
+      const got = await attempt(() => api.changeApps(`${app.name}/what_goes`))
+      if (got) {
+        named.value = ''
+        asking.value = { app, what: 'uninstall', records: got.records }
+      }
+    }
+    const isNamed = computed(() => Boolean(asking.value) && namesApp(named.value, asking.value.app.name))
     const change = async (app, what) => {
       asking.value = null
       Object.assign(busy, { name: app.name, what })
-      const got = await attempt(() => api.changeApps(`${app.name}/${what}`))
+      const got = await attempt(() => api.changeApps(`${app.name}/${what}`, what === 'uninstall' ? { confirm: app.name } : {}))
       if (got) {
         apps.value = byName(got.apps)
         await attempt(appsChanged)
@@ -63,7 +73,7 @@ export default {
     const along = (app) => broughtAlong(app, apps.value).map(titleOf)
     const WORKING = { install: 'Installing...', upgrade: 'Upgrading...', uninstall: 'Removing...', run_anyway: 'Trying...' }
     const STATES = { installed: 'Installed', uninstalled: 'Not installed', off: 'Switched off', refused: 'Refused' }
-    return { apps, typed, part, parts, busy, done, asking, shown, look, change, along, titleOf, colorOf, staggerOf, WORKING, STATES }
+    return { apps, typed, part, parts, busy, done, asking, named, isNamed, askUninstall, shown, look, change, along, titleOf, colorOf, staggerOf, WORKING, STATES }
   },
 }
 </script>
@@ -94,7 +104,7 @@ export default {
           <button v-if="app.newer" class="btn primary" type="button" :disabled="!!busy.what" @click="change(app, 'upgrade')">{{ t('Upgrade to {0}', app.newer) }}</button>
           <button v-else-if="app.state === 'installed'" class="btn quiet" type="button" :disabled="!!busy.what" :title="t('Reads what the app ships again: its views, menus and records.')" @click="change(app, 'upgrade')">{{ t('Upgrade') }}</button>
           <span class="grow"></span>
-          <button v-if="app.state === 'installed' && app.name !== 'base'" class="btn quiet" type="button" :disabled="!!busy.what || !!app.needed_by.length" :title="app.needed_by.length ? t('Needed by: {0}', app.needed_by.map(titleOf).join(', ')) : ''" @click="asking = { app, what: 'uninstall' }">{{ t('Uninstall') }}</button>
+          <button v-if="app.state === 'installed' && app.name !== 'base'" class="btn quiet" type="button" :disabled="!!busy.what || !!app.needed_by.length" :title="app.needed_by.length ? t('Needed by: {0}', app.needed_by.map(titleOf).join(', ')) : ''" @click="askUninstall(app)">{{ t('Uninstall') }}</button>
           <button v-if="app.weak" class="btn danger" type="button" :disabled="!!busy.what" @click="asking = { app, what: 'run_anyway' }">{{ t('Run it anyway') }}</button>
         </template>
       </footer>
@@ -103,8 +113,10 @@ export default {
   <div v-if="apps && !shown.length" class="empty">{{ t('No records match.') }}</div>
   <dialog-box v-if="asking && asking.what === 'uninstall'" :title="t('Remove {0}?', titleOf(asking.app.name))" @close="asking = null">
     <p>{{ t('Its screens, menus and what it adds to other apps go, for everybody.') }}</p>
-    <p>{{ t('Its own records stay in the database, and are there again when it is installed again.') }}</p>
-    <template #foot><span class="grow"></span><button class="btn quiet" type="button" @click="asking = null">{{ t('Cancel') }}</button><button class="btn danger" type="button" @click="change(asking.app, 'uninstall')">{{ t('Uninstall') }}</button></template>
+    <p class="goes-for-good"><b>{{ asking.records.length ? t('These records are deleted for good:') : t('It holds no records yet.') }}</b></p>
+    <ul v-if="asking.records.length" class="goes-list"><li v-for="one in asking.records" :key="one.model"><b>{{ one.count.toLocaleString() }}</b> {{ one.description }}</li></ul>
+    <label class="goes-name"><span>{{ t('Type {0} to go on', asking.app.name) }}</span><input id="uninstall-name" v-model="named" v-focus class="f-input" type="text" autocomplete="off" @keydown.enter="isNamed && change(asking.app, 'uninstall')"></label>
+    <template #foot><span class="grow"></span><button class="btn quiet" type="button" @click="asking = null">{{ t('Cancel') }}</button><button class="btn danger" type="button" :disabled="!isNamed" @click="change(asking.app, 'uninstall')">{{ t('Uninstall and delete') }}</button></template>
   </dialog-box>
   <dialog-box v-else-if="asking" :title="t('Run {0} anyway?', titleOf(asking.app.name))" @close="asking = null">
     <p>{{ asking.app.why }}</p>
@@ -113,3 +125,9 @@ export default {
   </dialog-box>
 </div>
 </template>
+
+<style>
+.goes-for-good { color: var(--danger); }
+.goes-list { margin: 0 0 14px; padding-left: 20px; max-height: 180px; overflow: auto; }
+.goes-name { display: grid; gap: 6px; }
+</style>

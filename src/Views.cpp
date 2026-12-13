@@ -760,6 +760,38 @@ namespace Strata::Core
 			return reinterpret_cast<FCache*>(Records.Raw().cache)->Env;
 		}
 
+		// Odoo's QWeb, templates whose "t-" attributes are code, is not used here (the owner, 2026-12-12: no
+		// layout holds code). A view written with it is refused, and told what to write instead.
+		void RefuseTemplateTags(const FRecordset& View, const pugi::xml_node& Top)
+		{
+			struct FFinder : pugi::xml_tree_walker
+			{
+				std::string Found;
+				bool for_each(pugi::xml_node& Node) override
+				{
+					const std::string_view Tag = Node.name();
+					if (Tag == "t" || Tag == "templates")
+					{
+						Found = "<" + std::string(Tag) + ">";
+					}
+					for (const pugi::xml_attribute& Attribute : Node.attributes())
+					{
+						if (std::string_view(Attribute.name()).starts_with("t-"))
+						{
+							Found = Attribute.name();
+						}
+					}
+					return Found.empty();
+				}
+			} Finder;
+			pugi::xml_node Node = Top;
+			Node.traverse(Finder);
+			if (!Finder.Found.empty())
+			{
+				ViewFail(View, "'" + Finder.Found + "' is QWeb, which Strata does not use: a board's card is written in <card> and its menu in <menu>, and a condition is invisible=\"...\"");
+			}
+		}
+
 		void CheckViews(TCall<void()>& Self)
 		{
 			const Strata::FEnv Env = Self.Env();
@@ -777,14 +809,15 @@ namespace Strata::Core
 				const std::string ModelName = Root.Get("model").IsNull() ? std::string() : std::string(Root.Get("model").AsStr());
 				const std::string Type = Root.Get("type").IsNull() ? std::string() : std::string(Root.Get("type").AsStr());
 				const std::string_view Tag = Doc.document_element().name();
-				if (!Type.empty() && Type != "qweb" && Tag != Type && !(Type == "list" && Tag == "tree"))
+				if (!Type.empty() && Tag != Type && !(Type == "list" && Tag == "tree"))
 				{
 					ViewFail(View, "it is a <" + std::string(Tag) + ">, but its type says '" + Type + "'");
 				}
-				if (ModelName.empty() || Type == "qweb")
+				if (ModelName.empty())
 				{
 					continue;
 				}
+				RefuseTemplateTags(View, Doc.document_element());
 				const FModelClass* Model = CoreEnv(Self)->Reg->Get(FindPermanentName(ModelName));
 				if (!Model)
 				{

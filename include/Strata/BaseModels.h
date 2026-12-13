@@ -1156,7 +1156,7 @@ namespace Strata
 		FChar Model = Char("model").Index();
 		FChar Key = Char("key").Index();
 		FInteger Priority = Integer("priority").String("Sequence").Default(16).Required();
-		FSelection Type = Selection("type", {{"list", "List"}, {"form", "Form"}, {"search", "Search"}, {"kanban", "Kanban"}, {"graph", "Graph"}, {"pivot", "Pivot"}, {"calendar", "Calendar"}, {"gantt", "Gantt"}, {"activity", "Activity"}, {"qweb", "QWeb"}}).String("View Type").Help("Taken from the view's outermost element when it is not given.");
+		FSelection Type = Selection("type", {{"list", "List"}, {"form", "Form"}, {"search", "Search"}, {"kanban", "Kanban"}, {"graph", "Graph"}, {"pivot", "Pivot"}, {"calendar", "Calendar"}, {"gantt", "Gantt"}, {"activity", "Activity"}}).String("View Type").Help("Taken from the view's outermost element when it is not given.");
 		Strata::FText ArchDb = Text("arch_db").String("Arch Blob");
 		// What data files and people write; it is kept in arch_db.
 		Strata::FText Arch = Text("arch").String("View Architecture").Compute("_compute_arch").Inverse("_inverse_arch").Depends({"arch_db"});

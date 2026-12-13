@@ -421,6 +421,35 @@ namespace Strata::Core
 				Shared->Tables[Table];
 			}
 
+			void DeleteStored(const FStoredParts& Parts) override
+			{
+				FLock Lock(Shared->Mu);
+				for (const std::string& Table : Parts.Tables)
+				{ // a model's table or a relation's: the name is in one of the two
+					if (auto Model = Shared->Tables.extract(Table); !Model.empty())
+					{
+						Remember([Table, Rows = std::move(Model.mapped())](FData& Data)
+						{ Data.Tables[Table] = Rows; });
+					}
+					if (auto Relation = Shared->Relations.extract(Table); !Relation.empty())
+					{
+						Remember([Table, Links = std::move(Relation.mapped())](FData& Data)
+						{ Data.Relations[Table] = Links; });
+					}
+				}
+				for (const auto& [Table, Column] : Parts.Columns)
+				{
+					for (auto& [Id, Row] : Shared->Tables[Table].Rows)
+					{
+						if (auto Value = Row.extract(Column); !Value.empty())
+						{
+							Remember([Table, Column, Id, Was = std::move(Value.mapped())](FData& Data)
+							{ Data.Tables[Table].Rows[Id][Column] = Was; });
+						}
+					}
+				}
+			}
+
 			void EnsureConstraints(const std::string& Table, const std::vector<FStoreConstraint>& Rules) override
 			{
 				FLock Lock(Shared->Mu);

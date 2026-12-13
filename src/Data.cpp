@@ -1098,8 +1098,8 @@ namespace Strata::Core
 
 		// The records an app's files gave before and give no more go away, newest
 		// first, with their ids. One that something still needs stays. When the app
-		// itself is leaving (`bLeaving`), records of models that left with it stay too:
-		// the tables are kept, and installing the app again finds them.
+		// itself is leaving (`bLeaving`), its own models have gone with their records (DeleteAppData);
+		// an id of one that is met here belongs to an app whose library is gone as well, and stays.
 		void DropUnseen(FLoad& Load, bool bLeaving)
 		{
 			const FRecordset Rows = Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}}.OrderBy("id", true));
@@ -1107,8 +1107,12 @@ namespace Strata::Core
 			{
 				const FRecordset Row = Rows[Index];
 				if (Load.Seen.count(Load.App + "." + std::string(Row.Get("name").AsStr())) || Row.Get("noupdate").AsBool())
-				{
-					continue; // still in the files, or made by code and not by a file
+				{ // still in the files, or made by code and not by a file: the id of a model, say, that other apps have too
+					if (bLeaving)
+					{
+						Base::Unlink(Row); // the app's name for it goes, and not what it names
+					}
+					continue;
 				}
 				const std::string ModelName(Row.Get("model").AsStr());
 				const FModelClass* Model = Load.Env->Reg->Get(MakePermanentName(ModelName));
@@ -1773,27 +1777,6 @@ namespace Strata::Core
 		{
 			Base::Write(Row, Sdk.Vals({{"state", "uninstalled"}}));
 		}
-	}
-
-	void DropLeftovers(FDatabase& Database)
-	{
-		FEnv Env(&Database);
-		const Strata::FEnv Sdk(&Env.Abi);
-		const FRecordset Rows = Base::Search(Sdk["ir.module.module"], FDomain{{"state", ST_EQ, "installed"}});
-		for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
-		{
-			const std::string Name(Rows[Index].Get("name").AsStr());
-			if (Database.Installed.count(Name) || Database.Off.count(Name))
-			{
-				continue;
-			}
-			// Its library may be gone as well: what goes under its name needs the name alone.
-			const auto Mounted = Rt().ByName.find(Name);
-			FAppDef Gone;
-			Gone.Name = Name; // untested: used only when the library has gone too, and a test's apps are always there
-			DropAppRecords(Env, Mounted == Rt().ByName.end() ? Gone : *Mounted->second);
-		}
-		Env.Commit();
 	}
 
 } // namespace Strata::Core

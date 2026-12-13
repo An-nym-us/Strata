@@ -360,6 +360,13 @@ namespace Strata::Core
 	}
 	using FIdPairs = std::vector<std::pair<st_id, st_id>>;
 
+	// Tables of a database, and columns of tables that stay (table, column): what goes when an app is uninstalled.
+	struct FStoredParts
+	{
+		std::vector<std::string> Tables;
+		std::vector<std::pair<std::string, std::string>> Columns;
+	};
+
 	struct IStore
 	{
 		virtual ~IStore() = default;
@@ -384,6 +391,8 @@ namespace Strata::Core
 			return true;
 		}
 		virtual void EnsureTable(const std::string& Table, const std::vector<FColumnSpec>& Cols) = 0;
+		// Deletes tables and columns with all they hold, as a part of the transaction that is open.
+		virtual void DeleteStored(const FStoredParts& Parts) = 0;
 		// Tells the database itself that `Column` refers to records of `Target`, so
 		// it guards the link even against changes made outside Strata.
 		virtual void EnsureReference(const std::string&, const std::string&, const std::string&, uint32_t)
@@ -1121,6 +1130,12 @@ namespace Strata::Core
 	// After an app left: its data records in the models that stay go with it, and its record
 	// rules, with the switches its code gave. In `Env`'s transaction, which the caller commits.
 	void DropAppRecords(FEnv& Env, const FAppDef& App);
+	// The classes of these apps, set up and not in use yet.
+	std::shared_ptr<FRegistry> MakeRegistry(const std::set<std::string>& Apps);
+	// The tables and columns the database has for the one set of classes and not for the other.
+	FStoredParts PartsOnlyIn(const FRegistry& With, const FRegistry& Without);
+	// Deletes what an app that left keeps in the database: `Env` works with the classes that stay, `With` has the app's too.
+	void DeleteAppData(FEnv& Env, const FRegistry& With);
 	// When a database is opened: an app the list of installed apps no longer has, whose own row
 	// still says "installed", was being removed when the server stopped, after its models went
 	// and before its records did. They go now (its record rules would otherwise hide records).
@@ -1312,6 +1327,7 @@ namespace Strata::Core
 		// its last use; the connections that waited beside it are then let go as well.
 		IStore& Awake();
 		void GiveBack(std::unique_ptr<IStore> Connection);
+		void LetIdleConnectionsGo();
 		void Rebuild(const std::set<std::string>& Want); // throws Strata::FError, leaves state untouched on failure
 	};
 

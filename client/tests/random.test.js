@@ -26,7 +26,7 @@ const XML_SEEDS = [
   `<list><field name="name"/><field name="amount" sum="Total" column_invisible="state == 'done'"/><field name="state" invisible="1"/></list>`,
   `<search><field name="name"/><filter name="draft" string="Draft" domain="[('state', '=', 'draft')]" domain-json="[[&quot;state&quot;,&quot;=&quot;,&quot;draft&quot;]]"/>` +
     `<filter name="by_state" string="State" context="{'group_by': 'state'}" context-json="{&quot;group_by&quot;:&quot;state:month&quot;}"/></search>`,
-  `<?xml version="1.0"?><!-- a comment --><kanban><templates><t t-name="card"><![CDATA[<b>raw</b>]]>&#233;&#x1F600;</t></templates></kanban>`,
+  `<?xml version="1.0"?><!-- a comment --><kanban><card><![CDATA[<b>raw</b>]]>&#233;&#x1F600;</card></kanban>`,
 ]
 const EXPR_SEEDS = [
   "state != 'draft'",

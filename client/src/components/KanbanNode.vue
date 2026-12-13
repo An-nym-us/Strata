@@ -1,6 +1,6 @@
 <script>
 // One element of a board's card, and through itself everything inside it: fields drawn by their
-// widgets, plain HTML, and conditions (invisible="...", t-if="..."), which are Python over the
+// widgets, plain HTML, and a condition (invisible="..."), which is Python over the
 // record's values. No text of a record is ever read as HTML.
 import { computed, inject } from 'vue'
 
@@ -15,7 +15,7 @@ export default {
     const board = inject('board')
     const attrs = props.node.attrs || {}
     const values = computed(() => ({ ...props.record, context: board.names.context, uid: board.names.uid }))
-    const hidden = computed(() => Boolean(props.node.tag) && (holds(attrs.invisible, values.value) || (attrs['t-if'] !== undefined && !holds(attrs['t-if'], values.value))))
+    const hidden = computed(() => Boolean(props.node.tag) && holds(attrs.invisible, values.value))
     const field = props.node.tag === 'field' ? board.fields[attrs.name] : null
     const empty = computed(() => {
       const value = props.record[attrs.name]
