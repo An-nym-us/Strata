@@ -27,6 +27,9 @@ Three rules keep this project from growing by repetition. They apply to every ch
 - A file is 1500 lines at the most (tests apart); the ones that were longer when the rule came are in
   `tools/long-files.txt` and may only shrink. Split a file by subject; what its parts share goes in a
   header of their own (`src/EnvParts.h`, `src/ServerParts.h`), not into `Core.h`.
+- **`PLAN.md` is the whole project on one page** and what the owner looks at (the board, `node tools/board.mjs`). One
+  thing is under way at a time. A new wish is written into it first; it interrupts the work only when the owner says so.
+  It is brought up to date, and the board published again, each time a step ends.
 - **What is not done is in `OPEN.md`**, written by `node tools/open.mjs` from ROADMAP.md. Open work is a tick
   box under its heading; a problem ends with `State: Open`, `Fixed` or `Kept`. Any list of what is done, open or
   next that is given to the owner is read from OPEN.md, never from memory. Run the tool after changing ROADMAP.md.

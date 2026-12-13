@@ -20,6 +20,7 @@
 //              those listed in tools/long-functions.txt, which were when the rule came: none is added to
 //              that list and none on it grows (`--shorter` takes off what was split since)
 //   open       OPEN.md, the one list of what is not done, is in step with ROADMAP.md; a new problem says its state
+//   plan       PLAN.md has one thing under way, and a stage for everything OPEN.md lists
 //   size       no file of the host, the SDK, the apps, the tools or the client is longer than 1500 lines, but
 //              those listed in tools/long-files.txt, which were when the rule came: none is added, none grows
 //   client     the web client's unit tests pass
@@ -74,6 +75,13 @@ const report = (name, problems, note = '') => {
 {
   const run = spawnSync(process.execPath, [join(root, 'tools/open.mjs'), '--check'], { encoding: 'utf8' })
   report('open', run.status === 0 ? [] : run.stdout.trim().split('\n'))
+}
+
+// ---- plan -------------------------------------------------------------------------------
+// PLAN.md, the whole project on one page: one thing under way, and a stage for everything that is open.
+{
+  const run = spawnSync(process.execPath, [join(root, 'tools/board.mjs'), '--check'], { encoding: 'utf8' })
+  report('plan', run.status === 0 ? [] : run.stdout.trim().split('\n'))
 }
 
 // ---- private ----------------------------------------------------------------------------
