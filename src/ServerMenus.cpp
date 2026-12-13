@@ -42,7 +42,7 @@ namespace Strata::Server
 			{
 				return nullptr;
 			}
-			const st_name Name = FindName(TextOf(Action, "res_model"));
+			const st_name Name = FindPermanentName(TextOf(Action, "res_model"));
 			const FModelClass* Model = Name ? Rq.Env->Reg->Get(Name) : nullptr;
 			return Model && Core::Allowed(Rq.Env, Model, ST_PERM_READ) ? Model : nullptr;
 		}
@@ -146,7 +146,7 @@ namespace Strata::Server
 					{
 						if (Seen(Model, Field))
 						{
-							All.push_back(NameOf(Field.Name));
+							All.push_back(NameToText(Field.Name));
 						}
 					}
 					With["fields"] = std::move(All);
@@ -343,7 +343,7 @@ namespace Strata::Server
 			{
 				continue; // lists and objects in a context are for the client; allowed_company_ids alone is read, below
 			}
-			Values.Set(Item.key(), FValue(Loose(Rq, Item.value(), "\"" + Item.key() + "\" in the context")));
+			GApi->vals_set(Values.Raw(), MakeRequestName(Item.key()), Loose(Rq, Item.value(), "\"" + Item.key() + "\" in the context"));
 		}
 		const FAskedContext Pushed(Rq.Env, Values);
 		struct FWorking

@@ -58,10 +58,10 @@ namespace Strata::Core
 		// A list of changes to the records of a to-many field, applied in order: Odoo's commands.
 		void ApplyCommands(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
 		{
-			const std::string Where = "field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "'";
+			const std::string Where = "field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "'";
 			if (!Field.Co)
 			{
-				throw FError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which is not installed");
+				throw FError(Where + " refers to model '" + NameToText(Field.Comodel) + "', which is not installed");
 			}
 			const FRecordset Others = ModelOf(Env, Field.Comodel);
 			const st_command* Commands = static_cast<const st_command*>(Value.u.p);
@@ -125,7 +125,7 @@ namespace Strata::Core
 		// An amount of money is kept to the decimals of its currency.
 		void RoundMoney(FEnv* Env, st_id Currency, FVal& Amount)
 		{
-			static const st_name ModelName = Intern("res.currency"), PlacesName = Intern("decimal_places");
+			static const st_name ModelName = MakePermanentName("res.currency"), PlacesName = MakePermanentName("decimal_places");
 			FModelClass* Currencies = Env->Reg->Get(ModelName);
 			const int Places = Currencies ? Currencies->Find(PlacesName) : -1;
 			if (Places < 0 || Currency <= 0 || Amount.Type != ST_FLOAT)
@@ -253,11 +253,11 @@ namespace Strata::Core
 		std::string Err;
 		if (!Coerce(Field, FVal::From(Raw), Value, Err))
 		{
-			throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' " + Err);
+			throw FError("field '" + Model->NameS + "." + NameToText(Field.Name) + "' " + Err);
 		}
 		if (Value.Type == ST_STR && (Value.StringValue.find('\0') != std::string::npos || !IsUtf8(Value.StringValue)))
 		{ // neither can be kept by PostgreSQL, nor sent to a client
-			throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' takes UTF-8 text without zero bytes");
+			throw FError("field '" + Model->NameS + "." + NameToText(Field.Name) + "' takes UTF-8 text without zero bytes");
 		}
 		return Value;
 	}
@@ -284,7 +284,7 @@ namespace Strata::Core
 		}
 		else if (Value.type != ST_NULL)
 		{
-			throw FError("field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "' expects a list of record ids");
+			throw FError("field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "' expects a list of record ids");
 		}
 		const uint32_t Given = Value.type == ST_NULL ? uint32_t(ST_IDS) : Value.type; // null clears the list
 		const uint32_t Op = bNew && Given == ST_IDS && Field.Type == ST_F_MANY2MANY ? uint32_t(ST_IDS_ADD) : Given;
@@ -391,7 +391,7 @@ namespace Strata::Core
 	// The company the work is being done for: the one in the context, else the first there is. 0: there is none.
 	st_id CompanyOf(FEnv* Env)
 	{
-		static const st_name Key = Intern("company_id"), ModelName = Intern("res.company");
+		static const st_name Key = MakePermanentName("company_id"), ModelName = MakePermanentName("res.company");
 		if (!Env->Who.bSystem && !Env->bPlanning)
 		{ // a user: a company the context names must be one of theirs, and without one it is their own
 			const FAccessPlan& Plan = PlanOf(Env);
@@ -506,7 +506,7 @@ namespace Strata::Core
 				int Fi = Model->Find(Kv.first);
 				if (Fi < 0)
 				{
-					throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
+					throw FError("model '" + Model->NameS + "' has no field '" + NameToText(Kv.first) + "'");
 				}
 				const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
 				if (Model->IsLogField(Fi))
@@ -789,7 +789,7 @@ namespace Strata::Core
 				int Fi = Model->Find(Kv.first);
 				if (Fi < 0)
 				{
-					throw FError("model '" + Model->NameS + "' has no field '" + NameOf(Kv.first) + "'");
+					throw FError("model '" + Model->NameS + "' has no field '" + NameToText(Kv.first) + "'");
 				}
 				const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
 				if (Model->IsLogField(Fi))
@@ -874,7 +874,7 @@ namespace Strata::Core
 					}
 				}
 			}
-			static const st_name AsideMark = Intern("aside");
+			static const st_name AsideMark = MakePermanentName("aside");
 			const bool bChanges = std::any_of(Written.begin(), Written.end(), [&](uint32_t Slot)
 			{
 				const std::vector<st_name>& Marks = Model->Fields[Slot].Marks;

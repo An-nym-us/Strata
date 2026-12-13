@@ -489,7 +489,7 @@ namespace Strata::Core
 		{
 			const auto* Given = reinterpret_cast<const FValsObj*>(Vals.Raw());
 			return Given && std::all_of(Given->Items.begin(), Given->Items.end(), [](const auto& Item)
-			{ return NameOf(Item.first) == "user_ids"; });
+			{ return NameToText(Item.first) == "user_ids"; });
 		}
 	} // namespace
 
@@ -524,7 +524,7 @@ namespace Strata::Core
 				for (const FRecordRuleDef& Declared : Model.RecordRules)
 				{
 					const size_t Comma = Declared.TextKey.find(',');
-					if (NameOf(Declared.Key) != Key || Comma == std::string::npos)
+					if (NameToText(Declared.Key) != Key || Comma == std::string::npos)
 					{
 						continue;
 					}
@@ -687,7 +687,7 @@ namespace Strata::Core
 			const FRecordset Models = Base::Search(Su["ir.model"], FDomain());
 			for (uint32_t Index = 0; Index < Models.Num(); ++Index)
 			{
-				if (const FModelClass* Model = Env->Reg->Get(Intern(Models[Index].Get("model").AsStr())))
+				if (const FModelClass* Model = Env->Reg->Get(MakePermanentName(Models[Index].Get("model").AsStr())))
 				{
 					IndexOf[Models.Id(Index)] = Model->Abi.index;
 				}
@@ -969,7 +969,7 @@ namespace Strata::Core
 			{
 				if (!FieldShown(Env, Link->Co, Link->Co->Fields[Slot]))
 				{
-					Out.push_back(NameOf(Link->Co->Fields[Slot].Name));
+					Out.push_back(NameToText(Link->Co->Fields[Slot].Name));
 				}
 			}
 			return Out;
@@ -1003,7 +1003,7 @@ namespace Strata::Core
 
 	st_id UserCompany(FEnv* Env, const FAccessPlan& Plan)
 	{
-		static const st_name Key = Intern("company_id");
+		static const st_name Key = MakePermanentName("company_id");
 		const FVal* Set = Env->Ctx(Key);
 		if (!Set)
 		{
@@ -1025,7 +1025,7 @@ namespace Strata::Core
 		{
 			for (const char* Name : {"company_ids", "company_id"})
 			{
-				const st_name Known = FindName(Name);
+				const st_name Known = FindPermanentName(Name);
 				const int Slot = Known ? Model->Find(Known) : -1;
 				if (Slot >= 0 && Model->Fields[static_cast<size_t>(Slot)].Co && Model->Fields[static_cast<size_t>(Slot)].Co->NameS == "res.company")
 				{
@@ -1060,14 +1060,14 @@ namespace Strata::Core
 		{
 			// Read as the system: the question is what the records are, not what the user may see of them.
 			const FRecordset Record(&Env->SudoAbi, st_rs{Records.cache, Records.rows + Index, 1, 0});
-			const std::vector<st_id> Mine = Record.Related(NameOf(Own->Name)).Ids();
+			const std::vector<st_id> Mine = Record.Related(NameToText(Own->Name)).Ids();
 			for (const FField* Field : Marked)
 			{
 				const FField* Theirs = CompanyField(Field->Co);
-				const FRecordset Linked = Theirs ? Record.Related(NameOf(Field->Name)) : FRecordset();
+				const FRecordset Linked = Theirs ? Record.Related(NameToText(Field->Name)) : FRecordset();
 				for (uint32_t At = 0; Theirs && At < Linked.Num(); ++At)
 				{
-					const std::vector<st_id> Shared = Linked[At].Related(NameOf(Theirs->Name)).Ids();
+					const std::vector<st_id> Shared = Linked[At].Related(NameToText(Theirs->Name)).Ids();
 					const bool bEveryOne = !Mine.empty() && std::all_of(Mine.begin(), Mine.end(), [&](st_id Company) { // what a company shares, its branches have too
 						const std::vector<st_id> Upwards = WithParents(Env, {Company});
 						return std::find_first_of(Shared.begin(), Shared.end(), Upwards.begin(), Upwards.end()) != Shared.end();
@@ -1316,7 +1316,7 @@ namespace Strata::Core
 					break;
 				}
 			}
-			Out += "(" + Quoted(NameOf(Condition.Field)) + ", '" + Op + "', " + Value(Condition) + ")";
+			Out += "(" + Quoted(NameToText(Condition.Field)) + ", '" + Op + "', " + Value(Condition) + ")";
 		}
 		return Out + "]";
 	}

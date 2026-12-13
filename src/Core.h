@@ -84,10 +84,30 @@ namespace Strata::Core
 
 	// ---- names and methods (process-wide) ----------------------------------------
 
-	st_name Intern(std::string_view Text);
-	st_name FindName(std::string_view Text); // 0 if nothing has used this name yet; never adds it
-	std::string NameOf(st_name Name);
-	st_str NameView(st_name Name);
+	st_name MakePermanentName(std::string_view Text);
+	st_name FindPermanentName(std::string_view Text); // 0 if nothing has used this name yet; never adds it
+
+	// A name once interned is kept for as long as the process runs, so only code may make one: the texts
+	// in it are counted, those a request can think up are not. A text from outside gets its name from
+	// MakeRequestName: the kept one if there is one, else one that is lent, which means nothing once the
+	// FRequestNamesScope it was made in is over. Lent names belong to the thread that answers the request.
+	st_name MakeRequestName(std::string_view Text);
+	inline constexpr st_name RequestNameBit = 0x80000000u;
+	class FRequestNamesScope
+	{
+	public:
+		FRequestNamesScope();
+		~FRequestNamesScope();
+		FRequestNamesScope(const FRequestNamesScope&) = delete;
+		FRequestNamesScope& operator=(const FRequestNamesScope&) = delete;
+
+	private:
+		size_t Before; // how many were lent when it began: one request may answer inside another
+	};
+	// Whether two names are one text: code may have made a name kept after it was lent to a request.
+	bool IsSameName(st_name Left, st_name Right);
+	std::string NameToText(st_name Name);
+	st_str NameToTextView(st_name Name);
 
 	// A text with its letters A to Z made small, whatever the computer's language; other letters stay.
 	std::string Lower(std::string_view Text);
@@ -890,7 +910,7 @@ namespace Strata::Core
 			{
 				for (const auto& [Name, Value] : *Frame)
 				{
-					if (Name == Key)
+					if (IsSameName(Name, Key))
 					{
 						return &Value;
 					}

@@ -376,22 +376,22 @@ static void UserTests()
 		const FRoles Roles = MakeRoles(Env);
 		const FRecordset Access = Env["ir.model.access"], Groups = Env["res.groups"];
 		const FValue Partners = FValue::Ref(Roles.PartnerModel);
-		// Two steps away from the forbid: Intern on Middle on Base.
-		const FRecordset Intern = Base::Create(Groups, Env.Vals({{"name", "Intern"}, {"implied_ids", FValue::Ids({Roles.Middle})}}));
-		const FValue InternRef = FValue::Ref(Intern.Id());
+		// Two steps away from the forbid: MakePermanentName on Middle on Base.
+		const FRecordset MakePermanentName = Base::Create(Groups, Env.Vals({{"name", "MakePermanentName"}, {"implied_ids", FValue::Ids({Roles.Middle})}}));
+		const FValue InternRef = FValue::Ref(MakePermanentName.Id());
 		for (const char* Mode : {"allow", "remove"})
 		{
-			CHECK_ERROR(std::string("role 'Intern' cannot ") + Mode + " create on res.partner: it is forbidden by 'Base'; a forbid cannot be undone by a role built on it",
+			CHECK_ERROR(std::string("role 'MakePermanentName' cannot ") + Mode + " create on res.partner: it is forbidden by 'Base'; a forbid cannot be undone by a role built on it",
 			            Env.Atomic([&]
 			{ Base::Create(Access, Env.Vals({{"name", "x"}, {"model_id", Partners}, {"group_id", InternRef}, {"perm_create", true}, {"mode", Mode}})); }));
 		}
 		CHECK_ERROR("cannot allow the rule 'Contacts of my company': it is forbidden by 'Base'", Env.Atomic([&]
-		{ Base::Write(Intern, Env.Vals({{"rule_groups", FValue::Ids({Roles.Rule})}})); }));
+		{ Base::Write(MakePermanentName, Env.Vals({{"rule_groups", FValue::Ids({Roles.Rule})}})); }));
 		CHECK_ERROR("cannot remove the rule 'Contacts of my company'", Env.Atomic([&]
-		{ Base::Write(Intern, Env.Vals({{"remove_rule_ids", FValue::Ids({Roles.Rule})}})); }));
+		{ Base::Write(MakePermanentName, Env.Vals({{"remove_rule_ids", FValue::Ids({Roles.Rule})}})); }));
 		// Switched on from the rule's side (only the system writes rules): the same check.
 		CHECK_ERROR("it is forbidden by 'Base'", Env.Atomic([&]
-		{ Base::Write(Env["ir.rule"].Browse({Roles.Rule}), Env.Vals({{"groups", FValue::Link(Intern)}})); }));
+		{ Base::Write(Env["ir.rule"].Browse({Roles.Rule}), Env.Vals({{"groups", FValue::Link(MakePermanentName)}})); }));
 		// What the base does not forbid is free: read on contacts, or create on another model.
 		Base::Create(Access, Env.Vals({{"name", "read"}, {"model_id", Partners}, {"group_id", InternRef}, {"perm_read", true}}));
 		const FRecordset Companies = Base::Create(Access, Env.Vals({{"name", "companies"}, {"model_id", FValue::Ref(Env.Ref("base.model_res_company").Id())}, {"group_id", InternRef}, {"perm_create", true}}));

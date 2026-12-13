@@ -451,17 +451,17 @@ static void EnforcementTests()
 	Run("access: a forbid wins over every allow, a remove stays with its role, and a rule forbidden to a role takes its records out (A3, A4, B10)", [&]
 	{
 		const FSalesWorld W = Build("combine");
-		st_id Ina = 0, Nod = 0, Nod2 = 0, Jus = 0, Jus2 = 0, Lok = 0, Intern = 0;
+		st_id Ina = 0, Nod = 0, Nod2 = 0, Jus = 0, Jus2 = 0, Lok = 0, MakePermanentName = 0;
 		AsSystem([&](FEnv& Env)
 		{
 			const st_id Personal = Env.Ref("sale.sale_order_personal_rule").Id(), Confirmed = Env.Ref("sale.sale_order_confirmed").Id();
-			Intern = MakeRole(Env, W, "Intern", {W.Salesman}, "forbid", "perm_create");
+			MakePermanentName = MakeRole(Env, W, "MakePermanentName", {W.Salesman}, "forbid", "perm_create");
 			const st_id NoDelete = MakeRole(Env, W, "NoDelete", {W.Manager}, "remove", "perm_unlink");
 			const st_id JustAll = MakeRole(Env, W, "JustAll", {W.Salesman}, nullptr, nullptr);
 			Base::Write(Env["res.groups"].Browse({JustAll}), Env.Vals({{"remove_rule_ids", FValue::Ids({Personal})}}));
 			const st_id Locked = MakeRole(Env, W, "Locked", {}, nullptr, nullptr);
 			Base::Write(Env["res.groups"].Browse({Locked}), Env.Vals({{"forbid_rule_ids", FValue::Ids({Confirmed})}}));
-			Ina = MakeUser(Env, "ina", {Intern, W.Manager}, W.CompanyA, {W.CompanyA});
+			Ina = MakeUser(Env, "ina", {MakePermanentName, W.Manager}, W.CompanyA, {W.CompanyA});
 			Nod = MakeUser(Env, "nod", {NoDelete}, W.CompanyA, {W.CompanyA});
 			Nod2 = MakeUser(Env, "nod2", {NoDelete, W.Manager}, W.CompanyA, {W.CompanyA});
 			Jus = MakeUser(Env, "jus", {JustAll}, W.CompanyA, {W.CompanyA});
@@ -472,16 +472,16 @@ static void EnforcementTests()
 		});
 		const auto NewOrder = [&](FEnv& Env)
 		{ return Base::Create(Env["sale.order"], Env.Vals({{"partner_id", FValue::Ref(W.Partner)}})); };
-		// Intern forbids making orders: holding Manager as well does not give it back, but gives the rest.
+		// MakePermanentName forbids making orders: holding Manager as well does not give it back, but gives the rest.
 		As(Ina, [&](FEnv& Env)
 		{
 			CHECK_ACCESS("you may not create Sales order records", NewOrder(Env));
 			CHECK(Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"amount", 1.0}})));
 		});
-		// A role built on Intern cannot be given what Intern forbids.
+		// A role built on MakePermanentName cannot be given what MakePermanentName forbids.
 		As(2, [&](FEnv& Env)
 		{
-			const st_id Plus = Base::Create(Env["res.groups"], Env.Vals({{"name", "InternPlus"}, {"implied_ids", FValue::Ids({Intern})}})).Id();
+			const st_id Plus = Base::Create(Env["res.groups"], Env.Vals({{"name", "InternPlus"}, {"implied_ids", FValue::Ids({MakePermanentName})}})).Id();
 			CHECK_ERROR("forbidden by", Base::Create(Env["ir.model.access"], Env.Vals({{"name", "back in"}, {"model_id", FValue::Ref(W.OrderModel)}, {"group_id", FValue::Ref(Plus)}, {"perm_create", true}})));
 		});
 		// NoDelete takes deleting away from what it is built on; Manager held directly still gives it.

@@ -18,7 +18,7 @@ namespace Strata::Server
 				}
 				try
 				{
-					Domain.OrderBy(In["order"].get<std::string>());
+					Domain.OrderBy(In["order"].get_ref<const std::string&>(), &MakeRequestName);
 				}
 				catch (const FError& Exception)
 				{
@@ -56,7 +56,7 @@ namespace Strata::Server
 					{
 						continue;
 					}
-					Out[NameOf(Key)] = Value.type == ST_IDS ? IdArray(Value.u.ids, Value.len) : Plain(Value);
+					Out[NameToText(Key)] = Value.type == ST_IDS ? IdArray(Value.u.ids, Value.len) : Plain(Value);
 				}
 			}
 			return Out;
@@ -81,7 +81,7 @@ namespace Strata::Server
 		// its order, after the one of records without a value. "folded" says which start closed (Odoo's `fold`).
 		void Expand(FRequest& Rq, FModelClass* Model, const std::string& Key, const FDomain& Domain, size_t Totals, FJson& Groups, FJson& Out)
 		{
-			const int Slot = Model->Find(FindName(Key));
+			const int Slot = Model->Find(FindPermanentName(Key));
 			const FField* Field = Slot < 0 ? nullptr : &Model->Fields[static_cast<size_t>(Slot)];
 			Out["folded"] = FJson::array();
 			if (!Field || Field->Type != ST_F_MANY2ONE)
@@ -121,7 +121,7 @@ namespace Strata::Server
 			};
 			Take([](const FJson& At)
 			{ return !At.is_array(); });
-			const int Fold = Field->Co->Find(FindName("fold"));
+			const int Fold = Field->Co->Find(FindPermanentName("fold"));
 			const bool bFolds = Fold >= 0 && Field->Co->Fields[static_cast<size_t>(Fold)].Type == ST_F_BOOL && Seen(Field->Co, Field->Co->Fields[static_cast<size_t>(Fold)]);
 			for (uint32_t Index = 0; Index < Columns.Num(); ++Index)
 			{
@@ -143,6 +143,93 @@ namespace Strata::Server
 			Take([&](const FJson& At)
 			{ return At.is_array() && Placed.count(At[0].get<st_id>()) == 0; }); // records in a column the method did not name are not hidden
 			Groups = std::move(Ordered);
+		}
+
+		// The texts under "groupby" or "aggregates" of a request; none when it has no such key.
+		std::vector<std::string> SpecTexts(const FJson& In, const char* Key)
+		{
+			std::vector<std::string> Texts;
+			if (!In.contains(Key))
+			{
+				return Texts;
+			}
+			if (!In[Key].is_array())
+			{
+				Fail(400, std::string("\"") + Key + "\" is a list of texts, like [\"partner_id\", \"date_order:month\"] or [\"amount_total:sum\", \"__count\"]");
+			}
+			for (const FJson& Item : In[Key])
+			{
+				if (!Item.is_string())
+				{
+					Fail(400, std::string("\"") + Key + "\" is a list of texts");
+				}
+				Texts.push_back(Item.get<std::string>());
+			}
+			return Texts;
+		}
+
+		// Which records a read_group looks at, and which of the groups it gives, in which order.
+		FDomain& GroupsWanted(FRequest& Rq, const FModelClass* Model, const FJson& In, const std::vector<std::string>& KeyTexts, const std::vector<std::string>& TotalTexts)
+		{
+			static const FJson Everything;
+			uint32_t Limit = 0;
+			if (In.contains("limit"))
+			{
+				if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000000)
+				{
+					Fail(400, "\"limit\" is a whole number; 0 means no limit");
+				}
+				Limit = static_cast<uint32_t>(In["limit"].get<int64_t>());
+			}
+			FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit);
+			if (In.contains("offset"))
+			{
+				if (!In["offset"].is_number_integer() || In["offset"].get<int64_t>() < 0 || In["offset"].get<int64_t>() > 4000000000)
+				{
+					Fail(400, "\"offset\" is a whole number: how many groups to skip");
+				}
+				Domain.Offset(static_cast<uint32_t>(In["offset"].get<int64_t>()));
+			}
+			if (In.contains("order"))
+			{ // "amount:sum desc": the groups with the most first
+				if (!In["order"].is_string())
+				{
+					Fail(400, "\"order\" is a text, like \"amount_total:sum desc\"");
+				}
+				const std::string& Order = In["order"].get_ref<const std::string&>();
+				const std::string By = Order.substr(0, Order.find_first_of(" ,"));
+				if (std::find(KeyTexts.begin(), KeyTexts.end(), By) == KeyTexts.end() && std::find(TotalTexts.begin(), TotalTexts.end(), By) == TotalTexts.end())
+				{
+					Fail(400, "\"order\" names one of the \"groupby\" or \"aggregates\" asked for, not '" + Shown(By) + "'");
+				}
+				Domain.OrderBy(Order, &MakeRequestName);
+			}
+			return Domain;
+		}
+
+		// The groups as the client gets them: a list for each, its keys first and its totals after them.
+		FJson GroupLines(FRequest& Rq, const FModelClass* Model, const std::vector<std::string>& KeyTexts, const st_value* Cells, uint32_t Rows, size_t Width)
+		{
+			FJson Groups = FJson::array();
+			for (uint32_t Row = 0; Row < Rows; ++Row)
+			{
+				FJson Line = FJson::array();
+				for (size_t Column = 0; Column < Width; ++Column)
+				{
+					const st_value& Cell = Cells[Row * Width + Column];
+					// untested (without "Column < KeyTexts.size()"; < as <=): no total is a link
+					if (Cell.type == ST_REF && Column < KeyTexts.size())
+					{ // a link: the record's id and its name, as a list shows it
+						const int Index = Model->Find(FindPermanentName(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
+						FModelClass* Others = Index >= 0 ? Model->Fields[static_cast<size_t>(Index)].Co : nullptr;
+						Line.push_back(FJson::array({Cell.u.i, Others ? DisplayName(Rq, Others, Cell.u.i) : std::string()}));
+						continue;
+					}
+					Line.push_back(Plain(Cell));
+				}
+				Groups.push_back(std::move(Line));
+			}
+			return Groups;
 		}
 
 	} // namespace
@@ -363,7 +450,7 @@ namespace Strata::Server
 		}
 		const std::string Name = In.contains("field") && In["field"].is_string() ? In["field"].get<std::string>() : "sequence";
 		const FRecordset Records = RecordsFrom(Rq, Model, In, false);
-		const int Slot = Model->Find(FindName(Name));
+		const int Slot = Model->Find(FindPermanentName(Name));
 		if (Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Seen(Model, Model->Fields[static_cast<size_t>(Slot)]))
 		{
 			Fail(400, "model '" + Model->NameS + "' keeps no order in a whole number field '" + Shown(Name) + "'");
@@ -417,7 +504,7 @@ namespace Strata::Server
 	FJson DoCall(FRequest& Rq, FModelClass* Model, const std::string& Name, const FJson& In)
 	{
 		Only(In, {"ids", "args"}, "call");
-		const st_name NameId = FindName(Name);
+		const st_name NameId = FindPermanentName(Name);
 		const uint32_t Id = NameId ? MethodFind(NameId) : 0;
 		if (!Id || Id >= Model->Chains.size() || Model->Chains[Id].len == 0)
 		{
@@ -603,8 +690,11 @@ namespace Strata::Server
 			Field = In["field"].get<std::string>();
 			FieldOf(Model, Field); // a name the model does not have, or not for this user, is refused here
 		}
+		Rq.bForm = true;
+		const FVals Held = ValsOrNone(Rq, Model, In);
+		Rq.bForm = false; // a batch goes on with the same request
 		FJson Out = FJson::object();
-		Out["value"] = ValsJson(Model, Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
+		Out["value"] = ValsJson(Model, Base::Onchange(Record, Held, Field));
 		return Out;
 	}
 
@@ -619,29 +709,8 @@ namespace Strata::Server
 	FJson DoReadGroup(FRequest& Rq, FModelClass* Model, const FJson& In)
 	{
 		Only(In, {"domain", "groupby", "aggregates", "limit", "offset", "expand", "order"}, "read_group");
-		static const FJson Everything;
-		std::vector<std::string> KeyTexts, TotalTexts;
-		const auto Names = [&](const char* Key, std::vector<std::string>& Texts)
-		{
-			if (!In.contains(Key))
-			{
-				return;
-			}
-			if (!In[Key].is_array())
-			{
-				Fail(400, std::string("\"") + Key + "\" is a list of texts, like [\"partner_id\", \"date_order:month\"] or [\"amount_total:sum\", \"__count\"]");
-			}
-			for (const FJson& Item : In[Key])
-			{
-				if (!Item.is_string())
-				{
-					Fail(400, std::string("\"") + Key + "\" is a list of texts");
-				}
-				Texts.push_back(Item.get<std::string>());
-			}
-		};
-		Names("groupby", KeyTexts);
-		Names("aggregates", TotalTexts);
+		const std::vector<std::string> KeyTexts = SpecTexts(In, "groupby");
+		std::vector<std::string> TotalTexts = SpecTexts(In, "aggregates");
 		if (TotalTexts.empty())
 		{
 			TotalTexts.push_back("__count");
@@ -649,44 +718,13 @@ namespace Strata::Server
 		std::vector<st_name> Keys, Totals;
 		for (const std::string& Text : KeyTexts)
 		{
-			Keys.push_back(Intern(Text));
+			Keys.push_back(MakeRequestName(Text));
 		}
 		for (const std::string& Text : TotalTexts)
 		{
-			Totals.push_back(Intern(Text));
+			Totals.push_back(MakeRequestName(Text));
 		}
-		uint32_t Limit = 0;
-		if (In.contains("limit"))
-		{
-			if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000000)
-			{
-				Fail(400, "\"limit\" is a whole number; 0 means no limit");
-			}
-			Limit = static_cast<uint32_t>(In["limit"].get<int64_t>());
-		}
-		FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit);
-		if (In.contains("offset"))
-		{
-			if (!In["offset"].is_number_integer() || In["offset"].get<int64_t>() < 0 || In["offset"].get<int64_t>() > 4000000000)
-			{
-				Fail(400, "\"offset\" is a whole number: how many groups to skip");
-			}
-			Domain.Offset(static_cast<uint32_t>(In["offset"].get<int64_t>()));
-		}
-		if (In.contains("order"))
-		{ // "amount:sum desc": the groups with the most first
-			if (!In["order"].is_string())
-			{
-				Fail(400, "\"order\" is a text, like \"amount_total:sum desc\"");
-			}
-			const std::string& Order = In["order"].get_ref<const std::string&>();
-			const std::string By = Order.substr(0, Order.find_first_of(" ,"));
-			if (std::find(KeyTexts.begin(), KeyTexts.end(), By) == KeyTexts.end() && std::find(TotalTexts.begin(), TotalTexts.end(), By) == TotalTexts.end())
-			{
-				Fail(400, "\"order\" names one of the \"groupby\" or \"aggregates\" asked for, not '" + Shown(By) + "'");
-			}
-			Domain.OrderBy(Order);
-		}
+		FDomain& Domain = GroupsWanted(Rq, Model, In, KeyTexts, TotalTexts);
 		const st_domain Raw = Domain.Raw();
 		const st_value* Cells = nullptr;
 		uint32_t Rows = 0;
@@ -694,25 +732,7 @@ namespace Strata::Server
 		{
 			Raise(Rq.Env);
 		}
-		const size_t Width = Keys.size() + Totals.size();
-		FJson Groups = FJson::array();
-		for (uint32_t Row = 0; Row < Rows; ++Row)
-		{
-			FJson Line = FJson::array();
-			for (size_t Column = 0; Column < Width; ++Column)
-			{
-				const st_value& Cell = Cells[Row * Width + Column];
-				if (Cell.type == ST_REF && Column < Keys.size())
-				{ // a link: the record's id and its name, as a list shows it
-					const int Index = Model->Find(Intern(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
-					FModelClass* Others = Index >= 0 ? Model->Fields[static_cast<size_t>(Index)].Co : nullptr;
-					Line.push_back(FJson::array({Cell.u.i, Others ? DisplayName(Rq, Others, Cell.u.i) : std::string()}));
-					continue;
-				}
-				Line.push_back(Plain(Cell));
-			}
-			Groups.push_back(std::move(Line));
-		}
+		FJson Groups = GroupLines(Rq, Model, KeyTexts, Cells, Rows, Keys.size() + Totals.size());
 		FJson Out = FJson::object();
 		if (In.contains("expand"))
 		{

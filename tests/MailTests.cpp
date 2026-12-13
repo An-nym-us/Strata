@@ -394,9 +394,23 @@ static void TellingTests()
 		// Nobody signs another up, or off, by writing the list of followers.
 		for (const char* How : {R"([[4, #]])", R"([[6, 0, [#]]])", R"([#])"})
 		{
-			CHECK_EQ(On(W.AsSal, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"message_follower_ids", JF(How, {W.Sam})}}}}).Status, 403);
+			CHECK_EQ(On(W.AsSal, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"message_follower_ids", JF(How, {W.Sam})}}}}).Status, 422);
 		}
 		CHECK(!W.Follows(W.Own, W.Sam));
+		{ // nor does code that runs as a person, where the server's own refusal of read-only fields is not asked
+			const auto Handle = Host::NewEnvAs(W.Sal);
+			const FEnv Env(Handle.get());
+			bool bRefused = false;
+			try
+			{
+				Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"message_follower_ids", FValue::Ids(&W.Sam, 1, ST_IDS_ADD)}}));
+			}
+			catch (const FAccessError&)
+			{
+				bRefused = true;
+			}
+			CHECK(bRefused);
+		}
 	});
 
 	Run("chatter: following leaves the record as it was", [&]
@@ -512,7 +526,7 @@ static void TellingTests()
 		const FRemote Made = On(W.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-made"}, {"partner_id", 1}, {"user_id", W.Sal}}}});
 		CHECK(W.Follows(Made.Body["id"], 2) && W.Follows(Made.Body["id"], W.Sal));
 		// Nobody signs others up while making one; and code that says so in the context makes one that nobody follows.
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-for"}, {"partner_id", 1}, {"message_follower_ids", {W.Sam}}}}}).Status, 403);
+		CHECK_EQ(On(W.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-for"}, {"partner_id", 1}, {"message_follower_ids", {W.Sam}}}}}).Status, 422);
 		AsSystem([&](FEnv& Env)
 		{
 			const auto Order = [&](const char* Name)
@@ -603,7 +617,7 @@ static void QuietTests()
 			return On(W.AsAdmin, "sale.order", "create", {{"values", Values}, {"context", Context}});
 		};
 		constexpr st_id Admin = 2;
-		CHECK_EQ(Make({{"user_id", W.Sal}, {"message_follower_ids", FJsonDoc::array({W.Sam})}}).Status, 403); // nobody is signed up by another
+		CHECK_EQ(Make({{"user_id", W.Sal}, {"message_follower_ids", FJsonDoc::array({W.Sam})}}).Status, 422); // nobody is signed up by another
 		const size_t Told = W.Inbox(W.AsSal).size();
 		const st_id Plain = Make({{"user_id", W.Sal}}).Body["id"];
 		CHECK(W.Follows(Plain, W.Sal) && W.Follows(Plain, Admin) && !W.Follows(Plain, W.Sam) && !W.Follows(Plain, 1));

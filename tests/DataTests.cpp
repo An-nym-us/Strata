@@ -766,7 +766,7 @@ static void ViewTests()
 		{ Views.Create({{"name", "unknown"}, {"model", "t.team"}, {"arch", R"(<form><field name="never_named_7c1f"/></form>)"}}); }));
 		CHECK_ERROR("there is no model 'never_named_model_7c1f'", Env.Atomic([&]
 		{ Views.Create({{"name", "unknown"}, {"model", "never_named_model_7c1f"}, {"arch", "<form/>"}}); }));
-		CHECK(Core::FindName("never_named_7c1f") == 0 && Core::FindName("never_named_model_7c1f") == 0);
+		CHECK(Core::FindPermanentName("never_named_7c1f") == 0 && Core::FindPermanentName("never_named_model_7c1f") == 0);
 		// Nothing a view or a request holds is followed down without end: text made of a hundred
 		// thousand brackets or elements is refused or left alone, it does not bring the server down.
 		const std::string Brackets = "<search><filter name=\"deep\" string=\"Deep\" domain=\"" + std::string(100000, '[') + std::string(100000, ']') + "\"/></search>";

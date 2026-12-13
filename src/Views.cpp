@@ -624,7 +624,7 @@ namespace Strata::Core
 		// Whether a form of this model can have a <chatter/>: it took one of the mail app's mixins.
 		bool HasChatter(const FModelClass* Model)
 		{
-			return Model->Find(FindName("message_ids")) >= 0 || Model->Find(FindName("activity_ids")) >= 0;
+			return Model->Find(FindPermanentName("message_ids")) >= 0 || Model->Find(FindPermanentName("activity_ids")) >= 0;
 		}
 
 		// Every <field> names a field of the model; inside a field that lists records, of that other model.
@@ -647,7 +647,7 @@ namespace Strata::Core
 					continue;
 				}
 				const char* Name = Child.attribute("name").value();
-				const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
+				const int Slot = Model->Find(FindPermanentName(Name)); // looked up, not added: a name nobody has is no field
 				if (Slot < 0)
 				{
 					ViewFail(View, "model '" + Model->NameS + "' has no field '" + Name + "'");
@@ -671,7 +671,7 @@ namespace Strata::Core
 			{
 				const std::string Name = Child.attribute("name").value();
 				const std::string_view Use = Child.attribute("type").value(), Part = Child.attribute("interval").value();
-				const FField& Field = Model->Fields[static_cast<size_t>(Model->Find(FindName(Name)))];
+				const FField& Field = Model->Fields[static_cast<size_t>(Model->Find(FindPermanentName(Name)))];
 				const bool bNumber = Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
 				if (!Use.empty() && Use != "measure" && Use != "row" && Use != "col")
 				{
@@ -705,7 +705,7 @@ namespace Strata::Core
 				{
 					return nullptr;
 				}
-				const int Slot = Model->Find(FindName(Name));
+				const int Slot = Model->Find(FindPermanentName(Name));
 				if (Slot < 0)
 				{
 					ViewFail(View, std::string(Attribute) + "=\"" + Name + "\" names no field of '" + Model->NameS + "'");
@@ -785,7 +785,7 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				const FModelClass* Model = CoreEnv(Self)->Reg->Get(FindName(ModelName));
+				const FModelClass* Model = CoreEnv(Self)->Reg->Get(FindPermanentName(ModelName));
 				if (!Model)
 				{
 					ViewFail(View, "there is no model '" + ModelName + "' (is the app that has it in \"depends\"?)");
@@ -795,7 +795,7 @@ namespace Strata::Core
 				{
 					CheckTotals(View, Doc.document_element(), Model);
 				}
-				if (Tag == "activity" && Model->Find(FindName("activity_ids")) < 0)
+				if (Tag == "activity" && Model->Find(FindPermanentName("activity_ids")) < 0)
 				{
 					ViewFail(View, "model '" + Model->NameS + "' has no activities: it does not inherit mail.activity.mixin");
 				}
@@ -813,10 +813,10 @@ namespace Strata::Core
 		{
 			const auto Plain = [&](const FField& Field)
 			{
-				return !Model->IsLogField(static_cast<int>(Field.Slot)) && NameOf(Field.Name) != "id";
+				return !Model->IsLogField(static_cast<int>(Field.Slot)) && NameToText(Field.Name) != "id";
 			};
-			const std::string Named = Model->RecName ? NameOf(Model->RecName) : Model->Find(Intern("name")) >= 0 ? "name"
-			                                                                                                     : std::string();
+			const std::string Named = Model->RecName ? NameToText(Model->RecName) : Model->Find(MakePermanentName("name")) >= 0 ? "name"
+			                                                                                                                    : std::string();
 			std::string Out;
 			if (Type == "list")
 			{
@@ -830,9 +830,9 @@ namespace Strata::Core
 				for (const FField& Field : Model->Fields)
 				{
 					const bool bFits = Field.Type != ST_F_BINARY && Field.Type != ST_F_HTML && Field.Type != ST_F_TEXT && Field.Type != ST_F_JSON && !IsMany(Field.Type);
-					if (Shown < 8 && bFits && Plain(Field) && NameOf(Field.Name) != Named && static_cast<int>(Field.Slot) != Model->ActiveSlot)
+					if (Shown < 8 && bFits && Plain(Field) && NameToText(Field.Name) != Named && static_cast<int>(Field.Slot) != Model->ActiveSlot)
 					{
-						Out += "<field name=\"" + NameOf(Field.Name) + "\"/>";
+						Out += "<field name=\"" + NameToText(Field.Name) + "\"/>";
 						++Shown;
 					}
 				}
@@ -845,7 +845,7 @@ namespace Strata::Core
 				{
 					if (Plain(Field) && !IsMany(Field.Type))
 					{
-						Out += "<field name=\"" + NameOf(Field.Name) + "\"/>";
+						Out += "<field name=\"" + NameToText(Field.Name) + "\"/>";
 					}
 				}
 				Out += "</group>";
@@ -853,7 +853,7 @@ namespace Strata::Core
 				{
 					if (IsMany(Field.Type) && !(Field.Co && Field.Co->Through))
 					{ // what belongs to the record alone, its messages and activities, is the chatter's to show
-						Out += "<group><field name=\"" + NameOf(Field.Name) + "\"/></group>";
+						Out += "<group><field name=\"" + NameToText(Field.Name) + "\"/></group>";
 					}
 				}
 				return Out + "</sheet>" + (HasChatter(Model) ? "<chatter/>" : "") + "</form>";
@@ -866,7 +866,7 @@ namespace Strata::Core
 			{ // how many records there are; the person picks what to count them by
 				return "<" + Type + "/>";
 			}
-			if (Type == "activity" && Model->Find(FindName("activity_ids")) >= 0)
+			if (Type == "activity" && Model->Find(FindPermanentName("activity_ids")) >= 0)
 			{
 				return "<activity/>";
 			}
@@ -876,7 +876,7 @@ namespace Strata::Core
 				{
 					for (const char* Name : Names)
 					{
-						const int Slot = Model->Find(FindName(Name));
+						const int Slot = Model->Find(FindPermanentName(Name));
 						const FField* Field = Slot < 0 ? nullptr : &Model->Fields[static_cast<size_t>(Slot)];
 						if (Field && Field->Stored() && (Field->Type == ST_F_DATE || Field->Type == ST_F_DATETIME) && (!Beside || Beside->Type == Field->Type))
 						{
@@ -889,8 +889,8 @@ namespace Strata::Core
 				const FField* Stop = Start ? FirstOf({"date_stop", "stop", "stop_date", "date_end", "end_date", "date"}, Start) : nullptr;
 				if (Start && (Type == "calendar" || (Stop && Stop != Start)))
 				{
-					const std::string Until = Stop && Stop != Start ? " date_stop=\"" + NameOf(Stop->Name) + "\"" : "";
-					return "<" + Type + " date_start=\"" + NameOf(Start->Name) + "\"" + Until + "/>";
+					const std::string Until = Stop && Stop != Start ? " date_stop=\"" + NameToText(Stop->Name) + "\"" : "";
+					return "<" + Type + " date_start=\"" + NameToText(Start->Name) + "\"" + Until + "/>";
 				}
 			}
 			throw FError("model '" + Model->NameS + "' has no " + Type + " view");
@@ -964,7 +964,7 @@ namespace Strata::Core
 					const std::string_view Tag = Child.name();
 					const pugi::xml_attribute Groups = Child.attribute("groups");
 					const char* Named = Tag == "field" ? Child.attribute("name").value() : (Tag == "label" ? Child.attribute("for").value() : "");
-					const int Slot = *Named ? Model->Find(FindName(Named)) : -1;
+					const int Slot = *Named ? Model->Find(FindPermanentName(Named)) : -1;
 					if ((Groups && !HoldsNamed(Env, Split(Groups.value(), ','))) || (Slot >= 0 && !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)])))
 					{
 						Node.remove_child(Child);

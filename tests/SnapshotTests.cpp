@@ -84,13 +84,13 @@ namespace
 		{
 			for (const Core::FField& Field : Model->Fields)
 			{ // whatever else is kept for roles: menus now, any model that gets such a field later
-				if (Model->bAbstract || Model->NameS == "res.groups" || Model->NameS == "res.users" || Model->NameS == "ir.rule" || Field.Type != ST_F_MANY2MANY || Field.bInherited || Core::NameOf(Field.Comodel) != "res.groups")
+				if (Model->bAbstract || Model->NameS == "res.groups" || Model->NameS == "res.users" || Model->NameS == "ir.rule" || Field.Type != ST_F_MANY2MANY || Field.bInherited || Core::NameToText(Field.Comodel) != "res.groups")
 				{
 					continue;
 				}
 				for (const FRecordset Row : Every(Env, Model->NameS.c_str()))
 				{
-					const FRecordset Roles = Row.Related(Core::NameOf(Field.Name));
+					const FRecordset Roles = Row.Related(Core::NameToText(Field.Name));
 					if (!Roles.IsEmpty())
 					{
 						Lines.insert("shown   " + IdOf(Env, Row) + " to [" + IdsText(Env, Roles) + "]");
@@ -103,7 +103,7 @@ namespace
 			}
 			if (!Model->bAbstract && Model->Through)
 			{
-				Lines.insert("model   " + Model->NameS + " is for whoever may open, or change, the record in its " + Core::NameOf(Model->Through));
+				Lines.insert("model   " + Model->NameS + " is for whoever may open, or change, the record in its " + Core::NameToText(Model->Through));
 			}
 			for (const Core::FField& Field : Model->Fields)
 			{
@@ -115,7 +115,7 @@ namespace
 				const bool bSecret = (Field.Flags & ST_FF_SECRET) != 0;
 				if ((bSecret || !Roles.empty()) && !Field.bInherited)
 				{
-					Lines.insert("field   " + Model->NameS + "." + Core::NameOf(Field.Name) + (bSecret ? " is never sent" : " for [" + Roles + "]"));
+					Lines.insert("field   " + Model->NameS + "." + Core::NameToText(Field.Name) + (bSecret ? " is never sent" : " for [" + Roles + "]"));
 				}
 			}
 		}
@@ -142,14 +142,14 @@ namespace
 				{
 					continue;
 				}
-				std::string Line = Model->NameS + "." + Core::NameOf(Field.Name) + " " + Types.at(Field.Type);
+				std::string Line = Model->NameS + "." + Core::NameToText(Field.Name) + " " + Types.at(Field.Type);
 				if (Field.Type == ST_F_MANY2MANY)
 				{
-					Line += " to " + Core::NameOf(Field.Comodel) + " in " + Field.RelTable + "(" + Field.RelCol1 + ", " + Field.RelCol2 + ")";
+					Line += " to " + Core::NameToText(Field.Comodel) + " in " + Field.RelTable + "(" + Field.RelCol1 + ", " + Field.RelCol2 + ")";
 				}
 				else
 				{
-					Line += Field.Type == ST_F_MANY2ONE ? " to " + Core::NameOf(Field.Comodel) + ", " + Gone.at(Field.Ondelete) : "";
+					Line += Field.Type == ST_F_MANY2ONE ? " to " + Core::NameToText(Field.Comodel) + ", " + Gone.at(Field.Ondelete) : "";
 					Line += Field.Size ? " of " + std::to_string(Field.Size) : "";
 					Line += Field.Required() ? ", required" : "";
 					Line += Field.bIndex ? ", indexed" : "";

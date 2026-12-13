@@ -96,11 +96,11 @@ namespace Strata
 		std::vector<st_name> Keys, Totals;
 		for (std::string_view Name : GroupBy)
 		{
-			Keys.push_back(Detail::Intern(Name));
+			Keys.push_back(Detail::MakePermanentName(Name));
 		}
 		for (std::string_view Name : Aggregates)
 		{
-			Totals.push_back(Detail::Intern(Name));
+			Totals.push_back(Detail::MakePermanentName(Name));
 		}
 		const st_domain Raw = Conditions.Raw();
 		const st_value* Cells = nullptr;

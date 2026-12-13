@@ -361,18 +361,18 @@ namespace Strata
 		// Take another model's fields and methods (a mixin, or a copy under a new name).
 		FModelBuilder& Inherit(std::string_view Parent)
 		{
-			GApi->def_inherit(Def, Detail::Intern(Parent));
+			GApi->def_inherit(Def, Detail::MakePermanentName(Parent));
 			return *this;
 		}
 		// Store part of each record in a parent model, reached through a link field.
 		FModelBuilder& Delegate(std::string_view Parent, std::string_view LinkField)
 		{
-			GApi->def_delegate(Def, Detail::Intern(Parent), Detail::Intern(LinkField));
+			GApi->def_delegate(Def, Detail::MakePermanentName(Parent), Detail::MakePermanentName(LinkField));
 			return *this;
 		}
 		FModelBuilder& Attr(std::string_view Key, const FValue& Value)
 		{
-			GApi->def_attr(Def, Detail::Intern(Key), Value.Raw);
+			GApi->def_attr(Def, Detail::MakePermanentName(Key), Value.Raw);
 			return *this;
 		}
 		FModelBuilder& Description(std::string_view Text)
@@ -408,9 +408,9 @@ namespace Strata
 			std::vector<st_name> Names;
 			for (std::string_view Field : Fields)
 			{
-				Names.push_back(Detail::Intern(Field));
+				Names.push_back(Detail::MakePermanentName(Field));
 			}
-			GApi->def_constraint(Def, ST_C_UNIQUE, Detail::Intern(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
+			GApi->def_constraint(Def, ST_C_UNIQUE, Detail::MakePermanentName(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
 			return *this;
 		}
 		// Every record must meet these conditions (on its own fields). The database keeps the rule.
@@ -422,9 +422,9 @@ namespace Strata
 			std::vector<st_name> Names;
 			for (std::string_view Field : Fields)
 			{
-				Names.push_back(Detail::Intern(Field));
+				Names.push_back(Detail::MakePermanentName(Field));
 			}
-			GApi->def_constraint(Def, ST_C_METHOD, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			GApi->def_constraint(Def, ST_C_METHOD, Detail::MakePermanentName(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
 			return *this;
 		}
 		// Runs `Method` (it takes and returns nothing) on the record a form is
@@ -434,9 +434,9 @@ namespace Strata
 			std::vector<st_name> Names;
 			for (std::string_view Field : Fields)
 			{
-				Names.push_back(Detail::Intern(Field));
+				Names.push_back(Detail::MakePermanentName(Field));
 			}
-			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::MakePermanentName(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
 			return *this;
 		}
 		// A record rule of this model (Odoo's ir.rule), kept as "<app>.<Key>": the records of the
@@ -449,7 +449,7 @@ namespace Strata
 		// them and from every role built on it.
 		FModelBuilder& RuleOn(std::string_view Key, std::string_view Role, st_rule_mode Mode = ST_RULE_ALLOW)
 		{
-			GApi->def_rule_on(Def, Detail::Intern(Key), Detail::Intern(Role), Mode);
+			GApi->def_rule_on(Def, Detail::MakePermanentName(Key), Detail::MakePermanentName(Role), Mode);
 			return *this;
 		}
 		// Each of its records is about one field of the record it belongs to, named in `Field` (a
@@ -471,11 +471,11 @@ namespace Strata
 
 		FModelBuilder& Field(std::string_view Name, const FFieldSpec& Spec)
 		{
-			st_name NameId = Detail::Intern(Name);
+			st_name NameId = Detail::MakePermanentName(Name);
 			GApi->def_field(Def, NameId, Spec.Type);
 			for (const auto& Kv : Spec.Attrs)
 			{
-				GApi->def_field_attr(Def, NameId, Detail::Intern(Kv.first), Kv.second.Raw);
+				GApi->def_field_attr(Def, NameId, Detail::MakePermanentName(Kv.first), Kv.second.Raw);
 			}
 			return *this;
 		}
@@ -507,18 +507,18 @@ namespace Strata
 
 		FModelBuilder Model(std::string_view Name)
 		{
-			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 0));
+			return FModelBuilder(GApi->def_model(Def, Detail::MakePermanentName(Name), 0));
 		}
 		FModelBuilder Extend(std::string_view Name)
 		{
-			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 1));
+			return FModelBuilder(GApi->def_model(Def, Detail::MakePermanentName(Name), 1));
 		}
 
 		// A service object the host creates on demand, one per scope.
 		template <class S>
 		FApp& Service(std::string_view Name, st_scope Scope = ST_SCOPE_DATABASE)
 		{
-			GApi->def_service(Def, Detail::Intern(Name), Scope, &Detail::TServiceTramp<S>::Make, &Detail::TServiceTramp<S>::Free);
+			GApi->def_service(Def, Detail::MakePermanentName(Name), Scope, &Detail::TServiceTramp<S>::Make, &Detail::TServiceTramp<S>::Free);
 			return *this;
 		}
 		template <class F>
@@ -537,7 +537,7 @@ namespace Strata
 		template <class F>
 		FApp& Subscribe(std::string_view Event, F)
 		{
-			GApi->def_subscribe(Def, Detail::Intern(Event), &Detail::TEventTramp<F>::Fn, nullptr);
+			GApi->def_subscribe(Def, Detail::MakePermanentName(Event), &Detail::TEventTramp<F>::Fn, nullptr);
 			return *this;
 		}
 		// A step that runs once when a database that has this app at an older version
@@ -615,14 +615,14 @@ namespace Strata
 	inline FModelBuilder& FModelBuilder::Check(std::string_view Name, const FDomain& MustHold, std::string_view Message)
 	{
 		const st_domain Raw = MustHold.Raw();
-		GApi->def_constraint(Def, ST_C_CHECK, Detail::Intern(Name), nullptr, 0, &Raw, Message.data(), Message.size());
+		GApi->def_constraint(Def, ST_C_CHECK, Detail::MakePermanentName(Name), nullptr, 0, &Raw, Message.data(), Message.size());
 		return *this;
 	}
 	inline FModelBuilder& FModelBuilder::Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms, bool bGlobal)
 	{
 		const st_domain Raw = Domain.Raw();
 		const std::string TextKey = std::string(Sentence.GetNamespace()) + "," + Sentence.GetKey();
-		GApi->def_rule(Def, Detail::Intern(Key), Detail::Intern(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
+		GApi->def_rule(Def, Detail::MakePermanentName(Key), Detail::MakePermanentName(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
 		               bGlobal ? ST_RULE_GLOBAL : 0);
 		return *this;
 	}

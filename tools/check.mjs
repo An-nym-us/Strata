@@ -47,7 +47,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { probe } from './breaks.mjs'
-import { cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root } from './lib.mjs'
+import { clangFormat, cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
 
 const all = process.argv.includes('--all')
 const files = projectFiles()
@@ -212,6 +212,20 @@ const unmarkedReads = (file, text) => {
   if (systemEnv('probe', 'auto Handle = Host::NewEnv();').length !== 1 || systemEnv('probe', 'auto Handle = Host::NewEnvAs(Who.Uid); // not NewEnv()').length !== 0) {
     problems.push('the rule on system environments in the server does not catch its own probe')
   }
+
+  // A text from a request never becomes a name that is kept for good (problem 49): the server's files give
+  // MakePermanentName() a text written in the code, and everything else goes through MakeRequestName().
+  const keptNames = (file, text) =>
+    text
+      .split('\n')
+      .map((line, at) => (/\bMakePermanentName\((?!")/.test(line.replace(/\/\/.*$/, '')) || /&(Detail::)?MakePermanentName\b/.test(line) ? `${file}:${at + 1} keeps a name for good that is not written in the code: use MakeRequestName` : ''))
+      .filter(Boolean)
+  for (const file of projectFiles().filter((one) => /^src\/(Server\w*|Session|Exchange)\.(cpp|h)$/.test(one))) {
+    problems.push(...keptNames(file, read(file)))
+  }
+  if (keptNames('probe', 'Keys.push_back(MakePermanentName(Text));').length !== 1 || keptNames('probe', 'static const st_name Tz = MakePermanentName("tz"); // MakePermanentName(Text)').length !== 0) {
+    problems.push('the rule on names kept for good does not catch its own probe')
+  }
   // Models no access row names are the administrators' alone: listed, so that one left out by mistake shows.
   const models = new Set()
   for (const file of files.filter((name) => /^apps\/.*\.(h|cpp)$/.test(name) || name === 'include/Strata/BaseModels.h')) {
@@ -277,12 +291,6 @@ const WINDOW = 8
   )
 }
 
-// The newest Visual Studio's folder, or '' when there is none.
-function studio() {
-  const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
-  return existsSync(vswhere) ? spawnSync(vswhere, ['-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim() : ''
-}
-
 // The folder of the newest toolset's own programs (dumpbin among them), or '' when there is none.
 function toolsetBin() {
   const tools = studio() && join(studio(), 'VC', 'Tools', 'MSVC')
@@ -327,11 +335,7 @@ function objectFeatures(path) {
 
 // ---- format -----------------------------------------------------------------------------
 {
-  const candidates = [process.env.CLANG_FORMAT, 'clang-format']
-  if (studio()) {
-    candidates.push(join(studio(), 'VC', 'Tools', 'Llvm', 'x64', 'bin', 'clang-format.exe'))
-  }
-  const tool = candidates.find((candidate) => candidate && spawnSync(candidate, ['--version'], { encoding: 'utf8' }).status === 0)
+  const tool = clangFormat()
   if (!tool) {
     report('format', [], 'skipped: clang-format was not found (set CLANG_FORMAT)')
   } else {

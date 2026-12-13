@@ -173,7 +173,7 @@ namespace Strata::Core
 		{ // a list of records that the method gives
 			if (Raw.type != ST_IDS && Raw.type != ST_NULL)
 			{
-				throw FError("field '" + Model->NameS + "." + NameOf(Field.Name) + "' expects a list of records");
+				throw FError("field '" + Model->NameS + "." + NameToText(Field.Name) + "' expects a list of records");
 			}
 			std::vector<st_id> Ids;
 			for (uint32_t Index = 0; Raw.type == ST_IDS && Index < Raw.len; ++Index)
@@ -271,7 +271,7 @@ namespace Strata::Core
 			{
 				if (Cache->States[Slot][Row] == 3)
 				{
-					throw FError("method '" + Field.ComputeName + "' did not set '" + NameOf(Field.Name) + "' on " + Cls->NameS + "(" +
+					throw FError("method '" + Field.ComputeName + "' did not set '" + NameToText(Field.Name) + "' on " + Cls->NameS + "(" +
 					             std::to_string(Cache->Ids[Row]) + ")");
 				}
 			}

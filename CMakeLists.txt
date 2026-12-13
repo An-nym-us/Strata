@@ -26,7 +26,7 @@ endif()
 file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/Fuzz*.cpp")
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
-add_library(strata_core STATIC src/Registry.cpp src/Val.cpp src/Env.cpp src/EnvRead.cpp src/EnvCompute.cpp src/EnvWrite.cpp src/EnvSearch.cpp src/EnvApi.cpp
+add_library(strata_core STATIC src/Registry.cpp src/Names.cpp src/Val.cpp src/Env.cpp src/EnvRead.cpp src/EnvCompute.cpp src/EnvWrite.cpp src/EnvSearch.cpp src/EnvApi.cpp
   src/Runtime.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
   src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/Settings.cpp src/Auth.cpp src/Sheets.cpp third_party/pugixml/pugixml.cpp
   third_party/miniz/miniz.c)

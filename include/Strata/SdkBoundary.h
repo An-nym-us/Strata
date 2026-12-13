@@ -255,7 +255,7 @@ namespace Strata
 
 		void Bind() override
 		{
-			Name = Detail::Intern(Text);
+			Name = Detail::MakePermanentName(Text);
 			Id = GApi->method_id(Name, Detail::Signature<R, A...>());
 			if (!Id)
 			{

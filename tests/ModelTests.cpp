@@ -717,6 +717,15 @@ static void ModelTests()
 		const FRemote Counts = Post("/api/models/t.doc/read_group", {{"domain", J(R"([["ref", "=", "odd"]])")}});
 		CHECK(Counts.Status == 200 && Counts.Body["groups"] == J("[[1250]]"));
 		REFUSED("/api/models/t.doc/read_group", R"({"aggregates": ["name:sum"]})", 422, "only numbers");
+		// What a request names is looked up, never added to the names the server keeps for good: requests that
+		// each group by something new would otherwise take memory without end.
+		REFUSED("/api/models/t.doc/read_group", R"({"groupby": ["never_grouped_49a"]})", 422, "has no field 'never_grouped_49a'");
+		REFUSED("/api/models/t.doc/read_group", R"({"groupby": ["qty:never_49b"]})", 422, "a date can be grouped by day");
+		REFUSED("/api/models/t.doc/read_group", R"({"aggregates": ["never_added_49c:sum"]})", 422, "has no field 'never_added_49c'");
+		for (const char* Text : {"never_grouped_49a", "qty:never_49b", "never_added_49c", "never_added_49c:sum"})
+		{
+			CHECK(Core::FindPermanentName(Text) == 0);
+		}
 		REFUSED("/api/models/t.doc/create", R"({"values": [{"name": "ok"}, {"qty": 3}]})", 422, "is required on Document");
 	});
 }
@@ -1165,6 +1174,57 @@ static void FieldTests()
 		}
 		CHECK(ByName["day"]["type"] == "date" && ByName["starts_at"]["type"] == "datetime" && ByName["picture"]["type"] == "binary" && ByName["extra"]["type"] == "json");
 		CHECK(ByName["price"]["digits"] == 2 && ByName["name"]["size"] == 8 && ByName["fee"]["type"] == "monetary" && ByName["fee"]["currency_field"] == "currency_id");
+	});
+
+	Run("names: no request adds to the names the server keeps for good", [&]
+	{
+		Begin({"project"});
+		// Each of these says something no code has ever named. However it is answered, nothing is kept of it.
+		const std::vector<std::tuple<const char*, const char*, const char*>> Doors = {
+			{"search", R"({"context": {"zzn_context": 1}})", "zzn_context"},
+			{"search", R"({"order": "zzn_order desc"})", "zzn_order"},
+			{"search", R"({"domain": [["zzn_domain", "=", 1]]})", "zzn_domain"},
+			{"search", R"({"domain": [["parent_id.zzn_path", "=", 1]]})", "parent_id.zzn_path"},
+			{"search", R"({"domain": [["parent_id.parent_id.parent_id.parent_id.parent_id.name", "=", "x"]]})", "parent_id.parent_id.parent_id.parent_id.parent_id.name"},
+			{"search_read", R"({"fields": ["zzn_fields"]})", "zzn_fields"},
+			{"read_group", R"({"groupby": ["zzn_group"]})", "zzn_group"},
+			{"read_group", R"({"groupby": ["state"], "order": "state zzn_way"})", "zzn_way"},
+			{"create", R"({"values": {"zzn_values": 1}})", "zzn_values"},
+			{"onchange", R"({"field": "zzn_changed", "values": {}})", "zzn_changed"},
+			{"default_get", R"({"fields": ["zzn_default"]})", "zzn_default"},
+			{"export", R"({"fields": ["zzn_export"]})", "zzn_export"},
+			{"import", R"({"fields": ["zzn_import"], "rows": [["x"]]})", "zzn_import"},
+			{"resequence", R"({"ids": [], "field": "zzn_sequence"})", "zzn_sequence"},
+			{"call/zzn_method", "{}", "zzn_method"},
+		};
+		std::string Kept;
+		for (const auto& [Action, Body, Text] : Doors)
+		{
+			const FRemote Got = Post((std::string("/api/models/project.task/") + Action).c_str(), J(Body));
+			if (Core::FindPermanentName(Text) != 0)
+			{
+				Kept += std::string(Action) + " keeps " + Text + " (" + std::to_string(Got.Status) + "); ";
+			}
+		}
+		CHECK_EQ(Kept, std::string());
+		Post("/api/models/zzn.model/search", FJsonDoc::object());
+		CHECK(Core::FindPermanentName("zzn.model") == 0);
+		// A lent name is its text while the request lasts, and nothing after it. One request may answer inside another.
+		{
+			const Core::FRequestNamesScope Outer;
+			const st_name First = Core::MakeRequestName("zzn_lent");
+			CHECK(First != 0 && Core::MakeRequestName("zzn_lent") == First && Core::NameToText(First) == "zzn_lent");
+			{
+				const Core::FRequestNamesScope Inner;
+				CHECK_EQ(Core::NameToText(Core::MakeRequestName("zzn_inner")), std::string("zzn_inner"));
+			}
+			CHECK(Core::NameToText(First + 1).empty() && Core::NameToText(First) == "zzn_lent");
+			CHECK(Core::MakeRequestName("parent_id") == Core::FindPermanentName("parent_id") && Core::MakeRequestName("") == 0);
+			CHECK(!Core::IsSameName(First, Core::MakeRequestName("zzn_other")) && !Core::IsSameName(First, Core::FindPermanentName("parent_id")));
+			const st_name Permanent = Core::MakePermanentName("zzn_lent"); // code names it too, meanwhile: one text still, two numbers
+			CHECK(Permanent != First && Core::IsSameName(Permanent, First) && !Core::IsSameName(Permanent, Core::FindPermanentName("parent_id")));
+		}
+		CHECK(Core::NameToText(Core::RequestNameBit).empty());
 	});
 }
 

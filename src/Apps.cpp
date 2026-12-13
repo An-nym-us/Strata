@@ -813,14 +813,14 @@ namespace Strata::Host
 			{
 				if (Model->ChainOwner[Method].size() > 1)
 				{
-					Look(Model->NameS + ", method " + NameOf(MethodName(static_cast<uint32_t>(Method))), InOrder(Model->ChainOwner[Method]));
+					Look(Model->NameS + ", method " + NameToText(MethodName(static_cast<uint32_t>(Method))), InOrder(Model->ChainOwner[Method]));
 				}
 			}
 			for (const Core::FField& Field : Model->Fields)
 			{
 				if (!Field.bInherited && Field.Apps.size() > 1)
 				{
-					Look(Model->NameS + ", field " + NameOf(Field.Name), InOrder(Field.Apps));
+					Look(Model->NameS + ", field " + NameToText(Field.Name), InOrder(Field.Apps));
 				}
 			}
 		}
@@ -830,7 +830,7 @@ namespace Strata::Host
 		{
 			for (const FSubDef& Sub : App->Subs)
 			{
-				Events[NameOf(Sub.Event)].push_back(App->Name);
+				Events[NameToText(Sub.Event)].push_back(App->Name);
 			}
 			for (const std::string& Id : DataIds(*App))
 			{

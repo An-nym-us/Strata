@@ -165,7 +165,7 @@ namespace Strata::Server
 			Record["id"] = Cache->Ids[Row];
 			for (uint32_t Slot : Slots)
 			{
-				Record[NameOf(Cache->Cls->Fields[Slot].Name)] = FieldValue(Rq, Cache, Row, Slot);
+				Record[NameToText(Cache->Cls->Fields[Slot].Name)] = FieldValue(Rq, Cache, Row, Slot);
 			}
 			Out.push_back(std::move(Record));
 		}

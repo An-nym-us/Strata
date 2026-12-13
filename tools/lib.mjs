@@ -1,13 +1,71 @@
 // What the tools share: where the project is, which files belong to it, and
 // how a source file is read into its purpose and its symbols.
-import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
+
+// The folder of the newest Visual Studio, or '' where there is none.
+export function studio() {
+  const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+  return existsSync(vswhere) ? spawnSync(vswhere, ['-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim() : ''
+}
+
+// The clang-format to use: what CLANG_FORMAT names, the one on the path, or Visual Studio's; or none.
+export function clangFormat() {
+  const candidates = [process.env.CLANG_FORMAT, 'clang-format']
+  if (studio()) {
+    candidates.push(join(studio(), 'VC', 'Tools', 'Llvm', 'x64', 'bin', 'clang-format.exe'))
+  }
+  return candidates.find((candidate) => candidate && spawnSync(candidate, ['--version'], { encoding: 'utf8' }).status === 0)
+}
+
+// The state of the project at `since` with the renames of tools/renamed.txt already made in it, as a git tree:
+// compared with that, a line in which only a name changed is the same line. Each rename is one old name and one
+// new name that nothing had before, so that nothing but a name can hide behind one: where the old state already
+// used the new name beside the old one, this fails.
+export function renamedBaseline(since) {
+  const names = read('tools/renamed.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' '))
+  const git = (args, options = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, ...options })
+  const code = git(['ls-tree', '-r', '--name-only', since]).split('\n').filter((file) => /^(src|include|apps|tests|bench)\/.*\.(cpp|h)$/.test(file))
+  const texts = new Map(code.map((file) => [file, git(['show', `${since}:${file}`]).replace(/\r\n/g, '\n')]))
+  const has = (name) => [...texts.values()].some((text) => new RegExp(`\\b${name}\\b`).test(text))
+  const now = names.filter(([old]) => has(old)) // the ones made before `since` are in it already
+  for (const [old, name] of now) {
+    if (has(name)) {
+      throw new Error(`tools/renamed.txt: '${name}' was in use before '${old}' was renamed to it; choose a name that is free`)
+    }
+  }
+  if (!now.length) {
+    return since
+  }
+  const wanted = new Map(now)
+  const pattern = new RegExp(`\\b(${now.map(([old]) => old).join('|')})\\b`, 'g')
+  const tool = clangFormat()
+  const index = join(tmpdir(), `strata-renamed-${process.pid}`)
+  const env = { ...process.env, GIT_INDEX_FILE: index }
+  try {
+    git(['read-tree', since], { env })
+    for (const [file, text] of texts) {
+      const made = text.replace(pattern, (found) => wanted.get(found))
+      if (made !== text) {
+        const laid = tool ? execFileSync(tool, [`--assume-filename=${join(root, file)}`], { input: made, encoding: 'utf8', maxBuffer: 1 << 28 }) : made
+        const blob = git(['hash-object', '-w', '--stdin'], { input: laid }).trim()
+        git(['update-index', '--cacheinfo', `100644,${blob},${file}`], { env })
+      }
+    }
+    return git(['write-tree'], { env }).trim()
+  } finally {
+    if (existsSync(index)) {
+      rmSync(index)
+    }
+  }
+}
 
 // The areas of the project, in the order a reader should meet them.
 export const AREAS = [

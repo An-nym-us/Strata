@@ -9,7 +9,7 @@ static void SettingsTests()
 	{
 		FLoginWorld W;
 		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw);
-		st_id Salesman = 0, Manager = 0, Internal = 0, System = 0, Intern = 0;
+		st_id Salesman = 0, Manager = 0, Internal = 0, System = 0, MakePermanentName = 0;
 		AsSystem([&](FEnv& Env)
 		{
 			Salesman = Env.Ref("sale.group_sale_salesman").Id();
@@ -17,8 +17,8 @@ static void SettingsTests()
 			Internal = Env.Ref("base.group_user").Id();
 			System = Env.Ref("base.group_system").Id();
 			// A role of the database's own, built on the salesperson's, that forbids deleting order lines.
-			Intern = Base::Create(Env["res.groups"], Env.Vals({{"name", "Intern"}, {"implied_ids", FValue::Ids({Salesman})}})).Id();
-			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "intern lines"}, {"model_id", FValue::Ref(Env.Ref("sale.model_sale_order_line").Id())}, {"group_id", FValue::Ref(Intern)}, {"perm_unlink", true}, {"mode", "forbid"}}));
+			MakePermanentName = Base::Create(Env["res.groups"], Env.Vals({{"name", "MakePermanentName"}, {"implied_ids", FValue::Ids({Salesman})}})).Id();
+			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "intern lines"}, {"model_id", FValue::Ref(Env.Ref("sale.model_sale_order_line").Id())}, {"group_id", FValue::Ref(MakePermanentName)}, {"perm_unlink", true}, {"mode", "forbid"}}));
 			Env.Commit();
 		});
 		const auto Role = [&](st_id Id, const char* Field)
@@ -48,7 +48,7 @@ static void SettingsTests()
 		CHECK_EQ(On(Eva, "res.groups", "name_search", J(R"({"name": "Sales /"})")).Body["result"].size(), size_t(3)); // found by the heading too
 
 		// What a role may do counts the roles it is built on, less what is forbidden.
-		const FJsonDoc Own = Role(Salesman, "access_summary"), All = Role(Manager, "access_summary"), Kept = Role(Intern, "access_summary");
+		const FJsonDoc Own = Role(Salesman, "access_summary"), All = Role(Manager, "access_summary"), Kept = Role(MakePermanentName, "access_summary");
 		CHECK_EQ(Does(Own, "sale.order"), std::string("rwc-"));
 		CHECK_EQ(Does(All, "sale.order"), std::string("rwcd")); // deleting orders is the administrator's own row
 		CHECK_EQ(Does(Own, "sale.order.line"), std::string("rwcd"));
@@ -68,7 +68,7 @@ static void SettingsTests()
 		CHECK(Reaches(Own, "Orders where the user is the salesperson, or nobody is") && !Reaches(Own, "Every order"));
 		CHECK(Reaches(All, "Orders where the user is the salesperson, or nobody is") && Reaches(All, "Every order"));
 		// Nobody writes it, and it is not there for someone who does not manage users.
-		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"access_summary": {"models": []}}})", {Intern})).Status, 422);
+		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"access_summary": {"models": []}}})", {MakePermanentName})).Status, 422);
 		CHECK_EQ(On(Sal, "res.groups", "read", JF(R"({"ids": [#], "fields": ["access_summary"]})", {Salesman})).Status, 404);
 
 		// The screens: for who manages users, with the client's widgets named and no New or Delete on roles.
@@ -81,8 +81,8 @@ static void SettingsTests()
 		const FRemote Made = On(Eva, "res.users", "create", JF(R"({"values": {"name": "Tom Reyes", "login": "tom", "group_ids": [#]}})", {Salesman}));
 		CHECK_EQ(Made.Status, 200);
 		const st_id Tom = Made.Body.value("id", int64_t(0));
-		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"user_ids": {"add": [#]}}})", {Intern, Tom})).Status, 200);
-		CHECK(Has(On(Eva, "res.users", "read", JF(R"({"ids": [#], "fields": ["group_ids"]})", {Tom})).Body["records"][0]["group_ids"].dump(), std::to_string(Intern).c_str()));
+		CHECK_EQ(On(Eva, "res.groups", "write", JF(R"({"ids": [#], "values": {"user_ids": {"add": [#]}}})", {MakePermanentName, Tom})).Status, 200);
+		CHECK(Has(On(Eva, "res.users", "read", JF(R"({"ids": [#], "fields": ["group_ids"]})", {Tom})).Body["records"][0]["group_ids"].dump(), std::to_string(MakePermanentName).c_str()));
 
 		// A password the server makes up: said once, 16 characters, to be changed at the first login.
 		const char* Give = "/api/session/password/give";
@@ -118,8 +118,8 @@ static void SettingsTests()
 
 		AsSystem([&](FEnv& Env) { // the world is left as it was found
 			Base::Unlink(Env["res.users"].Browse({Tom}));
-			Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(Intern)}}));
-			Base::Unlink(Env["res.groups"].Browse({Intern}));
+			Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(MakePermanentName)}}));
+			Base::Unlink(Env["res.groups"].Browse({MakePermanentName}));
 			Env.Commit();
 		});
 	});

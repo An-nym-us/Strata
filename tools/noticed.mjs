@@ -23,11 +23,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from 'node:path'
 
 import { breaksOf, withBreaks } from './breaks.mjs'
-import { projectFiles, read, root } from './lib.mjs'
+import { projectFiles, read, renamedBaseline, root } from './lib.mjs'
 import { inParallel, listTests, runTest, width } from './tests.mjs'
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined)
 const whole = process.argv.includes('--whole')
+const since = whole ? 'HEAD' : renamedBaseline(option('--since') || 'HEAD') // a line where only a name changed is not a changed line
 const only = option('--files') && new RegExp(option('--files'))
 const build = process.env.STRATA_BUILD_DIR || join(root, 'build')
 const copy = `${build}-noticed-source`
@@ -147,7 +148,6 @@ function linuxLines(text) {
 
 // The breaks to try, and how many were set aside by a written reason or can only be tried on Linux.
 function chosenBreaks() {
-  const since = option('--since') || 'HEAD'
   const breaks = []
   let excused = 0
   let onLinux = 0
@@ -395,7 +395,7 @@ if (broken.length) {
 // What is known is written down as it is found, so that a run that is stopped was not for nothing.
 const keepNotes = () => writeFileSync(last, JSON.stringify([...before]))
 const MOST = { memory: 5, postgres: 2 } // tests asked about one break by itself, besides those written with the change
-const touched = whole ? new Set() : touchedTests(option('--since') || 'HEAD')
+const touched = whole ? new Set() : touchedTests(since)
 const byFile = Map.groupBy(breaks, (one) => one.file)
 // How much a test is about a stretch of code: what few other tests pass by counts for more than what all of them do.
 const passers = new Map(breaks.map((one) => [one.id, tries.filter((test) => test.breaks.has(one.id)).length]))

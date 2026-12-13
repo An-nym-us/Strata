@@ -398,7 +398,7 @@ static void SudoTests()
 		Look([&](FEnv& Env)
 		{
 			const auto Flags = [&](const char* Model, const char* Field)
-			{ return st_find_slot(Env[Model].Raw().cache->model, Detail::Intern(Field))->flags; };
+			{ return st_find_slot(Env[Model].Raw().cache->model, Detail::MakePermanentName(Field))->flags; };
 			CHECK(Flags("res.users", "password") & ST_FF_SECRET);
 			CHECK(Flags("res.users.apikeys", "key") & ST_FF_SECRET);
 			CHECK(Flags("res.users.session", "token_hash") & ST_FF_SECRET);

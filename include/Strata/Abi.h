@@ -35,7 +35,7 @@ extern "C"
 #	define STRATA_CALL
 #endif
 
-	typedef uint32_t st_name; /* interned name: equal ids <=> equal strings */
+	typedef uint32_t st_name; /* the number a text of the code goes by: equal numbers <=> equal texts */
 	typedef int64_t st_id;    /* database record id */
 
 	typedef struct st_vals st_vals;         /* opaque: field -> value map */
@@ -428,7 +428,7 @@ extern "C"
 		uint32_t struct_size;
 
 		/* names and methods */
-		st_name(STRATA_CALL* intern)(const char* s, uint64_t len);
+		st_name(STRATA_CALL* make_permanent_name)(const char* s, uint64_t len);
 		st_str(STRATA_CALL* name_str)(st_name n);
 		uint32_t(STRATA_CALL* method_id)(st_name name, uint64_t signature); /* signature: see st_sig; 0 = signature conflict */
 

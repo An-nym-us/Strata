@@ -28,7 +28,7 @@ namespace Strata::Core
 
 		std::string NoSuch(st_name Key)
 		{
-			return "no installed app declares the setting '" + NameOf(Key) + "'";
+			return "no installed app declares the setting '" + NameToText(Key) + "'";
 		}
 
 		const FSetting& Declared(const FRegistry& Reg, st_name Key)
@@ -76,7 +76,7 @@ namespace Strata::Core
 		};
 		std::vector<FKept> KeptRows(FEnv* Env, const std::vector<FStoreTerm>& Terms)
 		{
-			const FModelClass* Rows = Env->Reg->Get(Intern("ir.setting"));
+			const FModelClass* Rows = Env->Reg->Get(MakePermanentName("ir.setting"));
 			std::vector<FKept> Out;
 			// access: none, the values themselves; what a person is given of them is decided in CurrentValues
 			const std::vector<st_id> Ids = Env->Store().Search(Rows->Table, Terms, {});
@@ -84,7 +84,7 @@ namespace Strata::Core
 			{
 				if (Row.size() == 5) // untested: nothing is read of a row another user deleted between the two reads
 				{
-					Out.push_back({Intern(Row[0].StringValue), Row[1].IsNull() ? 0 : Row[1].IntValue, Row[2].IntValue ? Row[3] : Row[4]});
+					Out.push_back({MakePermanentName(Row[0].StringValue), Row[1].IsNull() ? 0 : Row[1].IntValue, Row[2].IntValue ? Row[3] : Row[4]});
 				}
 			}
 			return Out;
@@ -136,7 +136,7 @@ namespace Strata::Core
 					Built->Values[Row.Key][Row.Company] = std::move(Value);
 				}
 			}
-			const std::string& Companies = Env->Reg->Get(Intern("res.company"))->Table;
+			const std::string& Companies = Env->Reg->Get(MakePermanentName("res.company"))->Table;
 			// access: none, which company is a branch of which, to find whose value holds
 			const std::vector<st_id> Ids = Env->Store().Search(Companies, {}, {});
 			const std::vector<std::vector<FVal>> Parents = Env->Store().Read(Companies, Ids, {"parent_id"}); // access: none, as above
@@ -226,7 +226,7 @@ namespace Strata::Core
 			}
 			if (!Understood(Field, FVal::OfStr(std::string(Parameter.Get("value").AsStr())), Value))
 			{
-				std::fprintf(stderr, "[strata info] the system parameter '%s' does not hold a value for the setting '%s'; the setting starts with its default\n", Field.Replaces.c_str(), NameOf(Field.Name).c_str());
+				std::fprintf(stderr, "[strata info] the system parameter '%s' does not hold a value for the setting '%s'; the setting starts with its default\n", Field.Replaces.c_str(), NameToText(Field.Name).c_str());
 				return Starting(Field);
 			}
 			Base::Unlink(Parameter);
@@ -311,7 +311,7 @@ namespace Strata::Core
 			const bool bCompany = Model->NameS == CompanyModel, bUser = Model->NameS == UserModel;
 			for (FField& Field : Model->Fields)
 			{
-				const std::string Name = NameOf(Field.Name);
+				const std::string Name = NameToText(Field.Name);
 				const std::string Where = "setting '" + Name + "' (" + Model->NameS + ", app '" + (Field.Apps.empty() ? std::string("?") : Field.Apps.front()) + "')";
 				if (!bCompany && !bUser)
 				{
@@ -362,7 +362,7 @@ namespace Strata::Core
 					}
 					if (!Field.Co || Field.Co->bAbstract) // untested (without "!Field.Co"): a link to a model that is not there is refused before, as every field's is
 					{
-						throw FError(Where + " links to '" + NameOf(Field.Comodel) + "', which holds no records here");
+						throw FError(Where + " links to '" + NameToText(Field.Comodel) + "', which holds no records here");
 					}
 				}
 				if (!Settings.emplace(Field.Name, Setting).second)
@@ -373,7 +373,7 @@ namespace Strata::Core
 				{
 					if (const auto [It, bNew] = Replaced.emplace(Field.Replaces, Field.Name); !bNew)
 					{
-						throw FError(Where + " replaces '" + Field.Replaces + "', and so does '" + NameOf(It->second) + "'");
+						throw FError(Where + " replaces '" + Field.Replaces + "', and so does '" + NameToText(It->second) + "'");
 					}
 				}
 				if (!Field.ImpliedGroup.empty())
@@ -384,7 +384,7 @@ namespace Strata::Core
 					}
 					if (const auto [It, bNew] = Switches.emplace(Field.ImpliedGroup, Field.Name); !bNew)
 					{
-						throw FError(Where + " answers for '" + Field.ImpliedGroup + "', and so does '" + NameOf(It->second) + "'");
+						throw FError(Where + " answers for '" + Field.ImpliedGroup + "', and so does '" + NameToText(It->second) + "'");
 					}
 				}
 			}
@@ -446,7 +446,7 @@ namespace Strata::Core
 		}
 		for (const FBounds& Bound : Bounds)
 		{
-			if (NameOf(Key) == Bound.Key && !Value.IsNull() && (Value.IntValue < Bound.Least || Value.IntValue > Bound.Most))
+			if (NameToText(Key) == Bound.Key && !Value.IsNull() && (Value.IntValue < Bound.Least || Value.IntValue > Bound.Most))
 			{
 				throw FError("'" + Field.Label + "' is a number from " + std::to_string(Bound.Least) + " to " + std::to_string(Bound.Most));
 			}
@@ -469,7 +469,7 @@ namespace Strata::Core
 		const st_id User = Setting.Level == FSetting::User ? Env->Who.Uid : 0;
 		const std::string Scope = Company ? "company," + std::to_string(Company) : (User ? "user," + std::to_string(User) : std::string("default"));
 		const FRecordset Rows = Su["ir.setting"];
-		const std::string Name = NameOf(Key);
+		const std::string Name = NameToText(Key);
 		const FRecordset Had = Base::Search(Rows, FDomain{{"key", ST_EQ, Name}, {"scope", ST_EQ, Scope}});
 		FVals Values = Su.Vals();
 		PutValue(Values, Setting, Value);
@@ -523,7 +523,7 @@ namespace Strata::Core
 				continue;
 			}
 			const FField& Field = Setting.Field();
-			const FRecordset Had = Base::Search(Rows, FDomain{{"key", ST_EQ, NameOf(Key)}});
+			const FRecordset Had = Base::Search(Rows, FDomain{{"key", ST_EQ, NameToText(Key)}});
 			bool bStarts = false; // there is a row with the value everyone starts with
 			for (uint32_t Index = 0; Index < Had.Num(); ++Index)
 			{
@@ -546,7 +546,7 @@ namespace Strata::Core
 			}
 			if (!bStarts)
 			{
-				FVals Values = Sdk.Vals({{"key", NameOf(Key)}, {"app", App.Name}, {"level", Levels[Setting.Level]}, {"scope", "default"}});
+				FVals Values = Sdk.Vals({{"key", NameToText(Key)}, {"app", App.Name}, {"level", Levels[Setting.Level]}, {"scope", "default"}});
 				PutValue(Values, Setting, TakenOver(Sdk, Setting));
 				Base::Create(Rows, Values);
 			}
@@ -555,7 +555,7 @@ namespace Strata::Core
 		const FRecordset Theirs = Base::Search(Rows, FDomain{{"app", ST_EQ, App.Name}});
 		for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
 		{
-			if (!Env.Reg->SettingOf(Intern(Theirs[Index].Get("key").AsStr())))
+			if (!Env.Reg->SettingOf(MakePermanentName(Theirs[Index].Get("key").AsStr())))
 			{
 				Base::Unlink(Theirs[Index]);
 			}

@@ -43,7 +43,7 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					const std::string Name = NameOf(Field.Name);
+					const std::string Name = NameToText(Field.Name);
 					if (Field.Type == ST_F_MANY2MANY)
 					{
 						Vals.Set(Name, FValue::Ids(Record.Related(Name)));
@@ -67,10 +67,10 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					const FRecordset Lines = Record.Related(NameOf(Field.Name));
+					const FRecordset Lines = Record.Related(NameToText(Field.Name));
 					if (!Lines.IsEmpty())
 					{
-						Base::Copy(Lines, Env.Vals({{NameOf(Field.Inverse), FValue::Ref(New.Id())}}));
+						Base::Copy(Lines, Env.Vals({{NameToText(Field.Inverse), FValue::Ref(New.Id())}}));
 					}
 				}
 				Made.push_back(New.Id());
@@ -125,7 +125,7 @@ namespace Strata::Core
 				{
 					throw FError("model '" + Model->NameS + "' has no name field to search by");
 				}
-				All = FDomain{{NameOf(Model->RecName), ST_ILIKE, FValue(Name)}} && Conditions;
+				All = FDomain{{NameToText(Model->RecName), ST_ILIKE, FValue(Name)}} && Conditions;
 			}
 			if (Limit > 0)
 			{
@@ -146,7 +146,7 @@ namespace Strata::Core
 			int ChangedSlot = -1;
 			if (!Changed.empty())
 			{
-				ChangedSlot = Model->Find(Intern(Changed));
+				ChangedSlot = Model->Find(MakePermanentName(Changed));
 				if (ChangedSlot < 0)
 				{
 					throw FError("model '" + Model->NameS + "' has no field '" + std::string(Changed) + "'");
@@ -194,7 +194,7 @@ namespace Strata::Core
 					{
 						continue;
 					}
-					const std::string Name = NameOf(Field.Name);
+					const std::string Name = NameToText(Field.Name);
 					if (Field.Type == ST_F_MANY2MANY)
 					{
 						AfterLists.emplace_back(Field.Name, Record.Related(Name).Ids());
@@ -213,7 +213,7 @@ namespace Strata::Core
 							FRecordset From = Record;
 							for (size_t At = 0; Field.bWriteThrough && At + 1 < Field.Related.size() && !From.IsEmpty(); ++At)
 							{
-								From = From.Related(NameOf(Field.Related[At]));
+								From = From.Related(NameToText(Field.Related[At]));
 							}
 							bAsSent = bAsSent || (Field.bWriteThrough && From.IsEmpty());
 						}
@@ -738,7 +738,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 	{
 		for (FModelDef& ModelDef : App.Models)
 		{
-			if (ModelDef.Name == Intern(Model))
+			if (ModelDef.Name == MakePermanentName(Model))
 			{
 				return reinterpret_cast<st_modeldef*>(&ModelDef);
 			}

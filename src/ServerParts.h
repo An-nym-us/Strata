@@ -70,9 +70,11 @@ namespace Strata::Server
 		}
 		FRequest(const FRequest&) = delete;
 		FRequest& operator=(const FRequest&) = delete;
+		Core::FRequestNamesScope RequestNames; // what the request names that no code knows; before all that may hold such a name
 		Host::FEnvPtr Handle;
 		Core::FEnv* Env;
 		Core::FEnv* Before;                   // the request this one was made inside of, if any
+		bool bForm = false;                   // the values are a form still being filled in: all it holds, nothing to save
 		std::deque<std::vector<st_id>> Lists; // id lists that values point at
 		std::deque<FDomain> Domains;
 		std::deque<st_domain> RawDomains;

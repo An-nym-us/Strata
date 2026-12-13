@@ -203,7 +203,7 @@ namespace Strata::Core
 
 		const FField& FieldOf(const FLoad& Load, const FModelClass* Model, std::string_view Name)
 		{
-			const int Slot = Model->Find(FindName(Name)); // looked up, not added: a name nobody has is no field
+			const int Slot = Model->Find(FindPermanentName(Name)); // looked up, not added: a name nobody has is no field
 			if (Slot < 0)
 			{
 				Load.Fail("model '" + Model->NameS + "' has no field '" + std::string(Name) + "'");
@@ -218,12 +218,12 @@ namespace Strata::Core
 			const std::string Text(bKeepSpace ? Given : Trimmed(Given));
 			if (IsMany(Field.Type))
 			{
-				Load.Fail("field '" + NameOf(Field.Name) + "' of " + Model->NameS + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameOf(Field.Name) + "/id'");
+				Load.Fail("field '" + NameToText(Field.Name) + "' of " + Model->NameS + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameToText(Field.Name) + "/id'");
 			}
 			FVal Value;
 			if (const char* Kind = FromText(Field.Type, Text, Value))
 			{
-				Load.Fail("'" + Text + "' is not " + Kind + " (field '" + NameOf(Field.Name) + "' of " + Model->NameS + ")");
+				Load.Fail("'" + Text + "' is not " + Kind + " (field '" + NameToText(Field.Name) + "' of " + Model->NameS + ")");
 			}
 			return Value.IsText() ? FValue(Load.Sdk.Hold(Text)) : FValue(Value.View());
 		}
@@ -496,7 +496,7 @@ namespace Strata::Core
 		// Command.create({...}) and the rest, or a plain list of ids (these records and no others).
 		FValue PyCommands(FLoad& Load, const FModelClass* Model, const FField& Field, const FPy& Py)
 		{
-			const std::string Where = "field '" + NameOf(Field.Name) + "' of " + Model->NameS;
+			const std::string Where = "field '" + NameToText(Field.Name) + "' of " + Model->NameS;
 			if (Py.Kind == FPy::None || (Py.Kind == FPy::Bool && !Py.Number))
 			{
 				st_command* Clear = Kept<st_command>(Load, 1);
@@ -657,7 +657,7 @@ namespace Strata::Core
 				case FPy::Call:
 					break;
 			}
-			Load.Fail("that value does not fit field '" + NameOf(Field.Name) + "' of " + Model->NameS);
+			Load.Fail("that value does not fit field '" + NameToText(Field.Name) + "' of " + Model->NameS);
 		}
 
 		FVals PyVals(FLoad& Load, const FModelClass* Model, const FPy& Dict)
@@ -726,7 +726,7 @@ namespace Strata::Core
 
 		const FModelClass* ModelOf(const FLoad& Load, const std::string& Name, const std::string& Where)
 		{
-			const FModelClass* Model = Load.Env->Reg->Get(FindName(Name));
+			const FModelClass* Model = Load.Env->Reg->Get(FindPermanentName(Name));
 			if (!Model || Model->bAbstract)
 			{
 				Load.Fail(Where + ": there is no model '" + Name + "' (is the app that has it in \"depends\"?)");
@@ -873,7 +873,7 @@ namespace Strata::Core
 					if (!Row.IsEmpty())
 					{
 						const std::string ModelName(Row.Get("model").AsStr());
-						if (Load.Env->Reg->Get(Intern(ModelName)))
+						if (Load.Env->Reg->Get(MakePermanentName(ModelName)))
 						{
 							const FRecordset Record = Load.Sdk[ModelName].Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
 							if (!Record.IsEmpty())
@@ -1111,7 +1111,7 @@ namespace Strata::Core
 					continue; // still in the files, or made by code and not by a file
 				}
 				const std::string ModelName(Row.Get("model").AsStr());
-				const FModelClass* Model = Load.Env->Reg->Get(Intern(ModelName));
+				const FModelClass* Model = Load.Env->Reg->Get(MakePermanentName(ModelName));
 				if (!Model || Model->bAbstract)
 				{
 					if (bLeaving)
@@ -1215,8 +1215,8 @@ namespace Strata::Core
 			{
 				for (const FRecordRuleDef& Rule : Def.RecordRules)
 				{
-					const std::string Id = Load.App + "." + NameOf(Rule.Key);
-					const FRecordset Model = Base::Search(Load.Sdk["ir.model"], FDomain{{"model", ST_EQ, NameOf(Def.Name)}});
+					const std::string Id = Load.App + "." + NameToText(Rule.Key);
+					const FRecordset Model = Base::Search(Load.Sdk["ir.model"], FDomain{{"model", ST_EQ, NameToText(Def.Name)}});
 					const std::string Domain = DomainText(Rule.Domain);
 					const FVals Values = Load.Sdk.Vals({{"name", Rule.Sentence},
 					                                    {"model_id", FValue::Ref(Model.Id())},

@@ -550,6 +550,44 @@ static void BoardTests()
 		{ CHECK_ERROR("groups are ordered by what they are grouped by", Env["project.task"].ReadGroup(FDomain().OrderBy("name"), {"state"}, {"__count"})); });
 	});
 
+	Run("project: a read-only field is not set from outside, on any way a value comes in", [&]
+	{
+		const FProjectWorld W;
+		const char* const Says = "'Ending Date' on Task is read-only: it cannot be set from outside";
+		const std::string Id = std::to_string(W.OpenTask), Project = std::to_string(W.Open);
+		const std::string Given = R"({"name": "x", "date_end": "2026-12-11 12:00:00"})";
+		const auto Denied = [&](const std::string& Action, const std::string& Body)
+		{ REFUSED(("/api/models/project.task/" + Action).c_str(), Body.c_str(), 422, Says); };
+		Denied("create", R"({"values": )" + Given + "}");
+		Denied("create", R"({"values": [{"name": "fine"}, )" + Given + "]}");
+		Denied("write", R"({"ids": [)" + Id + R"(], "values": )" + Given + "}");
+		Denied("write", R"({"each": [{"id": )" + Id + R"(, "values": )" + Given + "}]}");
+		Denied("copy", R"({"ids": [)" + Id + R"(], "values": )" + Given + "}");
+		Denied("call/write", R"({"ids": [)" + Id + R"(], "args": [)" + Given + "]}");
+		REFUSED("/api/models/project.project/write", ("{\"ids\": [" + Project + "], \"values\": {\"task_ids\": [[0, 0, " + Given + "]]}}").c_str(), 422, Says);
+		REFUSED("/api/models/project.task/write", (R"({"ids": [)" + Id + R"(], "values": {"message_follower_ids": [)" + std::to_string(W.Ben) + "]}}").c_str(), 422, "'Followers' on Task is read-only");
+		// A default in the request's context is the sender's word too: it is left aside.
+		const FRemote Made = Post("/api/models/project.task/create", FJsonDoc{{"values", {{"name", "plain"}}}, {"context", {{"default_date_end", "2026-12-11 12:00:00"}}}});
+		CHECK_EQ(Made.Status, 200);
+		// A form that is being filled in sends all it holds, and nothing is saved by it.
+		CHECK_EQ(Post("/api/models/project.task/onchange", J((R"({"id": )" + Id + R"(, "field": "name", "values": )" + Given + "}").c_str())).Status, 200);
+		// That is so for the form alone: what is saved later in the same batch is refused again.
+		const std::string Batch = R"([{"jsonrpc": "2.0", "id": 1, "method": "project.task.onchange", "params": {"id": )" + Id + R"(, "field": "name", "values": )" + Given +
+		                          R"(}}, {"jsonrpc": "2.0", "id": 2, "method": "project.task.write", "params": {"ids": [)" + Id + R"(], "values": )" + Given + "}}]";
+		const std::string Answered = Post("/api/rpc/atomic", J(Batch.c_str())).Body.dump();
+		CHECK(Answered.find("is read-only: it cannot be set from outside") != std::string::npos);
+		// Who made a record and when is kept by Strata: what a client says of it is left aside, as in Odoo, and refuses nothing.
+		CHECK_EQ(Post("/api/models/project.task/write", J((R"({"ids": [)" + Id + R"(], "values": {"create_uid": 1, "write_date": "2001-01-01 00:00:00"}})").c_str())).Status, 200);
+		AsSystem([&](FEnv& Env)
+		{
+			CHECK(Env["project.task"].Browse({Made.Body["id"].get<st_id>()}).Get("date_end").IsNull());
+			const FRecordset Task = Env["project.task"].Browse({W.OpenTask});
+			CHECK(Task.Get("date_end").IsNull());
+			Base::Write(Task, Env.Vals({{"date_end", "2026-12-11 12:00:00"}})); // an app's code sets it
+			CHECK(!Task.Get("date_end").IsNull());
+		});
+	});
+
 	Run("project: an archived stage is not listed with its project's, and stays linked to it", [&]
 	{
 		const FProjectWorld W;

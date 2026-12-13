@@ -121,7 +121,7 @@ namespace Strata::Server
 		// A value for one field, as create and write take it.
 		st_value ForField(FRequest& Rq, const FModelClass* Model, const Core::FField& Field, const FJson& Json)
 		{
-			const std::string What = "field '" + Model->NameS + "." + NameOf(Field.Name) + "'";
+			const std::string What = "field '" + Model->NameS + "." + NameToText(Field.Name) + "'";
 			if (Json.is_null())
 			{
 				return st_value{};
@@ -329,6 +329,18 @@ namespace Strata::Server
 		Fail(400, What + " cannot be an object");
 	}
 
+	// Refuses a value for a read-only field: those are an app's own code's to set (the owner, night 1).
+	// Every value a client sends to be saved comes through here: created, written, copied, imported,
+	// given to a method, or on a line of a list. A worked-out field has a refusal of its own, and what
+	// a client says of who made or changed a record is left aside without a word, both in the core.
+	static void RequireSettable(const FRequest& Rq, const FModelClass* Model, const Core::FField& Field)
+	{
+		if (!Rq.bForm && (Field.Flags & ST_FF_READONLY) && !Field.Computed() && !Model->IsLogField(static_cast<int>(Field.Slot)))
+		{
+			throw FError("'" + Field.Label + "' on " + Model->Description + " is read-only: it cannot be set from outside");
+		}
+	}
+
 	FVals ValsFrom(FRequest& Rq, const FModelClass* Model, const FJson& Json, const std::string& What)
 	{
 		if (!Json.is_object())
@@ -339,6 +351,7 @@ namespace Strata::Server
 		for (auto It = Json.begin(); It != Json.end(); ++It)
 		{
 			const Core::FField& Field = FieldOf(Model, It.key());
+			RequireSettable(Rq, Model, Field);
 			GApi->vals_set(Vals.Raw(), Field.Name, ForField(Rq, Model, Field, It.value()));
 		}
 		return Vals;
@@ -398,13 +411,13 @@ namespace Strata::Server
 					}
 					for (const FJson& One : Item[2])
 					{
-						Domain.Where(Path, ST_EQ, FValue(Loose(Rq, One, What)));
+						Domain.WhereNamed(MakeRequestName(Path), ST_EQ, FValue(Loose(Rq, One, What)));
 					}
 					continue;
 				}
 				// One id may stand for a list of one, as Odoo has it: ["user_ids", "in", 7].
 				const bool bIds = bLists ? !Item[2].is_number_integer() : ((Op == ST_CHILD_OF || Op == ST_PARENT_OF) && Item[2].is_array());
-				Domain.Where(Path, Op, FValue(bIds ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
+				Domain.WhereNamed(MakeRequestName(Path), Op, FValue(bIds ? IdList(Rq, Item[2], What) : Loose(Rq, Item[2], What)));
 			}
 			if (Open != 0)
 			{

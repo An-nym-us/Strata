@@ -201,9 +201,9 @@ namespace Strata
 			}
 		}
 
-		inline st_name Intern(std::string_view Text)
+		inline st_name MakePermanentName(std::string_view Text)
 		{
-			return GApi->intern(Text.data(), Text.size());
+			return GApi->make_permanent_name(Text.data(), Text.size());
 		}
 		inline std::string NameStr(st_name Name)
 		{
@@ -272,7 +272,7 @@ namespace Strata
 		}
 		void Bind() override
 		{
-			Id = Detail::Intern(Text);
+			Id = Detail::MakePermanentName(Text);
 		}
 	};
 

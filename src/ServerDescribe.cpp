@@ -76,7 +76,7 @@ namespace Strata::Server
 		FJson FieldJson(const FModelClass* Model, const Core::FField& Field)
 		{
 			FJson Json = FJson::object();
-			const std::string Name = NameOf(Field.Name);
+			const std::string Name = NameToText(Field.Name);
 			Json["name"] = Name;
 			Json["type"] = TypeName(Field.Type);
 			Json["label"] = Shown(Model, "field." + Name, Field.Label);
@@ -91,12 +91,12 @@ namespace Strata::Server
 			Json["searchable"] = !Field.Computed() || Field.Stored();
 			if (Field.Comodel)
 			{
-				Json["model"] = NameOf(Field.Comodel);
+				Json["model"] = NameToText(Field.Comodel);
 				if (Field.Type == ST_F_MANY2ONE && Field.Co && GAsking && Core::Allowed(GAsking, Field.Co, ST_PERM_READ))
 				{ // the person asking may read such records: a screen can offer to open the one linked
 					Json["open"] = true;
 				}
-				static const st_name ColorField = Intern("color");
+				static const st_name ColorField = MakePermanentName("color");
 				const int Color = Field.Co ? Field.Co->Find(ColorField) : -1;
 				if (Color >= 0 && Field.Co->Fields[static_cast<size_t>(Color)].Type == ST_F_INT) // untested (>= as >): a model's first field is its name, not its colour
 				{                                                                                // a tag, or a bar of a calendar, is drawn in the linked record's colour
@@ -105,7 +105,7 @@ namespace Strata::Server
 			}
 			if (Field.Inverse)
 			{
-				Json["inverse"] = NameOf(Field.Inverse);
+				Json["inverse"] = NameToText(Field.Inverse);
 			}
 			if (Field.Type == ST_F_MANY2ONE)
 			{
@@ -160,14 +160,14 @@ namespace Strata::Server
 					std::string Path;
 					for (st_name Step : Field.Related)
 					{
-						Path += (Path.empty() ? "" : ".") + NameOf(Step);
+						Path += (Path.empty() ? "" : ".") + NameToText(Step);
 					}
 					Json["related"] = Path;
 				}
 			}
 			if (Field.bInherited)
 			{
-				Json["kept_on"] = NameOf(Field.ParentModel);
+				Json["kept_on"] = NameToText(Field.ParentModel);
 			}
 			if (Administers())
 			{
@@ -245,7 +245,7 @@ namespace Strata::Server
 		Json["may"] = MayJson(Model);
 		if (Model->RecName)
 		{
-			Json["name_field"] = NameOf(Model->RecName);
+			Json["name_field"] = NameToText(Model->RecName);
 		}
 		FJson Fields = FJson::array();
 		for (const Core::FField& Field : Model->Fields)
@@ -264,7 +264,7 @@ namespace Strata::Server
 				continue;
 			}
 			const uint64_t Sig = MethodSig(Id);
-			const std::string Name = NameOf(MethodName(Id));
+			const std::string Name = NameToText(MethodName(Id));
 			FJson Method = FJson::object();
 			Method["name"] = Name;
 			FJson Args = FJson::array();
@@ -300,7 +300,7 @@ namespace Strata::Server
 			Json["installed"] = std::move(Apps);
 		}
 		Json["default_limit"] = DefaultLimit;
-		const FModelClass* const Inbox = Rq.Env->Reg->Get(FindName("mail.notification"));
+		const FModelClass* const Inbox = Rq.Env->Reg->Get(FindPermanentName("mail.notification"));
 		Json["inbox"] = Inbox && Allowed(Rq.Env, Inbox, ST_PERM_READ); // whether the top bar's bell and clock have something to show this person
 		Json["languages"] = Host::Languages();                         // those the apps have texts for, besides the one they are written in
 		return Json;

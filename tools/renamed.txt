@@ -1,0 +1,8 @@
+# Names that were changed to clearer ones, "old new" to a line (the owner, 2026-12-12). tools/noticed.mjs makes the
+# same changes in the last commit before it compares: a line in which only a name changed is not a changed line.
+# The new name is one that nothing had before.
+Intern MakePermanentName
+FindName FindPermanentName
+NameOf NameToText
+NameView NameToTextView
+intern make_permanent_name

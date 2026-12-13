@@ -143,7 +143,7 @@ namespace Strata::Core
 	{
 		if (!FieldShown(Env, Model, Field))
 		{
-			throw FError(NoSuchField(Model, NameOf(Field.Name)) + Tail);
+			throw FError(NoSuchField(Model, NameToText(Field.Name)) + Tail);
 		}
 	}
 
@@ -161,7 +161,7 @@ namespace Strata::Core
 				{
 					return &Value;
 				}
-				if (Env->bSu || Model->bByCode || !FieldShown(Env, Model, Field)) // untested (without "Model->bByCode"): rows that only code makes are made under sudo, which is left out already
+				if (Env->bSu || Model->bByCode || (Field.Flags & ST_FF_READONLY) || !FieldShown(Env, Model, Field)) // untested (without "Model->bByCode"): rows that only code makes are made under sudo, which is left out already
 				{
 					break; // not the sender's to say
 				}
@@ -225,7 +225,7 @@ namespace Strata::Core
 	// that are not archived, unless the context has `active_test` off.
 	std::vector<st_id> ShownOf(FEnv* Env, FModelClass* Co, std::vector<st_id> Ids)
 	{
-		static const st_name ActiveTest = Intern("active_test");
+		static const st_name ActiveTest = MakePermanentName("active_test");
 		if (Ruled(Env, Co, ST_PERM_READ)) // untested (always so): of a model without rules everything is readable: asked for nothing
 		{
 			Ids = ReadableOf(Env, Co, Ids);
@@ -518,7 +518,7 @@ namespace Strata::Core
 			const FField& Pf = Pm->Fields[Pslot];
 			return Pf.Co ? st_rs{&Env->Cache(Pf.Co)->Abi, nullptr, 0, 0} : st_rs{};
 		}
-		const std::string Where = "field '" + Cache->Cls->NameS + "." + NameOf(Field.Name) + "'";
+		const std::string Where = "field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "'";
 		if (Field.Type != ST_F_MANY2ONE && !IsMany(Field.Type))
 		{
 			Env->SetError(Where + " does not refer to other records");
@@ -526,7 +526,7 @@ namespace Strata::Core
 		}
 		if (!Field.Co)
 		{
-			Env->SetError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which no installed app defines");
+			Env->SetError(Where + " refers to model '" + NameToText(Field.Comodel) + "', which no installed app defines");
 			return st_rs{};
 		}
 		st_value Value{};

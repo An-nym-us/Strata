@@ -28,18 +28,6 @@ namespace Strata::Core
 	namespace
 	{
 
-		struct FNameTable
-		{
-			std::shared_mutex Mu;
-			std::deque<std::string> Strs{std::string()};
-			std::unordered_map<std::string_view, st_name> Ids;
-		};
-		FNameTable& Names()
-		{
-			static FNameTable Table;
-			return Table;
-		}
-
 		struct FMethodTable
 		{
 			std::mutex Mu;
@@ -59,64 +47,12 @@ namespace Strata::Core
 
 	} // namespace
 
-	st_name Intern(std::string_view Text)
-	{
-		if (Text.empty())
-		{
-			return 0;
-		}
-		FNameTable& Table = Names();
-		{
-			std::shared_lock Lock(Table.Mu);
-			auto It = Table.Ids.find(Text);
-			if (It != Table.Ids.end())
-			{
-				return It->second;
-			}
-		}
-		std::unique_lock Lock(Table.Mu);
-		auto It = Table.Ids.find(Text);
-		if (It != Table.Ids.end())
-		{
-			return It->second;
-		}
-		Table.Strs.emplace_back(Text);
-		st_name Id = static_cast<st_name>(Table.Strs.size() - 1);
-		Table.Ids.emplace(std::string_view(Table.Strs.back()), Id);
-		return Id;
-	}
-
-	st_name FindName(std::string_view Text)
-	{
-		FNameTable& Table = Names();
-		std::shared_lock Lock(Table.Mu);
-		auto It = Table.Ids.find(Text);
-		return It == Table.Ids.end() ? 0 : It->second;
-	}
-
-	st_str NameView(st_name Name)
-	{
-		FNameTable& Table = Names();
-		std::shared_lock Lock(Table.Mu);
-		if (Name >= Table.Strs.size())
-		{
-			return st_str{"", 0};
-		}
-		return st_str{Table.Strs[Name].data(), Table.Strs[Name].size()};
-	}
-
 	std::string Lower(std::string_view Text)
 	{
 		std::string Out(Text);
 		std::transform(Out.begin(), Out.end(), Out.begin(), [](char Ch)
 		{ return static_cast<char>(Ch >= 'A' && Ch <= 'Z' ? Ch + 32 : Ch); });
 		return Out;
-	}
-
-	std::string NameOf(st_name Name)
-	{
-		st_str Text = NameView(Name);
-		return std::string(Text.ptr, static_cast<size_t>(Text.len));
 	}
 
 	uint32_t MethodId(st_name Name, uint64_t Sig)
@@ -228,11 +164,11 @@ namespace Strata::Core
 
 		st_name STRATA_CALL ApiIntern(const char* Text, uint64_t Len)
 		{
-			return Intern(std::string_view(Text, static_cast<size_t>(Len)));
+			return MakePermanentName(std::string_view(Text, static_cast<size_t>(Len)));
 		}
 		st_str STRATA_CALL ApiNameStr(st_name Name)
 		{
-			return NameView(Name);
+			return NameToTextView(Name);
 		}
 		uint32_t STRATA_CALL ApiMethodId(st_name Name, uint64_t Sig)
 		{
@@ -277,7 +213,7 @@ namespace Strata::Core
 		{
 			FRecordRuleDef Rule;
 			Rule.Key = Key;
-			Rule.TextKey = TextKey ? NameOf(TextKey) : std::string();
+			Rule.TextKey = TextKey ? NameToText(TextKey) : std::string();
 			Rule.Sentence.assign(Sentence ? Sentence : "", Sentence ? static_cast<size_t>(Length) : 0);
 			Rule.Domain = KeepConditions(Domain);
 			Rule.Perms = Perms;
@@ -286,7 +222,7 @@ namespace Strata::Core
 		}
 		void STRATA_CALL ApiDefRuleOn(st_modeldef* ModelDef, st_name Key, st_name Role, uint32_t Mode)
 		{
-			M(ModelDef)->RuleSwitches.push_back({NameOf(Key), NameOf(Role), Mode}); // the role is looked up when the app is installed
+			M(ModelDef)->RuleSwitches.push_back({NameToText(Key), NameToText(Role), Mode}); // the role is looked up when the app is installed
 		}
 		void STRATA_CALL ApiDefField(st_modeldef* ModelDef, st_name Field, uint32_t Type)
 		{
@@ -339,7 +275,7 @@ namespace Strata::Core
 		}
 		st_str STRATA_CALL ApiTranslate(st_env* RawEnv, const char* Namespace, uint64_t NamespaceLen, const char* Key, uint64_t KeyLen, const char* Source, uint64_t SourceLen)
 		{
-			static const st_name LangKey = Intern("lang");
+			static const st_name LangKey = MakePermanentName("lang");
 			std::string_view Lang = GLang;
 			if (RawEnv)
 			{
@@ -369,7 +305,7 @@ namespace Strata::Core
 			const auto Found = Env->Reg->Services.find(Name);
 			if (Found == Env->Reg->Services.end())
 			{
-				Env->SetError("no installed app provides the service '" + NameOf(Name) + "'");
+				Env->SetError("no installed app provides the service '" + NameToText(Name) + "'");
 				return nullptr;
 			}
 			// Services kept for the whole database or process are shared by every thread;
@@ -385,7 +321,7 @@ namespace Strata::Core
 			void* Ptr = Declared.Make ? Declared.Make() : nullptr;
 			if (!Ptr)
 			{
-				Env->SetError("service '" + NameOf(Name) + "' could not be created");
+				Env->SetError("service '" + NameToText(Name) + "' could not be created");
 				return nullptr;
 			}
 			if (Declared.Scope == ST_SCOPE_REQUEST)
@@ -518,7 +454,7 @@ namespace Strata::Core
 	{
 		Api.abi_version = STRATA_ABI_VERSION;
 		Api.struct_size = sizeof(st_host_api);
-		Api.intern = &ApiIntern;
+		Api.make_permanent_name = &ApiIntern;
 		Api.name_str = &ApiNameStr;
 		Api.method_id = &ApiMethodId;
 		Api.def_model = &ApiDefModel;
@@ -840,7 +776,7 @@ namespace Strata::Core
 	{
 		// What switched-off apps' data files put in the models that stay (views that change other apps'
 		// screens, menus, actions, jobs, records) is kept out of every search until they are back.
-		const FModelClass* ExternalIds = Next.Get(Intern("ir.model.data"));
+		const FModelClass* ExternalIds = Next.Get(MakePermanentName("ir.model.data"));
 		if (!Off.empty() && ExternalIds)
 		{
 			FStoreTerm OffApps;
@@ -856,7 +792,7 @@ namespace Strata::Core
 			// access: none, the system reads which records switched-off apps made
 			for (const std::vector<FVal>& Row : Store.Read(ExternalIds->Table, Store.Search(ExternalIds->Table, {OffApps}, {}), {"model", "res_id"}))
 			{
-				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next.Get(Intern(Row[0].Text())) : nullptr;
+				FModelClass* Model = Row.size() == 2 && !Row[1].IsNull() ? Next.Get(MakePermanentName(Row[0].Text())) : nullptr;
 				if (Model && Model != ExternalIds)
 				{
 					Model->OffRecords.push_back(static_cast<st_id>(Row[1].IntValue));
@@ -1503,7 +1439,7 @@ namespace Strata::Host
 				{
 					continue;
 				}
-				const std::string Name = NameOf(Field.Name);
+				const std::string Name = NameToText(Field.Name);
 				if (!Field.Label.empty())
 				{
 					Out.push_back({Model->NameS, "field." + Name, Field.Label});
@@ -1764,7 +1700,7 @@ namespace Strata::Host
 	// The caller holds the runtime lock.
 	static FModelClass* ModelOrNull(const std::string& Model)
 	{
-		return Rt().Db().Reg->Get(Intern(Model));
+		return Rt().Db().Reg->Get(MakePermanentName(Model));
 	}
 
 	void SetMemoryLimit(size_t Megabytes)
@@ -1807,7 +1743,7 @@ namespace Strata::Host
 		{
 			for (const FNode& Node : Cls->Mro)
 			{
-				Out.push_back(Node.Cls ? Node.Cls->NameS : Node.Def->App->Name + ":" + NameOf(Node.Def->Name));
+				Out.push_back(Node.Cls ? Node.Cls->NameS : Node.Def->App->Name + ":" + NameToText(Node.Def->Name));
 			}
 		}
 		return Out;
@@ -1817,7 +1753,7 @@ namespace Strata::Host
 	{
 		std::unique_lock Lock(Rt().Mu);
 		FModelClass* Cls = ModelOrNull(Model);
-		uint32_t Mid = MethodFind(Intern(Method));
+		uint32_t Mid = MethodFind(MakePermanentName(Method));
 		if (!Cls || !Mid || Mid >= Cls->ChainOwner.size())
 		{
 			return {};
@@ -1830,7 +1766,7 @@ namespace Strata::Host
 		std::unique_lock Lock(Rt().Mu);
 		FFieldInfo Info;
 		FModelClass* Cls = ModelOrNull(Model);
-		int Fi = Cls ? Cls->Find(Intern(Name)) : -1;
+		int Fi = Cls ? Cls->Find(MakePermanentName(Name)) : -1;
 		if (Fi < 0)
 		{
 			return Info;
@@ -1857,7 +1793,7 @@ namespace Strata::Host
 		{
 			Info.Depends += (Info.Depends.empty() ? "" : ",") + Dependency;
 		}
-		Info.Comodel = NameOf(Field.Comodel);
+		Info.Comodel = NameToText(Field.Comodel);
 		Info.Relation = Field.RelTable;
 		Info.Column1 = Field.RelCol1;
 		Info.Column2 = Field.RelCol2;
@@ -1889,7 +1825,7 @@ namespace Strata::Host
 				Out << "  field " << Field.Column << ": " << TypeName(Field.Type);
 				if (Field.Comodel)
 				{
-					Out << " -> " << NameOf(Field.Comodel);
+					Out << " -> " << NameToText(Field.Comodel);
 				}
 				if (Field.Required())
 				{
@@ -1909,7 +1845,7 @@ namespace Strata::Host
 				}
 				if (Field.bInherited)
 				{
-					Out << ", stored on " << NameOf(Field.ParentModel);
+					Out << ", stored on " << NameToText(Field.ParentModel);
 				}
 				if (Field.Apps.size() > 1)
 				{
@@ -1927,7 +1863,7 @@ namespace Strata::Host
 				{
 					continue;
 				}
-				Out << "  method " << NameOf(MethodName(Index)) << ":";
+				Out << "  method " << NameToText(MethodName(Index)) << ":";
 				for (const auto& Owner : Model->ChainOwner[Index])
 				{
 					Out << ' ' << Owner;

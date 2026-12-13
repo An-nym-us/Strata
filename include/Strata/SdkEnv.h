@@ -22,7 +22,7 @@ namespace Strata
 		}
 		FVals& Set(std::string_view Field, const FValue& Value)
 		{
-			GApi->vals_set(Ptr, Detail::Intern(Field), Value.Raw);
+			GApi->vals_set(Ptr, Detail::MakePermanentName(Field), Value.Raw);
 			return *this;
 		}
 		template <class T>
@@ -34,12 +34,12 @@ namespace Strata
 		bool Has(std::string_view Field) const
 		{
 			st_value Value{};
-			return GApi->vals_get(Ptr, Detail::Intern(Field), &Value) != 0;
+			return GApi->vals_get(Ptr, Detail::MakePermanentName(Field), &Value) != 0;
 		}
 		FValue Get(std::string_view Field) const
 		{
 			st_value Value{};
-			GApi->vals_get(Ptr, Detail::Intern(Field), &Value);
+			GApi->vals_get(Ptr, Detail::MakePermanentName(Field), &Value);
 			return FValue(Value);
 		}
 		uint32_t Num() const
@@ -128,14 +128,19 @@ namespace Strata
 		}
 		FDomain& Where(std::string_view Field, st_op Op, const FValue& Value)
 		{
-			Terms.push_back(st_term{Detail::Intern(Field), static_cast<uint32_t>(Op), Value.Raw});
+			return WhereNamed(Detail::MakePermanentName(Field), Op, Value);
+		}
+		// The same, for a field whose name the host has already looked up.
+		FDomain& WhereNamed(st_name Field, st_op Op, const FValue& Value)
+		{
+			Terms.push_back(st_term{Field, static_cast<uint32_t>(Op), Value.Raw});
 			return *this;
 		}
 		// The value every record has to have in `Field`: that of a condition "field = value" these
 		// conditions hold as a whole ("project_id", in the conditions of one project's board). Null without one.
 		FValue Fixed(std::string_view Field) const
 		{
-			const st_name Name = Detail::Intern(Field);
+			const st_name Name = Detail::MakePermanentName(Field);
 			int Open = 0; // how many conditions still belong to an operator
 			for (const st_term& Term : Terms)
 			{
@@ -218,11 +223,11 @@ namespace Strata
 		// the model's own order applies. Records that tie come in id order.
 		FDomain& OrderBy(std::string_view Field, bool bDescending)
 		{
-			Orders.push_back(st_order{Detail::Intern(Field), bDescending ? 1u : 0u});
+			Orders.push_back(st_order{Detail::MakePermanentName(Field), bDescending ? 1u : 0u});
 			return *this;
 		}
-		// The same, written as Odoo does: "name desc, id".
-		FDomain& OrderBy(std::string_view Spec)
+		// The same, written as Odoo does: "name desc, id". `Named` turns a field's text into its name.
+		FDomain& OrderBy(std::string_view Spec, st_name (*Named)(std::string_view) = &Detail::MakePermanentName)
 		{
 			while (!Spec.empty())
 			{
@@ -255,7 +260,7 @@ namespace Strata
 				{
 					throw FError("an order is written like \"name desc, id\"; a field name is missing");
 				}
-				OrderBy(Part.substr(0, Space), Direction == "desc");
+				Orders.push_back(st_order{Named(Part.substr(0, Space)), Direction == "desc" ? 1u : 0u});
 			}
 			return *this;
 		}
@@ -397,7 +402,7 @@ namespace Strata
 
 		FRecordset operator[](std::string_view Model) const
 		{
-			return At(Detail::Intern(Model));
+			return At(Detail::MakePermanentName(Model));
 		}
 		FRecordset operator[](const FName& Model) const
 		{
@@ -432,7 +437,7 @@ namespace Strata
 		template <class S>
 		S& Service(std::string_view Name) const
 		{
-			void* Pointer = GApi->service(Ptr, Detail::Intern(Name));
+			void* Pointer = GApi->service(Ptr, Detail::MakePermanentName(Name));
 			if (!Pointer)
 			{
 				Detail::Raise(Ptr);
@@ -441,7 +446,7 @@ namespace Strata
 		}
 		void Emit(std::string_view Event, std::initializer_list<FValue> Args = {}) const
 		{
-			GApi->emit(Ptr, Detail::Intern(Event), Args.size() ? &Args.begin()->Raw : nullptr, static_cast<uint32_t>(Args.size()));
+			GApi->emit(Ptr, Detail::MakePermanentName(Event), Args.size() ? &Args.begin()->Raw : nullptr, static_cast<uint32_t>(Args.size()));
 			if (Detail::Failed(Ptr))
 			{
 				Detail::Raise(Ptr);
@@ -454,7 +459,7 @@ namespace Strata
 		FValue Setting(std::string_view Key) const
 		{
 			st_value Value{};
-			if (!GApi->setting_get(Ptr, Detail::Intern(Key), &Value))
+			if (!GApi->setting_get(Ptr, Detail::MakePermanentName(Key), &Value))
 			{
 				Detail::Raise(Ptr);
 			}
@@ -465,7 +470,7 @@ namespace Strata
 		// Sets one, for the same company or user. Outside sudo, only for someone who may change it on the screen.
 		void SetSetting(std::string_view Key, const FValue& Value) const
 		{
-			if (!GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw))
+			if (!GApi->setting_set(Ptr, Detail::MakePermanentName(Key), Value.Raw))
 			{
 				Detail::Raise(Ptr);
 			}
@@ -476,7 +481,7 @@ namespace Strata
 		FValue Context(std::string_view Key) const
 		{
 			st_value Value{};
-			if (!GApi->context_get(Ptr, Detail::Intern(Key), &Value) && Ptr->main->error)
+			if (!GApi->context_get(Ptr, Detail::MakePermanentName(Key), &Value) && Ptr->main->error)
 			{ // refused, not unset: a company the context names that is not one of the user's
 				Detail::Raise(Ptr);
 			}
@@ -574,7 +579,7 @@ namespace Strata
 		// it, as Odoo's has_group("sale.group_sale_manager"). False for a role that does not exist.
 		bool HasGroup(std::string_view Xmlid) const
 		{
-			const int Holds = GApi->has_group(Ptr, Detail::Intern(Xmlid));
+			const int Holds = GApi->has_group(Ptr, Detail::MakePermanentName(Xmlid));
 			if (Detail::Failed(Ptr))
 			{
 				Detail::Raise(Ptr);

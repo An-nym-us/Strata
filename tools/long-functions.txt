@@ -13,7 +13,7 @@ src/EnvRead.cpp: Prefetch 163
 src/Val.cpp: Coerce 152
 src/Registry.cpp: Setup 138
 src/Data.cpp: FPyReader::Value 147
-src/EnvApi.cpp: ApiReadGroup 146
+src/EnvApi.cpp: ApiReadGroup 132
 bench/BigTable.cpp: main 145
 src/Registry.cpp: SetupRelations 144
 src/Cli.cpp: CmdGather 139
@@ -27,7 +27,6 @@ src/ServerMenus.cpp: ActOn 121
 src/Registry.cpp: SetupConstraints 120
 src/Server.cpp: Start 119
 src/Apps.cpp: NameDecided 114
-src/ServerActions.cpp: DoReadGroup 114
 src/Cli.cpp: CmdServe 113
 src/Data.cpp: PyCommands 113
 src/Cli.cpp: CmdApps 110

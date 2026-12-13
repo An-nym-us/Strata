@@ -9,7 +9,7 @@ namespace Strata::Server
 
 		int FindField(const FModelClass* Model, std::string_view Name)
 		{
-			const st_name NameId = FindName(Name);
+			const st_name NameId = FindPermanentName(Name);
 			return NameId ? Model->Find(NameId) : -1;
 		}
 
@@ -63,7 +63,7 @@ namespace Strata::Server
 
 	FModelClass* FindModel(FRequest& Rq, const std::string& Name)
 	{
-		const st_name NameId = FindName(Name);
+		const st_name NameId = FindPermanentName(Name);
 		FModelClass* Model = NameId ? Rq.Env->Reg->Get(NameId) : nullptr;
 		if (!Model || !Core::KnowsModel(Rq.Env, Model))
 		{ // a model the user is allowed nothing on is answered as one that does not exist

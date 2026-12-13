@@ -2,16 +2,15 @@
 // owner is read from that file, not remembered (ROADMAP.md, problem 175: the file store was left off one).
 //
 //   node tools/open.mjs          writes OPEN.md
-//   node tools/open.mjs --check  fails when OPEN.md is behind, or a problem written after the rule says no state
+//   node tools/open.mjs --check  fails when OPEN.md is behind, or a problem has no state
 //
-// Open work is a tick box in ROADMAP.md (`- [ ]`) under its heading. A problem under "Problems seen" says its
-// state in words: Open, or Fixed / Closed / Resolved / Done / Accepted. The ones written before this rule that
-// say neither are listed as "state not written" until somebody reads them and writes it.
+// Open work is a tick box in ROADMAP.md (`- [ ]`) under its heading. A problem under "Problems seen" ends with a
+// line of its own that says its state: `State: Open`, `State: Fixed` or `State: Kept` (as it is, on purpose).
+// Only that line counts: words such as "fixed" in the prose were once read as the state, and were wrong.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { root } from './lib.mjs'
 
-const lastBeforeRule = 175 // problems up to this number were written before a state was required
 const text = readFileSync(join(root, 'ROADMAP.md'), 'utf8').replace(/\r\n/g, '\n')
 const lines = text.split('\n')
 
@@ -44,7 +43,7 @@ const problems = text
   .map((entry) => {
     const number = Number(/^(\d+)\./.exec(entry)[1])
     const title = (/^\d+\. \*\*(.*?)\*\*/s.exec(entry) || [null, entry.split('\n')[0]])[1].replace(/\s+/g, ' ')
-    const state = /\bOpen\b/.test(entry) ? 'open' : /\b(Fixed|Closed|Resolved|Done|Accepted)\b/i.test(entry) ? 'done' : 'unsaid'
+    const state = (/^\s*State: (Open|Fixed|Kept)\b/m.exec(entry) || [null, 'unsaid'])[1]
     return { number, title, state }
   })
 
@@ -54,10 +53,9 @@ out.push(`## Work not done: ${count} items`, '')
 for (const [name, items] of work) {
   out.push(`### ${name}`, '', ...items.map((item) => `- ${item}`), '')
 }
-const open = problems.filter((one) => one.state === 'open')
+const open = problems.filter((one) => one.state === 'Open')
 const unsaid = problems.filter((one) => one.state === 'unsaid')
 out.push(`## Problems open: ${open.length} of ${problems.length}`, '', ...open.map((one) => `- ${one.number}. ${one.title}`), '')
-out.push(`## Problems whose state is not written: ${unsaid.length}`, '', 'Each is to be read and marked Open or Fixed in ROADMAP.md.', '', ...unsaid.map((one) => `- ${one.number}. ${one.title}`), '')
 const made = out.join('\n')
 
 if (process.argv.includes('--check')) {
@@ -71,11 +69,11 @@ if (process.argv.includes('--check')) {
   if (have !== made) {
     said.push('OPEN.md is behind ROADMAP.md: run node tools/open.mjs')
   }
-  for (const one of unsaid.filter((problem) => problem.number > lastBeforeRule)) {
-    said.push(`problem ${one.number} does not say its state: write Open or Fixed in it`)
+  for (const one of unsaid) {
+    said.push(`problem ${one.number} does not say its state: end it with a line State: Open, State: Fixed or State: Kept`)
   }
   console.log(said.join('\n'))
   process.exit(said.length ? 1 : 0)
 }
 writeFileSync(join(root, 'OPEN.md'), made)
-console.log(`OPEN.md: ${count} items of work, ${open.length} problems open, ${unsaid.length} with no state written`)
+console.log(`OPEN.md: ${count} items of work, ${open.length} problems open of ${problems.length}`)

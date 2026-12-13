@@ -47,7 +47,7 @@ namespace
 			Facts.bTransient = Model->bTransient;
 			for (const Core::FField& Field : Model->Fields)
 			{
-				Facts.Fields.push_back({Core::NameOf(Field.Name), Field.Comodel ? Core::NameOf(Field.Comodel) : "", Field.Type, Field.Stored() && !Field.bInherited, Field.Required(),
+				Facts.Fields.push_back({Core::NameToText(Field.Name), Field.Comodel ? Core::NameToText(Field.Comodel) : "", Field.Type, Field.Stored() && !Field.bInherited, Field.Required(),
 				                        Field.Type == ST_F_ONE2MANY || Field.Type == ST_F_MANY2MANY,
 				                        // a model that is reached through one record (a message, an activity) is a part of that one alone
 				                        Field.Type == ST_F_MANY2ONE && Field.Required() && Field.Ondelete == ST_OD_CASCADE && !Field.bInherited && (!Model->Through || Field.Name == Model->Through),
@@ -99,7 +99,7 @@ namespace
 				}
 				for (const auto& [One, Other] : Host->Store().RelRead({Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids))
 				{
-					Out[Model->NameS + "(" + std::to_string(One) + ")"] += Core::NameOf(Field.Name) + "+" + std::to_string(Other) + ";";
+					Out[Model->NameS + "(" + std::to_string(One) + ")"] += Core::NameToText(Field.Name) + "+" + std::to_string(Other) + ";";
 				}
 			}
 		}
@@ -186,10 +186,10 @@ namespace
 			}
 		}
 		Core::FEnv* Host = Core::Owner(Env.Raw());
-		const Core::FModelClass* Class = Host->Reg->Get(Core::Intern(Model));
+		const Core::FModelClass* Class = Host->Reg->Get(Core::MakePermanentName(Model));
 		for (const Core::FField& Field : Class->Fields)
 		{
-			const std::string Name = Core::NameOf(Field.Name);
+			const std::string Name = Core::NameToText(Field.Name);
 			if (Company && Name == "company_id" && !Field.Computed() && Field.Type == ST_F_MANY2ONE)
 			{
 				Vals.Set(Name, FValue::Ref(Company));
@@ -204,7 +204,7 @@ namespace
 			{
 				continue;
 			}
-			Vals.Set(Name, Needed(Env, {Name, Field.Comodel ? Core::NameOf(Field.Comodel) : "", Field.Type}, Field.Selection, Nth, Depth));
+			Vals.Set(Name, Needed(Env, {Name, Field.Comodel ? Core::NameToText(Field.Comodel) : "", Field.Type}, Field.Selection, Nth, Depth));
 		}
 		return Base::Create(Env[Model], Vals).Id();
 	}
@@ -687,6 +687,35 @@ namespace
 // other comapines exist". Whatever is asked, the mark of the other company's records is in no answer.
 static void CompanyWallTests()
 {
+	Run("every model: a read-only field is refused from outside, whoever asks", [&]
+	{
+		const FEveryWorld W;
+		int Tried = 0;
+		for (const FModelFacts& Model : EveryModel())
+		{
+			for (const FWhoAsks& One : W.People)
+			{
+				const FRemote Told = AskAs(One.Who, "GET", "/api/models/" + Model.Name);
+				if (Told.Status != 200)
+				{
+					continue; // not there for them
+				}
+				for (const FJsonDoc& Field : Told.Body["fields"])
+				{
+					const std::string Name = Field["name"].get<std::string>();
+					if (!Field.value("readonly", false) || Field.value("computed", false) || Name == "id" || Name == "create_uid" || Name == "create_date" || Name == "write_uid" || Name == "write_date")
+					{
+						continue;
+					}
+					++Tried;
+					const FRemote Got = On(One.Who, Model.Name, "create", {{"values", {{Name, nullptr}}}});
+					Hold(Got.Status == 422 && Got.Body.dump().find("is read-only: it cannot be set from outside") != std::string::npos, One.Name + " " + Model.Name + "." + Name, "is read-only, and giving it is answered " + std::to_string(Got.Status) + " " + Got.Body.dump());
+				}
+			}
+		}
+		CHECK(Tried > 10);
+	});
+
 	Run("company wall: what belongs to another company alone is in no answer to one who does not work there, whatever they ask", [&]
 	{
 		FWalledWorld W;

@@ -22,7 +22,7 @@ namespace Strata::Core
 			FModelClass* Cls = Env->Reg->Get(Model);
 			if (!Cls)
 			{
-				Env->SetError("there is no model '" + NameOf(Model) + "' (is the app that defines it installed?)");
+				Env->SetError("there is no model '" + NameToText(Model) + "' (is the app that defines it installed?)");
 				return nullptr;
 			}
 			return &Env->Cache(Cls)->Abi;
@@ -282,7 +282,7 @@ namespace Strata::Core
 		// A context value changes: what was worked out from it is worked out again when next read.
 		void ContextChanged(FEnv* Env, const std::vector<std::pair<st_name, FVal>>& Frame)
 		{
-			static const st_name Lang = Intern("lang"), Company = Intern("company_id");
+			static const st_name Lang = MakePermanentName("lang"), Company = MakePermanentName("company_id");
 			for (const auto& [Key, Value] : Frame)
 			{
 				if (Key == Lang)
@@ -305,7 +305,7 @@ namespace Strata::Core
 		int STRATA_CALL ApiContextGet(st_env* RawEnv, st_name Key, st_value* Out)
 		{
 			const FEntry Env = Enter(RawEnv);
-			static const st_name Company = Intern("company_id");
+			static const st_name Company = MakePermanentName("company_id");
 			try
 			{
 				if (Key == Company && !Env->bSu && Env->Ctx(Key))
@@ -491,6 +491,23 @@ namespace Strata::Core
 			return Group;
 		}
 
+		// The field a read_group names, for `Spec` ("amount:sum"): one the user is shown, kept in the model's own table.
+		const FField& FieldToGroupOrTotal(FEnv* Env, const FModelClass* Model, const std::string& Name, const std::string& Spec)
+		{
+			const int Index = Model->Find(FindPermanentName(Name));
+			if (Index < 0)
+			{
+				throw FError(NoSuchField(Model, Name));
+			}
+			const FField& Field = Model->Fields[static_cast<size_t>(Index)];
+			RequireShown(Env, Model, Field);
+			if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
+			{
+				throw FError("'" + Spec + "': totals and groups work on fields stored with the record itself");
+			}
+			return Field;
+		}
+
 		int STRATA_CALL ApiReadGroup(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, const st_name* GroupBy, uint32_t GroupCount, const st_name* Aggregates,
 		                             uint32_t AggregateCount, const st_value** Cells, uint32_t* RowCount)
 		{
@@ -498,36 +515,22 @@ namespace Strata::Core
 			try
 			{
 				FModelClass* Model = C(ModelRs.cache)->Cls;
-				const auto Own = [&](const std::string& Name, const std::string& Spec) -> const FField&
-				{
-					const int Index = Model->Find(Intern(Name));
-					if (Index < 0)
-					{
-						throw FError(NoSuchField(Model, Name));
-					}
-					const FField& Field = Model->Fields[static_cast<size_t>(Index)];
-					RequireShown(Env, Model, Field);
-					if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
-					{
-						throw FError("'" + Spec + "': totals and groups work on fields stored with the record itself");
-					}
-					return Field;
-				};
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, *Domain);
 				Flush(Env);
 				std::vector<FStoreGroup> By;
 				std::vector<uint32_t> Types; // the field type of each column of the result; 0 for a count
 				for (uint32_t Index = 0; Index < GroupCount; ++Index)
 				{
-					const std::string Spec = NameOf(GroupBy[Index]);
+					const std::string Spec = NameToText(GroupBy[Index]);
 					const size_t Colon = Spec.find(':');
-					if (const int Links = Model->Find(Intern(Spec)); Links >= 0 && Model->Fields[static_cast<size_t>(Links)].Type == ST_F_MANY2MANY && !Model->Fields[static_cast<size_t>(Links)].Computed())
+					// untested (>= as >): the first field of every model is its id, which is no list of links
+					if (const int Links = Model->Find(GroupBy[Index]); Links >= 0 && Model->Fields[static_cast<size_t>(Links)].Type == ST_F_MANY2MANY && !Model->Fields[static_cast<size_t>(Links)].Computed())
 					{
 						By.push_back(ByLinks(Env, Model, Model->Fields[static_cast<size_t>(Links)], Terms));
 						Types.push_back(ST_F_MANY2ONE);
 						continue;
 					}
-					const FField& Field = Own(Spec.substr(0, Colon), Spec);
+					const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec);
 					FStoreGroup Group;
 					Group.Column = Field.Column;
 					Group.Ftype = Field.Type;
@@ -548,7 +551,7 @@ namespace Strata::Core
 				std::vector<FStoreAggregate> Totals;
 				for (uint32_t Index = 0; Index < AggregateCount; ++Index)
 				{
-					const std::string Spec = NameOf(Aggregates[Index]);
+					const std::string Spec = NameToText(Aggregates[Index]);
 					FStoreAggregate Total;
 					if (Spec == "__count")
 					{
@@ -572,7 +575,7 @@ namespace Strata::Core
 					{
 						throw FError("'" + Spec + "': a total is written field:sum, field:avg, field:min, field:max, field:count or field:count_distinct, or __count");
 					}
-					const FField& Field = Own(Spec.substr(0, Colon), Spec);
+					const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec);
 					const bool bNumber = Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
 					if ((Total.Fn == EAggregate::Sum || Total.Fn == EAggregate::Average) && !bNumber)
 					{
@@ -594,7 +597,7 @@ namespace Strata::Core
 					const auto Key = std::find(GroupBy, GroupBy + GroupCount, Wanted) - GroupBy;
 					if (Column == AggregateCount && Key == GroupCount)
 					{
-						throw FError("groups are ordered by what they are grouped by or by a total that is asked for, not by '" + NameOf(Wanted) + "'");
+						throw FError("groups are ordered by what they are grouped by or by a total that is asked for, not by '" + NameToText(Wanted) + "'");
 					}
 					Page.ByResult.emplace_back(static_cast<uint32_t>(Key == GroupCount ? GroupCount + Column : Key), Domain->order[Index].desc != 0);
 				}
@@ -781,7 +784,7 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				return HasGroup(Env, NameOf(Xmlid)) ? 1 : 0;
+				return HasGroup(Env, NameToText(Xmlid)) ? 1 : 0;
 			}
 			catch (const std::exception& Exception)
 			{
@@ -890,7 +893,7 @@ namespace Strata::Core
 			uint32_t Mid = MethodFind(Method);
 			if (!Mid || Mid >= Model->Chains.size() || Model->Chains[Mid].len == 0)
 			{
-				Env->SetError("model '" + Model->NameS + "' has no method '" + NameOf(Method) + "'");
+				Env->SetError("model '" + Model->NameS + "' has no method '" + NameToText(Method) + "'");
 				return 0;
 			}
 			st_call Call{RawEnv, Self, &Model->Chains[Mid], 0, Mid};
@@ -901,7 +904,7 @@ namespace Strata::Core
 
 	std::string ZoneOf(FEnv* Env)
 	{
-		static const st_name Tz = Intern("tz");
+		static const st_name Tz = MakePermanentName("tz");
 		const FVal* Given = Env->Ctx(Tz);
 		const std::string Zone = Given && Given->Type == ST_STR ? Given->StringValue : std::string();
 		try

@@ -84,7 +84,7 @@ namespace Strata::Server::Exchange
 		// A field by its name, as the person asking knows the model: one kept from them is answered as one that does not exist.
 		const FField& FieldOf(Core::FEnv* Env, const FModelClass* Model, const std::string& Name)
 		{
-			const st_name Id = FindName(Name);
+			const st_name Id = FindPermanentName(Name);
 			const int Slot = Id ? Model->Find(Id) : -1;
 			if (Slot < 0 || !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)]))
 			{
@@ -171,7 +171,7 @@ namespace Strata::Server::Exchange
 			// One value of a record as a cell.
 			Sheets::FCell Cell(const FRecordset& Record, const FModelClass* Model, const FField& Field) const
 			{
-				const std::string Name = NameOf(Field.Name);
+				const std::string Name = NameToText(Field.Name);
 				const FValue Value = Record.Get(Name);
 				if (Value.IsNull())
 				{
@@ -609,7 +609,7 @@ namespace Strata::Server::Exchange
 					case ST_F_SELECTION:
 						for (const auto& [Choice, Shown] : Field.Selection)
 						{
-							if (Said == Choice || SameWord(Said, Shown) || SameWord(Said, Label(Model, "selection." + NameOf(Field.Name) + "." + Choice, Shown)))
+							if (Said == Choice || SameWord(Said, Shown) || SameWord(Said, Label(Model, "selection." + NameToText(Field.Name) + "." + Choice, Shown)))
 							{
 								return Choice;
 							}
@@ -685,7 +685,7 @@ namespace Strata::Server::Exchange
 			{
 				const Strata::FEnv Work(Env->Raw());
 				const FRecordset There = Work[std::string_view(List.Co->NameS)].Browse({Line});
-				return Owner && There.Sudo().Related(NameOf(List.Inverse)).Id() == Owner;
+				return Owner && There.Sudo().Related(NameToText(List.Inverse)).Id() == Owner;
 			}
 
 			// The records in the lines From..To. A line that fills none of the model's own columns goes on

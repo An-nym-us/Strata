@@ -41,7 +41,7 @@ namespace Strata::Core
 		// (parent_of) in the tree that the model's "parent_id" makes.
 		std::vector<st_id> TreeIds(FModelClass* Tree, uint32_t Op, const std::string& Where, const st_value& Value)
 		{
-			static const st_name ParentName = Intern("parent_id");
+			static const st_name ParentName = MakePermanentName("parent_id");
 			FEnv* Env = GSearching;
 			if (!Env)
 			{
@@ -171,7 +171,7 @@ namespace Strata::Core
 			}
 			return Term;
 		}
-		const int Fi = Model->Find(Intern(Head));
+		const int Fi = Model->Find(FindPermanentName(Head));
 		if (Fi < 0)
 		{
 			throw FError(NoSuchField(Model, Head));
@@ -217,7 +217,7 @@ namespace Strata::Core
 		{
 			if (!Field.Co)
 			{
-				throw FError(Where + " refers to model '" + NameOf(Field.Comodel) + "', which is not installed");
+				throw FError(Where + " refers to model '" + NameToText(Field.Comodel) + "', which is not installed");
 			}
 			auto Link = std::make_shared<FStoreLink>();
 			Link->Table = Field.Co->Table;
@@ -331,7 +331,7 @@ namespace Strata::Core
 			int Depth = 1;
 		};
 		std::vector<FEntry> Stack;
-		static const st_name ActiveName = Intern("active"), ActiveTest = Intern("active_test");
+		static const st_name ActiveName = MakePermanentName("active"), ActiveTest = MakePermanentName("active_test");
 		// Set once the conditions name "active" themselves or ask for archived records; the context can ask too.
 		bool bArchivedToo = Model->ActiveSlot < 0 || !Env;
 		if (const FVal* Test = Env ? Env->Ctx(ActiveTest) : nullptr; Test && Test->Type == ST_BOOL && !Test->IntValue)
@@ -400,7 +400,7 @@ namespace Strata::Core
 			else
 			{
 				bArchivedToo = bArchivedToo || Term.field == ActiveName;
-				Entry.Term = SearchTerm(Model, NameOf(Term.field), Term.op, Term.value);
+				Entry.Term = SearchTerm(Model, NameToText(Term.field), Term.op, Term.value);
 			}
 			if (Entry.Depth > 64)
 			{

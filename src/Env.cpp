@@ -519,11 +519,11 @@ namespace Strata::Core
 		App.Models.emplace_back();
 		FModelDef& ModelDef = App.Models.back();
 		ModelDef.App = &App;
-		ModelDef.Name = Intern("base");
+		ModelDef.Name = MakePermanentName("base");
 		FVal Yes;
 		Yes.Type = ST_BOOL;
 		Yes.IntValue = 1;
-		ModelDef.Attrs.emplace_back(Intern("abstract"), Yes);
+		ModelDef.Attrs.emplace_back(MakePermanentName("abstract"), Yes);
 		ModelDef.Methods.push_back({Base::Create.Id, reinterpret_cast<void*>(&BaseCreate), &Detail::TThunk<FRecordset, FVals>::Fn});
 		ModelDef.Methods.push_back({Base::Write.Id, reinterpret_cast<void*>(&BaseWrite), &Detail::TThunk<bool, FVals>::Fn});
 		ModelDef.Methods.push_back({Base::Unlink.Id, reinterpret_cast<void*>(&BaseUnlink), &Detail::TThunk<bool>::Fn});

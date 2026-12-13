@@ -125,7 +125,7 @@ namespace Strata
 		}
 		void Bind() override
 		{
-			Name = Detail::Intern(Text);
+			Name = Detail::MakePermanentName(Text);
 		}
 	};
 
@@ -288,14 +288,14 @@ namespace Strata
 		{
 			NeedOne();
 			std::string Text(Field);
-			return Related(Slot(Detail::Intern(Field), Text.c_str()));
+			return Related(Slot(Detail::MakePermanentName(Field), Text.c_str()));
 		}
 
 		FValue Get(std::string_view Field) const
 		{
 			NeedOne();
 			std::string Text(Field);
-			const st_field_slot* Fs = Slot(Detail::Intern(Field), Text.c_str());
+			const st_field_slot* Fs = Slot(Detail::MakePermanentName(Field), Text.c_str());
 			st_value Value{};
 			if (!GApi->cell_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, &Value))
 			{
@@ -310,7 +310,7 @@ namespace Strata
 		{
 			NeedOne();
 			std::string Text(Field);
-			const st_field_slot* Fs = Slot(Detail::Intern(Field), Text.c_str());
+			const st_field_slot* Fs = Slot(Detail::MakePermanentName(Field), Text.c_str());
 			if (!GApi->cell_set(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, Value.Raw))
 			{
 				Detail::Raise(EnvPtr);
@@ -375,7 +375,7 @@ namespace Strata
 		int64_t Increment(std::string_view Field, int64_t By = 1) const
 		{
 			int64_t Before = 0;
-			if (!GApi->increment(EnvPtr, Rs, Detail::Intern(Field), By, &Before))
+			if (!GApi->increment(EnvPtr, Rs, Detail::MakePermanentName(Field), By, &Before))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -591,7 +591,7 @@ namespace Strata
 		{
 			const st_name* Names = nullptr;
 			uint32_t Count = 0;
-			if (!GApi->fields_with(EnvPtr, Rs, Detail::Intern(Attr), &Names, &Count)) // untested (never so): only a failure of the host itself
+			if (!GApi->fields_with(EnvPtr, Rs, Detail::MakePermanentName(Attr), &Names, &Count)) // untested (never so): only a failure of the host itself
 			{
 				Detail::Raise(EnvPtr); // untested: only after a failure of the host itself
 			}
@@ -637,7 +637,7 @@ namespace Strata
 		{
 			st_value Ret{};
 			const st_value* Left = Args.size() ? &Args.begin()->Raw : nullptr;
-			if (!GApi->call_dynamic(EnvPtr, Rs, Detail::Intern(Method), Left, static_cast<uint32_t>(Args.size()), &Ret))
+			if (!GApi->call_dynamic(EnvPtr, Rs, Detail::MakePermanentName(Method), Left, static_cast<uint32_t>(Args.size()), &Ret))
 			{
 				Detail::Raise(EnvPtr);
 			}
