@@ -49,16 +49,58 @@ const stop = (text) => {
   process.exit(2)
 }
 
+// The lines that only moved since `since`, by file: git finds the blocks that left one place and came to
+// another, word for word but for their indentation (a file split by subject is nothing but such blocks).
+// A moved line is not a changed line: what was asked of it where it stood has been asked.
+let movedSince = null
+function movedLines(since) {
+  if (movedSince && movedSince.since === since) {
+    return movedSince.byFile
+  }
+  const mark = '\x1b[1;35m+' // how the options below colour a line that moved here
+  const said = execFileSync('git', ['-c', 'color.diff.newMoved=bold magenta', 'diff', '--color=always', '--color-moved=blocks', '--color-moved-ws=allow-indentation-change', '-U0', since], {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 1 << 28,
+  })
+  const byFile = new Map()
+  let file = null
+  let at = 0
+  for (const raw of said.split('\n')) {
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '')
+    const named = /^\+\+\+ b\/(.*)$/.exec(line)
+    const hunk = /^@@ -\S+ \+(\d+)(?:,\d+)? @@/.exec(line)
+    if (named) {
+      file = named[1].trim()
+    } else if (hunk) {
+      at = Number(hunk[1])
+    } else if (file && line.startsWith('+')) {
+      if (raw.startsWith(mark)) {
+        byFile.set(file, (byFile.get(file) || new Set()).add(at))
+      }
+      at += 1
+    }
+  }
+  movedSince = { since, byFile }
+  return byFile
+}
+
 // The lines of `file` that are new or changed since `since`: a Set, or null for all of them.
 function changedLines(file, since) {
+  const moved = movedLines(since).get(file) || new Set()
   const known = spawnSync('git', ['cat-file', '-e', `${since}:${file}`], { cwd: root })
   if (known.status !== 0) {
-    return null // a new file
+    if (!moved.size) {
+      return null // a new file
+    }
+    return new Set(read(file).split('\n').map((_, index) => index + 1).filter((line) => !moved.has(line))) // a new file that others' lines moved into
   }
   const lines = new Set()
   for (const found of execFileSync('git', ['diff', '-U0', '-w', since, '--', file], { cwd: root, encoding: 'utf8' }).matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)) {
     for (let at = 0; at < Number(found[2] ?? 1); at += 1) {
-      lines.add(Number(found[1]) + at)
+      if (!moved.has(Number(found[1]) + at)) {
+        lines.add(Number(found[1]) + at)
+      }
     }
   }
   return lines

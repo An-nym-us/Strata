@@ -1,0 +1,734 @@
+// The actions of the remote interface: search, read, create, write, unlink, call and the rest.
+#include "ServerParts.h"
+
+namespace Strata::Server
+{
+
+	namespace
+	{
+
+		// The "order" of a search, when it gives one.
+		void OrderFrom(FDomain& Domain, const FJson& In)
+		{
+			if (In.contains("order"))
+			{
+				if (!In["order"].is_string())
+				{
+					Fail(400, "\"order\" is text, like \"name desc, id\"");
+				}
+				try
+				{
+					Domain.OrderBy(In["order"].get<std::string>());
+				}
+				catch (const FError& Exception)
+				{
+					Fail(400, Exception.what());
+				}
+			}
+		}
+
+		// {"id": 7, "values": {...}}: a record and what changes on it.
+		bool IsChange(const FJson& One)
+		{
+			return One.contains("id") && One["id"].is_number_integer() && One.contains("values"); // untested (without "One.contains("id")"): a name that is not there would be read
+		}
+
+		// The number one before (-1) or after (1) this one in an order.
+		int64_t Beside(int64_t Number, int64_t Step)
+		{
+			if (Number == (Step < 0 ? INT64_MIN : INT64_MAX))
+			{
+				throw FError("there is no number left to put a record there: give the records near it smaller numbers");
+			}
+			return Number + Step;
+		}
+
+		// Values a method gave for a record of `Model` (defaults, what an onchange sets), without the
+		// fields that are not there for the person asking.
+		FJson ValsJson(const FModelClass* Model, const FVals& Vals)
+		{
+			FJson Out = FJson::object();
+			if (Vals.Raw())
+			{
+				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
+				{
+					if (const int Fi = Model->Find(Key); Fi >= 0 && !Seen(Model, Model->Fields[static_cast<size_t>(Fi)])) // untested (without "Fi >= 0"): the values of a record are its fields'
+					{
+						continue;
+					}
+					Out[NameOf(Key)] = Value.type == ST_IDS ? IdArray(Value.u.ids, Value.len) : Plain(Value);
+				}
+			}
+			return Out;
+		}
+
+		FJson IdsJson(const FRecordset& Records)
+		{
+			FJson Out = FJson::array();
+			for (uint32_t Index = 0; Index < Records.Num(); ++Index)
+			{
+				Out.push_back(Records.Id(Index));
+			}
+			return Out;
+		}
+
+		FVals ValsOrNone(FRequest& Rq, FModelClass* Model, const FJson& In)
+		{
+			return In.contains("values") ? ValsFrom(Rq, Model, In["values"], "\"values\"") : FVals(GApi->vals_new(Rq.Env->Raw()));
+		}
+
+		// Groups as a board's columns: the empty ones the field's group_expand method names join, all in
+		// its order, after the one of records without a value. "folded" says which start closed (Odoo's `fold`).
+		void Expand(FRequest& Rq, FModelClass* Model, const std::string& Key, const FDomain& Domain, size_t Totals, FJson& Groups, FJson& Out)
+		{
+			const int Slot = Model->Find(FindName(Key));
+			const FField* Field = Slot < 0 ? nullptr : &Model->Fields[static_cast<size_t>(Slot)];
+			Out["folded"] = FJson::array();
+			if (!Field || Field->Type != ST_F_MANY2ONE)
+			{
+				return; // a choice's columns are known to the client; a date's are those that have records
+			}
+			std::vector<st_id> Ids;
+			for (const FJson& Group : Groups)
+			{
+				if (Group[0].is_array())
+				{
+					Ids.push_back(Group[0][0].get<st_id>());
+				}
+			}
+			std::vector<st_id> Wanted = Ids;
+			if (Field->GroupExpandId)
+			{
+				const st_domain Raw = Domain.Raw();
+				st_value Asked{};
+				Asked.type = ST_PTR;
+				Asked.u.p = &Raw;
+				const st_value More = Rq.All(Model).CallDynamic(Field->GroupExpand, {FValue(Asked)}).Raw;
+				Wanted.insert(Wanted.end(), More.u.ids, More.u.ids + More.len);
+			}
+			const FRecordset Columns = Base::Search(Rq.All(Field->Co), FDomain{{"id", ST_IN, FValue::Ids(Wanted)}});
+			FJson Ordered = FJson::array();
+			std::set<st_id> Placed;
+			const auto Take = [&](const auto& Holds)
+			{
+				for (const FJson& Group : Groups)
+				{
+					if (Holds(Group[0]))
+					{
+						Ordered.push_back(Group);
+					}
+				}
+			};
+			Take([](const FJson& At)
+			{ return !At.is_array(); });
+			const int Fold = Field->Co->Find(FindName("fold"));
+			const bool bFolds = Fold >= 0 && Field->Co->Fields[static_cast<size_t>(Fold)].Type == ST_F_BOOL && Seen(Field->Co, Field->Co->Fields[static_cast<size_t>(Fold)]);
+			for (uint32_t Index = 0; Index < Columns.Num(); ++Index)
+			{
+				const st_id Id = Columns.Id(Index);
+				Placed.insert(Id);
+				if (std::find(Ids.begin(), Ids.end(), Id) == Ids.end())
+				{
+					FJson Empty = FJson::array({FJson::array({Id, DisplayName(Rq, Field->Co, Id)}), 0});
+					Empty.insert(Empty.end(), Totals - 1, FJson(nullptr));
+					Groups.push_back(std::move(Empty));
+				}
+				Take([Id](const FJson& At)
+				{ return At.is_array() && At[0] == Id; });
+				if (bFolds && Columns[Index].Get("fold").AsBool())
+				{
+					Out["folded"].push_back(Id);
+				}
+			}
+			Take([&](const FJson& At)
+			{ return At.is_array() && Placed.count(At[0].get<st_id>()) == 0; }); // records in a column the method did not name are not hidden
+			Groups = std::move(Ordered);
+		}
+
+	} // namespace
+
+	FJson DoSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"domain", "limit", "offset", "order", "fields", "active_test"}, "search");
+		uint32_t Limit = DefaultLimit;
+		if (In.contains("limit"))
+		{
+			const FJson& Item = In["limit"];
+			if (!Item.is_number_integer() || Item.get<int64_t>() < 0 || Item.get<int64_t>() > 1000000000)
+			{
+				Fail(400, "\"limit\" is a whole number; 0 means no limit");
+			}
+			Limit = static_cast<uint32_t>(Item.get<int64_t>());
+		}
+		// One record more than asked for is fetched, to tell whether there are more.
+		static const FJson Everything; // no conditions
+		FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit ? Limit + 1 : 0);
+		if (In.contains("active_test") && In["active_test"] == false)
+		{
+			Domain.WithArchived();
+		}
+		if (In.contains("offset"))
+		{
+			const FJson& Item = In["offset"];
+			if (!Item.is_number_integer() || Item.get<int64_t>() < 0 || Item.get<int64_t>() > 4000000000)
+			{
+				Fail(400, "\"offset\" is a whole number: how many records to skip");
+			}
+			Domain.Offset(static_cast<uint32_t>(Item.get<int64_t>()));
+		}
+		OrderFrom(Domain, In);
+		st_rs Found = Base::Search(Rq.All(Model), Domain).Raw();
+		const bool bMore = Limit && Found.n > Limit;
+		if (bMore)
+		{
+			Found.n = Limit;
+		}
+		FJson Out = FJson::object();
+		FJson Ids = FJson::array();
+		for (uint32_t Index = 0; Index < Found.n; ++Index)
+		{
+			Ids.push_back(Found.cache->ids[Found.rows[Index]]);
+		}
+		Out["ids"] = std::move(Ids);
+		Out["more"] = bMore; // the next page: the same search with "offset" raised, or with ["id", ">", <last id>] when in id order
+		if (In.contains("fields"))
+		{
+			Out["records"] = RecordsJson(Rq, Found, SlotsFrom(Model, &In["fields"]));
+		}
+		return Out;
+	}
+
+	// How many records a search would find, without fetching them.
+	FJson DoCount(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"domain", "active_test", "limit"}, "count");
+		static const FJson Everything;
+		FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+		if (In.contains("limit"))
+		{ // no further than this: a list says "10,000+" without counting millions
+			if (!In["limit"].is_number_unsigned() || In["limit"].get<uint64_t>() == 0 || In["limit"].get<uint64_t>() > UINT32_MAX)
+			{
+				Fail(400, "\"limit\" is the number to stop counting at, 1 or more");
+			}
+			Domain.Limit(In["limit"].get<uint32_t>());
+		}
+		if (In.contains("active_test") && In["active_test"] == false)
+		{
+			Domain.WithArchived();
+		}
+		FJson Out = FJson::object();
+		Out["count"] = Base::SearchCount(Rq.All(Model), Domain);
+		return Out;
+	}
+
+	FJson DoRead(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids", "fields"}, "read");
+		const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+		FJson Out = FJson::object();
+		Out["records"] = RecordsJson(Rq, Records.Raw(), SlotsFrom(Model, In.contains("fields") ? &In["fields"] : nullptr));
+		return Out;
+	}
+
+	FJson DoCreate(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"values"}, "create");
+		if (!In.contains("values"))
+		{
+			Fail(400, "\"values\" is missing: the field values of the new record");
+		}
+		if (In["values"].is_array())
+		{ // a list of records: they are made together
+			std::vector<st_vals*> Raw;
+			for (const FJson& One : In["values"])
+			{
+				Raw.push_back(ValsFrom(Rq, Model, One, "each of \"values\"").Raw());
+			}
+			const st_rs Several = GApi->create_many(Rq.Env->Raw(), Rq.All(Model).Raw(), Raw.data(), static_cast<uint32_t>(Raw.size()));
+			if (Rq.Env->Abi.error)
+			{
+				Raise(Rq.Env);
+			}
+			FJson Ids = FJson::array();
+			for (uint32_t Index = 0; Index < Several.n; ++Index)
+			{
+				Ids.push_back(Several.cache->ids[Several.rows[Index]]);
+			}
+			FJson Out = FJson::object();
+			Out["ids"] = std::move(Ids);
+			return Out;
+		}
+		const FRecordset Made = Base::Create(Rq.All(Model), ValsFrom(Rq, Model, In["values"], "\"values\""));
+		if (Made.IsEmpty())
+		{
+			throw FError("create did not return a record");
+		}
+		FJson Out = FJson::object();
+		Out["id"] = Made.Id();
+		return Out;
+	}
+
+	// The records named, or all those a search finds, as a file; see Exchange.h.
+	FJson DoExport(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids", "domain", "active_test", "order", "fields", "format", "compatible"}, "export");
+		if (In.contains("ids"))
+		{
+			return Exchanged([&]
+			{ return Exchange::Export(Rq.Env, Model, RecordsFrom(Rq, Model, In, true), In); });
+		}
+		static const FJson Everything;
+		FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+		if (In.contains("active_test") && In["active_test"] == false) // untested (without "In.contains("active_test")"): what is not there is not false either
+		{
+			Domain.WithArchived();
+		}
+		OrderFrom(Domain, In);
+		return Exchanged([&]
+		{ return Exchange::Export(Rq.Env, Model, Base::Search(Rq.All(Model), Domain), In); });
+	}
+
+	FJson DoImport(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"fields", "rows", "mode", "dates", "decimal", "tracking"}, "import");
+		return Exchanged([&]
+		{
+			return Exchange::Import(Rq.Env, Model, In, [&Rq](const FModelClass* Of, const FJson& Values)
+			{
+				try
+				{
+					return ValsFrom(Rq, Of, Values, "a row");
+				}
+				catch (const FProblem& Problem)
+				{ // about this row, not about the request
+					throw FError(Problem.Message);
+				}
+			});
+		});
+	}
+
+	// The same values for several records, or, as "each", its own for each of them: all of it or nothing.
+	FJson DoWrite(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		if (In.contains("each"))
+		{
+			Only(In, {"each"}, "write");
+			if (!In["each"].is_array())
+			{
+				Fail(400, "\"each\" is a list of records and what changes on them, like [{\"id\": 7, \"values\": {\"name\": \"Ada\"}}]");
+			}
+			bool bAll = true;
+			for (const FJson& One : In["each"])
+			{
+				if (One.size() != 2 || !IsChange(One))
+				{
+					Fail(400, "each of \"each\" is a record and what changes on it, like {\"id\": 7, \"values\": {\"name\": \"Ada\"}}");
+				}
+				bAll = DoWrite(Rq, Model, FJson{{"ids", FJson::array({One["id"]})}, {"values", One["values"]}})["ok"].get<bool>() && bAll;
+			}
+			return FJson{{"ok", bAll}};
+		}
+		Only(In, {"ids", "values"}, "write");
+		if (!In.contains("values"))
+		{
+			Fail(400, "\"values\" is missing: the field values to change");
+		}
+		const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+		FJson Out = FJson::object();
+		Out["ok"] = static_cast<bool>(Base::Write(Records, ValsFrom(Rq, Model, In["values"], "\"values\"")));
+		return Out;
+	}
+
+	// Records put in the order given, by a whole number field that keeps it. `moved`, a record that was
+	// dragged, gets its new values first: {"id": 7, "values": {"stage_id": 3}}, all of it or nothing.
+	// The list may be the first part of a longer one, so the last keeps its number and those above get
+	// lower ones, and only where the order is not already right: what comes after them, which was not
+	// sent, stays after them. Two with the same number keep the order they have by the model's own.
+	FJson DoResequence(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids", "field", "moved"}, "resequence");
+		st_id Dragged = 0;
+		if (In.contains("moved"))
+		{
+			const FJson& Moved = In["moved"];
+			if (!IsChange(Moved))
+			{
+				Fail(400, "\"moved\" is the record dragged and what changes on it, like {\"id\": 7, \"values\": {\"stage_id\": 3}}");
+			}
+			Dragged = Moved["id"].get<st_id>();
+			if (!Moved["values"].empty()) // untested (always so): no values change nothing
+			{
+				DoWrite(Rq, Model, FJson{{"ids", FJson::array({Moved["id"]})}, {"values", Moved["values"]}});
+			}
+		}
+		const std::string Name = In.contains("field") && In["field"].is_string() ? In["field"].get<std::string>() : "sequence";
+		const FRecordset Records = RecordsFrom(Rq, Model, In, false);
+		const int Slot = Model->Find(FindName(Name));
+		if (Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Seen(Model, Model->Fields[static_cast<size_t>(Slot)]))
+		{
+			Fail(400, "model '" + Model->NameS + "' keeps no order in a whole number field '" + Shown(Name) + "'");
+		}
+		const std::vector<st_id> Ids = Records.Ids();
+		const FContextScope Archived = Records.Env().WithContext({{"active_test", false}});
+		std::map<st_id, size_t> Place; // where each stands now
+		for (const st_id Id : Base::Search(Records, FDomain{{"id", ST_IN, FValue::Ids(Records)}}).Ids())
+		{
+			Place.emplace(Id, Place.size());
+		}
+		int64_t Below = 0, BelowWas = 0; // the number the next one down has now, and had
+		for (uint32_t Index = Records.Num(); Index-- > 0;)
+		{
+			const int64_t Was = Records[Index].Get(Name).AsInt();
+			int64_t Number = Was;
+			if (Index + 1 == Records.Num())
+			{
+				if (Index > 0 && Ids[Index] == Dragged)
+				{ // dragged to the very end: after the one that was last
+					Number = std::max(Was, Beside(Records[Index - 1].Get(Name).AsInt(), 1));
+				}
+			}
+			else
+			{
+				const bool bInOrder = Place[Ids[Index]] < Place[Ids[Index + 1]];
+				if (Was > Below || (Was == Below && !bInOrder))
+				{
+					Number = Was == BelowWas && bInOrder ? Below : Beside(Below, -1);
+				}
+			}
+			if (Number != Was)
+			{
+				Base::Write(Records[Index], Records.Env().Vals({{Name, FValue(Number)}}));
+			}
+			Below = Number;
+			BelowWas = Was;
+		}
+		return FJson{{"ok", true}};
+	}
+
+	FJson DoUnlink(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids"}, "unlink");
+		const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+		FJson Out = FJson::object();
+		Out["ok"] = static_cast<bool>(Base::Unlink(Records));
+		return Out;
+	}
+
+	FJson DoCall(FRequest& Rq, FModelClass* Model, const std::string& Name, const FJson& In)
+	{
+		Only(In, {"ids", "args"}, "call");
+		const st_name NameId = FindName(Name);
+		const uint32_t Id = NameId ? MethodFind(NameId) : 0;
+		if (!Id || Id >= Model->Chains.size() || Model->Chains[Id].len == 0)
+		{
+			Fail(404, "model '" + Model->NameS + "' has no method '" + Shown(Name) + "'");
+		}
+		const uint64_t Sig = MethodSig(Id);
+		if (Name[0] == '_')
+		{
+			Fail(403, "method '" + Name + "' is internal to its app (its name starts with '_') and cannot be called from outside");
+		}
+
+		static const FJson None = FJson::array();
+		const FJson& Args = In.contains("args") ? In["args"] : None;
+		const std::vector<uint64_t> Codes = ArgCodes(Sig);
+		if (!Args.is_array() || Args.size() != Codes.size())
+		{
+			Fail(400, "method '" + Name + "' takes " + std::to_string(Codes.size()) + (Codes.size() == 1 ? " argument" : " arguments") +
+			              ", given as the list \"args\"");
+		}
+		std::vector<st_value> Raw;
+		for (size_t Index = 0; Index < Codes.size(); ++Index)
+		{
+			const FJson& Item = Args[Index];
+			const std::string What = "argument " + std::to_string(Index + 1) + " of '" + Name + "'";
+			st_value Value{};
+			switch (Codes[Index])
+			{
+				case ST_SIG_BOOL:
+					if (!Item.is_boolean())
+					{
+						Fail(400, What + " expects true or false");
+					}
+					Value = FValue(Item.get<bool>()).Raw;
+					break;
+				case ST_SIG_INT:
+					if (!Item.is_number_integer())
+					{
+						Fail(400, What + " expects a whole number");
+					}
+					Value = FValue(Item.get<int64_t>()).Raw;
+					break;
+				case ST_SIG_FLOAT:
+					if (!Item.is_number())
+					{
+						Fail(400, What + " expects a number");
+					}
+					Value = FValue(Item.get<double>()).Raw;
+					break;
+				case ST_SIG_TEXT:
+					if (!Item.is_string())
+					{
+						Fail(400, What + " expects text");
+					}
+					Value = TextValue(Item);
+					break;
+				case ST_SIG_VALUE:
+					Value = Loose(Rq, Item, What);
+					break;
+				case ST_SIG_VALS:
+					Value.type = ST_PTR;
+					Value.u.p = ValsFrom(Rq, Model, Item, What).Raw();
+					break;
+				case ST_SIG_DOMAIN:
+					Rq.RawDomains.push_back(DomainFrom(Rq, Model, Item, 0).Raw());
+					Value.type = ST_PTR;
+					Value.u.p = &Rq.RawDomains.back();
+					break;
+				default:
+					Fail(400, "method '" + Name + "' takes records as an argument, which a remote call cannot pass");
+			}
+			Raw.push_back(Value);
+		}
+
+		const FRecordset Self = RecordsFrom(Rq, Model, In, false);
+		st_value Ret{};
+		if (!GApi->call_dynamic(Rq.Env->Raw(), Self.Raw(), NameId, Raw.data(), static_cast<uint32_t>(Raw.size()), &Ret))
+		{
+			Raise(Rq.Env);
+		}
+		FJson Out = FJson::object();
+		switch (Sig & 15)
+		{
+			case ST_SIG_BOOL:
+				Out["result"] = Ret.u.i != 0;
+				break;
+			case ST_SIG_RECORDS:
+				Out["result"] = Ret.type == ST_IDS ? IdArray(Ret.u.ids, Ret.len) : FJson::array();
+				break;
+			case ST_SIG_INT:
+			case ST_SIG_FLOAT:
+			case ST_SIG_TEXT:
+			case ST_SIG_VALUE:
+				Out["result"] = Plain(Ret);
+				break;
+			default:
+				Out["result"] = nullptr;
+				break;
+		}
+		return Out;
+	}
+
+	FJson DoCopy(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids", "values"}, "copy");
+		const FRecordset Records = RecordsFrom(Rq, Model, In, true);
+		FJson Out = FJson::object();
+		Out["ids"] = IdsJson(Base::Copy(Records, ValsOrNone(Rq, Model, In)));
+		return Out;
+	}
+
+	FJson DoDefaultGet(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {}, "default_get");
+		FJson Out = FJson::object();
+		Out["values"] = ValsJson(Model, Base::DefaultGet(Rq.All(Model)));
+		return Out;
+	}
+
+	FJson DoNameSearch(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"name", "domain", "limit"}, "name_search");
+		static const FJson Everything;
+		std::string Name;
+		if (In.contains("name"))
+		{
+			if (!In["name"].is_string())
+			{
+				Fail(400, "\"name\" is the text to look for");
+			}
+			Name = In["name"].get<std::string>();
+		}
+		int64_t Limit = 100;
+		if (In.contains("limit"))
+		{
+			if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000)
+			{
+				Fail(400, "\"limit\" is a whole number; 0 means no limit");
+			}
+			Limit = In["limit"].get<int64_t>();
+		}
+		const FDomain& Conditions = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, 0);
+		const FRecordset Found = Base::NameSearch(Rq.All(Model), Name, Conditions, Limit);
+		FJson Out = FJson::object();
+		FJson Pairs = FJson::array();
+		for (uint32_t Index = 0; Index < Found.Num(); ++Index)
+		{
+			Pairs.push_back(FJson::array({Found.Id(Index), std::string(Base::DisplayName(Found[Index]))}));
+		}
+		Out["result"] = std::move(Pairs);
+		return Out;
+	}
+
+	FJson DoOnchange(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"id", "values", "field"}, "onchange");
+		FRecordset Record = Rq.All(Model);
+		if (In.contains("id") && !In["id"].is_null())
+		{
+			if (!In["id"].is_number_integer())
+			{
+				Fail(400, "\"id\" is the id of the record being edited; leave it out for a new record");
+			}
+			const st_id Id = In["id"].get<int64_t>();
+			Record = FRecordset(Rq.Env->Raw(), Browse(Rq.Env, Rq.Env->Cache(Model), &Id, 1));
+		}
+		// An onchange runs the model's methods on what the form holds: only for someone who
+		// could save the form. For a record that exists, they must be able to read and change it.
+		Core::RequireRight(Rq.Env, Model, Record.IsEmpty() ? ST_PERM_CREATE : ST_PERM_WRITE);
+		for (const uint32_t Perm : {uint32_t(ST_PERM_READ), uint32_t(ST_PERM_WRITE)})
+		{
+			if (!Record.IsEmpty() && Core::Ruled(Rq.Env, Model, Perm))
+			{
+				Core::RequireRows(Rq.Env, Model, Perm, {Record.Id()});
+			}
+		}
+		std::string Field;
+		if (In.contains("field"))
+		{
+			if (!In["field"].is_string())
+			{
+				Fail(400, "\"field\" is the name of the field that was changed");
+			}
+			Field = In["field"].get<std::string>();
+			FieldOf(Model, Field); // a name the model does not have, or not for this user, is refused here
+		}
+		FJson Out = FJson::object();
+		Out["value"] = ValsJson(Model, Base::Onchange(Record, ValsOrNone(Rq, Model, In), Field));
+		return Out;
+	}
+
+	FJson DoExists(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"ids"}, "exists");
+		FJson Out = FJson::object();
+		Out["ids"] = IdsJson(RecordsFrom(Rq, Model, In, true).Exists());
+		return Out;
+	}
+
+	FJson DoReadGroup(FRequest& Rq, FModelClass* Model, const FJson& In)
+	{
+		Only(In, {"domain", "groupby", "aggregates", "limit", "offset", "expand", "order"}, "read_group");
+		static const FJson Everything;
+		std::vector<std::string> KeyTexts, TotalTexts;
+		const auto Names = [&](const char* Key, std::vector<std::string>& Texts)
+		{
+			if (!In.contains(Key))
+			{
+				return;
+			}
+			if (!In[Key].is_array())
+			{
+				Fail(400, std::string("\"") + Key + "\" is a list of texts, like [\"partner_id\", \"date_order:month\"] or [\"amount_total:sum\", \"__count\"]");
+			}
+			for (const FJson& Item : In[Key])
+			{
+				if (!Item.is_string())
+				{
+					Fail(400, std::string("\"") + Key + "\" is a list of texts");
+				}
+				Texts.push_back(Item.get<std::string>());
+			}
+		};
+		Names("groupby", KeyTexts);
+		Names("aggregates", TotalTexts);
+		if (TotalTexts.empty())
+		{
+			TotalTexts.push_back("__count");
+		}
+		std::vector<st_name> Keys, Totals;
+		for (const std::string& Text : KeyTexts)
+		{
+			Keys.push_back(Intern(Text));
+		}
+		for (const std::string& Text : TotalTexts)
+		{
+			Totals.push_back(Intern(Text));
+		}
+		uint32_t Limit = 0;
+		if (In.contains("limit"))
+		{
+			if (!In["limit"].is_number_integer() || In["limit"].get<int64_t>() < 0 || In["limit"].get<int64_t>() > 1000000000)
+			{
+				Fail(400, "\"limit\" is a whole number; 0 means no limit");
+			}
+			Limit = static_cast<uint32_t>(In["limit"].get<int64_t>());
+		}
+		FDomain& Domain = DomainFrom(Rq, Model, In.contains("domain") ? In["domain"] : Everything, Limit);
+		if (In.contains("offset"))
+		{
+			if (!In["offset"].is_number_integer() || In["offset"].get<int64_t>() < 0 || In["offset"].get<int64_t>() > 4000000000)
+			{
+				Fail(400, "\"offset\" is a whole number: how many groups to skip");
+			}
+			Domain.Offset(static_cast<uint32_t>(In["offset"].get<int64_t>()));
+		}
+		if (In.contains("order"))
+		{ // "amount:sum desc": the groups with the most first
+			if (!In["order"].is_string())
+			{
+				Fail(400, "\"order\" is a text, like \"amount_total:sum desc\"");
+			}
+			const std::string& Order = In["order"].get_ref<const std::string&>();
+			const std::string By = Order.substr(0, Order.find_first_of(" ,"));
+			if (std::find(KeyTexts.begin(), KeyTexts.end(), By) == KeyTexts.end() && std::find(TotalTexts.begin(), TotalTexts.end(), By) == TotalTexts.end())
+			{
+				Fail(400, "\"order\" names one of the \"groupby\" or \"aggregates\" asked for, not '" + Shown(By) + "'");
+			}
+			Domain.OrderBy(Order);
+		}
+		const st_domain Raw = Domain.Raw();
+		const st_value* Cells = nullptr;
+		uint32_t Rows = 0;
+		if (!GApi->read_group(Rq.Env->Raw(), Rq.All(Model).Raw(), &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
+		{
+			Raise(Rq.Env);
+		}
+		const size_t Width = Keys.size() + Totals.size();
+		FJson Groups = FJson::array();
+		for (uint32_t Row = 0; Row < Rows; ++Row)
+		{
+			FJson Line = FJson::array();
+			for (size_t Column = 0; Column < Width; ++Column)
+			{
+				const st_value& Cell = Cells[Row * Width + Column];
+				if (Cell.type == ST_REF && Column < Keys.size())
+				{ // a link: the record's id and its name, as a list shows it
+					const int Index = Model->Find(Intern(KeyTexts[Column].substr(0, KeyTexts[Column].find(':'))));
+					FModelClass* Others = Index >= 0 ? Model->Fields[static_cast<size_t>(Index)].Co : nullptr;
+					Line.push_back(FJson::array({Cell.u.i, Others ? DisplayName(Rq, Others, Cell.u.i) : std::string()}));
+					continue;
+				}
+				Line.push_back(Plain(Cell));
+			}
+			Groups.push_back(std::move(Line));
+		}
+		FJson Out = FJson::object();
+		if (In.contains("expand"))
+		{
+			if (!In["expand"].is_boolean() || Keys.size() != 1 || In.contains("limit") || In.contains("offset"))
+			{
+				Fail(400, "\"expand\" is true or false, for one \"groupby\" and no \"limit\" or \"offset\"");
+			}
+			if (In["expand"].get<bool>())
+			{
+				Expand(Rq, Model, KeyTexts[0], Domain, Totals.size(), Groups, Out);
+			}
+		}
+		Out["groupby"] = KeyTexts;
+		Out["aggregates"] = TotalTexts;
+		Out["groups"] = std::move(Groups);
+		return Out;
+	}
+
+} // namespace Strata::Server

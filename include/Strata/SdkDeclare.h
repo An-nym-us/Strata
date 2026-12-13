@@ -1,0 +1,661 @@
+// Strata/SdkDeclare.h
+//
+// Declaring fields, models and apps (part of Strata/Sdk.h).
+#pragma once
+
+#include "SdkBoundary.h"
+
+namespace Strata
+{
+
+	// ---- declaring fields ------------------------------------------------------
+
+	class FFieldSpec
+	{
+	public:
+		uint32_t Type;
+		std::vector<std::pair<std::string, FValue>> Attrs;
+		std::deque<std::string> Owned;
+
+		explicit FFieldSpec(uint32_t Kind)
+			: Type(Kind)
+		{
+		}
+		FFieldSpec(FFieldSpec&&) = default;
+		FFieldSpec(const FFieldSpec&) = delete;
+
+		FFieldSpec& Attr(std::string_view Key, FValue Value)
+		{
+			if (Value.Raw.type == ST_STR)
+			{
+				Owned.emplace_back(Value.Raw.u.s, Value.Raw.len);
+				Value = FValue(std::string_view(Owned.back()));
+			}
+			Attrs.emplace_back(std::string(Key), Value);
+			return *this;
+		}
+		FFieldSpec& Required(bool bOn = true)
+		{
+			return Attr("required", FValue(bOn));
+		}
+		FFieldSpec& Readonly(bool bOn = true)
+		{
+			return Attr("readonly", FValue(bOn));
+		}
+		FFieldSpec& Label(std::string_view Text)
+		{
+			return Attr("label", FValue(Text));
+		}
+		FFieldSpec& Help(std::string_view Text)
+		{
+			return Attr("help", FValue(Text));
+		}
+		FFieldSpec& Default(FValue Value)
+		{
+			return Attr("default", Value);
+		}
+		// A method that gives the default when a record is created: one that takes
+		// nothing and returns a value, so other apps can override it.
+		FFieldSpec& DefaultFrom(std::string_view Method)
+		{
+			return Attr("default_method", FValue(Method));
+		}
+		// The columns of a board (a kanban view) grouped by this link, empty ones too, as Odoo's
+		// group_expand: a method that takes the board's conditions and gives the records that have a
+		// column whether or not anything is in it. They come in those records' own order.
+		FFieldSpec& GroupExpand(std::string_view Method)
+		{
+			return Attr("group_expand", FValue(Method));
+		}
+		// How many decimals a Float keeps: values are rounded to it, and the database stores them exactly.
+		FFieldSpec& Digits(int Decimals)
+		{
+			return Attr("digits", FValue(Decimals));
+		}
+		// The most characters a Char holds; longer text is cut to it, as in Odoo.
+		FFieldSpec& Size(int Characters)
+		{
+			return Attr("size", FValue(Characters));
+		}
+		// Asks the database for an index on the field, for tables that are searched by it.
+		FFieldSpec& Index(bool bOn = true)
+		{
+			return Attr("index", FValue(bOn));
+		}
+		// Whether duplicating a record carries the field over (it does unless told otherwise).
+		FFieldSpec& Copy(bool bOn = true)
+		{
+			return Attr("copy", FValue(bOn));
+		}
+		// Monetary only: the many2one field naming the currency of the amount ("currency_id" if not said).
+		FFieldSpec& CurrencyField(std::string_view Field)
+		{
+			return Attr("currency_field", FValue(Field));
+		}
+		// For links: which records a client offers to choose from, written as Odoo writes a domain.
+		FFieldSpec& Domain(std::string_view Text)
+		{
+			return Attr("domain", FValue(Text));
+		}
+		// Many2one only: what happens to records pointing at a record that is deleted.
+		// Without it the link is cleared, or the delete is refused if the link is required.
+		FFieldSpec& OnDelete(st_ondelete What)
+		{
+			return Attr("ondelete", FValue(static_cast<int>(What)));
+		}
+		// A computed field: `Method` sets it, with Records.Set(Field, Value), for every
+		// record it is called on. It is worked out again whenever a field named in
+		// Depends() changes; a path such as "line_ids.price" follows links.
+		FFieldSpec& Compute(const TMethod<void()>& Method)
+		{
+			return Attr("compute", FValue(std::string_view(Method.Text)));
+		}
+		// For a computed field that may also be set: the method that carries a value
+		// given for it over to the fields it is worked out from. It takes nothing
+		// and reads the new value from its records.
+		FFieldSpec& Inverse(std::string_view Method)
+		{
+			return Attr("inverse_method", FValue(Method));
+		}
+		// For a computed field that is not stored: context values it is worked out
+		// from, so it is worked out again when one of them changes.
+		FFieldSpec& DependsContext(std::initializer_list<std::string_view> Keys)
+		{
+			std::string All;
+			for (std::string_view Key : Keys)
+			{
+				All.append(All.empty() ? "" : ",").append(Key);
+			}
+			return Attr("depends_context", FValue(All));
+		}
+		FFieldSpec& Depends(std::initializer_list<std::string_view> Paths)
+		{
+			std::string All;
+			for (std::string_view Path : Paths)
+			{
+				All.append(All.empty() ? "" : ",").append(Path);
+			}
+			return Attr("depends", FValue(All));
+		}
+		// A password, a key or a token's hash: never sent to a client, searched, ordered, grouped
+		// or written from outside, an administrator's request included. Code still reads and writes it.
+		FFieldSpec& Secret(bool bOn = true)
+		{
+			return Attr("secret", FValue(bOn));
+		}
+		// Odoo's groups=: the roles that see the field, by external id, separated by commas
+		// ("sale.group_sale_manager,base.group_system"); a name with "!" before it keeps the field
+		// from that role's holders ("base.group_user,!sale.group_sale_manager": the staff, but no
+		// sales administrator). For everyone else the field is not there:
+		// not described, not in a view, not sent, and a request that names it is answered as for a
+		// field that does not exist. Code still reads and writes it.
+		FFieldSpec& Groups(std::string_view Roles)
+		{
+			return Attr("groups", FValue(Roles));
+		}
+		// Odoo's check_company=True, on a link: the record may link only to records that every one
+		// of its companies shares. A model's companies are its company_ids (several; none: every
+		// company) or its one company_id; a save that links to a record of other companies is
+		// refused, naming the field.
+		FFieldSpec& CheckCompany(bool bOn = true)
+		{
+			return Attr("check_company", FValue(bOn));
+		}
+		// A mixin's One2many whose comodel is abstract: every model that takes the mixin gets a model of
+		// that shape for itself ("project.task" and "mail.message" make "project.task.message"), with a
+		// table of its own and a real link to the record, res_id. Who may read or change the record may
+		// read or change those, and they go with it.
+		FFieldSpec& OwnTable(bool bOn = true)
+		{
+			return Attr("own_table", FValue(bOn));
+		}
+		// Odoo's tracking=True: the chatter of the record tells every change of the field (app "mail").
+		FFieldSpec& Tracking(bool bOn = true)
+		{
+			return Attr("tracking", FValue(bOn));
+		}
+		// On a link to res.users: the people it names are the record's, so they follow it, and whoever
+		// is newly named is told (app "mail").
+		FFieldSpec& Assigns(bool bOn = true)
+		{
+			return Attr("assigns", FValue(bOn));
+		}
+		// Kept beside the record, not part of it (who follows it): writing nothing else leaves the
+		// record's write_date and write_uid as they are.
+		FFieldSpec& Aside(bool bOn = true)
+		{
+			return Attr("aside", FValue(bOn));
+		}
+		// The next three are for a setting: a field of res.config.settings or res.users.settings.
+		// One value for the whole database, not one per company.
+		FFieldSpec& ForDatabase(bool bOn = true)
+		{
+			return Attr("for_database", FValue(bOn));
+		}
+		// The ir.config_parameter key Odoo keeps it under: when the app is installed, a value found
+		// there becomes the setting's.
+		FFieldSpec& Replaces(std::string_view Key)
+		{
+			return Attr("replaces", FValue(Key));
+		}
+		// Odoo's implied_group, on a yes-or-no setting of the whole database: a role name
+		// ("base.group_multi_company") that views and fields list in groups=, and that everyone
+		// passes while the setting is on. No role is made and nobody is given one.
+		FFieldSpec& ImpliedGroup(std::string_view Role)
+		{
+			return Attr("implied_group", FValue(Role));
+		}
+		// Keeps a computed or related field in the database as well, so it can be
+		// searched. Without it the value is worked out when it is read.
+		FFieldSpec& Stored(bool bOn = true)
+		{
+			return Attr("store", FValue(bOn));
+		}
+		// The table holding a many2many's links, when the default name will not do (in a mixin a "%"
+		// in it stands for the table of the model that takes the mixin), and
+		// optionally its two columns, as Odoo's relation, column1 and column2: Column1
+		// holds this model's record, Column2 the linked one.
+		//   Many2many("res.groups").Relation("res_groups_users_rel", "uid", "gid")
+		FFieldSpec& Relation(std::string_view Table, std::string_view Column1 = {}, std::string_view Column2 = {})
+		{
+			Attr("relation", FValue(Table));
+			if (!Column1.empty() || !Column2.empty())
+			{
+				Attr("column1", FValue(Column1));
+				Attr("column2", FValue(Column2));
+			}
+			return *this;
+		}
+		FFieldSpec& Selection(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			return Attr("selection", FValue(Encode(Items)));
+		}
+		// Adds choices to a selection defined by another app.
+		FFieldSpec& SelectionAdd(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			return Attr("selection_add", FValue(Encode(Items)));
+		}
+
+	private:
+		static std::string Encode(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+		{
+			std::string Text;
+			for (const auto& Kv : Items)
+			{
+				if (!Text.empty())
+				{
+					Text += '\n';
+				}
+				Text.append(Kv.first).append("=").append(Kv.second);
+			}
+			return Text;
+		}
+	};
+
+	inline FFieldSpec Boolean()
+	{
+		return FFieldSpec(ST_F_BOOL);
+	}
+	inline FFieldSpec Integer()
+	{
+		return FFieldSpec(ST_F_INT);
+	}
+	inline FFieldSpec Float()
+	{
+		return FFieldSpec(ST_F_FLOAT);
+	}
+	inline FFieldSpec Char()
+	{
+		return FFieldSpec(ST_F_CHAR);
+	}
+	inline FFieldSpec Text()
+	{
+		return FFieldSpec(ST_F_TEXT);
+	}
+	inline FFieldSpec Date()
+	{
+		return FFieldSpec(ST_F_DATE);
+	}
+	inline FFieldSpec Datetime()
+	{
+		return FFieldSpec(ST_F_DATETIME);
+	}
+	// An amount of money. Its currency is the record's "currency_id" unless CurrencyField() names another field.
+	inline FFieldSpec Monetary()
+	{
+		return FFieldSpec(ST_F_MONETARY);
+	}
+	inline FFieldSpec Html()
+	{
+		return FFieldSpec(ST_F_HTML);
+	}
+	// Any bytes: a file, a picture.
+	inline FFieldSpec Binary()
+	{
+		return FFieldSpec(ST_F_BINARY);
+	}
+	// A JSON document, read and written as its text.
+	inline FFieldSpec Json()
+	{
+		return FFieldSpec(ST_F_JSON);
+	}
+	inline FFieldSpec Many2one(std::string_view Comodel)
+	{
+		FFieldSpec Spec(ST_F_MANY2ONE);
+		Spec.Attr("comodel", FValue(Comodel));
+		return Spec;
+	}
+	inline FFieldSpec Selection(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
+	{
+		FFieldSpec Spec(ST_F_SELECTION);
+		Spec.Selection(Items);
+		return Spec;
+	}
+	// The records of `Comodel` whose many2one field `Inverse` points at this record.
+	inline FFieldSpec One2many(std::string_view Comodel, std::string_view Inverse = {})
+	{
+		FFieldSpec Spec(ST_F_ONE2MANY);
+		Spec.Attr("comodel", FValue(Comodel));
+		if (!Inverse.empty())
+		{ // without it the list is one a compute method gives
+			Spec.Attr("inverse", FValue(Inverse));
+		}
+		return Spec;
+	}
+	// Links to any number of `Comodel` records, kept in a relation table. Declaring
+	// a Many2many back from `Comodel` gives the same links seen from the other side.
+	inline FFieldSpec Many2many(std::string_view Comodel)
+	{
+		FFieldSpec Spec(ST_F_MANY2MANY);
+		Spec.Attr("comodel", FValue(Comodel));
+		return Spec;
+	}
+	// The value of a field on a linked record: Related("partner_id.email"). Every
+	// step but the last is a many2one field.
+	inline FFieldSpec Related(std::string_view Path)
+	{
+		FFieldSpec Spec(ST_F_RELATED);
+		Spec.Attr("related", FValue(Path));
+		return Spec;
+	}
+	// Changes attributes of a field another app defined, leaving the rest alone.
+	inline FFieldSpec Override()
+	{
+		return FFieldSpec(ST_F_KEEP);
+	}
+
+	inline constexpr st_ondelete SetNull = ST_OD_SET_NULL, Restrict = ST_OD_RESTRICT, Cascade = ST_OD_CASCADE;
+
+	// ---- declaring models and apps ---------------------------------------------
+
+	class FModelBuilder
+	{
+		st_modeldef* Def;
+
+	public:
+		explicit FModelBuilder(st_modeldef* ModelDef)
+			: Def(ModelDef)
+		{
+		}
+
+		// Take another model's fields and methods (a mixin, or a copy under a new name).
+		FModelBuilder& Inherit(std::string_view Parent)
+		{
+			GApi->def_inherit(Def, Detail::Intern(Parent));
+			return *this;
+		}
+		// Store part of each record in a parent model, reached through a link field.
+		FModelBuilder& Delegate(std::string_view Parent, std::string_view LinkField)
+		{
+			GApi->def_delegate(Def, Detail::Intern(Parent), Detail::Intern(LinkField));
+			return *this;
+		}
+		FModelBuilder& Attr(std::string_view Key, const FValue& Value)
+		{
+			GApi->def_attr(Def, Detail::Intern(Key), Value.Raw);
+			return *this;
+		}
+		FModelBuilder& Description(std::string_view Text)
+		{
+			return Attr("description", FValue(Text));
+		}
+		FModelBuilder& Table(std::string_view Text)
+		{
+			return Attr("table", FValue(Text));
+		}
+		FModelBuilder& RecName(std::string_view Text)
+		{
+			return Attr("rec_name", FValue(Text));
+		}
+		// The order searches return records in when they do not ask for one: "name, id desc".
+		FModelBuilder& Order(std::string_view Spec)
+		{
+			return Attr("order", FValue(Spec));
+		}
+		// A model for wizards: its records are thrown away some time after they are made.
+		FModelBuilder& Transient(bool bOn = true)
+		{
+			return Attr("transient", FValue(bOn));
+		}
+		FModelBuilder& Abstract(bool bOn = true)
+		{
+			return Attr("abstract", FValue(bOn));
+		}
+		// No two records may have the same values in these fields. The database keeps
+		// the rule; breaking it gives `Message`. `Name` is the rule's own, as in Odoo: "name_uniq".
+		FModelBuilder& Unique(std::string_view Name, std::initializer_list<std::string_view> Fields, std::string_view Message)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_UNIQUE, Detail::Intern(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
+			return *this;
+		}
+		// Every record must meet these conditions (on its own fields). The database keeps the rule.
+		FModelBuilder& Check(std::string_view Name, const FDomain& MustHold, std::string_view Message);
+		// Runs `Method` (it takes and returns nothing) on records when one of
+		// `Fields` is written; it throws to refuse the change.
+		FModelBuilder& Constrains(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_METHOD, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			return *this;
+		}
+		// Runs `Method` (it takes and returns nothing) on the record a form is
+		// showing when the user changes one of `Fields`, before anything is saved.
+		FModelBuilder& Onchange(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::Intern(Field));
+			}
+			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::Intern(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			return *this;
+		}
+		// A record rule of this model (Odoo's ir.rule), kept as "<app>.<Key>": the records of the
+		// model that meet `Domain` are the ones it lets through, for the operations in `Perms`.
+		// A global rule holds for everyone; any other holds where a role switches it on (RuleOn,
+		// or an administrator). `Sentence` is what administrators read and switch rules on by.
+		FModelBuilder& Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms = EPerm::All, bool bGlobal = false);
+		// Switches the rule `Key` (this app's, or "<app>.<key>") on for the role with the external id `Role`:
+		// ST_RULE_ALLOW lets its users see what the rule lets through; ST_RULE_FORBID hides that from
+		// them and from every role built on it.
+		FModelBuilder& RuleOn(std::string_view Key, std::string_view Role, st_rule_mode Mode = ST_RULE_ALLOW)
+		{
+			GApi->def_rule_on(Def, Detail::Intern(Key), Detail::Intern(Role), Mode);
+			return *this;
+		}
+		// Each of its records is about one field of the record it belongs to, named in `Field` (a
+		// change in a record's history): who may not see that field is not shown the record either.
+		FModelBuilder& AboutField(std::string_view Field)
+		{
+			return Attr("about_field", FValue(Field));
+		}
+		// Its records are made, changed and deleted by code alone, under Sudo(); a request only reads them.
+		FModelBuilder& ByCode(bool bOn = true)
+		{
+			return Attr("by_code", FValue(bOn));
+		}
+		// Off: the model does not keep create_date and write_date for its records.
+		FModelBuilder& LogAccess(bool bOn)
+		{
+			return Attr("log_access", FValue(bOn));
+		}
+
+		FModelBuilder& Field(std::string_view Name, const FFieldSpec& Spec)
+		{
+			st_name NameId = Detail::Intern(Name);
+			GApi->def_field(Def, NameId, Spec.Type);
+			for (const auto& Kv : Spec.Attrs)
+			{
+				GApi->def_field_attr(Def, NameId, Detail::Intern(Kv.first), Kv.second.Raw);
+			}
+			return *this;
+		}
+
+		// Implement or override a method. `Field` must be a stateless callable taking
+		// (TCall<R(A...)>& Self, A...); Self.Super(...) runs the next implementation.
+		template <class R, class... A, class F>
+		FModelBuilder& Method(const TMethod<R(A...)>& Key, F)
+		{
+			static_assert(std::is_default_constructible_v<F>, "method implementations must be stateless (no captures)");
+			if (!Key.Id)
+			{
+				throw FError(std::string("method key '") + Key.Text + "' is not bound");
+			}
+			GApi->def_method(Def, Key.Id, reinterpret_cast<void*>(&Detail::TTramp<F, R, A...>::Fn), &Detail::TThunk<R, A...>::Fn);
+			return *this;
+		}
+	};
+
+	class FApp
+	{
+		st_appdef* Def;
+
+	public:
+		explicit FApp(st_appdef* AppDef)
+			: Def(AppDef)
+		{
+		}
+
+		FModelBuilder Model(std::string_view Name)
+		{
+			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 0));
+		}
+		FModelBuilder Extend(std::string_view Name)
+		{
+			return FModelBuilder(GApi->def_model(Def, Detail::Intern(Name), 1));
+		}
+
+		// A service object the host creates on demand, one per scope.
+		template <class S>
+		FApp& Service(std::string_view Name, st_scope Scope = ST_SCOPE_DATABASE)
+		{
+			GApi->def_service(Def, Detail::Intern(Name), Scope, &Detail::TServiceTramp<S>::Make, &Detail::TServiceTramp<S>::Free);
+			return *this;
+		}
+		template <class F>
+		FApp& OnInstall(F)
+		{
+			GApi->def_hook(Def, ST_HOOK_INSTALL, &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		template <class F>
+		FApp& OnUninstall(F)
+		{
+			GApi->def_hook(Def, ST_HOOK_UNINSTALL, &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		// Handler(FEnv Env, const FValue* Args, uint32_t ArgCount), called while this app is installed.
+		template <class F>
+		FApp& Subscribe(std::string_view Event, F)
+		{
+			GApi->def_subscribe(Def, Detail::Intern(Event), &Detail::TEventTramp<F>::Fn, nullptr);
+			return *this;
+		}
+		// A step that runs once when a database that has this app at an older version
+		// meets this one: App.Migrate("1.2", [](FEnv Env) { ... }). Steps run oldest first,
+		// after the tables have their new columns and before the data files are loaded again.
+		template <class F>
+		FApp& Migrate(std::string_view Version, F)
+		{
+			GApi->def_migration(Def, Version.data(), Version.size(), &Detail::THookTramp<F>::Fn);
+			return *this;
+		}
+		// A file of records to load when the app is installed or upgraded. The build
+		// does this for the files app.json lists under "data"; an app compiled into
+		// the host gives the text itself. `Bytes` must outlive the app.
+		FApp& Data(std::string_view Name, std::string_view Bytes)
+		{
+			GApi->def_data(Def, Name.data(), Name.size(), Bytes.data(), Bytes.size());
+			return *this;
+		}
+		// One language's texts, as a .po file. The build does this for i18n/*.po.
+		FApp& Texts(std::string_view Lang, std::string_view Bytes)
+		{
+			GApi->def_texts(Def, Lang.data(), Lang.size(), Bytes.data(), Bytes.size());
+			return *this;
+		}
+		// Model classes (see Model.h): App.Register<FSaleOrder, FSaleOrderLine>();
+		template <class... M>
+		FApp& Register();
+	};
+
+	namespace Detail
+	{
+
+		template <auto DefineFn>
+		struct TDefineTramp
+		{
+			static int STRATA_CALL Fn(const st_host_api* Api, st_appdef* AppDef) noexcept
+			{
+				GApi = Api;
+				try
+				{
+					BindKeys();
+					FApp App(AppDef);
+					DefineFn(App);
+					return 1;
+				}
+				catch (const std::exception& Exception)
+				{
+					Api->def_fail(AppDef, Exception.what(), std::strlen(Exception.what()));
+				}
+				catch (...)
+				{
+					Api->def_fail(AppDef, "unknown error", 13);
+				}
+				return 0;
+			}
+		};
+
+		inline st_app_info MakeInfo(const char* Name, const char* Version, const char* Depends, const char* Summary,
+		                            int(STRATA_CALL* Define)(const st_host_api*, st_appdef*))
+		{
+			st_app_info Info{};
+			Info.abi_version = STRATA_ABI_VERSION;
+			Info.struct_size = sizeof(st_app_info);
+			Info.layout_hash = STRATA_LAYOUT_HASH;
+			Info.name = Name;
+			Info.version = Version;
+			Info.depends = Depends;
+			Info.summary = Summary;
+			Info.define = Define;
+			return Info;
+		}
+
+	} // namespace Detail
+	inline FModelBuilder& FModelBuilder::Check(std::string_view Name, const FDomain& MustHold, std::string_view Message)
+	{
+		const st_domain Raw = MustHold.Raw();
+		GApi->def_constraint(Def, ST_C_CHECK, Detail::Intern(Name), nullptr, 0, &Raw, Message.data(), Message.size());
+		return *this;
+	}
+	inline FModelBuilder& FModelBuilder::Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms, bool bGlobal)
+	{
+		const st_domain Raw = Domain.Raw();
+		const std::string TextKey = std::string(Sentence.GetNamespace()) + "," + Sentence.GetKey();
+		GApi->def_rule(Def, Detail::Intern(Key), Detail::Intern(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
+		               bGlobal ? ST_RULE_GLOBAL : 0);
+		return *this;
+	}
+
+} // namespace Strata
+
+// An app compiled into the host executable. `Ident` becomes its entry function.
+#define STRATA_STATIC_APP(Ident, Name, Version, Depends)                                      \
+	static void Ident##Define(::Strata::FApp& App);                                           \
+	static const st_app_info* STRATA_CALL Ident()                                             \
+	{                                                                                         \
+		static const st_app_info Info = ::Strata::Detail::MakeInfo(                           \
+			Name, Version, Depends, "", &::Strata::Detail::TDefineTramp<&Ident##Define>::Fn); \
+		return &Info;                                                                         \
+	}                                                                                         \
+	static void Ident##Define([[maybe_unused]] ::Strata::FApp& App)
+
+// An app built as its own library. Name, version and dependencies come from
+// app.json through the build (see cmake/StrataApp.cmake).
+#define STRATA_APP()                                                                     \
+	static void StrataDefineApp(::Strata::FApp& App);                                    \
+	void StrataAppFiles(::Strata::FApp& App); /* written by the build: data and i18n */  \
+	static void StrataDefineAll(::Strata::FApp& App)                                     \
+	{                                                                                    \
+		StrataDefineApp(App);                                                            \
+		StrataAppFiles(App);                                                             \
+	}                                                                                    \
+	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void);      \
+	extern "C" STRATA_EXPORT const st_app_info* STRATA_CALL strata_app_entry(void)       \
+	{                                                                                    \
+		static const st_app_info Info = ::Strata::Detail::MakeInfo(                      \
+			STRATA_APP_NAME, STRATA_APP_VERSION, STRATA_APP_DEPENDS, STRATA_APP_SUMMARY, \
+			&::Strata::Detail::TDefineTramp<&StrataDefineAll>::Fn);                      \
+		return &Info;                                                                    \
+	}                                                                                    \
+	static void StrataDefineApp([[maybe_unused]] ::Strata::FApp& App)

@@ -1,0 +1,600 @@
+// Strata/SdkEnv.h
+//
+// Values to write, domains, and the environment (part of Strata/Sdk.h).
+#pragma once
+
+#include "SdkRecords.h"
+
+namespace Strata
+{
+
+	// ---- vals, domains, environment --------------------------------------------
+
+	class FVals
+	{
+		st_vals* Ptr = nullptr;
+
+	public:
+		FVals() = default;
+		explicit FVals(st_vals* Vals)
+			: Ptr(Vals)
+		{
+		}
+		FVals& Set(std::string_view Field, const FValue& Value)
+		{
+			GApi->vals_set(Ptr, Detail::Intern(Field), Value.Raw);
+			return *this;
+		}
+		template <class T>
+		FVals& Set(const TField<T>& Field, std::type_identity_t<T> Value)
+		{
+			GApi->vals_set(Ptr, Field.Name, FValue(Value).Raw);
+			return *this;
+		}
+		bool Has(std::string_view Field) const
+		{
+			st_value Value{};
+			return GApi->vals_get(Ptr, Detail::Intern(Field), &Value) != 0;
+		}
+		FValue Get(std::string_view Field) const
+		{
+			st_value Value{};
+			GApi->vals_get(Ptr, Detail::Intern(Field), &Value);
+			return FValue(Value);
+		}
+		uint32_t Num() const
+		{
+			return GApi->vals_count(Ptr);
+		}
+		st_vals* Raw() const
+		{
+			return Ptr;
+		}
+	};
+
+	struct FTerm
+	{
+		std::string_view Field;
+		st_op Op;
+		FValue Value;
+	};
+
+	// What to search for, in what order, and which slice of the result to return.
+	//
+	//   FDomain{{"state", ST_EQ, "sale"}, {"amount", ST_GT, 100.0}}   both must hold
+	//   FDomain::Any({A, B})   or   A || B                             either holds
+	//   FDomain::Not(A)        or   !A                                 does not hold
+	//   Domain.OrderBy("name desc, id").Offset(40).Limit(20)           the third page of twenty
+	class FDomain
+	{
+		std::vector<st_term> Terms; // "and", "or" and "not" stand before what they apply to, as in Odoo
+		std::vector<st_order> Orders;
+		uint32_t MaxRows = 0;
+		uint32_t Skip = 0;
+
+		// How many complete conditions stand side by side.
+		uint32_t Roots() const
+		{
+			uint32_t Count = 0;
+			int64_t Open = 0;
+			for (const st_term& Term : Terms)
+			{
+				if (Open == 0)
+				{
+					++Count;
+					Open = 1;
+				}
+				Open += (Term.op == ST_AND || Term.op == ST_OR) ? 1 : (Term.op == ST_NOT ? 0 : -1);
+			}
+			return Count;
+		}
+		// Adds everything `Part` asks for as one condition.
+		void AppendWhole(const FDomain& Part)
+		{
+			const uint32_t Count = Part.Roots();
+			if (Count == 0)
+			{
+				Operator(ST_TRUE);
+				return;
+			}
+			for (uint32_t Index = 1; Index < Count; ++Index)
+			{
+				Operator(ST_AND);
+			}
+			Terms.insert(Terms.end(), Part.Terms.begin(), Part.Terms.end());
+		}
+		static FDomain Join(st_op Op, std::initializer_list<FDomain> Parts)
+		{
+			FDomain Joined;
+			for (size_t Index = 1; Index < Parts.size(); ++Index)
+			{
+				Joined.Operator(Op);
+			}
+			for (const FDomain& Part : Parts)
+			{
+				Joined.AppendWhole(Part);
+			}
+			return Joined;
+		}
+
+	public:
+		FDomain() = default;
+		FDomain(std::initializer_list<FTerm> InTerms)
+		{
+			for (const FTerm& Term : InTerms)
+			{
+				Where(Term.Field, Term.Op, Term.Value);
+			}
+		}
+		FDomain& Where(std::string_view Field, st_op Op, const FValue& Value)
+		{
+			Terms.push_back(st_term{Detail::Intern(Field), static_cast<uint32_t>(Op), Value.Raw});
+			return *this;
+		}
+		// The value every record has to have in `Field`: that of a condition "field = value" these
+		// conditions hold as a whole ("project_id", in the conditions of one project's board). Null without one.
+		FValue Fixed(std::string_view Field) const
+		{
+			const st_name Name = Detail::Intern(Field);
+			int Open = 0; // how many conditions still belong to an operator
+			for (const st_term& Term : Terms)
+			{
+				if (Term.op == ST_AND && Open == 0)
+				{
+					continue; // both its sides must hold
+				}
+				const bool bJoins = Term.op == ST_AND || Term.op == ST_OR;
+				if (Open == 0 && Term.op == ST_EQ && Term.field == Name)
+				{
+					return FValue(Term.value);
+				}
+				Open += bJoins ? (Open == 0 ? 2 : 1) : Term.op == ST_NOT ? (Open == 0 ? 1 : 0)
+				                                                         : (Open == 0 ? 0 : -1);
+			}
+			return FValue();
+		}
+		// For writing conditions the way Odoo does: ST_OR and ST_AND apply to the next
+		// two conditions, ST_NOT to the next one. Any() and Not() are easier to read.
+		FDomain& Operator(st_op Op)
+		{
+			Terms.push_back(st_term{0, static_cast<uint32_t>(Op), FValue().Raw});
+			return *this;
+		}
+		// Records that meet every one of `Parts`.
+		static FDomain All(std::initializer_list<FDomain> Parts)
+		{
+			return Join(ST_AND, Parts);
+		}
+		// Records that meet at least one of `Parts`.
+		static FDomain Any(std::initializer_list<FDomain> Parts)
+		{
+			return Parts.size() == 0 ? Not(FDomain()) : Join(ST_OR, Parts);
+		}
+		// Records that do not meet `Part`.
+		static FDomain Not(const FDomain& Part)
+		{
+			FDomain Negated;
+			Negated.Operator(ST_NOT);
+			Negated.AppendWhole(Part);
+			return Negated;
+		}
+		// Records whose field has one of these values: FDomain::In("state", {"draft", "sent"}).
+		// (For ids, {"partner_id", ST_IN, FValue::Ids(...)} does the same in one comparison.)
+		static FDomain In(std::string_view Field, std::initializer_list<FValue> Values)
+		{
+			if (Values.size() == 0)
+			{
+				return Not(FDomain()); // nothing is in an empty list
+			}
+			FDomain Out;
+			for (size_t Index = 1; Index < Values.size(); ++Index)
+			{
+				Out.Operator(ST_OR);
+			}
+			for (const FValue& Value : Values)
+			{
+				Out.Where(Field, ST_EQ, Value);
+			}
+			return Out;
+		}
+		static FDomain NotIn(std::string_view Field, std::initializer_list<FValue> Values)
+		{
+			return Not(In(Field, Values));
+		}
+		friend FDomain operator&&(const FDomain& Left, const FDomain& Right)
+		{
+			return All({Left, Right});
+		}
+		friend FDomain operator||(const FDomain& Left, const FDomain& Right)
+		{
+			return Any({Left, Right});
+		}
+		FDomain operator!() const
+		{
+			return Not(*this);
+		}
+
+		// The order of the result: stored fields of the model, or "id". Without one,
+		// the model's own order applies. Records that tie come in id order.
+		FDomain& OrderBy(std::string_view Field, bool bDescending)
+		{
+			Orders.push_back(st_order{Detail::Intern(Field), bDescending ? 1u : 0u});
+			return *this;
+		}
+		// The same, written as Odoo does: "name desc, id".
+		FDomain& OrderBy(std::string_view Spec)
+		{
+			while (!Spec.empty())
+			{
+				const size_t Comma = Spec.find(',');
+				std::string_view Part = Spec.substr(0, Comma);
+				Spec = Comma == std::string_view::npos ? std::string_view() : Spec.substr(Comma + 1);
+				while (!Part.empty() && Part.front() == ' ')
+				{
+					Part.remove_prefix(1);
+				}
+				while (!Part.empty() && Part.back() == ' ')
+				{
+					Part.remove_suffix(1);
+				}
+				const size_t Space = Part.find(' ');
+				std::string Direction(Space == std::string_view::npos ? std::string_view() : Part.substr(Space + 1));
+				for (char& Ch : Direction)
+				{
+					Ch = (Ch >= 'A' && Ch <= 'Z') ? static_cast<char>(Ch - 'A' + 'a') : Ch;
+				}
+				while (!Direction.empty() && Direction.front() == ' ')
+				{
+					Direction.erase(0, 1);
+				}
+				if (!Direction.empty() && Direction != "asc" && Direction != "desc")
+				{
+					throw FError("an order is written like \"name desc, id\"; '" + std::string(Part) + "' is not understood");
+				}
+				if (Part.empty())
+				{
+					throw FError("an order is written like \"name desc, id\"; a field name is missing");
+				}
+				OrderBy(Part.substr(0, Space), Direction == "desc");
+			}
+			return *this;
+		}
+		FDomain& Limit(uint32_t Count)
+		{
+			MaxRows = Count;
+			return *this;
+		}
+		// A model with an "active" field hides the records where it is off, unless
+		// the conditions name "active" themselves or this is asked for.
+		FDomain& WithArchived()
+		{
+			Terms.push_back(st_term{0, ST_WITH_ARCHIVED, st_value{}});
+			return *this;
+		}
+		// Skips this many records from the start of the result.
+		FDomain& Offset(uint32_t Count)
+		{
+			Skip = Count;
+			return *this;
+		}
+		static FDomain FromRaw(st_domain Domain)
+		{
+			FDomain Conditions;
+			Conditions.Terms.assign(Domain.terms, Domain.terms + Domain.n);
+			Conditions.Orders.assign(Domain.order, Domain.order + Domain.norder);
+			Conditions.MaxRows = Domain.limit;
+			Conditions.Skip = Domain.offset;
+			return Conditions;
+		}
+		st_domain Raw() const
+		{
+			return st_domain{Terms.data(), static_cast<uint32_t>(Terms.size()), MaxRows, Skip, static_cast<uint32_t>(Orders.size()), Orders.data()};
+		}
+	};
+
+	// One change to the records of a to-many field, as Odoo's Command. Written
+	// as a list, they are applied in order:
+	//
+	//   Order.Write({{"line_ids", FCommand::List({
+	//       FCommand::Create(Env.Vals({{"name", "Screws"}, {"qty", 10}})),   // a new line
+	//       FCommand::Update(Line.Id(), Env.Vals({{"qty", 2}})),              // change one
+	//       FCommand::Delete(Old.Id())})}});                                  // delete one
+	struct FCommand
+	{
+		st_command Raw{};
+
+		static FCommand Create(const FVals& Values)
+		{
+			return Make(ST_CMD_CREATE, 0, Values.Raw());
+		}
+		static FCommand Update(st_id Id, const FVals& Values)
+		{
+			return Make(ST_CMD_UPDATE, Id, Values.Raw());
+		}
+		// Deletes the record itself.
+		static FCommand Delete(st_id Id)
+		{
+			return Make(ST_CMD_DELETE, Id, nullptr);
+		}
+		// Takes the record out of the list; the record stays.
+		static FCommand Unlink(st_id Id)
+		{
+			return Make(ST_CMD_UNLINK, Id, nullptr);
+		}
+		static FCommand Link(st_id Id)
+		{
+			return Make(ST_CMD_LINK, Id, nullptr);
+		}
+		static FCommand Clear()
+		{
+			return Make(ST_CMD_CLEAR, 0, nullptr);
+		}
+		static FCommand Set(std::initializer_list<st_id> Ids)
+		{
+			FCommand Command = Make(ST_CMD_SET, 0, nullptr);
+			Command.Raw.ids = Ids.begin();
+			Command.Raw.n = static_cast<uint32_t>(Ids.size());
+			return Command;
+		}
+		// The value to write to the field. The list is not copied here: pass it on (into vals) in the same statement.
+		static FValue List(std::initializer_list<FCommand> Commands)
+		{
+			static_assert(sizeof(FCommand) == sizeof(st_command));
+			FValue Result;
+			Result.Raw.type = ST_COMMANDS;
+			Result.Raw.len = static_cast<uint32_t>(Commands.size());
+			Result.Raw.u.p = Commands.begin();
+			return Result;
+		}
+
+	private:
+		static FCommand Make(uint32_t Op, st_id Id, st_vals* Values)
+		{
+			FCommand Command;
+			Command.Raw.op = Op;
+			Command.Raw.id = Id;
+			Command.Raw.vals = Values;
+			return Command;
+		}
+	};
+
+	// Keeps context values in force until it goes out of scope; see FEnv::WithContext.
+	class FContextScope
+	{
+		st_env* Env;
+		uint32_t Pushed;
+
+	public:
+		FContextScope(st_env* RawEnv, uint32_t Token)
+			: Env(RawEnv), Pushed(Token)
+		{
+		}
+		FContextScope(FContextScope&& Other) noexcept
+			: Env(Other.Env), Pushed(Other.Pushed)
+		{
+			Other.Env = nullptr;
+		}
+		FContextScope(const FContextScope&) = delete;
+		FContextScope& operator=(const FContextScope&) = delete;
+		~FContextScope()
+		{
+			if (Env)
+			{
+				GApi->context_pop(Env, Pushed);
+			}
+		}
+	};
+
+	class FEnv
+	{
+		st_env* Ptr;
+
+	public:
+		explicit FEnv(st_env* Env)
+			: Ptr(Env)
+		{
+		}
+
+		FRecordset operator[](std::string_view Model) const
+		{
+			return At(Detail::Intern(Model));
+		}
+		FRecordset operator[](const FName& Model) const
+		{
+			return At(Model.Id);
+		}
+		FRecordset At(st_name Model) const
+		{
+			st_cache* Cache = GApi->env_cache(Ptr, Model);
+			if (!Cache)
+			{
+				Detail::Raise(Ptr);
+			}
+			return FRecordset(Ptr, st_rs{Cache, nullptr, 0, 0});
+		}
+		FVals Vals(std::initializer_list<std::pair<std::string_view, FValue>> Items = {}) const
+		{
+			FVals Vals(GApi->vals_new(Ptr));
+			for (const auto& Kv : Items)
+			{
+				Vals.Set(Kv.first, Kv.second);
+			}
+			return Vals;
+		}
+		// Copies text into request memory, so a string_view of it can be returned from a method.
+		std::string_view Hold(std::string_view Text) const
+		{
+			char* Pointer = static_cast<char*>(GApi->alloc(Ptr, Text.size() + 1));
+			std::memcpy(Pointer, Text.data(), Text.size());
+			Pointer[Text.size()] = 0;
+			return std::string_view(Pointer, Text.size());
+		}
+		template <class S>
+		S& Service(std::string_view Name) const
+		{
+			void* Pointer = GApi->service(Ptr, Detail::Intern(Name));
+			if (!Pointer)
+			{
+				Detail::Raise(Ptr);
+			}
+			return *static_cast<S*>(Pointer);
+		}
+		void Emit(std::string_view Event, std::initializer_list<FValue> Args = {}) const
+		{
+			GApi->emit(Ptr, Detail::Intern(Event), Args.size() ? &Args.begin()->Raw : nullptr, static_cast<uint32_t>(Args.size()));
+			if (Detail::Failed(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		// The value of a setting an app declared (a field of res.config.settings or res.users.settings,
+		// by its name): the one kept for the company the work is done for, else its parent company's,
+		// else the one every company starts with. A user's setting is the one of the user at work.
+		//   Env().Setting("default_credit").AsFloat()      Env().Setting(Sale::DefaultCredit)
+		FValue Setting(std::string_view Key) const
+		{
+			st_value Value{};
+			if (!GApi->setting_get(Ptr, Detail::Intern(Key), &Value))
+			{
+				Detail::Raise(Ptr);
+			}
+			return FValue(Value);
+		}
+		template <class T>
+		T Setting(const TField<T>& Key) const;
+		// Sets one, for the same company or user. Outside sudo, only for someone who may change it on the screen.
+		void SetSetting(std::string_view Key, const FValue& Value) const
+		{
+			if (!GApi->setting_set(Ptr, Detail::Intern(Key), Value.Raw))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+
+		// What travels with the work being done, as Odoo's context does: the company,
+		// a date, whether archived records show ("active_test"). Null when not set.
+		FValue Context(std::string_view Key) const
+		{
+			st_value Value{};
+			if (!GApi->context_get(Ptr, Detail::Intern(Key), &Value) && Ptr->main->error)
+			{ // refused, not unset: a company the context names that is not one of the user's
+				Detail::Raise(Ptr);
+			}
+			return FValue(Value);
+		}
+		// Sets context values for as long as the result is kept:
+		//   auto Scope = Env().WithContext({{"active_test", false}});
+		// Everything called until Scope goes away sees them, then the earlier values are back.
+		[[nodiscard]] FContextScope WithContext(std::initializer_list<std::pair<std::string_view, FValue>> Items) const
+		{
+			return FContextScope(Ptr, GApi->context_push(Ptr, Vals(Items).Raw()));
+		}
+		// The same, for the company the work is done for.
+		[[nodiscard]] FContextScope WithCompany(const FRecordset& Company) const
+		{
+			return WithContext({{"company_id", FValue(static_cast<int64_t>(Company.IsEmpty() ? 0 : Company.Id()))}});
+		}
+		// The record a data file made, by the id the file gave it, as Odoo's env.ref():
+		//   Env().Ref("base.USD")        "<app>.<id>"
+		// Throws when there is none, or gives an empty recordset if asked not to throw.
+		FRecordset Ref(std::string_view ExternalId, bool bRaiseIfNotFound = true) const;
+		// The language of the work being done ("fr", "fr_BE"); empty when none is set.
+		std::string Lang() const
+		{
+			const FValue Value = Context("lang");
+			return Value.IsNull() ? std::string() : std::string(Value.AsStr());
+		}
+		// The company the work is being done for: the one set with WithCompany, or
+		// else the first company there is. Empty when there are no companies.
+		FRecordset Company() const
+		{
+			const FRecordset Companies = (*this)["res.company"];
+			const int64_t Id = Context("company_id").AsInt();
+			return Id > 0 ? Companies.Browse({Id}) : Companies;
+		}
+
+		// Everything changed through an environment is one transaction: nobody else
+		// sees it until Commit(), and Rollback() - or closing the environment
+		// without committing - throws it away.
+		void Commit() const
+		{
+			if (!GApi->commit(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		void Rollback() const
+		{
+			if (!GApi->rollback(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		// Runs `Body` as one step: if it throws, what it changed is undone, the rest
+		// of the transaction stays, and the error goes on to the caller.
+		template <class F>
+		void Atomic(F&& Body) const
+		{
+			const uint32_t Mark = GApi->savepoint(Ptr);
+			if (!Mark)
+			{
+				Detail::Raise(Ptr);
+			}
+			try
+			{
+				Body();
+			}
+			catch (...)
+			{
+				GApi->savepoint_end(Ptr, Mark, 0);
+				GApi->clear_error(Ptr);
+				throw;
+			}
+			if (!GApi->savepoint_end(Ptr, Mark, 1))
+			{
+				Detail::Raise(Ptr);
+			}
+		}
+		st_env* Raw() const
+		{
+			return Ptr;
+		}
+
+		// The user the work is done for (a res.users id), the same under sudo.
+		st_id Uid() const
+		{
+			return Ptr->uid;
+		}
+		// That user's record, read under sudo as Odoo's env.user is, so code can always read who it works for.
+		FRecordset User() const
+		{
+			return Sudo()["res.users"].Browse({Uid()});
+		}
+		// Whether the user holds the role with this external id, directly or through a role built on
+		// it, as Odoo's has_group("sale.group_sale_manager"). False for a role that does not exist.
+		bool HasGroup(std::string_view Xmlid) const
+		{
+			const int Holds = GApi->has_group(Ptr, Detail::Intern(Xmlid));
+			if (Detail::Failed(Ptr))
+			{
+				Detail::Raise(Ptr);
+			}
+			return Holds != 0;
+		}
+		// This environment with checks skipped (On) or applied (Off): see FRecordset::Sudo.
+		FEnv Sudo(bool bOn = true) const
+		{
+			return FEnv(GApi->env_sudo(Ptr, bOn ? 1 : 0));
+		}
+		bool IsSudo() const
+		{
+			return (Ptr->flags & ST_ENV_SU) != 0;
+		}
+	};
+
+	inline FEnv FRecordset::Env() const
+	{
+		return FEnv(EnvPtr);
+	}
+
+} // namespace Strata

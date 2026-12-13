@@ -21,6 +21,12 @@ Three rules keep this project from growing by repetition. They apply to every ch
 - A function is 60 lines at the most, from its declaration to its closing brace (test cases apart). The
   ones that were longer when the rule came are listed in `tools/long-functions.txt`; a function that is
   touched is split until it fits, and `node tools/check.mjs --shorter` then takes it off the list.
+- A file is 1500 lines at the most (tests apart); the ones that were longer when the rule came are in
+  `tools/long-files.txt` and may only shrink. Split a file by subject; what its parts share goes in a
+  header of their own (`src/EnvParts.h`, `src/ServerParts.h`), not into `Core.h`.
+- **What is not done is in `OPEN.md`**, written by `node tools/open.mjs` from ROADMAP.md. Open work is a tick
+  box under its heading; a problem says Open or Fixed in its own words. Any list of what is done, open or
+  next that is given to the owner is read from OPEN.md, never from memory. Run the tool after changing ROADMAP.md.
 
 ## Tests: only those that notice something
 

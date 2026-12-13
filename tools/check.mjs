@@ -19,6 +19,9 @@
 //   length     no function of the host, the SDK, the apps or the benchmarks is longer than 60 lines, but
 //              those listed in tools/long-functions.txt, which were when the rule came: none is added to
 //              that list and none on it grows (`--shorter` takes off what was split since)
+//   open       OPEN.md, the one list of what is not done, is in step with ROADMAP.md; a new problem says its state
+//   size       no file of the host, the SDK, the apps, the tools or the client is longer than 1500 lines, but
+//              those listed in tools/long-files.txt, which were when the rule came: none is added, none grows
 //   client     the web client's unit tests pass
 // With --all:
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
@@ -64,6 +67,13 @@ const report = (name, problems, note = '') => {
 {
   const run = spawnSync(process.execPath, [join(root, 'tools/index.mjs'), '--check'], { encoding: 'utf8' })
   report('index', run.status === 0 ? [] : run.stdout.trim().split('\n'))
+}
+
+// ---- open -------------------------------------------------------------------------------
+// OPEN.md lists everything in ROADMAP.md that is not done; a list given to the owner is read from it.
+{
+  const run = spawnSync(process.execPath, [join(root, 'tools/open.mjs'), '--check'], { encoding: 'utf8' })
+  report('open', run.status === 0 ? [] : run.stdout.trim().split('\n'))
 }
 
 // ---- private ----------------------------------------------------------------------------
@@ -196,7 +206,7 @@ const unmarkedReads = (file, text) => {
       .split('\n')
       .map((line, at) => (/\bNewEnv\(\)/.test(line.replace(/\/\/.*$/, '')) ? `${file}:${at + 1} makes the system's environment: the server works for the user who is logged in (Host::NewEnvAs)` : ''))
       .filter(Boolean)
-  for (const file of ['src/Server.cpp', 'src/Session.cpp']) {
+  for (const file of projectFiles().filter((one) => /^src\/(Server\w*|Session)\.(cpp|h)$/.test(one))) {
     problems.push(...systemEnv(file, read(file)))
   }
   if (systemEnv('probe', 'auto Handle = Host::NewEnv();').length !== 1 || systemEnv('probe', 'auto Handle = Host::NewEnvAs(Who.Uid); // not NewEnv()').length !== 0) {
@@ -602,6 +612,43 @@ longest.sort((left, right) => right.lines - left.lines)
     problems.push(`${listFile} is behind (${behind.slice(0, 3).join(', ')}${behind.length > 3 ? ', ...' : ''}): run node tools/check.mjs --shorter`)
   }
   report('length', problems, `${known.size} functions from before the rule are still longer than ${most} lines`)
+}
+
+// ---- size -------------------------------------------------------------------------------
+// A file is 1500 lines at the most (the owner, 2026-12-12: no giant blob of code nobody can
+// understand); tests are not held to it. The list holds the files that were longer when the rule
+// came, with their length: a file that is not on it, or is longer than it says, fails.
+{
+  const most = 1500
+  const listFile = 'tools/long-files.txt'
+  const head = read(listFile).split('\n').filter((line) => line.startsWith('#'))
+  const known = new Map(read(listFile).split('\n').filter((line) => line && !line.startsWith('#')).map((line) => [line.slice(0, line.lastIndexOf(' ')), Number(line.slice(line.lastIndexOf(' ') + 1))]))
+  const now = new Map()
+  for (const file of files.filter((one) => /^(src|include|apps|bench|tools|client\/src)\/.*\.(cpp|h|mjs|js|vue|css|ps1)$/.test(one))) {
+    const lines = read(file).split('\n').length - 1
+    if (lines > most) {
+      now.set(file, lines)
+    }
+  }
+  if (process.argv.includes('--shorter')) {
+    for (const [name, lines] of [...known]) {
+      now.has(name) ? known.set(name, Math.min(lines, now.get(name))) : known.delete(name)
+    }
+    writeFileSync(join(root, listFile), `${[...head, ...[...known].map(([name, lines]) => `${name} ${lines}`)].join('\n')}\n`)
+  }
+  const problems = []
+  for (const [name, lines] of now) {
+    if (!known.has(name)) {
+      problems.push(`${name} is ${lines} lines; a file is ${most} at the most: split it by subject`)
+    } else if (lines > known.get(name)) {
+      problems.push(`${name} grew from ${known.get(name)} to ${lines} lines; it was to be split, not added to`)
+    }
+  }
+  const behind = [...known].filter(([name, lines]) => (now.get(name) || 0) < lines).map(([name]) => name)
+  if (behind.length) {
+    problems.push(`${listFile} is behind (${behind.slice(0, 3).join(', ')}${behind.length > 3 ? ', ...' : ''}): run node tools/check.mjs --shorter`)
+  }
+  report('size', problems, `${known.size} files from before the rule are still longer than ${most} lines`)
 }
 
 // ---- say it -----------------------------------------------------------------------------
