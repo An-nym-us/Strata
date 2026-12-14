@@ -85,7 +85,7 @@ export function useTimes(props, arch, { first, scales, points, grouped, widen = 
 
   // ---- colours ------------------------------------------------------------------------------
 
-  const colours = Object.values(fields).filter((field) => COLOURS.includes(field.type) && field.searchable !== false && !['create_uid', 'write_uid'].includes(field.name))
+  const colours = Object.values(fields).filter((field) => COLOURS.includes(field.type) && field.sortable !== false && !['create_uid', 'write_uid'].includes(field.name))
   const tintOfEvent = (event) => (tint.value ? tintFor(event.record[tint.value], fields[tint.value], tintOf) : 0)
   // What each colour on screen stands for; pressing one puts its records out.
   const legend = computed(() => {

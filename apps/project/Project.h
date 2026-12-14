@@ -16,7 +16,7 @@ namespace Project
 {
 	// What a task's state can be; the first character says whether it is over (Odoo's CLOSED_STATES).
 	inline constexpr std::string_view InProgress = "01_in_progress", Waiting = "04_waiting_normal", Done = "1_done", Cancelled = "1_canceled";
-	inline bool Closed(std::string_view State)
+	inline bool IsClosedState(std::string_view State)
 	{
 		return State == Done || State == Cancelled;
 	}
@@ -60,7 +60,7 @@ struct FProject : Strata::TModel<FProject>
 	static constexpr auto _description = "Project";
 	static constexpr auto _order = "sequence, name, id";
 
-	Strata::FChar Name = Char("name").Required().Tracking();
+	Strata::FChar Name = Char("name").Required().TextIndex().Tracking();
 	Strata::FHtml Description = Html("description");
 	Strata::FBoolean Active = Boolean("active").Default(true);
 	Strata::FInteger Sequence = Integer("sequence").Default(10);
@@ -107,7 +107,7 @@ struct FProject : Strata::TModel<FProject>
 		{
 			std::pair<int64_t, int64_t>& Count = Counts[static_cast<st_id>(Row[0].AsInt())];
 			Count.first += Row[2].AsInt();
-			Count.second += Project::Closed(Row[1].AsStr()) ? 0 : Row[2].AsInt();
+			Count.second += Project::IsClosedState(Row[1].AsStr()) ? 0 : Row[2].AsInt();
 		}
 		for (FProject& Project : *this)
 		{
@@ -126,7 +126,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 	static constexpr auto _description = "Task";
 	static constexpr auto _order = "priority desc, sequence, date_deadline, id desc";
 
-	Strata::FChar Name = Char("name").String("Title").Required().Index().Tracking();
+	Strata::FChar Name = Char("name").String("Title").Required().Index().TextIndex().Tracking();
 	Strata::FHtml Description = Html("description");
 	Strata::FBoolean Active = Boolean("active").Default(true);
 	Strata::FInteger Sequence = Integer("sequence").Default(10);
@@ -145,6 +145,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 	Strata::FMany2many UserIds = Many2many("user_ids", "res.users").String("Assignees").Tracking().Assigns();
 	Strata::FMany2many TagIds = Many2many("tag_ids", "project.tags").String("Tags");
 	Strata::FMany2one PartnerId = Many2one("partner_id", "res.partner").String("Customer").CheckCompany();
+	Strata::FReference AboutId = Reference("about_id", {{"res.partner", "Contact"}, {"project.project", "Project"}}).String("About").Tracking().Help("What the task is about: a contact or a project.");
 	Strata::FDatetime PlannedDateBegin = Datetime("planned_date_begin").String("Start Date").Index().Tracking();
 	Strata::FDatetime DateDeadline = Datetime("date_deadline").String("Deadline").Index().Tracking();
 	Strata::FDatetime DateEnd = Datetime("date_end").String("Ending Date").Readonly().Copy(false).Help("When the task was done or cancelled.");
@@ -224,7 +225,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 			Vals.Set("user_ids", Strata::FValue::Ids({Maker}));
 		}
 		const Strata::FRecordset Made = Super(Vals);
-		Settle(Made, Vals);
+		UpdateStateAndEndingDate(Made, Vals);
 		return Made;
 	}
 
@@ -251,7 +252,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 		}
 		const std::vector<st_id> Waited = Vals.Has("dependent_ids") ? Sudo().Mapped("dependent_ids").Ids() : std::vector<st_id>();
 		const bool bDone = Super(Vals);
-		Settle(*this, Vals);
+		UpdateStateAndEndingDate(*this, Vals);
 		SettleOnes(Env()["project.task"].Browse(Waited));
 		if (!Misfits.empty())
 		{ // only those whose stage the new project does not have
@@ -279,7 +280,7 @@ private:
 	// Brings the state and the ending date of these tasks in line with what was just written, then
 	// the state of the tasks that wait for them. It ends there: whether a task is over is only ever
 	// said by a person, so what settling changes on one never matters to the next.
-	static void Settle(const Strata::FRecordset& Tasks, const Strata::FVals& Written)
+	static void UpdateStateAndEndingDate(const Strata::FRecordset& Tasks, const Strata::FVals& Written)
 	{
 		const bool bState = Written.Has("state"), bStage = Written.Has("stage_id"), bBlocks = Written.Has("dependent_ids");
 		if (bState || bStage || Written.Has("depend_on_ids")) // untested (always so): what is settled already stays as it is
@@ -300,18 +301,18 @@ private:
 			const Strata::FRecordset Task = Tasks[Index].Sudo();
 			const std::string Is(Task.Get("state").AsStr());
 			std::string Becomes = Is;
-			if (!Project::Closed(Is))
+			if (!Project::IsClosedState(Is))
 			{
 				const Strata::FRecordset Before = Task.Mapped("depend_on_ids");
 				bool bWaits = false;
 				for (uint32_t At = 0; At < Before.Num(); ++At)
 				{
-					bWaits = bWaits || !Project::Closed(Before[At].Get("state").AsStr());
+					bWaits = bWaits || !Project::IsClosedState(Before[At].Get("state").AsStr());
 				}
 				Becomes = bWaits ? Project::Waiting : (Is == Project::Waiting || bMoved) ? Project::InProgress
 				                                                                         : std::string_view(Is);
 			}
-			const bool bOver = Project::Closed(Becomes);
+			const bool bOver = Project::IsClosedState(Becomes);
 			Strata::FVals Values = Task.Env().Vals();
 			if (Becomes != Is)
 			{

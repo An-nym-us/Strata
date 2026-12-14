@@ -1,0 +1,2 @@
+read_group
+{"domain": [], "groupby": ["kind", "day:month"], "aggregates": ["__count", "price:sum", "count:avg", "partner_id:count_distinct"], "order": "kind desc", "limit": 10}

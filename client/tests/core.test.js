@@ -91,15 +91,24 @@ test('values read well and go back as the server takes them', () => {
   assert.equal(toServer('', { type: 'integer' }), null)
   assert.ok(sameValue({ id: 3, name: 'Ada' }, { id: 3, name: 'Ada L.' }, { type: 'many2one' }))
   assert.ok(sameValue('', null, { type: 'char' }))
+  // a link to a record of any kind
+  const about = { model: 'res.partner', id: 3, name: 'Ada' }
+  const kind = { type: 'reference' }
+  assert.equal(formatValue(about, kind), 'Ada')
+  assert.equal(formatValue({ ...about, name: '' }, kind), '#3')
+  assert.equal(toServer(about, kind), 'res.partner,3')
+  assert.equal(toServer(null, kind), null)
+  assert.ok(sameValue(about, 'res.partner,3', kind) && sameValue(undefined, null, kind) && !sameValue(about, { ...about, model: 'res.users' }, kind))
+  assert.ok(holds("about == 'res.partner,3'", { about }) && !holds('about == 3', { about }))
   assert.ok(!sameValue([1, 2], [2, 1], { type: 'many2many' }))
 })
 
 test('what a list and a search panel take from their views', () => {
   const fields = {
-    name: { name: 'name', type: 'char', label: 'Reference', searchable: true },
-    partner_id: { name: 'partner_id', type: 'many2one', label: 'Customer', model: 'res.partner', searchable: true },
-    total: { name: 'total', type: 'float', label: 'Total', searchable: true },
-    secret: { name: 'secret', type: 'char', label: 'Secret', searchable: true },
+    name: { name: 'name', type: 'char', label: 'Reference', searchable: true, sortable: true },
+    partner_id: { name: 'partner_id', type: 'many2one', label: 'Customer', model: 'res.partner', searchable: true, sortable: true },
+    total: { name: 'total', type: 'float', label: 'Total', searchable: true, sortable: true },
+    secret: { name: 'secret', type: 'char', label: 'Secret', searchable: true, sortable: true },
   }
   const list = parseXml(
     `<list editable="bottom"><field name="name"/><field name="partner_id" string="Who"/><field name="secret" column_invisible="1"/><field name="total" sum="Sum"/></list>`,

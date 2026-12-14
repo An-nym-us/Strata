@@ -12,24 +12,24 @@ namespace Strata::Core
 		bool bText = false;
 		for (size_t At = 0; At < Json.size(); ++At)
 		{
-			const char Ch = Json[At];
+			const char Character = Json[At];
 			if (bText)
 			{
-				At += Ch == '\\' ? 1 : 0;
-				bText = Ch != '"';
+				At += Character == '\\' ? 1 : 0;
+				bText = Character != '"';
 			}
-			else if (Ch == '"')
+			else if (Character == '"')
 			{
 				bText = true;
 			}
-			else if (Ch == '[' || Ch == '{')
+			else if (Character == '[' || Character == '{')
 			{
 				if (++Depth > Most)
 				{
 					return true;
 				}
 			}
-			else if (Ch == ']' || Ch == '}')
+			else if (Character == ']' || Character == '}')
 			{
 				--Depth;
 			}

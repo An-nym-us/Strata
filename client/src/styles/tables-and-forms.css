@@ -1,0 +1,511 @@
+/* Lists, forms, and the fields that point at other records. */
+
+/* ---- tables ---- */
+.sheet-table {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+
+/* While a row is typed in, the matches under its boxes may hang out of the table. */
+.sheet-table.typing {
+  overflow: visible;
+}
+
+.row-editing {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+  animation: fade-in var(--dur-fast) var(--ease-out);
+}
+
+.row-editing.busy {
+  opacity: 0.6;
+}
+
+.row-editing .check {
+  color: var(--accent);
+}
+
+.row-editing td {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.row-acts {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.grid {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.grid th {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 600;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.grid th.num {
+  text-align: right;
+}
+
+.grid th.sortable {
+  cursor: pointer;
+}
+
+.grid td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+
+.grid tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.grid .check {
+  width: 34px;
+  text-align: center;
+}
+
+.record-row {
+  cursor: pointer;
+}
+
+.record-row:hover {
+  background: var(--hover);
+}
+
+.record-row.picked {
+  background: var(--accent-soft);
+}
+
+.group-row {
+  cursor: pointer;
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.coming-row i {
+  display: block;
+  width: 60%;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--line-soft);
+}
+
+/* A table longer than a screen (scrolling.js): its own frame scrolls, under a head that stays. */
+.sheet-table.long {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet-table.long .grid {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.sheet-table.long .grid:has(colgroup) {
+  table-layout: fixed;
+}
+
+.sheet-table.long th,
+.sheet-table.long tfoot td {
+  position: sticky;
+  z-index: 3;
+  background: var(--paper);
+}
+
+.sheet-table.long th {
+  top: 0;
+}
+
+.sheet-table.long tfoot td {
+  bottom: 0;
+}
+
+.sheet-table.long tbody tr:not(.unseen, .row-editing) {
+  height: var(--line-high);
+  animation: none;
+}
+
+.sheet-table.long tbody tr:not(.unseen, .row-editing) td {
+  height: var(--line-high);
+  max-width: 320px;
+  padding-top: 0;
+  padding-bottom: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-table.long tbody td:has(.state) {
+  overflow: visible;
+}
+
+.grid .unseen td {
+  padding: 0;
+  border: 0;
+}
+
+.grid tfoot td {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  font-weight: 600;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 1px 4px 1px 0;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.tag-x {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0 0 3px;
+}
+
+/* ---- forms ---- */
+.form-body.busy {
+  opacity: 0.75;
+}
+
+.f-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.f-header .f-wide {
+  margin-left: auto;
+}
+
+.f-sheet {
+  padding: 20px 24px 24px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.f-header + .f-sheet {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.g-outer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 40px;
+  margin-bottom: 14px;
+}
+
+.g-outer > .g-title {
+  grid-column: 1 / -1;
+}
+
+.g-leaf {
+  display: grid;
+  grid-template-columns: minmax(110px, 34%) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+  align-content: start;
+  margin-bottom: 14px;
+}
+
+.g-outer > .g-leaf {
+  margin-bottom: 0;
+}
+
+.g-leaf > :not(.f-label):not(.f-value) {
+  grid-column: 1 / -1;
+}
+
+.g-title,
+.f-separator {
+  margin: 6px 0 2px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.f-label {
+  color: var(--ink-soft);
+}
+
+.f-label.required::after {
+  content: ' *';
+  color: var(--danger);
+}
+
+.f-value {
+  min-width: 0;
+}
+
+.f-input {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.f-input:focus,
+.search:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.f-read {
+  display: inline-block;
+  min-height: 20px;
+  padding: 4px 0;
+}
+
+.f-read.num {
+  display: block;
+}
+
+.f-check {
+  width: 16px;
+  height: 16px;
+}
+
+.statusbar {
+  display: flex;
+  gap: 4px;
+}
+
+.status {
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--ground);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+}
+
+.statusbar.clickable .status {
+  cursor: pointer;
+}
+
+.status.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.f-notebook {
+  margin-top: 8px;
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab.on {
+  margin-bottom: -1px;
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tab-page {
+  padding-top: 12px;
+}
+
+.grid.inner th,
+.grid.inner td {
+  padding: 6px 8px;
+}
+
+.line-x {
+  width: 56px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.lines-more {
+  padding: 6px 8px;
+}
+
+/* ---- pointing at other records ---- */
+.rel {
+  position: relative;
+}
+
+/* a link to one of several kinds of record: the kind beside the record */
+.reference {
+  display: flex;
+  gap: 6px;
+}
+
+.reference > select {
+  flex: 0 0 36%;
+}
+
+.reference > .rel {
+  flex: 1;
+}
+
+.rel-clear {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 17px;
+  cursor: pointer;
+}
+
+/* The arrow that opens the record a field points at. */
+.rel-open {
+  position: absolute;
+  top: 3px;
+  right: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font-size: 15px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.rel-open.alone {
+  right: 4px;
+}
+
+.rel-open.inline {
+  position: static;
+  margin-left: 6px;
+}
+
+.rel-open:hover {
+  transform: translateX(2px);
+}
+
+.rel.opens .f-input {
+  padding-right: 46px;
+}
+
+.rel-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: 2px;
+  padding: 4px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+
+.rel-item {
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.rel-item.on,
+.rel-item:hover {
+  background: var(--accent-soft);
+}
+
+.tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.tags-add {
+  flex: 1;
+  min-width: 140px;
+}
+
+@media (max-width: 760px) {
+  .cp {
+    grid-template-columns: 1fr;
+  }
+
+  .cp-right {
+    justify-content: flex-start;
+  }
+
+  .g-outer {
+    grid-template-columns: 1fr;
+  }
+
+  .search {
+    width: 100%;
+  }
+}
+
+/* On a phone the bar keeps to one line: the mark without its word, and light or dark is chosen in Preferences. */
+@media (max-width: 480px) {
+  .bar {
+    gap: 2px;
+  }
+
+  .brand {
+    gap: 0;
+    margin-right: 0;
+    font-size: 0;
+  }
+
+  .bar-theme {
+    display: none;
+  }
+
+  .bar-user > .bar-link,
+  .bar-company > .bar-link {
+    max-width: 76px;
+    padding: 0 4px;
+  }
+}

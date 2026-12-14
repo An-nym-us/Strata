@@ -5,6 +5,13 @@
 
 #include "SdkDates.h"
 
+// The list given here is not copied, and must live as long as the value made from it. clang warns where it does not.
+#ifdef __clang__
+#	define STRATA_NOT_COPIED [[clang::lifetimebound]]
+#else
+#	define STRATA_NOT_COPIED
+#endif
+
 namespace Strata
 {
 
@@ -86,11 +93,11 @@ namespace Strata
 			Result.Raw.u.ids = Ids;
 			return Result;
 		}
-		static FValue Ids(std::initializer_list<st_id> List)
+		static FValue Ids(std::initializer_list<st_id> List STRATA_NOT_COPIED)
 		{
 			return Ids(List.begin(), static_cast<uint32_t>(List.size()));
 		}
-		static FValue Ids(const std::vector<st_id>& List)
+		static FValue Ids(const std::vector<st_id>& List STRATA_NOT_COPIED)
 		{
 			return Ids(List.data(), static_cast<uint32_t>(List.size()));
 		}

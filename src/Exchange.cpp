@@ -24,7 +24,7 @@ namespace Strata::Server::Exchange
 
 		// ---- what a request says ---------------------------------------------------------------
 
-		[[noreturn]] void Wrong(const std::string& What)
+		[[noreturn]] void RefuseImport(const std::string& What)
 		{
 			throw FMalformed(What);
 		}
@@ -36,7 +36,7 @@ namespace Strata::Server::Exchange
 			}
 			if (!In[Key].is_string())
 			{
-				Wrong("\"" + std::string(Key) + "\" is text");
+				RefuseImport("\"" + std::string(Key) + "\" is text");
 			}
 			return In[Key].get<std::string>();
 		}
@@ -44,7 +44,7 @@ namespace Strata::Server::Exchange
 		{
 			if (In.contains(Key) && !In[Key].is_boolean())
 			{
-				Wrong("\"" + std::string(Key) + "\" is true or false");
+				RefuseImport("\"" + std::string(Key) + "\" is true or false");
 			}
 			return In.contains(Key) && In[Key].get<bool>();
 		}
@@ -61,25 +61,18 @@ namespace Strata::Server::Exchange
 				}
 				List += (List.empty() ? "\"" : ", \"") + std::string(Word) + "\"";
 			}
-			Wrong("\"" + std::string(Key) + "\" is one of " + List);
+			RefuseImport("\"" + std::string(Key) + "\" is one of " + List);
 		}
 		const FJson& ListOf(const FJson& In, const char* Key, const char* What)
 		{
 			if (!In.contains(Key) || !In[Key].is_array()) // untested (without "!In.contains(Key)"): a name that is not there would be read
 			{
-				Wrong("\"" + std::string(Key) + "\" is " + What);
+				RefuseImport("\"" + std::string(Key) + "\" is " + What);
 			}
 			return In[Key];
 		}
 
 		// ---- fields ----------------------------------------------------------------------------
-
-		// A declared text of a model in the language of the request.
-		std::string Label(const FModelClass* Model, const std::string& Key, const std::string& Source)
-		{
-			const std::string* Text = GLang.empty() || Source.empty() ? nullptr : TextFor(GLang, Model->NameS, Key, Source);
-			return Text ? *Text : Source;
-		}
 
 		// A field by its name, as the person asking knows the model: one kept from them is answered as one that does not exist.
 		const FField& FieldOf(Core::FEnv* Env, const FModelClass* Model, const std::string& Name)
@@ -88,7 +81,7 @@ namespace Strata::Server::Exchange
 			const int Slot = Id ? Model->Find(Id) : -1;
 			if (Slot < 0 || !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)]))
 			{
-				Wrong(NoSuchField(Model, Name.size() > 80 ? Name.substr(0, 80) + "..." : Name));
+				RefuseImport(NoSuchField(Model, Name.size() > 80 ? Name.substr(0, 80) + "..." : Name));
 			}
 			return Model->Fields[static_cast<size_t>(Slot)];
 		}
@@ -103,7 +96,7 @@ namespace Strata::Server::Exchange
 			return FError(FLocText::Format(LOCTEXT("NoFiles", "'{0}' holds a file or a picture, which a sheet cannot."), Field.Label));
 		}
 
-		std::vector<std::string> Steps(const std::string& Path)
+		std::vector<std::string> StepsOfPath(const std::string& Path)
 		{
 			std::vector<std::string> Out;
 			for (size_t At = 0; At <= Path.size();)
@@ -114,13 +107,13 @@ namespace Strata::Server::Exchange
 			}
 			if (Out.size() > 8)
 			{
-				Wrong("a path goes through at most 8 fields");
+				RefuseImport("a path goes through at most 8 fields");
 			}
 			for (size_t At = 0; At + 1 < Out.size(); ++At)
 			{
 				if (IsId(Out[At]))
 				{
-					Wrong("nothing follows '" + Out[At] + "' in a path");
+					RefuseImport("nothing follows '" + Out[At] + "' in a path");
 				}
 			}
 			return Out;
@@ -160,7 +153,7 @@ namespace Strata::Server::Exchange
 			const std::chrono::time_zone* Clock;
 
 			// Lists in lists make lines without end: it is stopped while they are made.
-			static void Fits(size_t Lines, size_t Width)
+			static void RequireFewLines(size_t Lines, size_t Width)
 			{
 				if (Lines * Width > Sheets::MostWritten) // untested (> as >=): one value more or less
 				{
@@ -202,10 +195,11 @@ namespace Strata::Server::Exchange
 						{
 							if (Value.AsStr() == Choice)
 							{
-								return {Label(Model, "selection." + Name + "." + Choice, Shown), EKind::Text};
+								return {DeclaredText(Model, "selection." + Name + "." + Choice, Shown), EKind::Text};
 							}
 						}
 						return {std::string(Value.AsStr()), EKind::Text};
+					case ST_F_REFERENCE:
 					case ST_F_MANY2ONE: // the name of a linked record is shown whoever may open it, as on the screens
 						return {std::string(Base::DisplayName(Record.Sudo().Related(Name))), EKind::Text};
 					case ST_F_ONE2MANY:
@@ -225,7 +219,7 @@ namespace Strata::Server::Exchange
 			}
 
 			// The columns that go on through a link, by the link, in the order they come.
-			static std::vector<std::pair<std::string, std::vector<FColumn>>> Deeper(const std::vector<FColumn>& Columns)
+			static std::vector<std::pair<std::string, std::vector<FColumn>>> ColumnsThroughLinks(const std::vector<FColumn>& Columns)
 			{
 				std::vector<std::pair<std::string, std::vector<FColumn>>> Out;
 				for (const FColumn& Column : Columns)
@@ -242,7 +236,7 @@ namespace Strata::Server::Exchange
 
 			// Notes the records at the end of every path at once, so that they are loaded together and
 			// not one by one as the lines are made. Without it a file is the same and takes longer.
-			void Warm(const FRecordset& Records, const FModelClass* Model, const std::vector<FColumn>& Columns) const
+			void LoadTogether(const FRecordset& Records, const FModelClass* Model, const std::vector<FColumn>& Columns) const
 			{
 				for (const FColumn& Column : Columns)
 				{
@@ -252,14 +246,14 @@ namespace Strata::Server::Exchange
 						Records.Sudo().Related(Column.Path[0]); // untested: only faster
 					}
 				}
-				for (const auto& [Name, Rest] : Deeper(Columns))
+				for (const auto& [Name, Rest] : ColumnsThroughLinks(Columns))
 				{
 					const FRecordset Linked = Records.Related(Name);
 					if (!Linked.IsEmpty()) // untested: only faster
 					{
 						try
 						{
-							Warm(Linked, FieldOf(Env, Model, Name).Co, Rest); // untested: only faster
+							LoadTogether(Linked, FieldOf(Env, Model, Name).LinkedModel, Rest); // untested: only faster
 						}
 						catch (const FAccessError&)
 						{ // some of them are out of reach: Lines finds out which
@@ -272,7 +266,7 @@ namespace Strata::Server::Exchange
 			// record in it, beside the others' (as Odoo lays them out).
 			std::vector<Sheets::FRow> Lines(const FRecordset& Record, const FModelClass* Model, const std::vector<FColumn>& Columns, size_t Width) const
 			{
-				RequireReadable(Env, C(Record.Raw().cache), Record.Raw()); // whatever loaded it: a name shown under sudo may have
+				RequireReadable(Env, CacheOf(Record.Raw().cache), Record.Raw()); // whatever loaded it: a name shown under sudo may have
 				std::vector<Sheets::FRow> Out(1, Sheets::FRow(Width));
 				for (const FColumn& Column : Columns)
 				{
@@ -289,7 +283,7 @@ namespace Strata::Server::Exchange
 						Out[0][Column.At] = Cell(Record, Model, FieldOf(Env, Model, Column.Path[0]));
 					}
 				}
-				for (const auto& [Name, Rest] : Deeper(Columns))
+				for (const auto& [Name, Rest] : ColumnsThroughLinks(Columns))
 				{
 					const FRecordset Linked = Record.Related(Name);
 					size_t Row = 0;
@@ -298,12 +292,12 @@ namespace Strata::Server::Exchange
 						std::vector<Sheets::FRow> Theirs;
 						try
 						{
-							Theirs = Lines(Linked[Index], FieldOf(Env, Model, Name).Co, Rest, Width);
+							Theirs = Lines(Linked[Index], FieldOf(Env, Model, Name).LinkedModel, Rest, Width);
 						}
 						catch (const FAccessError&)
 						{ // a record the person may not open: its cells stay empty
 						}
-						Fits(Row + Theirs.size(), Width); // untested: only stopped sooner: the whole is measured again at its end
+						RequireFewLines(Row + Theirs.size(), Width); // untested: only stopped sooner: the whole is measured again at its end
 						Out.resize(std::max(Out.size(), Row + Theirs.size()), Sheets::FRow(Width));
 						for (Sheets::FRow& Line : Theirs)
 						{
@@ -332,19 +326,19 @@ namespace Strata::Server::Exchange
 					return Out + (Path[At] == "id" ? LOCTEXT("ExternalId", "External ID") : LOCTEXT("RecordId", "ID")).ToString();
 				}
 				const FField& Field = FieldOf(Env, Model, Path[At]);
-				Out += Label(Model, "field." + Path[At], Field.Label);
+				Out += DeclaredText(Model, "field." + Path[At], Field.Label);
 				if (At + 1 == Path.size() && Field.Type == ST_F_BINARY)
 				{
 					throw NoFiles(Field);
 				}
 				if (At + 1 < Path.size())
 				{
-					if (!Field.Co)
+					if (!Field.LinkedModel)
 					{
-						Wrong("'" + Path[At] + "' does not lead to other records, so nothing can follow it in a path");
+						RefuseImport("'" + Path[At] + "' does not lead to other records, so nothing can follow it in a path");
 					}
-					RequireRight(Env, Field.Co, ST_PERM_READ);
-					Model = Field.Co;
+					RequireRight(Env, Field.LinkedModel, ST_PERM_READ);
+					Model = Field.LinkedModel;
 				}
 			}
 			return Out;
@@ -361,10 +355,10 @@ namespace Strata::Server::Exchange
 		// One record read from the table, before anything is saved.
 		struct FParsed
 		{
-			size_t Row = 0;   // its first line
-			FJson Values;     // as a client would send them
-			st_id Update = 0; // the record to change; 0: a new one
-			std::string Xid;  // the external id a new one gets
+			size_t Row = 0;            // its first line
+			FJson Values;              // as a client would send them
+			st_id Update = 0;          // the record to change; 0: a new one
+			std::string NewExternalId; // the external id a new one gets
 			bool bGood = true;
 		};
 
@@ -382,7 +376,7 @@ namespace Strata::Server::Exchange
 			static constexpr size_t MostProblems = 500;
 			static constexpr int64_t HourMicros = int64_t(3600) * 1000000;
 
-			void Say(size_t Row, int64_t Column, const std::string& Message, bool bWarning = false)
+			void AddRemark(size_t Row, int64_t Column, const std::string& Message, bool bWarning = false)
 			{
 				if (++ProblemCount <= MostProblems)
 				{
@@ -438,8 +432,8 @@ namespace Strata::Server::Exchange
 				std::replace(Digits.begin(), Digits.end(), Point, '.');
 				double Value = 0;
 				const char* const Last = Digits.data() + Digits.size();
-				const auto [End, Err] = std::from_chars(Digits.data(), Last, Value);
-				if (!bRight || Err != std::errc() || End != Last || !std::isfinite(Value))
+				const auto [End, ErrorText] = std::from_chars(Digits.data(), Last, Value);
+				if (!bRight || ErrorText != std::errc() || End != Last || !std::isfinite(Value))
 				{
 					throw FError(FLocText::Format(LOCTEXT("NotNumber", "'{0}' is not a number"), Said));
 				}
@@ -460,8 +454,8 @@ namespace Strata::Server::Exchange
 				while (At < Last && Parts.size() < 3)
 				{
 					int Part = 0;
-					const auto [End, Err] = std::from_chars(At, Last, Part);
-					if (Err != std::errc() || Part < 0 || (Parts.size() < 2 && (End == Last || std::string_view("/.-").find(*End) == std::string_view::npos))) // untested (without "End == Last"): what is behind the end would be read
+					const auto [End, ErrorText] = std::from_chars(At, Last, Part);
+					if (ErrorText != std::errc() || Part < 0 || (Parts.size() < 2 && (End == Last || std::string_view("/.-").find(*End) == std::string_view::npos))) // untested (without "End == Last"): what is behind the end would be read
 					{
 						break;
 					}
@@ -525,7 +519,7 @@ namespace Strata::Server::Exchange
 					return Found->second;
 				}
 				const Strata::FEnv Work(Env->Raw());
-				const FRecordset All = Work[std::string_view(Target->NameS)];
+				const FRecordset All = Work[std::string_view(Target->NameText)];
 				std::vector<st_id> Match;
 				if (By.empty())
 				{ // a search by name finds parts of names too: only the whole one is meant
@@ -539,23 +533,23 @@ namespace Strata::Server::Exchange
 					}
 					if (Match.size() > 1)
 					{
-						Say(Row, static_cast<int64_t>(Column), FLocText::Format(LOCTEXT("SeveralMatch", "There are {0} records named '{1}'; the first one is taken"), static_cast<int64_t>(Match.size()), Said), true);
+						AddRemark(Row, static_cast<int64_t>(Column), FLocText::Format(LOCTEXT("SeveralMatch", "There are {0} records named '{1}'; the first one is taken"), static_cast<int64_t>(Match.size()), Said), true);
 					}
 				}
 				else if (By == "id")
 				{
 					const FRecordset Named = Work.Ref(FullId(Said), false);
-					Match = Named.IsEmpty() || Named.Model() != Target->NameS ? Match : Named.Exists().Ids();
+					Match = Named.IsEmpty() || Named.Model() != Target->NameText ? Match : Named.Exists().Ids();
 				}
 				else
 				{
 					st_id Id = 0;
-					const auto [End, Err] = std::from_chars(Said.data(), Said.data() + Said.size(), Id);
-					Match = Err == std::errc() && End == Said.data() + Said.size() && Id > 0 ? All.Browse({Id}).Exists().Ids() : Match;
+					const auto [End, ErrorText] = std::from_chars(Said.data(), Said.data() + Said.size(), Id);
+					Match = ErrorText == std::errc() && End == Said.data() + Said.size() && Id > 0 ? All.Browse({Id}).Exists().Ids() : Match;
 				}
 				if (Match.empty())
 				{ // also what the person may not open: it is not said that it exists
-					throw FError(FLocText::Format(LOCTEXT("NoMatch", "There is no '{0}' in {1}"), Said, Label(Target, "description", Target->Description)));
+					throw FError(FLocText::Format(LOCTEXT("NoMatch", "There is no '{0}' in {1}"), Said, DeclaredText(Target, "model", Target->Description)));
 				}
 				return Known[Key] = Match.front();
 			}
@@ -567,7 +561,7 @@ namespace Strata::Server::Exchange
 			}
 
 			// Whether a cell says one of these words, in English or in the language of the work.
-			static bool Says(const std::string& Said, std::initializer_list<const char*> Words, std::initializer_list<FLocText> Ours)
+			static bool IsOneOfTheseWords(const std::string& Said, std::initializer_list<const char*> Words, std::initializer_list<FLocText> Ours)
 			{
 				return std::any_of(Words.begin(), Words.end(), [&](const char* Word)
 				{ return SameWord(Said, Word); }) ||
@@ -581,11 +575,11 @@ namespace Strata::Server::Exchange
 				switch (Field.Type)
 				{
 					case ST_F_BOOL:
-						if (Says(Said, {"1", "true", "yes", "x"}, {LOCTEXT("Yes", "yes"), LOCTEXT("True", "true")}))
+						if (IsOneOfTheseWords(Said, {"1", "true", "yes", "x"}, {LOCTEXT("Yes", "yes"), LOCTEXT("True", "true")}))
 						{
 							return true;
 						}
-						if (Says(Said, {"0", "false", "no"}, {LOCTEXT("No", "no"), LOCTEXT("False", "false")}))
+						if (IsOneOfTheseWords(Said, {"0", "false", "no"}, {LOCTEXT("No", "no"), LOCTEXT("False", "false")}))
 						{
 							return false;
 						}
@@ -609,14 +603,14 @@ namespace Strata::Server::Exchange
 					case ST_F_SELECTION:
 						for (const auto& [Choice, Shown] : Field.Selection)
 						{
-							if (Said == Choice || SameWord(Said, Shown) || SameWord(Said, Label(Model, "selection." + NameToText(Field.Name) + "." + Choice, Shown)))
+							if (Said == Choice || SameWord(Said, Shown) || SameWord(Said, DeclaredText(Model, "selection." + NameToText(Field.Name) + "." + Choice, Shown)))
 							{
 								return Choice;
 							}
 						}
 						throw FError(FLocText::Format(LOCTEXT("NoChoice", "'{0}' is not one of the choices"), Said));
 					case ST_F_MANY2ONE:
-						return Linked(Field.Co, By, Said, Row, Column);
+						return Linked(Field.LinkedModel, By, Said, Row, Column);
 					case ST_F_MANY2MANY:
 					{
 						FJson Out = FJson::array();
@@ -626,7 +620,7 @@ namespace Strata::Server::Exchange
 							const std::string One = Trimmed(std::string_view(Said).substr(At, Next - At));
 							if (!One.empty())
 							{
-								Out.push_back(Linked(Field.Co, By, One, Row, Column));
+								Out.push_back(Linked(Field.LinkedModel, By, One, Row, Column));
 							}
 							At = Next + 1;
 						}
@@ -649,7 +643,7 @@ namespace Strata::Server::Exchange
 			}
 
 			// What an "id" or ".id" cell says of its record: which one to change, or what a new one is called.
-			void Identify(FModelClass* Model, const std::string& By, const std::string& Said, FParsed& One, size_t Column)
+			void RecordOfIdCell(FModelClass* Model, const std::string& By, const std::string& Said, FParsed& One, size_t Column)
 			{
 				if (By == ".id")
 				{
@@ -659,7 +653,7 @@ namespace Strata::Server::Exchange
 				const std::string Full = FullId(Said);
 				const Strata::FEnv Work(Env->Raw());
 				const FRecordset Had = Work.Ref(Full, false);
-				if (!Had.IsEmpty() && Had.Model() == Model->NameS && !Had.Exists().IsEmpty()) // untested (without "!Had.IsEmpty()"): nothing is not there either
+				if (!Had.IsEmpty() && Had.Model() == Model->NameText && !Had.Exists().IsEmpty()) // untested (without "!Had.IsEmpty()"): nothing is not there either
 				{
 					One.Update = Had.Id();
 					return;
@@ -667,9 +661,9 @@ namespace Strata::Server::Exchange
 				// One refusal in the same words for an id that is badly formed, that another record holds (of
 				// another model, or one the person may not open) and that an upgrade of an installed app would
 				// take for its own: it does not say that there is a record out of reach.
-				const size_t Dot = Full.find('.');
+				const size_t DotAt = Full.find('.');
 				const bool bHeld = !Had.IsEmpty() && !Had.Sudo().Exists().IsEmpty(); // untested (without "!Had.IsEmpty()"): nothing is not there either
-				if (Dot == 0 || Dot + 1 == Full.size() || bHeld || !Base::Search(Work.Sudo()["ir.module.module"], FDomain{{"name", ST_EQ, Full.substr(0, Dot)}}).IsEmpty())
+				if (DotAt == 0 || DotAt + 1 == Full.size() || bHeld || !Base::Search(Work.Sudo()["ir.module.module"], FDomain{{"name", ST_EQ, Full.substr(0, DotAt)}}).IsEmpty())
 				{
 					throw FError(FLocText::Format(LOCTEXT("IdNotUsable", "The external id '{0}' cannot be used"), Said));
 				}
@@ -677,14 +671,14 @@ namespace Strata::Server::Exchange
 				{
 					throw FError(FLocText::Format(LOCTEXT("IdTwice", "The external id '{0}' stands twice in this file"), Said));
 				}
-				One.Xid = Full;
+				One.NewExternalId = Full;
 			}
 
 			// Whether a line of a list is one of the record it stands under. A new record has none yet.
 			bool IsLineOf(const FField& List, st_id Line, st_id Owner) const
 			{
 				const Strata::FEnv Work(Env->Raw());
-				const FRecordset There = Work[std::string_view(List.Co->NameS)].Browse({Line});
+				const FRecordset There = Work[std::string_view(List.LinkedModel->NameText)].Browse({Line});
 				return Owner && There.Sudo().Related(NameToText(List.Inverse)).Id() == Owner;
 			}
 
@@ -735,7 +729,7 @@ namespace Strata::Server::Exchange
 							}
 							catch (const FError& Exception)
 							{
-								Say(Row, static_cast<int64_t>(Column.At), Exception.what());
+								AddRemark(Row, static_cast<int64_t>(Column.At), Exception.what());
 								One.bGood = false;
 								Failed.insert(Mine);
 							}
@@ -745,7 +739,7 @@ namespace Strata::Server::Exchange
 					{
 						if (!Said.empty())
 						{
-							Identify(Model, Column.Path[0], Said, One, Column.At);
+							RecordOfIdCell(Model, Column.Path[0], Said, One, Column.At);
 						}
 					});
 					Each(false, [&](const FColumn& Column, const std::string& Said)
@@ -765,13 +759,13 @@ namespace Strata::Server::Exchange
 					{
 						FJson Commands = FJson::array();
 						const FField& List = FieldOf(Env, Model, Name);
-						for (FParsed& Line : Records(List.Co, Theirs, Row, Next, Mine))
+						for (FParsed& Line : Records(List.LinkedModel, Theirs, Row, Next, Mine))
 						{
 							// speed: one line at a time; a file that changes very many of them by their ids would gain from reading them together.
 							const bool bOther = Line.Update && !IsLineOf(List, Line.Update, One.Update);
-							if (bOther || !Line.Xid.empty())
+							if (bOther || !Line.NewExternalId.empty())
 							{
-								Say(Line.Row, -1, bOther ? LOCTEXT("NotItsLine", "This line belongs to another record").ToString() : FLocText::Format(LOCTEXT("NewLineId", "There is no line '{0}'; a new line cannot be given an external id"), Line.Xid));
+								AddRemark(Line.Row, -1, bOther ? LOCTEXT("NotItsLine", "This line belongs to another record").ToString() : FLocText::Format(LOCTEXT("NewLineId", "There is no line '{0}'; a new line cannot be given an external id"), Line.NewExternalId));
 								Line.bGood = false;
 								Failed.insert(Mine);
 							}
@@ -803,10 +797,10 @@ namespace Strata::Server::Exchange
 				}
 				if (!Fields[At].is_string())
 				{
-					Wrong("\"fields\" is a list of fields, one for each column, with null for a column to leave out");
+					RefuseImport("\"fields\" is a list of fields, one for each column, with null for a column to leave out");
 				}
 				const std::string Path = Fields[At].get<std::string>();
-				const std::vector<std::string> Parts = Steps(Path);
+				const std::vector<std::string> Parts = StepsOfPath(Path);
 				// A link is said once, by its name, "/id" or "/.id"; so is the record itself.
 				if (!Seen.insert(!IsId(Parts.back()) ? Path : Parts.size() == 1 ? "id"
 				                                                                : Path.substr(0, Path.rfind('/')))
@@ -826,11 +820,11 @@ namespace Strata::Server::Exchange
 						}
 						break;
 					}
-					if (!Field.Co || (Field.Type != ST_F_ONE2MANY && !IsId(Parts[Step + 1])))
+					if (!Field.LinkedModel || (Field.Type != ST_F_ONE2MANY && !IsId(Parts[Step + 1])))
 					{
-						Wrong("'" + Path + "': a linked record is found by its name ('" + Parts[Step] + "'), or by '" + Parts[Step] + "/id' or '" + Parts[Step] + "/.id'");
+						RefuseImport("'" + Path + "': a linked record is found by its name ('" + Parts[Step] + "'), or by '" + Parts[Step] + "/id' or '" + Parts[Step] + "/.id'");
 					}
-					On = Field.Co;
+					On = Field.LinkedModel;
 				}
 				Out.push_back(FColumn{Parts, At});
 			}
@@ -854,7 +848,7 @@ namespace Strata::Server::Exchange
 			void Save(const std::vector<const FParsed*>& Some)
 			{
 				const Strata::FEnv Work(Env->Raw());
-				const FRecordset All = Work[std::string_view(Model->NameS)];
+				const FRecordset All = Work[std::string_view(Model->NameText)];
 				std::vector<st_id> Done;
 				uint32_t New = 0;
 				Work.Atomic([&]
@@ -879,9 +873,9 @@ namespace Strata::Server::Exchange
 					for (uint32_t Index = 0; Index < New; ++Index)
 					{
 						Done.push_back(Made.Id(Index));
-						if (!Of[Index]->Xid.empty())
+						if (!Of[Index]->NewExternalId.empty())
 						{
-							FIrModelData::Assign(Work.Sudo(), Of[Index]->Xid, Made[Index]);
+							FIrModelData::Assign(Work.Sudo(), Of[Index]->NewExternalId, Made[Index]);
 						}
 					}
 				});
@@ -908,10 +902,10 @@ namespace Strata::Server::Exchange
 		{
 			if (!Field.is_string())
 			{
-				Wrong("\"fields\" is a list of fields, like [\"name\", \"partner_id/city\"]");
+				RefuseImport("\"fields\" is a list of fields, like [\"name\", \"partner_id/city\"]");
 			}
 			const std::string Path = Field.get<std::string>();
-			Columns.push_back(FColumn{Steps(Path), Columns.size()});
+			Columns.push_back(FColumn{StepsOfPath(Path), Columns.size()});
 			const std::string Head = HeadOf(Env, Model, Columns.back().Path);
 			Rows[0].push_back({bCompatible ? Path : Head, EKind::Text});
 		}
@@ -922,7 +916,7 @@ namespace Strata::Server::Exchange
 		const FExport Work{Env, ClockOf(Env)};
 		if (!Records.IsEmpty()) // untested: only faster
 		{
-			Work.Warm(Records, Model, Columns); // untested: only faster
+			Work.LoadTogether(Records, Model, Columns); // untested: only faster
 		}
 		// speed: every row and then the whole file are in memory at once (200,000 records: 5 s, 240 MB); a file written as it is read would need neither.
 		for (uint32_t Index = 0; Index < Records.Num(); ++Index)
@@ -931,9 +925,9 @@ namespace Strata::Server::Exchange
 			{
 				Rows.push_back(std::move(Line));
 			}
-			FExport::Fits(Rows.size(), Columns.size());
+			FExport::RequireFewLines(Rows.size(), Columns.size());
 		}
-		FJson Out = FileJson(Label(Model, "description", Model->Description), Rows, Format);
+		FJson Out = FileJson(DeclaredText(Model, "model", Model->Description), Rows, Format);
 		Out["rows"] = Rows.size() - 1;
 		return Out;
 	}
@@ -948,10 +942,10 @@ namespace Strata::Server::Exchange
 			if (!Row.is_array() || !std::all_of(Row.begin(), Row.end(), [](const FJson& Cell)
 			{ return Cell.is_null() || Cell.is_string() || Cell.is_number(); }))
 			{
-				Wrong("\"rows\" is a list of rows, each a list of texts and numbers");
+				RefuseImport("\"rows\" is a list of rows, each a list of texts and numbers");
 			}
 		}
-		if (!Allowed(Env, Model, ST_PERM_WRITE))
+		if (!IsOperationAllowed(Env, Model, ST_PERM_WRITE))
 		{
 			RequireRight(Env, Model, ST_PERM_CREATE);
 		}
@@ -981,7 +975,7 @@ namespace Strata::Server::Exchange
 					}
 					catch (const FError& Exception)
 					{
-						Reader.Say(One->Row, -1, Exception.what());
+						Reader.AddRemark(One->Row, -1, Exception.what());
 						Reader.Failed.insert(One->Row);
 					}
 				}
@@ -1033,12 +1027,12 @@ namespace Strata::Server::Exchange
 		std::string Bytes;
 		if (!In.contains("data") || !In["data"].is_string() || !Crypto::FromBase64(In["data"].get_ref<const std::string&>(), Crypto::EBase64::Standard, Bytes))
 		{
-			Wrong("\"data\" is the file's bytes as base64 text");
+			RefuseImport("\"data\" is the file's bytes as base64 text");
 		}
 		const std::string Separator = TextOf(In, "separator", "");
 		if (Separator.size() > 1 || Separator == "\"" || Separator == "\n" || Separator == "\r")
 		{
-			Wrong("\"separator\" is one character");
+			RefuseImport("\"separator\" is one character");
 		}
 		Sheets::FBook Book = Sheets::Read(Bytes, TextOf(In, "sheet", ""), Separator.empty() ? char(0) : Separator[0]);
 		FJson Out = FJson::object();
@@ -1070,7 +1064,7 @@ namespace Strata::Server::Exchange
 		{
 			if (!Row.is_array())
 			{
-				Wrong("\"rows\" is a list of rows, each a list of texts and numbers");
+				RefuseImport("\"rows\" is a list of rows, each a list of texts and numbers");
 			}
 			Sheets::FRow& Line = Rows.emplace_back();
 			for (const FJson& Cell : Row)

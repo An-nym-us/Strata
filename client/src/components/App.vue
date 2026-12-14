@@ -1,7 +1,7 @@
 <script>
 // The frame around every screen: the bar with the current app's menu, the
 // language, who is logged in, and the message bar. Before anyone is logged in,
-// or while the server wants a new password, its place is taken by those screens.
+// or while the server wants a new password or two-factor login set up, its place is taken by those screens.
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -11,10 +11,11 @@ import BarNotices from './BarNotices.vue'
 import CompanyPicker from './CompanyPicker.vue'
 import Login from './Login.vue'
 import Password from './Password.vue'
+import TwoFactorFirst from './TwoFactorFirst.vue'
 
 export default {
   name: 'App',
-  components: { BarNotices, CompanyPicker, Login, Password },
+  components: { BarNotices, CompanyPicker, Login, Password, TwoFactorFirst },
   setup() {
     const route = useRoute()
     const router = useRouter()
@@ -44,7 +45,10 @@ export default {
       if (session.asked && !session.user) {
         return 'login'
       }
-      return session.user && (session.user.must_change_password || session.changing) ? 'password' : 'shell'
+      if (session.user && (session.user.must_change_password || session.changing)) {
+        return 'password'
+      }
+      return session.user && session.user.must_set_up_two_factor ? 'twofactor' : 'shell'
     })
     // Whoever logs in next starts at the home screen, not where this user was.
     const leave = () =>
@@ -62,7 +66,8 @@ export default {
 <template>
 <div v-if="screen !== 'shell'" class="shell on-home entry-page">
   <Login v-if="screen === 'login'" />
-  <Password v-else />
+  <Password v-else-if="screen === 'password'" />
+  <TwoFactorFirst v-else />
 </div>
 <div v-else class="shell" :class="{ 'on-home': onHome }">
   <div v-if="session.pending" class="bar-progress" aria-hidden="true"></div>
@@ -117,7 +122,7 @@ export default {
   <div v-if="state.message" class="message" :class="state.message.kind" role="status" @click="state.message = null">{{ state.message.text }}<button v-if="state.message.also" class="message-undo" type="button" @click.stop="answer('also')">{{ state.message.also.label }}</button><button v-if="state.message.undo" class="message-undo" type="button" @click.stop="answer('undo')">{{ t('Undo') }}</button></div>
   <main class="page" :data-slide="state.slide">
     <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
-    <div v-else-if="!state.ready" class="empty">{{ t('Loading...') }}</div>
+    <div v-else-if="!state.ready" class="empty">{{ t('Cooking...') }}</div>
     <router-view v-else :key="state.epoch"></router-view>
   </main>
 </div>

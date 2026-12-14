@@ -19,6 +19,10 @@
 //   length     no function of the host, the SDK, the apps or the benchmarks is longer than 60 lines, but
 //              those listed in tools/long-functions.txt, which were when the rule came: none is added to
 //              that list and none on it grows (`--shorter` takes off what was split since)
+//   names      no C++ outside the tests has a name of one or two letters, or one that tools/renamed.txt
+//              changed to a clearer one; those there were when the rule came are in tools/short-names.txt
+//   unused     every function, type and key of the host, the SDK and the apps, every export and style class of
+//              the client is used by something (tools/unused.mjs)
 //   open       OPEN.md, the one list of what is not done, is in step with ROADMAP.md; a new problem says its state
 //   plan       PLAN.md has one thing under way, and a stage for everything OPEN.md lists
 //   size       no file of the host, the SDK, the apps, the tools or the client is longer than 1500 lines, but
@@ -48,7 +52,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { probe } from './breaks.mjs'
-import { clangFormat, cppSymbols, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
+import { clangFormat, cppSymbols, crypticNames, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
+import { unusedCpp, unusedInClient } from './unused.mjs'
 
 const all = process.argv.includes('--all')
 const files = projectFiles()
@@ -413,8 +418,8 @@ if (all) {
   let gathered = 0
   if (existsSync(strata)) {
     runTool('screens', [builtDir])
-    for (const template of files.filter((file) => /^apps\/[^/]+\/i18n\/[^/]+\.pot$/.test(file))) {
-      const folder = template.split('/').slice(0, 2).join('/')
+    for (const template of files.filter((file) => /^(apps\/[^/]+|src)\/i18n\/[^/]+\.pot$/.test(file))) {
+      const folder = template.slice(0, template.indexOf('/i18n/'))
       const mine = files.filter((file) => file.startsWith(`${folder}/i18n/`))
       const before = mine.map(read)
       const run = spawnSync(strata, ['gather', join(root, folder), join(builtDir, 'apps')], { cwd: root, encoding: 'utf8' })
@@ -662,6 +667,39 @@ longest.sort((left, right) => right.lines - left.lines)
   }
   report('size', problems, `${known.size} files from before the rule are still longer than ${most} lines`)
 }
+
+// ---- names ------------------------------------------------------------------------------
+// A name says what the thing does or holds (the owner, 2026-12-12). What can be checked of that: a cryptic
+// name that was changed stays away, and no new one of one or two letters is made. The words anybody can read
+// ("Id", "At") and the places that had a short name when the rule came are in the list, which may only shrink.
+{
+  const listFile = 'tools/short-names.txt'
+  const lines = read(listFile).split('\n').filter(Boolean)
+  const plain = new Set(lines.filter((line) => line.startsWith('word ')).map((line) => line.split(' ')[1]))
+  const known = new Set(lines.filter((line) => !/^(#|word )/.test(line)))
+  const renames = read('tools/renamed.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' '))
+  const now = new Map()
+  for (const file of files.filter((one) => /^(src|include|apps|bench|tests)\/.*\.(cpp|h)$/.test(one))) {
+    for (const [name, better] of crypticNames(file, read(file), renames, plain)) {
+      if (better || !file.startsWith('tests/')) {
+        now.set(`${file}: ${name}`, better)
+      }
+    }
+  }
+  const gone = [...known].filter((name) => !now.has(name))
+  if (process.argv.includes('--shorter') && gone.length) {
+    writeFileSync(join(root, listFile), `${lines.filter((line) => !gone.includes(line)).join('\n')}\n`)
+  }
+  const problems = [...now].filter(([name]) => !known.has(name)).map(([name, better]) => (better ? `${name} was changed to ${better}` : `${name} says nothing: use a name that says what it holds`))
+  if (gone.length && !process.argv.includes('--shorter')) {
+    problems.push(`${listFile} is behind (${gone.slice(0, 3).join(', ')}): run node tools/check.mjs --shorter`)
+  }
+  report('names', problems, `${known.size} short names from before the rule are left`)
+}
+
+// ---- unused -----------------------------------------------------------------------------
+// Code nobody uses goes, instead of being kept for later (the owner, 2026-12-12: no bloat).
+report('unused', [...unusedCpp(), ...unusedInClient()])
 
 // ---- say it -----------------------------------------------------------------------------
 console.log('')

@@ -4,43 +4,95 @@
 namespace Strata::Server
 {
 
+	FJson ParseBody(const std::string& Body)
+	{
+		if (Body.find_first_not_of(" \t\r\n") == std::string::npos)
+		{
+			return FJson::object();
+		}
+		FJson In;
+		try
+		{
+			In = FJson::parse(Body);
+		}
+		catch (const FJson::parse_error& Exception)
+		{
+			RefuseRequest(400, "the request body is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")");
+		}
+		if (!In.is_object())
+		{
+			RefuseRequest(400, "the request body must be a JSON object, like {\"ids\": [1]}");
+		}
+		return In;
+	}
+
+	void KeepChanges(FRequest& ClientRequest)
+	{
+		try
+		{
+			ClientRequest.Env->Commit();
+		}
+		catch (const FError& Exception)
+		{
+			RefuseRequest(409, Exception.what());
+		}
+	}
+
+	bool RpcGuard(const std::function<void()>& Body, FRpcError& ErrorText)
+	{
+		try
+		{
+			Body();
+			return true;
+		}
+		catch (const FProblem& Problem)
+		{
+			ErrorText = {Problem.Status == 404 || Problem.Status == 403 ? -32601 : Problem.Status == 409 ? -32001
+			                                                                                             : -32602,
+			             Problem.Message};
+		}
+		catch (const FFault& Exception)
+		{ // a bug in an app: what went wrong is for the log, not for the client
+			std::cerr << "strata server: a JSON-RPC call failed: " << Exception.what() << "\n";
+			ErrorText = {-32603, "the server could not carry out the call"};
+		}
+		catch (const FError& Exception)
+		{ // a model refused
+			ErrorText = {-32000, Exception.what()};
+		}
+		catch (const FJson::exception&)
+		{
+			ErrorText = {-32602, "the params are not shaped the way this method expects"};
+		}
+		catch (const std::exception& Exception)
+		{
+			std::cerr << "strata server: a JSON-RPC call failed: " << Exception.what() << "\n";
+			ErrorText = {-32603, "the server could not carry out the call"};
+		}
+		return false;
+	}
+
+	FJson RpcReply(const FJson& Id, const FJson* Result, const FRpcError* ErrorText)
+	{
+		FJson Json = FJson::object();
+		Json["jsonrpc"] = "2.0";
+		if (ErrorText)
+		{
+			FJson Item = FJson::object();
+			Item["code"] = ErrorText->Code;
+			Item["message"] = ErrorText->Message;
+			Json["error"] = std::move(Item);
+		}
+		else
+		{
+			Json["result"] = *Result;
+		}
+		Json["id"] = Id;
+		return Json;
+	}
+
 	namespace
 	{
-
-		FJson Parse(const std::string& Body)
-		{
-			if (Body.find_first_not_of(" \t\r\n") == std::string::npos)
-			{
-				return FJson::object();
-			}
-			FJson In;
-			try
-			{
-				In = FJson::parse(Body);
-			}
-			catch (const FJson::parse_error& Exception)
-			{
-				Fail(400, "the request body is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")");
-			}
-			if (!In.is_object())
-			{
-				Fail(400, "the request body must be a JSON object, like {\"ids\": [1]}");
-			}
-			return In;
-		}
-
-		// Nothing a request did is kept unless this succeeds.
-		void Commit(FRequest& Rq)
-		{
-			try
-			{
-				Rq.Env->Commit();
-			}
-			catch (const FError& Exception)
-			{
-				Fail(409, Exception.what());
-			}
-		}
 
 		// ---- JSON-RPC 2.0 ---------------------------------------------------------------------
 		//
@@ -55,98 +107,42 @@ namespace Strata::Server
 		// transaction, so one can fail while the others are kept. On /api/rpc/atomic
 		// the whole batch is one transaction: if a call fails, nothing is kept.
 
-		struct FRpcError
-		{
-			int Code;
-			std::string Message;
-		};
-
-		// Runs `Body`, turning whatever stops it into a JSON-RPC error. False if it was stopped.
-		template <class F>
-		bool RpcGuard(F&& Body, FRpcError& Err)
-		{
-			try
-			{
-				Body();
-				return true;
-			}
-			catch (const FProblem& Problem)
-			{
-				Err = {Problem.Status == 404 || Problem.Status == 403 ? -32601 : Problem.Status == 409 ? -32001
-				                                                                                       : -32602,
-				       Problem.Message};
-			}
-			catch (const FError& Exception)
-			{ // a model refused
-				Err = {-32000, Exception.what()};
-			}
-			catch (const FJson::exception&)
-			{
-				Err = {-32602, "the params are not shaped the way this method expects"};
-			}
-			catch (const std::exception& Exception)
-			{
-				std::cerr << "strata server: a JSON-RPC call failed: " << Exception.what() << "\n";
-				Err = {-32603, "the server could not carry out the call"};
-			}
-			return false;
-		}
-
-		FJson RpcReply(const FJson& Id, const FJson* Result, const FRpcError* Err)
-		{
-			FJson Json = FJson::object();
-			Json["jsonrpc"] = "2.0";
-			if (Err)
-			{
-				FJson Item = FJson::object();
-				Item["code"] = Err->Code;
-				Item["message"] = Err->Message;
-				Json["error"] = std::move(Item);
-			}
-			else
-			{
-				Json["result"] = *Result;
-			}
-			Json["id"] = Id;
-			return Json;
-		}
-
-		FJson RpcRun(FRequest& Rq, const std::string& Method, const FJson& Params)
+		FJson RpcRun(FRequest& ClientRequest, const std::string& Method, const FJson& Params)
 		{
 			if (!Params.is_object())
 			{
-				Fail(400, "\"params\" must be an object, like {\"ids\": [1]}");
+				RefuseRequest(400, "\"params\" must be an object, like {\"ids\": [1]}");
 			}
-			const size_t Dot = Method.rfind('.');
-			if (Dot == std::string::npos)
+			const size_t DotAt = Method.rfind('.');
+			if (DotAt == std::string::npos)
 			{
 				if (Method == "info")
 				{
-					return InfoJson(Rq);
+					return InfoJson(ClientRequest);
 				}
-				if (Method == "apps" && Administers())
+				if (Method == "apps" && IsAdministrator())
 				{
 					return AppsJson();
 				}
 				if (Method == "models")
 				{
-					return ModelsJson(Rq);
+					return ModelsJson(ClientRequest);
 				}
 				if (Method == "model")
 				{
 					if (!Params.contains("model") || !Params["model"].is_string())
 					{
-						Fail(400, "\"model\" is missing: the name of the model to describe");
+						RefuseRequest(400, "\"model\" is missing: the name of the model to describe");
 					}
-					return ModelJson(FindModel(Rq, Params["model"].get_ref<const std::string&>()));
+					return ModelJson(FindModel(ClientRequest, Params["model"].get_ref<const std::string&>()));
 				}
-				Fail(404, "there is no method '" + Shown(Method) + "'; call '<model>.<action>', or info, models or model");
+				RefuseRequest(404, "there is no method '" + NameForMessage(Method) + "'; call '<model>.<action>', or info, models or model");
 			}
-			FModelClass* Model = FindModel(Rq, Method.substr(0, Dot));
-			return Act(Rq, Model, Method.substr(Dot + 1), Params);
+			FModelClass* Model = FindModel(ClientRequest, Method.substr(0, DotAt));
+			return RunActionInContext(ClientRequest, Model, Method.substr(DotAt + 1), Params);
 		}
 
-		FReply Rpc(const Core::Auth::FWho& Who, const std::string& Body, bool bAtomic)
+		FReply AnswerJsonRpc(const Core::Auth::FWho& Who, const std::string& Body, bool bAtomic)
 		{
 			static const FJson NoId = nullptr, NoParams = FJson::object();
 			FJson In;
@@ -156,14 +152,14 @@ namespace Strata::Server
 			}
 			catch (const FJson::parse_error& Exception)
 			{
-				const FRpcError Err{-32700, "the request is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")"};
-				return Reply(RpcReply(NoId, nullptr, &Err));
+				const FRpcError ErrorText{-32700, "the request is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")"};
+				return Reply(RpcReply(NoId, nullptr, &ErrorText));
 			}
 			const bool bBatch = In.is_array();
 			if (bBatch && In.empty())
 			{
-				const FRpcError Err{-32600, "a batch needs at least one call"};
-				return Reply(RpcReply(NoId, nullptr, &Err));
+				const FRpcError ErrorText{-32600, "a batch needs at least one call"};
+				return Reply(RpcReply(NoId, nullptr, &ErrorText));
 			}
 			const size_t Count = bBatch ? In.size() : 1;
 
@@ -173,11 +169,11 @@ namespace Strata::Server
 				bool bAnswer = true; // false for a notification: a call without "id" gets no reply
 				bool bRan = false, bOk = false;
 				FJson Result;
-				FRpcError Err{0, ""};
+				FRpcError ErrorText{0, ""};
 			};
 			std::vector<FOutcome> Outcomes(Count);
 
-			// One call: checks its shape, then runs it in `Rq`.
+			// One call: checks its shape, then runs it in `ClientRequest`.
 			const auto RunOne = [&](size_t Index, FRequest* Shared)
 			{
 				const FJson& Call = bBatch ? In[Index] : In;
@@ -189,7 +185,7 @@ namespace Strata::Server
 					{
 						Outcome.Id = &Call["id"];
 					}
-					Outcome.Err = {-32600, "a call looks like {\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"res.partner.search\", \"params\": {}}"};
+					Outcome.ErrorText = {-32600, "a call looks like {\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"res.partner.search\", \"params\": {}}"};
 					return;
 				}
 				Outcome.bAnswer = Call.contains("id");
@@ -208,12 +204,12 @@ namespace Strata::Server
 					}
 					else
 					{
-						FRequest Rq(Who); // its own environment and transaction
-						Outcome.Result = RpcRun(Rq, Call["method"].get_ref<const std::string&>(), Params);
-						Commit(Rq);
+						FRequest ClientRequest(Who); // its own environment and transaction
+						Outcome.Result = RpcRun(ClientRequest, Call["method"].get_ref<const std::string&>(), Params);
+						KeepChanges(ClientRequest);
 					}
 				},
-					Outcome.Err);
+					Outcome.ErrorText);
 			};
 
 			if (!bAtomic)
@@ -230,10 +226,10 @@ namespace Strata::Server
 				const bool bUp = RpcGuard(
 					[&]
 				{
-					FRequest Rq(Who); // one environment and one transaction for the whole batch
+					FRequest ClientRequest(Who); // one environment and one transaction for the whole batch
 					for (size_t Index = 0; Index < Count && Failed == Count; ++Index)
 					{
-						RunOne(Index, &Rq);
+						RunOne(Index, &ClientRequest);
 						if (!Outcomes[Index].bOk)
 						{
 							Failed = Index;
@@ -241,7 +237,7 @@ namespace Strata::Server
 					}
 					if (Failed == Count)
 					{
-						Commit(Rq);
+						KeepChanges(ClientRequest);
 					}
 				},
 					All);
@@ -250,7 +246,7 @@ namespace Strata::Server
 					for (FOutcome& Outcome : Outcomes)
 					{
 						Outcome.bOk = false;
-						Outcome.Err = All;
+						Outcome.ErrorText = All;
 					}
 				}
 				else if (Failed < Count)
@@ -262,8 +258,8 @@ namespace Strata::Server
 							continue;
 						}
 						Outcomes[Index].bOk = false;
-						Outcomes[Index].Err = {-32002, std::string(Index < Failed ? "not kept" : "not run") + ": call " + std::to_string(Failed + 1) +
-						                                   " of this batch failed, and the batch is all-or-nothing"};
+						Outcomes[Index].ErrorText = {-32002, std::string(Index < Failed ? "not kept" : "not run") + ": call " + std::to_string(Failed + 1) +
+						                                         " of this batch failed, and the batch is all-or-nothing"};
 					}
 				}
 			}
@@ -273,7 +269,7 @@ namespace Strata::Server
 			{
 				if (Outcome.bAnswer)
 				{
-					Out.push_back(RpcReply(*Outcome.Id, &Outcome.Result, Outcome.bOk ? nullptr : &Outcome.Err));
+					Out.push_back(RpcReply(*Outcome.Id, &Outcome.Result, Outcome.bOk ? nullptr : &Outcome.ErrorText));
 				}
 			}
 			if (Out.empty())
@@ -309,118 +305,156 @@ namespace Strata::Server
 	}
 
 	// The first words after /api in the paths there are, besides /api/session, with what may follow.
-	const std::map<std::string, std::vector<std::string>>& Top()
+	const std::map<std::string, std::vector<std::string>>& KnownPaths()
 	{
 		static const std::map<std::string, std::vector<std::string>> Names{
-			{"actions", {"/<id>"}}, {"apps", {"", "/look", "/<app>/install", "/<app>/upgrade", "/<app>/what_goes", "/<app>/uninstall", "/<app>/run_anyway"}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}, {"sheets", {"/read", "/write"}}};
+			{"actions", {"/<id>"}}, {"apps", {"", "/look", "/<app>/install", "/<app>/upgrade", "/<app>/what_goes", "/<app>/uninstall", "/<app>/run_anyway"}}, {"mcp", {""}}, {"menus", {""}}, {"models", {"", "/<model>", "/<model>/call/<method>"}}, {"rpc", {"", "/atomic"}}, {"sheets", {"/read", "/write"}}};
 		return Names;
 	}
+
+	namespace
+	{
+
+		// JSON-RPC, at /api/rpc and /api/rpc/atomic.
+		FReply AnswerRpcPath(const Core::Auth::FWho& Who, bool bPost, const std::vector<std::string>& Parts, const std::string& Body)
+		{
+			const bool bAtomic = Parts.size() == 3 && Parts[2] == "atomic";
+			if (Parts.size() > 2 && !bAtomic)
+			{
+				RefuseRequest(404, "JSON-RPC lives at /api/rpc and /api/rpc/atomic");
+			}
+			if (!bPost)
+			{
+				RefuseRequest(405, "use POST for JSON-RPC");
+			}
+			return AnswerJsonRpc(Who, Body, bAtomic);
+		}
+
+		// What a client shows first; POST them with {"context": {"lang": ...}} for another language.
+		FReply AnswerFirstScreens(const Core::Auth::FWho& Who, bool bPost, const std::vector<std::string>& Parts, const std::string& Body)
+		{
+			const FJson In = bPost && !Body.empty() ? ParseBody(Body) : FJson::object();
+			const FSpoken Language(In);
+			FRequest ClientRequest(Who);
+			if (Parts[1] == "apps" && !IsAdministrator())
+			{
+				RefuseRequest(404, NoSuchPath(Parts[1]));
+			}
+			return Reply(Parts[1] == "menus" ? MenusJson(ClientRequest) : Parts[1] == "apps" ? AppsJson()
+			                                                                                 : ActionJson(ClientRequest, Parts[2]));
+		}
+
+		// Turns a file into rows and rows into a file: no record is asked for.
+		FReply AnswerSheets(bool bPost, const std::vector<std::string>& Parts, const std::string& Body)
+		{
+			if (!bPost)
+			{
+				RefuseRequest(405, "use POST for files");
+			}
+			const FJson In = ParseBody(Body);
+			const FSpoken Language(In);
+			Parts[2] == "read" ? RefuseUnknownKeys(In, {"data", "sheet", "separator", "context"}, "read") : RefuseUnknownKeys(In, {"name", "rows", "format", "context"}, "write");
+			return Reply(AnswerExchange([&]
+			{ return Parts[2] == "read" ? Exchange::ReadFile(In) : Exchange::MakeFile(In); }));
+		}
+
+		// Descriptions of what there is: nothing changes.
+		FReply AnswerDescriptions(const Core::Auth::FWho& Who, bool bGet, const std::vector<std::string>& Parts)
+		{
+			FRequest ClientRequest(Who);
+			FJson Out;
+			if (Parts.size() == 1)
+			{
+				Out = InfoJson(ClientRequest);
+			}
+			else if (Parts.size() == 2 && Parts[1] == "models")
+			{
+				Out = ModelsJson(ClientRequest);
+			}
+			else if (Parts.size() == 3 && Parts[1] == "models")
+			{
+				Out = ModelJson(FindModel(ClientRequest, Parts[2]));
+			}
+			else
+			{
+				RefuseRequest(404, NoSuchPath(Parts[1]));
+			}
+			if (!bGet)
+			{
+				RefuseRequest(405, "use GET to read a description");
+			}
+			return Reply(Out);
+		}
+
+		// An action on a model's records.
+		FReply AnswerAction(const Core::Auth::FWho& Who, bool bPost, const std::vector<std::string>& Parts, const std::string& Body)
+		{
+			FRequest ClientRequest(Who);
+			if (Parts[1] != "models")
+			{
+				RefuseRequest(404, NoSuchPath(Parts[1]));
+			}
+
+			FModelClass* Model = FindModel(ClientRequest, Parts[2]);
+			const std::string& Action = Parts[3];
+			const bool bCall = Action == "call" && Parts.size() == 5;
+			const bool bPlainAction = Parts.size() == 4 && BuiltIn().count(Action) > 0;
+			if (!bCall && !bPlainAction)
+			{
+				RefuseRequest(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, get_views, name_search, onchange, exists, read_group, resequence, export, import and call/<method>; there is no '" + NameForMessage(Action) + "'");
+			}
+			if (!bPost)
+			{
+				RefuseRequest(405, "use POST for '" + Action + "'");
+			}
+
+			const FJson In = ParseBody(Body);
+			const FJson Out = RunActionInContext(ClientRequest, Model, bCall ? "call/" + Parts[4] : Action, In); // a call takes a context like any action
+			KeepChanges(ClientRequest);
+			return Reply(Out);
+		}
+
+	} // namespace
 
 	FReply Route(const Core::Auth::FWho& Who, const std::string& Method, const std::string& Path, const std::string& Body)
 	{
 		const std::vector<std::string> Parts = SplitPath(Path);
 		if (Parts.empty() || Parts[0] != "api")
 		{
-			Fail(404, "nothing lives here; the interface is under /api");
+			RefuseRequest(404, "nothing lives here; the interface is under /api");
 		}
 		const bool bGet = Method == "GET", bPost = Method == "POST";
 		if (!bGet && !bPost)
 		{
-			Fail(405, "use GET or POST");
+			RefuseRequest(405, "use GET or POST");
 		}
-		// A path missing from Top() is never reached, so no path can be left off the list the tests walk.
+		// A path missing from KnownPaths() is never reached, so no path can be left off the list the tests walk.
 		// untested: the code below says the same of every path that is in neither
-		if (Parts.size() >= 2 && !Top().count(Parts[1]))
+		if (Parts.size() >= 2 && !KnownPaths().count(Parts[1]))
 		{
-			Fail(404, NoSuchPath(Parts[1])); // untested: as above
+			RefuseRequest(404, NoSuchPath(Parts[1])); // untested: as above
 		}
 		if (Parts.size() >= 2 && Parts[1] == "rpc")
 		{
-			const bool bAtomic = Parts.size() == 3 && Parts[2] == "atomic";
-			if (Parts.size() > 2 && !bAtomic)
-			{
-				Fail(404, "JSON-RPC lives at /api/rpc and /api/rpc/atomic");
-			}
-			if (!bPost)
-			{
-				Fail(405, "use POST for JSON-RPC");
-			}
-			return Rpc(Who, Body, bAtomic);
+			return AnswerRpcPath(Who, bPost, Parts, Body);
 		}
 
-		if ((Parts.size() == 2 && Parts[1] == "menus") || (Parts.size() == 3 && Parts[1] == "actions"))
-		{ // where a client starts; POST them with {"context": {"lang": ...}} for another language
-			const FJson In = bPost && !Body.empty() ? Parse(Body) : FJson::object();
-			const FSpoken Language(In);
-			FRequest Rq(Who);
-			return Reply(Parts[1] == "menus" ? MenusJson(Rq) : ActionJson(Rq, Parts[2]));
+		if ((Parts.size() == 2 && (Parts[1] == "menus" || Parts[1] == "apps")) || (Parts.size() == 3 && Parts[1] == "actions"))
+		{
+			return AnswerFirstScreens(Who, bPost, Parts, Body);
 		}
 
 		if (Parts.size() == 3 && Parts[1] == "sheets" && (Parts[2] == "read" || Parts[2] == "write"))
-		{ // turns a file into rows and rows into a file: no record is asked for
-			if (!bPost)
-			{
-				Fail(405, "use POST for files");
-			}
-			const FJson In = Parse(Body);
-			const FSpoken Language(In);
-			Parts[2] == "read" ? Only(In, {"data", "sheet", "separator", "context"}, "read") : Only(In, {"name", "rows", "format", "context"}, "write");
-			return Reply(Exchanged([&]
-			{ return Parts[2] == "read" ? Exchange::ReadFile(In) : Exchange::MakeFile(In); }));
+		{
+			return AnswerSheets(bPost, Parts, Body);
 		}
 
-		FRequest Rq(Who);
 		if (Parts.size() <= 3)
-		{ // descriptions: nothing changes
-			FJson Out;
-			if (Parts.size() == 1)
-			{
-				Out = InfoJson(Rq);
-			}
-			else if (Parts.size() == 2 && Parts[1] == "apps" && Administers())
-			{
-				Out = AppsJson();
-			}
-			else if (Parts.size() == 2 && Parts[1] == "models")
-			{
-				Out = ModelsJson(Rq);
-			}
-			else if (Parts.size() == 3 && Parts[1] == "models")
-			{
-				Out = ModelJson(FindModel(Rq, Parts[2]));
-			}
-			else
-			{
-				Fail(404, NoSuchPath(Parts[1]));
-			}
-			if (!bGet)
-			{
-				Fail(405, "use GET to read a description");
-			}
-			return Reply(Out);
+		{
+			return AnswerDescriptions(Who, bGet, Parts);
 		}
 
-		if (Parts[1] != "models")
-		{
-			Fail(404, NoSuchPath(Parts[1]));
-		}
-		FModelClass* Model = FindModel(Rq, Parts[2]);
-		const std::string& Action = Parts[3];
-		const bool bCall = Action == "call" && Parts.size() == 5;
-		const bool bPlainAction = Parts.size() == 4 && BuiltIn().count(Action) > 0;
-		if (!bCall && !bPlainAction)
-		{
-			Fail(404, "a model has search, search_read, count, read, create, write, unlink, copy, default_get, fields_get, get_views, name_search, onchange, exists, read_group, resequence, export, import and call/<method>; there is no '" + Shown(Action) + "'");
-		}
-		if (!bPost)
-		{
-			Fail(405, "use POST for '" + Action + "'");
-		}
-
-		const FJson In = Parse(Body);
-		const FJson Out = Act(Rq, Model, bCall ? "call/" + Parts[4] : Action, In); // a call takes a context like any action
-		Commit(Rq);
-		return Reply(Out);
+		return AnswerAction(Who, bPost, Parts, Body);
 	}
 
 } // namespace Strata::Server

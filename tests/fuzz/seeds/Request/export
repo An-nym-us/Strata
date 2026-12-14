@@ -1,0 +1,2 @@
+export
+{"fields": ["id", ".id", "name", "line_ids/name", "partner_id/email"], "format": "csv"}

@@ -15,7 +15,7 @@ const face = (text) => Date.parse(`${text.length > 10 ? text : `${text}T00:00:00
 const day = (number) => new Date(number).toISOString().slice(0, 16)
 setFormats({ tz: 'America/Chicago', date_format: 'iso', time_format: '24' })
 
-const type = (name, kind, more = {}) => [name, { name, type: kind, label: name, searchable: true, ...more }]
+const type = (name, kind, more = {}) => [name, { name, type: kind, label: name, searchable: true, sortable: true, ...more }]
 const fields = Object.fromEntries([type('name', 'char'), type('from', 'datetime'), type('to', 'datetime'), type('first', 'date'), type('last', 'date'), type('hours', 'float'), type('all', 'boolean'), type('color', 'integer'), type('who', 'many2one', { model: 'x' }), type('kind', 'selection', { selection: [{ value: 'a' }, { value: 'b' }] }), type('before', 'many2many', { model: 'm' })])
 const partsOf = (xml) => timeParts(parseXml(xml), fields)
 

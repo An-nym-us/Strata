@@ -10,6 +10,7 @@ import ActivityCard from './components/ActivityCard.vue'
 import ActivityIcon from './components/ActivityIcon.vue'
 import ActivityPlan from './components/ActivityPlan.vue'
 import ActivityView from './components/ActivityView.vue'
+import AppIcon from './components/AppIcon.vue'
 import ChatterPanel from './components/ChatterPanel.vue'
 import ChatterWriter from './components/ChatterWriter.vue'
 import FaceMark from './components/FaceMark.vue'
@@ -42,12 +43,14 @@ import KanbanView from './components/KanbanView.vue'
 import ListView from './components/ListView.vue'
 import Many2manyTags from './components/Many2manyTags.vue'
 import Many2one from './components/Many2one.vue'
+import ReferenceField from './components/ReferenceField.vue'
 import RecordCount from './components/RecordCount.vue'
 import RoleRights from './components/RoleRights.vue'
 import PivotOpen from './components/PivotOpen.vue'
 import PivotView from './components/PivotView.vue'
 import Preferences from './components/Preferences.vue'
 import RolesPicker from './components/RolesPicker.vue'
+import RowEditor from './components/RowEditor.vue'
 import SettingsView from './components/SettingsView.vue'
 import StageBar from './components/StageBar.vue'
 import TotalCell from './components/TotalCell.vue'
@@ -90,6 +93,7 @@ app.component('ActivityCard', ActivityCard)
 app.component('ActivityIcon', ActivityIcon)
 app.component('ActivityPlan', ActivityPlan)
 app.component('ActivityView', ActivityView)
+app.component('AppIcon', AppIcon)
 app.component('CalendarDays', CalendarDays)
 app.component('CalendarMonth', CalendarMonth)
 app.component('CalendarView', CalendarView)
@@ -114,12 +118,13 @@ app.component('FieldWidget', FieldWidget)
 app.component('FormNode', FormNode)
 app.component('FormView', FormView)
 // With the drawing library, fetched when the first chart is opened.
-app.component('GraphView', defineAsyncComponent({ loader: () => import('./components/GraphView.vue'), loadingComponent: () => h('div', { class: 'empty' }, t('Loading...')), delay: 0 }))
+app.component('GraphView', defineAsyncComponent({ loader: () => import('./components/GraphView.vue'), loadingComponent: () => h('div', { class: 'empty' }, t('Cooking...')), delay: 0 }))
 app.component('KanbanCard', KanbanCard)
 app.component('KanbanNode', KanbanNode)
 app.component('KanbanView', KanbanView)
 app.component('ListView', ListView)
 app.component('Many2one', Many2one)
+app.component('ReferenceField', ReferenceField)
 app.component('Many2manyTags', Many2manyTags)
 app.component('PeopleBox', PeopleBox)
 app.component('PivotOpen', PivotOpen)
@@ -127,6 +132,7 @@ app.component('PivotView', PivotView)
 app.component('RecordCount', RecordCount)
 app.component('RoleRights', RoleRights)
 app.component('RolesPicker', RolesPicker)
+app.component('RowEditor', RowEditor)
 app.component('SettingsView', SettingsView)
 app.component('StageBar', StageBar)
 app.component('TotalCell', TotalCell)

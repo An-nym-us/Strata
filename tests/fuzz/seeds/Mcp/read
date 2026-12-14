@@ -1,0 +1,2 @@
+read_records
+{"model": "fuzz.thing", "ids": [1], "fields": ["name", "price", "extra", "tag_ids", "moment"]}

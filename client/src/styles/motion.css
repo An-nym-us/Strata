@@ -1,0 +1,254 @@
+/* How the client moves: every movement and its timing. */
+
+/* ---- motion ----
+   Every movement of the client is here, so that a screen moves by using these classes and
+   never by rules of its own. Which way a screen comes in is said by motion.js (data-slide). */
+:root {
+  --dur-fast: 120ms;
+  --dur-base: 220ms;
+  --dur-slow: 320ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-pop: cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes slide-forward {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+@keyframes slide-back {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes tick {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+
+  12% {
+    opacity: 1;
+    transform: none;
+  }
+
+  80% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes progress {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* A screen coming in: deeper from the right, back from the left. */
+.page {
+  overflow-x: clip;
+}
+
+.page > .home,
+.page > .list-page,
+.page > .board-page,
+.page > .form-page {
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+
+.page[data-slide='forward'] > .list-page,
+.page[data-slide='forward'] > .board-page,
+.page[data-slide='forward'] > .form-page {
+  animation-name: slide-forward;
+}
+
+.page[data-slide='back'] > .home,
+.page[data-slide='back'] > .board-page,
+.page[data-slide='back'] > .list-page {
+  animation-name: slide-back;
+}
+
+/* The items of a screen, one after another: --i is each one's delay in milliseconds. */
+.home-app {
+  animation: pop var(--dur-slow) var(--ease-pop) backwards;
+  animation-delay: calc(var(--i, 0) * 1ms);
+}
+
+.settings-app,
+.settings-block,
+.record-row,
+.group-row,
+.roles-line,
+.keys-row,
+.agent,
+.agent-deeds li,
+.company-row {
+  animation: rise var(--dur-base) var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 1ms);
+  transition: background-color var(--dur-fast);
+}
+
+.form-body,
+.tab-page,
+.settings-section,
+.entry {
+  animation: rise var(--dur-base) var(--ease-out);
+}
+
+.once {
+  animation: pop var(--dur-slow) var(--ease-pop);
+}
+
+/* Cards come in one after another, slide to their new places, and shrink away when they leave. */
+.card,
+.column {
+  animation: rise var(--dur-base) var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 1ms);
+  transition:
+    box-shadow var(--dur-fast),
+    border-color var(--dur-fast),
+    flex-basis var(--dur-base) var(--ease-out);
+}
+
+.card-move,
+.column-move {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.card-leave-active {
+  position: absolute;
+  opacity: 0;
+}
+
+.star,
+.state-mark,
+.swatch,
+.kind {
+  transition: transform var(--dur-fast) var(--ease-pop);
+}
+
+.stars.may .star:hover,
+button.state-mark:not(:disabled):hover,
+.swatch:not(:disabled):hover {
+  transform: scale(1.2);
+}
+
+/* What opens over the screen. */
+.bar-drop-list,
+.card-menu,
+.state-list,
+.search-panel {
+  transform-origin: top;
+  animation: drop-in var(--dur-fast) var(--ease-out);
+}
+
+.message {
+  animation: toast-in var(--dur-base) var(--ease-out);
+}
+
+/* What answers a press. */
+.btn,
+.tab,
+.status,
+.bar-link,
+.sp-item {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast),
+    border-color var(--dur-fast),
+    color var(--dur-fast);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.saved-tick {
+  color: var(--accent);
+  font-weight: 600;
+  animation: tick 1.6s var(--ease-out) forwards;
+}
+
+/* The line under the top edge while the server is being asked; not for a quick answer. */
+.bar-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  animation: fade-in var(--dur-base) 150ms backwards;
+}
+
+.bar-progress::after {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--accent);
+  animation: progress 1s linear infinite;
+}
+
+body {
+  transition:
+    background-color var(--dur-base),
+    color var(--dur-base);
+}
+
+/* Someone who asked their system for less motion gets none. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+  }
+}

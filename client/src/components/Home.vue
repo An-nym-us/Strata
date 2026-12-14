@@ -6,8 +6,8 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { session } from '../api.js'
-import { colorOf } from '../appicon.js'
 import { staggerOf } from '../motion.js'
+import appsIcon from '../pictures/apps.svg'
 import { menuRoute, state } from '../store.js'
 import { t } from '../texts.js'
 
@@ -18,9 +18,9 @@ export default {
     const typed = ref('')
     const all = computed(() =>
       [
-        ...state.menus.map((menu) => ({ menu, to: menuRoute(menu, menu.id), color: colorOf(menu.name) })).filter((app) => app.to),
+        ...state.menus.map((menu) => ({ menu, to: menuRoute(menu, menu.id) })).filter((app) => app.to),
         // For who administers the database: which apps there are (Apps.vue).
-        ...(session.user && session.user.is_admin ? [{ menu: { id: 'apps', name: t('Apps') }, to: { name: 'apps' }, color: colorOf('Apps') }] : []),
+        ...(session.user && session.user.is_admin ? [{ menu: { id: 'apps', name: t('Apps'), icon: appsIcon }, to: { name: 'apps' } }] : []),
       ],
     )
     const apps = computed(() => {
@@ -42,7 +42,7 @@ export default {
   <input class="home-search" type="search" v-model="typed" :placeholder="t('Search...')" :aria-label="t('Search...')" v-focus @keyup.enter="openFirst">
   <div class="home-grid">
     <router-link v-for="(app, at) in apps" :key="app.menu.id" class="home-app" :style="{ '--i': staggerOf(at, 45) }" :to="app.to">
-      <span class="home-icon" :style="{ background: app.color }">{{ app.menu.name.slice(0, 1) }}</span>
+      <app-icon class="home-icon" :icon="app.menu.icon" :name="app.menu.name"></app-icon>
       <span class="home-name">{{ app.menu.name }}</span>
     </router-link>
   </div>

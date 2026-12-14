@@ -1,0 +1,3064 @@
+# Texts of the app 'base' in 'fr'. Kept in line by `strata gather`.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: app.json
+msgctxt "app.base,summary"
+msgid "What every app builds on: users, roles, companies, contacts, menus and settings"
+msgstr "Ce sur quoi repose chaque application : utilisateurs, rôles, sociétés, contacts, menus et paramètres"
+
+#: Access.cpp
+msgctxt "Access,LimitWhere"
+msgid "Say in which companies the role counts, or take the line away: without it the role counts in all of them."
+msgstr "Indiquez dans quelles sociétés le rôle compte, ou retirez la ligne : sans elle, le rôle compte dans toutes."
+
+#: Access.cpp
+msgctxt "Access,LimitNotGiven"
+msgid "{0} was not given the role '{1}' itself, so this line would limit nothing: limit the role it comes with, or give it first."
+msgstr "{0} n'a pas reçu le rôle « {1} » lui-même, cette ligne ne limiterait donc rien : limitez le rôle qui l'apporte, ou donnez-le d'abord."
+
+#: Access.cpp
+msgctxt "Access,NotShared"
+msgid "{0}: '{1}' is not shared with every company this record belongs to"
+msgstr "{0} : « {1} » n'est pas partagé avec toutes les sociétés de cet enregistrement"
+
+#: Access.cpp
+msgctxt "Base,KeepAnAdministrator"
+msgid "This would leave nobody to administer the database. At least one active user must hold the Settings role."
+msgstr "Il ne resterait personne pour administrer la base. Au moins un utilisateur actif doit avoir le rôle Paramètres."
+
+#: AccessCompanies.cpp
+msgctxt "Access,LimitBrought"
+msgid "{0} has the role '{1}' everywhere, as it comes with their role '{2}': limit that one too, or take the line for '{1}' away."
+msgstr "{0} a le rôle « {1} » partout, car il vient avec son rôle « {2} » : limitez aussi celui-ci, ou retirez la ligne de « {1} »."
+
+#: AccessCompanies.cpp
+msgctxt "Access,ManagersEverywhere"
+msgid "'{0}' manages users, and does so for the whole database: it cannot count in some companies only."
+msgstr "« {0} » gère les utilisateurs, et cela pour toute la base : ce rôle ne peut pas compter dans certaines sociétés seulement."
+
+#: Exchange.cpp
+msgctxt "Exchange,NoFiles"
+msgid "'{0}' holds a file or a picture, which a sheet cannot."
+msgstr "« {0} » contient un fichier ou une image, ce qu'une feuille ne peut pas contenir."
+
+#: Exchange.cpp
+msgctxt "Exchange,TooMuch"
+msgid "This would be more than {0} values. Choose fewer records or fewer fields."
+msgstr "Cela ferait plus de {0} valeurs. Choisissez moins d'enregistrements ou moins de champs."
+
+#: Exchange.cpp
+msgctxt "Exchange,ExternalId"
+msgid "External ID"
+msgstr "ID externe"
+
+#: Exchange.cpp
+msgctxt "Exchange,RecordId"
+msgid "ID"
+msgstr "ID"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotNumber"
+msgid "'{0}' is not a number"
+msgstr "« {0} » n'est pas un nombre"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotDate"
+msgid "'{0}' is not a date"
+msgstr "« {0} » n'est pas une date"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotMoment"
+msgid "'{0}' is not a date and time"
+msgstr "« {0} » n'est pas une date avec une heure"
+
+#: Exchange.cpp
+msgctxt "Exchange,SeveralMatch"
+msgid "There are {0} records named '{1}'; the first one is taken"
+msgstr "Il y a {0} enregistrements nommés « {1} » ; le premier est pris"
+
+#: Exchange.cpp
+msgctxt "Exchange,NoMatch"
+msgid "There is no '{0}' in {1}"
+msgstr "Il n'y a pas de « {0} » dans {1}"
+
+#: Exchange.cpp
+msgctxt "Exchange,Yes"
+msgid "yes"
+msgstr "oui"
+
+#: Exchange.cpp
+msgctxt "Exchange,True"
+msgid "true"
+msgstr "vrai"
+
+#: Exchange.cpp
+msgctxt "Exchange,No"
+msgid "no"
+msgstr "non"
+
+#: Exchange.cpp
+msgctxt "Exchange,False"
+msgid "false"
+msgstr "faux"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotYesNo"
+msgid "'{0}' is neither yes nor no"
+msgstr "« {0} » n'est ni oui ni non"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotWhole"
+msgid "'{0}' is not a whole number"
+msgstr "« {0} » n'est pas un nombre entier"
+
+#: Exchange.cpp
+msgctxt "Exchange,NoChoice"
+msgid "'{0}' is not one of the choices"
+msgstr "« {0} » ne fait pas partie des choix"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotJson"
+msgid "'{0}' is not JSON"
+msgstr "« {0} » n'est pas du JSON"
+
+#: Exchange.cpp
+msgctxt "Exchange,LinesByField"
+msgid "Give the lines field by field: a column for each, like 'line_ids/name'"
+msgstr "Donnez les lignes champ par champ : une colonne pour chacun, comme 'line_ids/name'"
+
+#: Exchange.cpp
+msgctxt "Exchange,IdNotUsable"
+msgid "The external id '{0}' cannot be used"
+msgstr "L'ID externe « {0} » ne peut pas être utilisé"
+
+#: Exchange.cpp
+msgctxt "Exchange,IdTwice"
+msgid "The external id '{0}' stands twice in this file"
+msgstr "L'ID externe « {0} » figure deux fois dans ce fichier"
+
+#: Exchange.cpp
+msgctxt "Exchange,NotItsLine"
+msgid "This line belongs to another record"
+msgstr "Cette ligne appartient à un autre enregistrement"
+
+#: Exchange.cpp
+msgctxt "Exchange,NewLineId"
+msgid "There is no line '{0}'; a new line cannot be given an external id"
+msgstr "Il n'y a pas de ligne « {0} » ; une nouvelle ligne ne peut pas recevoir d'ID externe"
+
+#: Exchange.cpp
+msgctxt "Exchange,Twice"
+msgid "Two columns are for the same field, '{0}'"
+msgstr "Deux colonnes sont pour le même champ, « {0} »"
+
+#: Exchange.cpp
+msgctxt "Exchange,NoColumns"
+msgid "No column is for a field: there is nothing to import"
+msgstr "Aucune colonne ne correspond à un champ : il n'y a rien à importer"
+
+#: Exchange.cpp
+msgctxt "Exchange,MayNotExport"
+msgid "You may not export records. Ask your administrator for the role 'Access to export feature'."
+msgstr "Vous ne pouvez pas exporter d'enregistrements. Demandez à votre administrateur le rôle « Accès à la fonctionnalité d'exportation »."
+
+#: Exchange.cpp
+msgctxt "Exchange,ChooseFields"
+msgid "Choose at least one field to export"
+msgstr "Choisissez au moins un champ à exporter"
+
+#: Sheets.cpp
+msgctxt "Sheets,TooBig"
+msgid "This workbook is too large to read in one go; split it into several files."
+msgstr "Ce classeur est trop grand pour être lu en une fois ; répartissez-le sur plusieurs fichiers."
+
+#: Sheets.cpp
+msgctxt "Sheets,Damaged"
+msgid "This workbook is damaged: a part of it cannot be unpacked."
+msgstr "Ce classeur est abîmé : une partie ne peut pas être décompressée."
+
+#: Sheets.cpp
+msgctxt "Sheets,NoSheet"
+msgid "There is no sheet '{0}' in this workbook."
+msgstr "Il n'y a pas de feuille « {0} » dans ce classeur."
+
+#: Sheets.cpp
+msgctxt "Sheets,TooMany"
+msgid "An Excel sheet holds {0} rows and this would be {1}. Choose fewer records, or CSV."
+msgstr "Une feuille Excel contient {0} lignes et il y en aurait {1}. Choisissez moins d'enregistrements, ou le format CSV."
+
+#: Sheets.cpp
+msgctxt "Sheets,OldExcel"
+msgid "This is a workbook of Excel 97-2003, or one with a password. Save it as .xlsx without a password and choose that."
+msgstr "C'est un classeur Excel 97-2003, ou un classeur avec un mot de passe. Enregistrez-le en .xlsx sans mot de passe et choisissez celui-là."
+
+#: Sheets.cpp
+msgctxt "Sheets,NotExcel"
+msgid "This is not an Excel workbook (.xlsx) and not a CSV file."
+msgstr "Ce n'est ni un classeur Excel (.xlsx) ni un fichier CSV."
+
+#: Sheets.cpp
+msgctxt "Sheets,TooBigCsv"
+msgid "This file is too large to read in one go; split it into several files."
+msgstr "Ce fichier est trop grand pour être lu en une fois ; répartissez-le sur plusieurs fichiers."
+
+#: model base
+msgctxt "base,model"
+msgid "base"
+msgstr "base"
+
+#: model res.currency
+msgctxt "res.currency,model"
+msgid "Currency"
+msgstr "Devise"
+
+#: model res.currency
+msgctxt "res.currency,rule.unique_name"
+msgid "The currency code must be unique!"
+msgstr "Le code de la devise doit être unique !"
+
+#: model res.currency
+msgctxt "res.currency,rule.rounding_gt_zero"
+msgid "The rounding factor must be greater than 0!"
+msgstr "Le facteur d'arrondi doit être supérieur à 0 !"
+
+#: model res.currency
+msgctxt "res.currency,field.name"
+msgid "Currency"
+msgstr "Devise"
+
+#: model res.currency
+msgctxt "res.currency,help.name"
+msgid "Currency Code (ISO 4217)"
+msgstr "Code de la devise (ISO 4217)"
+
+#: model res.currency
+msgctxt "res.currency,field.full_name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.currency
+msgctxt "res.currency,field.symbol"
+msgid "Symbol"
+msgstr "Symbole"
+
+#: model res.currency
+msgctxt "res.currency,help.symbol"
+msgid "Currency sign, to be used when printing amounts."
+msgstr "Signe de la devise, utilisé pour imprimer les montants."
+
+#: model res.currency
+msgctxt "res.currency,field.rounding"
+msgid "Rounding Factor"
+msgstr "Facteur d'arrondi"
+
+#: model res.currency
+msgctxt "res.currency,help.rounding"
+msgid "Amounts in this currency are rounded off to the nearest multiple of the rounding factor."
+msgstr "Les montants dans cette devise sont arrondis au multiple le plus proche du facteur d'arrondi."
+
+#: model res.currency
+msgctxt "res.currency,field.decimal_places"
+msgid "Decimal Places"
+msgstr "Décimales"
+
+#: model res.currency
+msgctxt "res.currency,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model res.currency
+msgctxt "res.currency,field.position"
+msgid "Symbol Position"
+msgstr "Position du symbole"
+
+#: model res.currency
+msgctxt "res.currency,selection.position.after"
+msgid "After Amount"
+msgstr "Après le montant"
+
+#: model res.currency
+msgctxt "res.currency,selection.position.before"
+msgid "Before Amount"
+msgstr "Avant le montant"
+
+#: model res.currency
+msgctxt "res.currency,field.currency_unit_label"
+msgid "Currency Unit"
+msgstr "Unité monétaire"
+
+#: model res.currency
+msgctxt "res.currency,field.currency_subunit_label"
+msgid "Currency Subunit"
+msgstr "Sous-unité monétaire"
+
+#: model res.currency
+msgctxt "res.currency,field.rate_ids"
+msgid "Rates"
+msgstr "Taux"
+
+#: model res.currency
+msgctxt "res.currency,field.rate"
+msgid "Current Rate"
+msgstr "Taux actuel"
+
+#: model res.currency
+msgctxt "res.currency,help.rate"
+msgid "The rate of the currency to the currency of rate 1."
+msgstr "Le taux de la devise par rapport à la devise de taux 1."
+
+#: model res.currency
+msgctxt "res.currency,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.currency
+msgctxt "res.currency,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.currency
+msgctxt "res.currency,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.currency
+msgctxt "res.currency,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,model"
+msgid "Currency Rate"
+msgstr "Taux de change"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.name"
+msgid "Date"
+msgstr "Date"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.rate"
+msgid "Rate"
+msgstr "Taux"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,help.rate"
+msgid "The rate of the currency to the currency of rate 1"
+msgstr "Le taux de la devise par rapport à la devise de taux 1"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.currency_id"
+msgid "Currency"
+msgstr "Devise"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.company_id"
+msgid "Company"
+msgstr "Société"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.currency.rate
+msgctxt "res.currency.rate,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.partner
+msgctxt "res.partner,model"
+msgid "Contact"
+msgstr "Contact"
+
+#: model res.partner
+msgctxt "res.partner,rule.check_name"
+msgid "Contacts require a name"
+msgstr "Un contact doit avoir un nom"
+
+#: model res.partner
+msgctxt "res.partner,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.partner
+msgctxt "res.partner,field.type"
+msgid "Address Type"
+msgstr "Type d'adresse"
+
+#: model res.partner
+msgctxt "res.partner,selection.type.contact"
+msgid "Contact"
+msgstr "Contact"
+
+#: model res.partner
+msgctxt "res.partner,selection.type.invoice"
+msgid "Invoice Address"
+msgstr "Adresse de facturation"
+
+#: model res.partner
+msgctxt "res.partner,selection.type.delivery"
+msgid "Delivery Address"
+msgstr "Adresse de livraison"
+
+#: model res.partner
+msgctxt "res.partner,selection.type.other"
+msgid "Other Address"
+msgstr "Autre adresse"
+
+#: model res.partner
+msgctxt "res.partner,field.email"
+msgid "Email"
+msgstr "E-mail"
+
+#: model res.partner
+msgctxt "res.partner,field.phone"
+msgid "Phone"
+msgstr "Téléphone"
+
+#: model res.partner
+msgctxt "res.partner,field.lang"
+msgid "Language"
+msgstr "Langue"
+
+#: model res.partner
+msgctxt "res.partner,help.lang"
+msgid "All the emails and documents sent to this contact will be translated in this language."
+msgstr "Tous les e-mails et documents envoyés à ce contact seront traduits dans cette langue."
+
+#: model res.partner
+msgctxt "res.partner,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model res.partner
+msgctxt "res.partner,field.company_ids"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model res.partner
+msgctxt "res.partner,help.company_ids"
+msgid "The companies that share this contact. None: every company."
+msgstr "Les sociétés qui partagent ce contact. Aucune : toutes les sociétés."
+
+#: model res.partner
+msgctxt "res.partner,field.parent_id"
+msgid "Related Company"
+msgstr "Société liée"
+
+#: model res.partner
+msgctxt "res.partner,field.child_ids"
+msgid "Contact"
+msgstr "Contact"
+
+#: model res.partner
+msgctxt "res.partner,field.user_ids"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model res.partner
+msgctxt "res.partner,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.partner
+msgctxt "res.partner,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.partner
+msgctxt "res.partner,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.partner
+msgctxt "res.partner,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.company
+msgctxt "res.company,model"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model res.company
+msgctxt "res.company,field.name"
+msgid "Company Name"
+msgstr "Nom de la société"
+
+#: model res.company
+msgctxt "res.company,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model res.company
+msgctxt "res.company,field.sequence"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model res.company
+msgctxt "res.company,help.sequence"
+msgid "Used to order Companies in the company switcher"
+msgstr "Sert à ordonner les sociétés dans le sélecteur de sociétés"
+
+#: model res.company
+msgctxt "res.company,field.parent_id"
+msgid "Parent Company"
+msgstr "Société mère"
+
+#: model res.company
+msgctxt "res.company,field.child_ids"
+msgid "Branches"
+msgstr "Filiales"
+
+#: model res.company
+msgctxt "res.company,field.currency_id"
+msgid "Currency"
+msgstr "Devise"
+
+#: model res.company
+msgctxt "res.company,field.partner_id"
+msgid "Partner"
+msgstr "Contact"
+
+#: model res.company
+msgctxt "res.company,field.user_ids"
+msgid "Accepted Users"
+msgstr "Utilisateurs acceptés"
+
+#: model res.company
+msgctxt "res.company,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.company
+msgctxt "res.company,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.company
+msgctxt "res.company,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.company
+msgctxt "res.company,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users
+msgctxt "res.users,model"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users
+msgctxt "res.users,rule.login_key"
+msgid "You can not have two users with the same login!"
+msgstr "Deux utilisateurs ne peuvent pas avoir le même identifiant !"
+
+#: model res.users
+msgctxt "res.users,field.partner_id"
+msgid "Related Partner"
+msgstr "Contact lié"
+
+#: model res.users
+msgctxt "res.users,field.login"
+msgid "Login"
+msgstr "Identifiant"
+
+#: model res.users
+msgctxt "res.users,help.login"
+msgid "Used to log into the system"
+msgstr "Sert à se connecter au système"
+
+#: model res.users
+msgctxt "res.users,field.password"
+msgid "Password"
+msgstr "Mot de passe"
+
+#: model res.users
+msgctxt "res.users,help.password"
+msgid "Keep empty if you don't want the user to be able to connect on the system."
+msgstr "Laissez vide si vous ne voulez pas que l'utilisateur puisse se connecter au système."
+
+#: model res.users
+msgctxt "res.users,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model res.users
+msgctxt "res.users,field.company_id"
+msgid "Company"
+msgstr "Société"
+
+#: model res.users
+msgctxt "res.users,help.company_id"
+msgid "The default company for this user."
+msgstr "La société par défaut de cet utilisateur."
+
+#: model res.users
+msgctxt "res.users,field.company_ids"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model res.users
+msgctxt "res.users,field.all_companies"
+msgid "All Companies"
+msgstr "Toutes les sociétés"
+
+#: model res.users
+msgctxt "res.users,help.all_companies"
+msgid "The user works in every company, also those created later. Only the Settings role can change it."
+msgstr "L'utilisateur travaille dans toutes les sociétés, y compris celles créées plus tard. Seul le rôle Paramètres peut le modifier."
+
+#: model res.users
+msgctxt "res.users,field.group_ids"
+msgid "Groups"
+msgstr "Groupes"
+
+#: model res.users
+msgctxt "res.users,field.role_limit_ids"
+msgid "Roles that count in some companies only"
+msgstr "Rôles qui ne comptent que dans certaines sociétés"
+
+#: model res.users
+msgctxt "res.users,field.share"
+msgid "Share User"
+msgstr "Utilisateur de partage"
+
+#: model res.users
+msgctxt "res.users,help.share"
+msgid "External user with limited access, created only for the purpose of sharing data."
+msgstr "Utilisateur externe avec un accès limité, créé uniquement pour partager des données."
+
+#: model res.users
+msgctxt "res.users,field.must_change_password"
+msgid "Must Change Password"
+msgstr "Doit changer de mot de passe"
+
+#: model res.users
+msgctxt "res.users,help.must_change_password"
+msgid "The user is asked for a new password at the next login and can do nothing else until then."
+msgstr "Un nouveau mot de passe est demandé à l'utilisateur à sa prochaine connexion, et il ne peut rien faire d'autre d'ici là."
+
+#: model res.users
+msgctxt "res.users,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users
+msgctxt "res.users,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users
+msgctxt "res.users,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users
+msgctxt "res.users,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,model"
+msgid "Privileges"
+msgstr "Privilèges"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.description"
+msgid "Description"
+msgstr "Description"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.sequence"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.group_ids"
+msgid "Groups"
+msgstr "Groupes"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.groups.privilege
+msgctxt "res.groups.privilege,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.groups
+msgctxt "res.groups,model"
+msgid "Access Groups"
+msgstr "Groupes d'accès"
+
+#: model res.groups
+msgctxt "res.groups,rule.session_days_in_bounds"
+msgid "The days a login lasts are from 1 to 3650, or 0 for what the settings say."
+msgstr "Une connexion dure de 1 à 3650 jours, ou 0 pour ce que disent les paramètres."
+
+#: model res.groups
+msgctxt "res.groups,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.groups
+msgctxt "res.groups,field.full_name"
+msgid "Role"
+msgstr "Rôle"
+
+#: model res.groups
+msgctxt "res.groups,field.comment"
+msgid "Comment"
+msgstr "Commentaire"
+
+#: model res.groups
+msgctxt "res.groups,field.share"
+msgid "Share Group"
+msgstr "Groupe de partage"
+
+#: model res.groups
+msgctxt "res.groups,help.share"
+msgid "Group created to set access rights for sharing data with some users."
+msgstr "Groupe créé pour définir les droits d'accès au partage de données avec certains utilisateurs."
+
+#: model res.groups
+msgctxt "res.groups,field.sequence"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model res.groups
+msgctxt "res.groups,field.session_days"
+msgid "Days a login lasts"
+msgstr "Durée d'une connexion en jours"
+
+#: model res.groups
+msgctxt "res.groups,help.session_days"
+msgid "People with this role are logged out after this many days without use. 0: as in the settings. Where roles differ, the fewest days count."
+msgstr "Les personnes de ce rôle sont déconnectées après ce nombre de jours sans utilisation. 0 : selon les paramètres. Si les rôles diffèrent, le plus petit nombre compte."
+
+#: model res.groups
+msgctxt "res.groups,field.privilege_id"
+msgid "Privilege"
+msgstr "Privilège"
+
+#: model res.groups
+msgctxt "res.groups,field.user_ids"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model res.groups
+msgctxt "res.groups,field.model_access"
+msgid "Access Controls"
+msgstr "Contrôles d'accès"
+
+#: model res.groups
+msgctxt "res.groups,field.implied_ids"
+msgid "Inherits"
+msgstr "Hérite de"
+
+#: model res.groups
+msgctxt "res.groups,help.implied_ids"
+msgid "Users of this group automatically inherit those groups"
+msgstr "Les utilisateurs de ce groupe héritent automatiquement de ces groupes"
+
+#: model res.groups
+msgctxt "res.groups,field.implied_by_ids"
+msgid "Implying Groups"
+msgstr "Groupes qui en héritent"
+
+#: model res.groups
+msgctxt "res.groups,field.rule_groups"
+msgid "Rules"
+msgstr "Règles"
+
+#: model res.groups
+msgctxt "res.groups,field.forbid_rule_ids"
+msgid "Forbidding Rules"
+msgstr "Règles d'interdiction"
+
+#: model res.groups
+msgctxt "res.groups,field.remove_rule_ids"
+msgid "Removed Rules"
+msgstr "Règles retirées"
+
+#: model res.groups
+msgctxt "res.groups,field.limit_ids"
+msgid "People for whom it counts in some companies only"
+msgstr "Personnes pour qui il ne compte que dans certaines sociétés"
+
+#: model res.groups
+msgctxt "res.groups,field.access_summary"
+msgid "What it may do"
+msgstr "Ce qu'il peut faire"
+
+#: model res.groups
+msgctxt "res.groups,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.groups
+msgctxt "res.groups,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.groups
+msgctxt "res.groups,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.groups
+msgctxt "res.groups,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,model"
+msgid "Role in Some Companies"
+msgstr "Rôle dans certaines sociétés"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,rule.user_group_uniq"
+msgid "This role has a line for this person already: add the company to it."
+msgstr "Ce rôle a déjà une ligne pour cette personne : ajoutez-y la société."
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.group_id"
+msgid "Role"
+msgstr "Rôle"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.company_ids"
+msgid "Counts in"
+msgstr "Compte dans"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.groups.limit
+msgctxt "res.groups.limit,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.model.access
+msgctxt "ir.model.access,model"
+msgid "Model Access"
+msgstr "Accès au modèle"
+
+#: model ir.model.access
+msgctxt "ir.model.access,rule.allow_only_for_all"
+msgid "An access row for every user (no group) can only allow."
+msgstr "Une ligne d'accès pour tous les utilisateurs (sans rôle) ne peut qu'autoriser."
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.model.access
+msgctxt "ir.model.access,help.active"
+msgid "If you uncheck the active field, it will disable the ACL without deleting it (if you delete a native ACL, it will be re-created when you reload the module)."
+msgstr "Si vous décochez le champ actif, le droit d'accès est désactivé sans être supprimé (un droit d'origine supprimé est recréé quand le module est rechargé)."
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.model_id"
+msgid "Model"
+msgstr "Modèle"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.group_id"
+msgid "Group"
+msgstr "Groupe"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.perm_read"
+msgid "Read Access"
+msgstr "Accès en lecture"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.perm_write"
+msgid "Write Access"
+msgstr "Accès en écriture"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.perm_create"
+msgid "Create Access"
+msgstr "Accès en création"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.perm_unlink"
+msgid "Delete Access"
+msgstr "Accès en suppression"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.mode"
+msgid "Mode"
+msgstr "Mode"
+
+#: model ir.model.access
+msgctxt "ir.model.access,help.mode"
+msgid "Allow: the role may. Remove: what a role this one is built on allows, this role does not (roles built on this one are not touched). Forbid: no user holding this role may, whatever other roles allow; roles built on it cannot undo it."
+msgstr "Autoriser : le rôle peut. Retirer : ce qu'autorise un rôle sur lequel celui-ci repose, celui-ci ne l'a pas (les rôles bâtis sur celui-ci ne changent pas). Interdire : aucun utilisateur ayant ce rôle ne peut, quoi qu'autorisent ses autres rôles ; les rôles bâtis dessus ne peuvent pas l'annuler."
+
+#: model ir.model.access
+msgctxt "ir.model.access,selection.mode.allow"
+msgid "Allow"
+msgstr "Autoriser"
+
+#: model ir.model.access
+msgctxt "ir.model.access,selection.mode.remove"
+msgid "Remove"
+msgstr "Retirer"
+
+#: model ir.model.access
+msgctxt "ir.model.access,selection.mode.forbid"
+msgid "Forbid"
+msgstr "Interdire"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.model.access
+msgctxt "ir.model.access,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.rule
+msgctxt "ir.rule,model"
+msgid "Record Rule"
+msgstr "Règle sur les enregistrements"
+
+#: model ir.rule
+msgctxt "ir.rule,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model ir.rule
+msgctxt "ir.rule,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.rule
+msgctxt "ir.rule,help.active"
+msgid "If you uncheck the active field, it will disable the record rule without deleting it (if you delete a native record rule, it may be re-created when you reload the module)."
+msgstr "Si vous décochez le champ actif, la règle est désactivée sans être supprimée (une règle d'origine supprimée peut être recréée quand le module est rechargé)."
+
+#: model ir.rule
+msgctxt "ir.rule,field.model_id"
+msgid "Model"
+msgstr "Modèle"
+
+#: model ir.rule
+msgctxt "ir.rule,field.groups"
+msgid "Groups"
+msgstr "Groupes"
+
+#: model ir.rule
+msgctxt "ir.rule,field.domain_force"
+msgid "Domain"
+msgstr "Domaine"
+
+#: model ir.rule
+msgctxt "ir.rule,field.perm_read"
+msgid "Read"
+msgstr "Lire"
+
+#: model ir.rule
+msgctxt "ir.rule,field.perm_write"
+msgid "Write"
+msgstr "Écrire"
+
+#: model ir.rule
+msgctxt "ir.rule,field.perm_create"
+msgid "Create"
+msgstr "Créer"
+
+#: model ir.rule
+msgctxt "ir.rule,field.perm_unlink"
+msgid "Delete"
+msgstr "Supprimer"
+
+#: model ir.rule
+msgctxt "ir.rule,field.global"
+msgid "Global"
+msgstr "Globale"
+
+#: model ir.rule
+msgctxt "ir.rule,help.global"
+msgid "If no group is specified the rule is global and applied to everyone"
+msgstr "Si aucun groupe n'est indiqué, la règle est globale et s'applique à tous"
+
+#: model ir.rule
+msgctxt "ir.rule,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.rule
+msgctxt "ir.rule,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.rule
+msgctxt "ir.rule,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.rule
+msgctxt "ir.rule,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,model"
+msgid "Users API Keys"
+msgstr "Clés d'API des utilisateurs"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.name"
+msgid "Description"
+msgstr "Description"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.scope"
+msgid "Scope"
+msgstr "Portée"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.index"
+msgid "Index"
+msgstr "Index"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.key"
+msgid "Key"
+msgstr "Clé"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.expiration_date"
+msgid "Expiration Date"
+msgstr "Date d'expiration"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.apikeys
+msgctxt "res.users.apikeys,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users.session
+msgctxt "res.users.session,model"
+msgid "User Session"
+msgstr "Session d'utilisateur"
+
+#: model res.users.session
+msgctxt "res.users.session,rule.token_hash_uniq"
+msgid "A session token is given once."
+msgstr "Un jeton de session n'est donné qu'une fois."
+
+#: model res.users.session
+msgctxt "res.users.session,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.session
+msgctxt "res.users.session,field.device_id"
+msgid "Device"
+msgstr "Navigateur"
+
+#: model res.users.session
+msgctxt "res.users.session,field.token_hash"
+msgid "Token Hash"
+msgstr "Empreinte du jeton"
+
+#: model res.users.session
+msgctxt "res.users.session,field.kind"
+msgid "Kind"
+msgstr "Genre"
+
+#: model res.users.session
+msgctxt "res.users.session,selection.kind.session"
+msgid "Session"
+msgstr "Session"
+
+#: model res.users.session
+msgctxt "res.users.session,selection.kind.device"
+msgid "Device"
+msgstr "Appareil"
+
+#: model res.users.session
+msgctxt "res.users.session,field.last_seen"
+msgid "Last Seen"
+msgstr "Vu pour la dernière fois"
+
+#: model res.users.session
+msgctxt "res.users.session,field.expires"
+msgid "Expires"
+msgstr "Expire le"
+
+#: model res.users.session
+msgctxt "res.users.session,field.browser"
+msgid "Browser"
+msgstr "Navigateur"
+
+#: model res.users.session
+msgctxt "res.users.session,field.system"
+msgid "System"
+msgstr "Système"
+
+#: model res.users.session
+msgctxt "res.users.session,field.address"
+msgid "Address"
+msgstr "Adresse"
+
+#: model res.users.session
+msgctxt "res.users.session,field.trusted_until"
+msgid "Trusted Until"
+msgstr "Dispensé de code jusqu'au"
+
+#: model res.users.session
+msgctxt "res.users.session,field.passkey_id"
+msgid "Passkey"
+msgstr "Clé d'accès"
+
+#: model res.users.session
+msgctxt "res.users.session,field.companies"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model res.users.session
+msgctxt "res.users.session,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.session
+msgctxt "res.users.session,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users.session
+msgctxt "res.users.session,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.session
+msgctxt "res.users.session,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,model"
+msgid "Two-Factor Login"
+msgstr "Connexion à deux facteurs"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,rule.user_uniq"
+msgid "Two-factor login was just changed somewhere else. Try again."
+msgstr "La connexion à deux facteurs vient d'être modifiée ailleurs. Réessayez."
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.secret"
+msgid "Secret"
+msgstr "Secret"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.waiting_secret"
+msgid "Waiting Secret"
+msgstr "Secret en attente"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.waiting_since"
+msgid "Waiting Since"
+msgstr "En attente depuis"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.waiting_wrong"
+msgid "Waiting Wrong"
+msgstr "Faux codes pendant la configuration"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.last_step"
+msgid "Last Step"
+msgstr "Dernier code accepté"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.wrong_codes"
+msgid "Wrong Codes"
+msgstr "Faux codes"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.wrong_at"
+msgid "Wrong At"
+msgstr "Dernier faux code"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.backup_codes"
+msgid "Backup Codes"
+msgstr "Codes notés"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.twofactor
+msgctxt "res.users.twofactor,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,model"
+msgid "Passkey"
+msgstr "Clé d'accès"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,rule.credential_uniq"
+msgid "This passkey is already known."
+msgstr "Cette clé d'accès est déjà connue."
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.credential_id"
+msgid "Credential"
+msgstr "Identifiant"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.public_key"
+msgid "Public Key"
+msgstr "Clé publique"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.host"
+msgid "Server name"
+msgstr "Nom du serveur"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.sign_count"
+msgid "Sign Count"
+msgstr "Nombre d'utilisations"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.last_used"
+msgid "Last Used"
+msgstr "Dernière utilisation"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.passkey
+msgctxt "res.users.passkey,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users.agent
+msgctxt "res.users.agent,model"
+msgid "AI Agent"
+msgstr "Agent IA"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.index"
+msgid "Index"
+msgstr "Index"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.key_hash"
+msgid "Key Hash"
+msgstr "Empreinte de la clé"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.expiration_date"
+msgid "Expiration Date"
+msgstr "Date d'expiration"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.stopped"
+msgid "Stopped"
+msgstr "Arrêté"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.app_ids"
+msgid "App Ids"
+msgstr "Applications"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière mise à jour le"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.agent
+msgctxt "res.users.agent,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière mise à jour par"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,model"
+msgid "What an AI Agent May Touch"
+msgstr "Ce qu'un agent IA peut toucher"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,rule.agent_app_uniq"
+msgid "Each app is ticked once."
+msgstr "Chaque application est cochée une fois."
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.agent_id"
+msgid "Agent"
+msgstr "Agent"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.app"
+msgid "App"
+msgstr "Application"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.may_look"
+msgid "May Look"
+msgstr "Peut voir"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.may_change"
+msgid "May Change"
+msgstr "Peut modifier"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.may_delete"
+msgid "May Delete"
+msgstr "Peut supprimer"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière mise à jour le"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.agent.app
+msgctxt "res.users.agent.app,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière mise à jour par"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,model"
+msgid "What an AI Agent Did"
+msgstr "Ce qu'un agent IA a fait"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.agent_id"
+msgid "Agent"
+msgstr "Agent"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.tool"
+msgid "Tool"
+msgstr "Outil"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.model"
+msgid "Model"
+msgstr "Modèle"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.record_ids"
+msgid "Record Ids"
+msgstr "Enregistrements touchés"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.fields"
+msgid "Fields"
+msgstr "Champs"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.records"
+msgid "Records"
+msgstr "Enregistrements"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.times"
+msgid "Times"
+msgstr "Fois"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.changed"
+msgid "Changed"
+msgstr "Modifié"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.refused"
+msgid "Refused"
+msgstr "Refusé"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière mise à jour le"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.agent.deed
+msgctxt "res.users.agent.deed,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière mise à jour par"
+
+#: model res.users.history
+msgctxt "res.users.history,model"
+msgid "User Login History"
+msgstr "Historique de connexion des utilisateurs"
+
+#: model res.users.history
+msgctxt "res.users.history,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users.history
+msgctxt "res.users.history,field.by_id"
+msgid "Done by"
+msgstr "Fait par"
+
+#: model res.users.history
+msgctxt "res.users.history,field.what"
+msgid "What"
+msgstr "Quoi"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.two_factor_on"
+msgid "Two-factor login switched on"
+msgstr "Connexion à deux facteurs activée"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.two_factor_off"
+msgid "Two-factor login switched off"
+msgstr "Connexion à deux facteurs désactivée"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.codes_made"
+msgid "New backup codes made"
+msgstr "Nouveaux codes à noter créés"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.code_used"
+msgid "A backup code was used"
+msgstr "Un code noté a été utilisé"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.codes_wrong"
+msgid "Wrong codes were typed again and again"
+msgstr "De faux codes ont été tapés plusieurs fois"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.passkey_made"
+msgid "Passkey made"
+msgstr "Clé d'accès créée"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.passkey_removed"
+msgid "Passkey taken away"
+msgstr "Clé d'accès retirée"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.agent_made"
+msgid "AI agent made"
+msgstr "Agent IA créé"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.agent_changed"
+msgid "What an AI agent may touch changed"
+msgstr "Ce qu'un agent IA peut toucher a changé"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.agent_stopped"
+msgid "AI agent stopped"
+msgstr "Agent IA arrêté"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.password_changed"
+msgid "Password changed"
+msgstr "Mot de passe changé"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.password_given"
+msgid "Password given by somebody else"
+msgstr "Mot de passe donné par quelqu'un d'autre"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.password_set"
+msgid "Password set on the server itself"
+msgstr "Mot de passe défini sur le serveur même"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.key_made"
+msgid "API key made"
+msgstr "Clé API créée"
+
+#: model res.users.history
+msgctxt "res.users.history,selection.what.key_revoked"
+msgid "API key taken away"
+msgstr "Clé API retirée"
+
+#: model res.users.history
+msgctxt "res.users.history,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model res.users.history
+msgctxt "res.users.history,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model res.users.history
+msgctxt "res.users.history,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model res.users.history
+msgctxt "res.users.history,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.model
+msgctxt "ir.model,model"
+msgid "Models"
+msgstr "Modèles"
+
+#: model ir.model
+msgctxt "ir.model,rule.obj_name_uniq"
+msgid "Each model must have a unique name."
+msgstr "Chaque modèle doit avoir un nom unique."
+
+#: model ir.model
+msgctxt "ir.model,field.name"
+msgid "Model Description"
+msgstr "Description du modèle"
+
+#: model ir.model
+msgctxt "ir.model,field.model"
+msgid "Model"
+msgstr "Modèle"
+
+#: model ir.model
+msgctxt "ir.model,field.info"
+msgid "Information"
+msgstr "Informations"
+
+#: model ir.model
+msgctxt "ir.model,field.transient"
+msgid "Transient Model"
+msgstr "Modèle temporaire"
+
+#: model ir.model
+msgctxt "ir.model,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.model
+msgctxt "ir.model,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.model
+msgctxt "ir.model,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.model
+msgctxt "ir.model,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.model.data
+msgctxt "ir.model.data,model"
+msgid "Model Data"
+msgstr "Données de modèle"
+
+#: model ir.model.data
+msgctxt "ir.model.data,rule.module_name_uniq"
+msgid "Another record of this app already has that external id"
+msgstr "Un autre enregistrement de cette application a déjà cet identifiant externe"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.name"
+msgid "External Identifier"
+msgstr "Identifiant externe"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.module"
+msgid "Module"
+msgstr "Module"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.model"
+msgid "Model Name"
+msgstr "Nom du modèle"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.res_id"
+msgid "Record ID"
+msgstr "ID de l'enregistrement"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.noupdate"
+msgid "Non Updatable"
+msgstr "Non modifiable"
+
+#: model ir.model.data
+msgctxt "ir.model.data,help.noupdate"
+msgid "Set on ids given from code (FIrModelData::Assign). A record a data file made follows its file on every upgrade."
+msgstr "Coché pour les ID donnés par le code (FIrModelData::Assign). Un enregistrement créé par un fichier de données suit son fichier à chaque mise à niveau."
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.complete_name"
+msgid "Complete ID"
+msgstr "ID complet"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.model.data
+msgctxt "ir.model.data,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.module.module
+msgctxt "ir.module.module,model"
+msgid "Module"
+msgstr "Module"
+
+#: model ir.module.module
+msgctxt "ir.module.module,rule.name_uniq"
+msgid "The name of the module must be unique!"
+msgstr "Le nom du module doit être unique !"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.name"
+msgid "Technical Name"
+msgstr "Nom technique"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.shortdesc"
+msgid "Module Name"
+msgstr "Nom du module"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.summary"
+msgid "Summary"
+msgstr "Résumé"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.latest_version"
+msgid "Installed Version"
+msgstr "Version installée"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.state"
+msgid "Status"
+msgstr "Statut"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.uninstallable"
+msgid "Uninstallable"
+msgstr "Non installable"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.uninstalled"
+msgid "Not Installed"
+msgstr "Non installé"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.installed"
+msgid "Installed"
+msgstr "Installé"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.to upgrade"
+msgid "To be upgraded"
+msgstr "À mettre à niveau"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.to remove"
+msgid "To be removed"
+msgstr "À désinstaller"
+
+#: model ir.module.module
+msgctxt "ir.module.module,selection.state.to install"
+msgid "To be installed"
+msgstr "À installer"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.module.module
+msgctxt "ir.module.module,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.sequence
+msgctxt "ir.sequence,model"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.code"
+msgid "Sequence Code"
+msgstr "Code de la séquence"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.implementation"
+msgid "Implementation"
+msgstr "Implémentation"
+
+#: model ir.sequence
+msgctxt "ir.sequence,help.implementation"
+msgid "Both give every number once and in order. Strata keeps the sequence's row locked until the transaction ends, so neither leaves gaps."
+msgstr "Les deux donnent chaque numéro une seule fois et dans l'ordre. Strata garde la ligne de la séquence verrouillée jusqu'à la fin de la transaction, donc aucune ne laisse de trou."
+
+#: model ir.sequence
+msgctxt "ir.sequence,selection.implementation.standard"
+msgid "Standard"
+msgstr "Standard"
+
+#: model ir.sequence
+msgctxt "ir.sequence,selection.implementation.no_gap"
+msgid "No gap"
+msgstr "Sans trou"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.prefix"
+msgid "Prefix"
+msgstr "Préfixe"
+
+#: model ir.sequence
+msgctxt "ir.sequence,help.prefix"
+msgid "Text before the number. May hold %(year)s, %(y)s, %(month)s, %(day)s, %(doy)s, %(h24)s, %(min)s, %(sec)s."
+msgstr "Texte avant le numéro. Peut contenir %(year)s, %(y)s, %(month)s, %(day)s, %(doy)s, %(h24)s, %(min)s, %(sec)s."
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.suffix"
+msgid "Suffix"
+msgstr "Suffixe"
+
+#: model ir.sequence
+msgctxt "ir.sequence,help.suffix"
+msgid "Text after the number."
+msgstr "Texte après le numéro."
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.number_next"
+msgid "Next Number"
+msgstr "Numéro suivant"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.number_increment"
+msgid "Step"
+msgstr "Pas"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.padding"
+msgid "Sequence Size"
+msgstr "Taille de la séquence"
+
+#: model ir.sequence
+msgctxt "ir.sequence,help.padding"
+msgid "The number is filled with zeros on the left up to this many digits."
+msgstr "Le numéro est complété par des zéros à gauche jusqu'à ce nombre de chiffres."
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.company_id"
+msgid "Company"
+msgstr "Société"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.sequence
+msgctxt "ir.sequence,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,model"
+msgid "System Parameter"
+msgstr "Paramètre système"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,rule.key_uniq"
+msgid "Key must be unique."
+msgstr "La clé doit être unique."
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.key"
+msgid "Key"
+msgstr "Clé"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.value"
+msgid "Value"
+msgstr "Valeur"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.config_parameter
+msgctxt "ir.config_parameter,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.setting
+msgctxt "ir.setting,model"
+msgid "Setting"
+msgstr "Paramètre"
+
+#: model ir.setting
+msgctxt "ir.setting,rule.key_scope_uniq"
+msgid "Someone else just changed this setting. Try again."
+msgstr "Quelqu'un d'autre vient de modifier ce paramètre. Réessayez."
+
+#: model ir.setting
+msgctxt "ir.setting,field.key"
+msgid "Setting"
+msgstr "Paramètre"
+
+#: model ir.setting
+msgctxt "ir.setting,field.app"
+msgid "App"
+msgstr "Application"
+
+#: model ir.setting
+msgctxt "ir.setting,field.level"
+msgid "Kept per"
+msgstr "Gardé par"
+
+#: model ir.setting
+msgctxt "ir.setting,selection.level.database"
+msgid "Database"
+msgstr "Base de données"
+
+#: model ir.setting
+msgctxt "ir.setting,selection.level.company"
+msgid "Company"
+msgstr "Société"
+
+#: model ir.setting
+msgctxt "ir.setting,selection.level.user"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model ir.setting
+msgctxt "ir.setting,field.scope"
+msgid "Scope"
+msgstr "Portée"
+
+#: model ir.setting
+msgctxt "ir.setting,field.company_id"
+msgid "Company"
+msgstr "Société"
+
+#: model ir.setting
+msgctxt "ir.setting,field.user_id"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model ir.setting
+msgctxt "ir.setting,field.value"
+msgid "Value"
+msgstr "Valeur"
+
+#: model ir.setting
+msgctxt "ir.setting,field.secret_value"
+msgid "Secret Value"
+msgstr "Valeur secrète"
+
+#: model ir.setting
+msgctxt "ir.setting,field.is_secret"
+msgid "Secret"
+msgstr "Secret"
+
+#: model ir.setting
+msgctxt "ir.setting,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.setting
+msgctxt "ir.setting,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.setting
+msgctxt "ir.setting,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.setting
+msgctxt "ir.setting,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.config.settings
+msgctxt "res.config.settings,model"
+msgid "Settings"
+msgstr "Paramètres"
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.group_multi_company"
+msgid "Multi-company"
+msgstr "Multi-société"
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.group_multi_company"
+msgid "Work in several companies: shows who works where, and which company a record belongs to."
+msgstr "Travailler dans plusieurs sociétés : montre qui travaille où, et à quelle société appartient un enregistrement."
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.group_company_branches"
+msgid "Branches"
+msgstr "Filiales"
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.group_company_branches"
+msgid "A company can be a branch of another: it has what its parent company shares, uses its settings and rates where it has none of its own, and keeps its own records apart."
+msgstr "Une société peut être la filiale d'une autre : elle a ce que partage sa société mère, utilise ses paramètres et ses taux là où elle n'en a pas, et garde ses propres enregistrements à part."
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.password_minlength"
+msgid "Shortest password"
+msgstr "Mot de passe le plus court"
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.password_minlength"
+msgid "How many characters a password has at the least. 8 or more."
+msgstr "Le nombre minimal de caractères d'un mot de passe. 8 ou plus."
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.session_days"
+msgid "Days a login lasts"
+msgstr "Durée d'une connexion en jours"
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.session_days"
+msgid "A login that is not used for this many days ends. Any use starts the count again."
+msgstr "Une connexion qui n'est pas utilisée pendant ce nombre de jours prend fin. Chaque utilisation relance le décompte."
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.two_factor_for"
+msgid "Two-factor login is required of"
+msgstr "La connexion à deux facteurs est exigée de"
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.two_factor_for"
+msgid "They set it up at their next login and reach nothing else before. Anybody may switch it on for themselves."
+msgstr "Ils la configurent à leur prochaine connexion et n'accèdent à rien d'autre avant. Chacun peut l'activer pour soi."
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.two_factor_for.nobody"
+msgid "Nobody"
+msgstr "Personne"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.two_factor_for.administrators"
+msgid "Administrators"
+msgstr "Administrateurs"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.two_factor_for.everyone"
+msgid "Everyone"
+msgstr "Tout le monde"
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.date_format"
+msgid "Dates"
+msgstr "Dates"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.date_format.mdy"
+msgid "12/31/2026"
+msgstr "12/31/2026"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.date_format.dmy"
+msgid "31/12/2026"
+msgstr "31/12/2026"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.date_format.dmy_dot"
+msgid "31.12.2026"
+msgstr "31.12.2026"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.date_format.iso"
+msgid "2026-12-31"
+msgstr "2026-12-31"
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.time_format"
+msgid "Times"
+msgstr "Heures"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.time_format.12"
+msgid "02:05:37 PM"
+msgstr "02:05:37 PM"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.time_format.24"
+msgid "14:05:37"
+msgstr "14:05:37"
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.number_format"
+msgid "Numbers"
+msgstr "Nombres"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.number_format.comma_dot"
+msgid "1,000.00"
+msgstr "1,000.00"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.number_format.dot_comma"
+msgid "1.000,00"
+msgstr "1.000,00"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.number_format.space_comma"
+msgid "1 000,00"
+msgstr "1 000,00"
+
+#: model res.config.settings
+msgctxt "res.config.settings,selection.number_format.apostrophe_dot"
+msgid "1'000.00"
+msgstr "1'000.00"
+
+#: model res.users.settings
+msgctxt "res.users.settings,model"
+msgid "User Settings"
+msgstr "Paramètres de l'utilisateur"
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.theme"
+msgid "Colours"
+msgstr "Couleurs"
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.theme"
+msgid "How the screens look, wherever you log in."
+msgstr "L'aspect des écrans, où que vous vous connectiez."
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.theme.dark"
+msgid "Dark"
+msgstr "Sombre"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.theme.light"
+msgid "Light"
+msgstr "Clair"
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.own_date_format"
+msgid "Dates"
+msgstr "Dates"
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.own_date_format"
+msgid "Empty: as your company has it."
+msgstr "Vide : comme votre société l'a choisi."
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_date_format.mdy"
+msgid "12/31/2026"
+msgstr "12/31/2026"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_date_format.dmy"
+msgid "31/12/2026"
+msgstr "31/12/2026"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_date_format.dmy_dot"
+msgid "31.12.2026"
+msgstr "31.12.2026"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_date_format.iso"
+msgid "2026-12-31"
+msgstr "2026-12-31"
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.own_time_format"
+msgid "Times"
+msgstr "Heures"
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.own_time_format"
+msgid "Empty: as your company has it."
+msgstr "Vide : comme votre société l'a choisi."
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_time_format.12"
+msgid "02:05:37 PM"
+msgstr "02:05:37 PM"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_time_format.24"
+msgid "14:05:37"
+msgstr "14:05:37"
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.own_number_format"
+msgid "Numbers"
+msgstr "Nombres"
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.own_number_format"
+msgid "Empty: as your company has it."
+msgstr "Vide : comme votre société l'a choisi."
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_number_format.comma_dot"
+msgid "1,000.00"
+msgstr "1,000.00"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_number_format.dot_comma"
+msgid "1.000,00"
+msgstr "1.000,00"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_number_format.space_comma"
+msgid "1 000,00"
+msgstr "1 000,00"
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.own_number_format.apostrophe_dot"
+msgid "1'000.00"
+msgstr "1'000.00"
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.tz"
+msgid "Time zone"
+msgstr "Fuseau horaire"
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.tz"
+msgid "Times are shown on this clock, such as America/Chicago. Empty: your browser's."
+msgstr "Les heures sont affichées selon cette horloge, par exemple America/Chicago. Vide : celle de votre navigateur."
+
+#: model ir.cron
+msgctxt "ir.cron,model"
+msgid "Scheduled Actions"
+msgstr "Actions planifiées"
+
+#: model ir.cron
+msgctxt "ir.cron,rule.check_strictly_positive_interval"
+msgid "The interval number must be a strictly positive number."
+msgstr "L'intervalle doit être un nombre strictement positif."
+
+#: model ir.cron
+msgctxt "ir.cron,field.name"
+msgid "Name"
+msgstr "Nom"
+
+#: model ir.cron
+msgctxt "ir.cron,field.model"
+msgid "Model"
+msgstr "Modèle"
+
+#: model ir.cron
+msgctxt "ir.cron,help.model"
+msgid "The model whose method is called, like 'sale.order'."
+msgstr "Le modèle dont la méthode est appelée, comme 'sale.order'."
+
+#: model ir.cron
+msgctxt "ir.cron,field.method"
+msgid "Method"
+msgstr "Méthode"
+
+#: model ir.cron
+msgctxt "ir.cron,help.method"
+msgid "The method to call, like '_cron_send_reminders'. It takes nothing and is called on the model."
+msgstr "La méthode à appeler, comme '_cron_send_reminders'. Elle ne prend rien et est appelée sur le modèle."
+
+#: model ir.cron
+msgctxt "ir.cron,field.interval_number"
+msgid "Repeat every"
+msgstr "Répéter tous les"
+
+#: model ir.cron
+msgctxt "ir.cron,field.interval_type"
+msgid "Interval Unit"
+msgstr "Unité d'intervalle"
+
+#: model ir.cron
+msgctxt "ir.cron,selection.interval_type.minutes"
+msgid "Minutes"
+msgstr "Minutes"
+
+#: model ir.cron
+msgctxt "ir.cron,selection.interval_type.hours"
+msgid "Hours"
+msgstr "Heures"
+
+#: model ir.cron
+msgctxt "ir.cron,selection.interval_type.days"
+msgid "Days"
+msgstr "Jours"
+
+#: model ir.cron
+msgctxt "ir.cron,selection.interval_type.weeks"
+msgid "Weeks"
+msgstr "Semaines"
+
+#: model ir.cron
+msgctxt "ir.cron,selection.interval_type.months"
+msgid "Months"
+msgstr "Mois"
+
+#: model ir.cron
+msgctxt "ir.cron,field.nextcall"
+msgid "Next Execution Date"
+msgstr "Date de la prochaine exécution"
+
+#: model ir.cron
+msgctxt "ir.cron,field.lastcall"
+msgid "Last Execution Date"
+msgstr "Date de la dernière exécution"
+
+#: model ir.cron
+msgctxt "ir.cron,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.cron
+msgctxt "ir.cron,field.priority"
+msgid "Priority"
+msgstr "Priorité"
+
+#: model ir.cron
+msgctxt "ir.cron,help.priority"
+msgid "Jobs due at the same time run lowest number first."
+msgstr "Les tâches prévues au même moment s'exécutent dans l'ordre de ce nombre, le plus petit d'abord."
+
+#: model ir.cron
+msgctxt "ir.cron,field.failure_count"
+msgid "Failure Count"
+msgstr "Nombre d'échecs"
+
+#: model ir.cron
+msgctxt "ir.cron,help.failure_count"
+msgid "How many times in a row the job failed."
+msgstr "Combien de fois de suite la tâche a échoué."
+
+#: model ir.cron
+msgctxt "ir.cron,field.last_error"
+msgid "Last Error"
+msgstr "Dernière erreur"
+
+#: model ir.cron
+msgctxt "ir.cron,help.last_error"
+msgid "What went wrong the last time the job failed."
+msgstr "Ce qui n'a pas marché la dernière fois que la tâche a échoué."
+
+#: model ir.cron
+msgctxt "ir.cron,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.cron
+msgctxt "ir.cron,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.cron
+msgctxt "ir.cron,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.cron
+msgctxt "ir.cron,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,model"
+msgid "View"
+msgstr "Vue"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.name"
+msgid "View Name"
+msgstr "Nom de la vue"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.model"
+msgid "Model"
+msgstr "Modèle"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.key"
+msgid "Key"
+msgstr "Clé"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.priority"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.type"
+msgid "View Type"
+msgstr "Type de vue"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,help.type"
+msgid "Taken from the view's outermost element when it is not given."
+msgstr "Repris de l'élément extérieur de la vue quand il n'est pas donné."
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.list"
+msgid "List"
+msgstr "Liste"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.form"
+msgid "Form"
+msgstr "Formulaire"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.search"
+msgid "Search"
+msgstr "Recherche"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.kanban"
+msgid "Kanban"
+msgstr "Kanban"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.graph"
+msgid "Graph"
+msgstr "Graphique"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.pivot"
+msgid "Pivot"
+msgstr "Tableau croisé"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.calendar"
+msgid "Calendar"
+msgstr "Calendrier"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.gantt"
+msgid "Gantt"
+msgstr "Gantt"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.type.activity"
+msgid "Activity"
+msgstr "Activité"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.arch_db"
+msgid "Arch Blob"
+msgstr "Architecture en base"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.arch"
+msgid "View Architecture"
+msgstr "Architecture de la vue"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.inherit_id"
+msgid "Inherited View"
+msgstr "Vue héritée"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.inherit_children_ids"
+msgid "Views which inherit from this one"
+msgstr "Vues qui héritent de celle-ci"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.mode"
+msgid "View inheritance mode"
+msgstr "Mode d'héritage de la vue"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,help.mode"
+msgid "Left empty, a view with an inherited view changes that view (extension), and one without stands on its own (primary). 'primary' on a view with an inherited view makes a new view of its own out of the other."
+msgstr "Laissé vide, une vue qui hérite d'une autre la modifie (extension), et une vue qui n'hérite de rien tient seule (primary). 'primary' sur une vue qui hérite d'une autre en fait une nouvelle vue à part."
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.mode.primary"
+msgid "Base view"
+msgstr "Vue de base"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,selection.mode.extension"
+msgid "Extension View"
+msgstr "Vue d'extension"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.ui.view
+msgctxt "ir.ui.view,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,model"
+msgid "Action Window"
+msgstr "Action de fenêtre"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.name"
+msgid "Action Name"
+msgstr "Nom de l'action"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.type"
+msgid "Type"
+msgstr "Type"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.res_model"
+msgid "Destination Model"
+msgstr "Modèle de destination"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.res_model"
+msgid "Model name of the object to open in the view window"
+msgstr "Nom du modèle à ouvrir dans la fenêtre"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.view_mode"
+msgid "View Mode"
+msgstr "Mode de vue"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.view_mode"
+msgid "The kinds of view to offer, first one first, separated by commas: list,form,kanban"
+msgstr "Les types de vue proposés, le premier d'abord, séparés par des virgules : list,form,kanban"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.view_id"
+msgid "View Ref."
+msgstr "Réf. de la vue"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.search_view_id"
+msgid "Search View Ref."
+msgstr "Réf. de la vue de recherche"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.domain"
+msgid "Domain Value"
+msgstr "Valeur du domaine"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.domain"
+msgid "Which records to show, written as in Odoo: [('state', '=', 'draft')]"
+msgstr "Les enregistrements à montrer, écrits comme dans Odoo : [('state', '=', 'draft')]"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.context"
+msgid "Context Value"
+msgstr "Valeur du contexte"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.context"
+msgid "Context values for the views, written as in Odoo: {'default_state': 'draft'}"
+msgstr "Valeurs de contexte pour les vues, écrites comme dans Odoo : {'default_state': 'draft'}"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.res_id"
+msgid "Record ID"
+msgstr "ID de l'enregistrement"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.res_id"
+msgid "The record to open when the action shows a form only"
+msgstr "L'enregistrement à ouvrir quand l'action ne montre qu'un formulaire"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.target"
+msgid "Target Window"
+msgstr "Fenêtre cible"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,selection.target.current"
+msgid "Current Window"
+msgstr "Fenêtre actuelle"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,selection.target.new"
+msgid "New Window"
+msgstr "Nouvelle fenêtre"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,selection.target.fullscreen"
+msgid "Full Screen"
+msgstr "Plein écran"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,selection.target.main"
+msgid "Main action of Current Window"
+msgstr "Action principale de la fenêtre actuelle"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.limit"
+msgid "Limit"
+msgstr "Limite"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.limit"
+msgid "Default limit for the list view"
+msgstr "Limite par défaut de la vue liste"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.help"
+msgid "Action Description"
+msgstr "Description de l'action"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,help.help"
+msgid "What the screen shows when there is nothing to list yet"
+msgstr "Ce que montre l'écran quand il n'y a encore rien à lister"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,model"
+msgid "Menu"
+msgstr "Menu"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.name"
+msgid "Menu"
+msgstr "Menu"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.active"
+msgid "Active"
+msgstr "Actif"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.sequence"
+msgid "Sequence"
+msgstr "Séquence"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.parent_id"
+msgid "Parent Menu"
+msgstr "Menu parent"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.child_id"
+msgid "Child IDs"
+msgstr "ID des sous-menus"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.web_icon"
+msgid "Web Icon File"
+msgstr "Fichier de l'icône web"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.action"
+msgid "Action"
+msgstr "Action"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.group_ids"
+msgid "Groups"
+msgstr "Groupes"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.create_date"
+msgid "Created on"
+msgstr "Créé le"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.write_date"
+msgid "Last Updated on"
+msgstr "Dernière modification le"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.create_uid"
+msgid "Created by"
+msgstr "Créé par"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,field.write_uid"
+msgid "Last Updated by"
+msgstr "Dernière modification par"
+
+#: model res.users
+msgctxt "res.users,view.User"
+msgid "User"
+msgstr "Utilisateur"
+
+#: model res.users
+msgctxt "res.users,view.Ada Lovelace"
+msgid "Ada Lovelace"
+msgstr "Ada Lovelace"
+
+#: model res.users
+msgctxt "res.users,view.ada"
+msgid "ada"
+msgstr "ada"
+
+#: model res.users
+msgctxt "res.users,view.name@example.com"
+msgid "name@example.com"
+msgstr "nom@exemple.com"
+
+#: model res.users
+msgctxt "res.users,view.Works in"
+msgid "Works in"
+msgstr "Travaille dans"
+
+#: model res.users
+msgctxt "res.users,view.Starts in"
+msgid "Starts in"
+msgstr "Commence dans"
+
+#: model res.users
+msgctxt "res.users,view.Roles"
+msgid "Roles"
+msgstr "Rôles"
+
+#: model res.users
+msgctxt "res.users,view.Roles that count in some companies only"
+msgid "Roles that count in some companies only"
+msgstr "Rôles qui ne comptent que dans certaines sociétés"
+
+#: model res.users
+msgctxt "res.users,view.Role"
+msgid "Role"
+msgstr "Rôle"
+
+#: model res.users
+msgctxt "res.users,view.Counts in"
+msgid "Counts in"
+msgstr "Compte dans"
+
+#: model res.users
+msgctxt "res.users,view.Password and keys"
+msgid "Password and keys"
+msgstr "Mot de passe et clés"
+
+#: model res.users
+msgctxt "res.users,view.Archived"
+msgid "Archived"
+msgstr "Archivé"
+
+#: model res.groups
+msgctxt "res.groups,view.Role"
+msgid "Role"
+msgstr "Rôle"
+
+#: model res.groups
+msgctxt "res.groups,view.What it is for"
+msgid "What it is for"
+msgstr "À quoi il sert"
+
+#: model res.groups
+msgctxt "res.groups,view.Built on"
+msgid "Built on"
+msgstr "Repose sur"
+
+#: model res.groups
+msgctxt "res.groups,view.People who hold it"
+msgid "People who hold it"
+msgstr "Personnes qui l'ont"
+
+#: model res.groups
+msgctxt "res.groups,view.People for whom it counts in some companies only"
+msgid "People for whom it counts in some companies only"
+msgstr "Personnes pour qui il ne compte que dans certaines sociétés"
+
+#: model res.groups
+msgctxt "res.groups,view.Counts in"
+msgid "Counts in"
+msgstr "Compte dans"
+
+#: model res.groups
+msgctxt "res.groups,view.What it may do"
+msgid "What it may do"
+msgstr "Ce qu'il peut faire"
+
+#: model res.groups
+msgctxt "res.groups,view.App"
+msgid "App"
+msgstr "Application"
+
+#: model res.company
+msgctxt "res.company,view.Company"
+msgid "Company"
+msgstr "Société"
+
+#: model res.company
+msgctxt "res.company,view.e.g. Northwind Ltd"
+msgid "e.g. Northwind Ltd"
+msgstr "p. ex. Northwind SARL"
+
+#: model res.company
+msgctxt "res.company,view.Nobody's branch"
+msgid "Nobody's branch"
+msgstr "La filiale de personne"
+
+#: model res.company
+msgctxt "res.company,view.Users"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model res.company
+msgctxt "res.company,view.Nobody works here yet"
+msgid "Nobody works here yet"
+msgstr "Personne ne travaille encore ici"
+
+#: model res.company
+msgctxt "res.company,view.Branches"
+msgid "Branches"
+msgstr "Filiales"
+
+#: model res.company
+msgctxt "res.company,view.Archived"
+msgid "Archived"
+msgstr "Archivé"
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Settings"
+msgid "Settings"
+msgstr "Paramètres"
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.General Settings"
+msgid "General Settings"
+msgstr "Paramètres généraux"
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Companies"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Users"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Dates and numbers"
+msgid "Dates and numbers"
+msgstr "Dates et nombres"
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Preferences"
+msgid "Preferences"
+msgstr "Préférences"
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Look"
+msgid "Look"
+msgstr "Aspect"
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Dates and numbers"
+msgid "Dates and numbers"
+msgstr "Dates et nombres"
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.America/Chicago"
+msgid "America/Chicago"
+msgstr "America/Chicago"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,base.action_general_configuration"
+msgid "Settings"
+msgstr "Paramètres"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,base.action_res_users"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,base.action_res_groups"
+msgid "Roles"
+msgstr "Rôles"
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,base.action_res_company"
+msgid "Companies"
+msgstr "Sociétés"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,base.menu_administration"
+msgid "Settings"
+msgstr "Paramètres"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,base.menu_config"
+msgid "General Settings"
+msgstr "Paramètres généraux"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,base.menu_action_res_users"
+msgid "Users"
+msgstr "Utilisateurs"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,base.menu_action_res_groups"
+msgid "Roles"
+msgstr "Rôles"
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,base.menu_action_res_company"
+msgid "Companies"
+msgstr "Sociétés"

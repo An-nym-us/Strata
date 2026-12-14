@@ -51,9 +51,9 @@ namespace Strata::Core::Sheets
 		// Text as XML holds it; characters XML has no way to say are left out.
 		void PutXml(std::string& Out, std::string_view Text)
 		{
-			for (const char Ch : Text)
+			for (const char Character : Text)
 			{
-				switch (Ch)
+				switch (Character)
 				{
 					case '&':
 						Out += "&amp;";
@@ -71,9 +71,9 @@ namespace Strata::Core::Sheets
 						Out += "&#13;";
 						break;
 					default:
-						if (static_cast<unsigned char>(Ch) >= 0x20 || Ch == '\t' || Ch == '\n')
+						if (static_cast<unsigned char>(Character) >= 0x20 || Character == '\t' || Character == '\n')
 						{
-							Out += Ch;
+							Out += Character;
 						}
 				}
 			}
@@ -96,14 +96,14 @@ namespace Strata::Core::Sheets
 		{
 			std::string Out;
 			size_t Characters = 0;
-			for (const char Ch : Title)
+			for (const char Character : Title)
 			{
-				const bool bStarts = (static_cast<unsigned char>(Ch) & 0xC0) != 0x80;
+				const bool bStarts = (static_cast<unsigned char>(Character) & 0xC0) != 0x80;
 				if (bStarts && ++Characters > 31)
 				{
 					break;
 				}
-				Out += std::string_view("[]:*?/\\'").find(Ch) == std::string_view::npos ? Ch : ' ';
+				Out += std::string_view("[]:*?/\\'").find(Character) == std::string_view::npos ? Character : ' ';
 			}
 			return Out.empty() ? "Sheet1" : Out;
 		}
@@ -197,7 +197,7 @@ namespace Strata::Core::Sheets
 		{
 			throw FError(NSLOCTEXT("Sheets", "TooBig", "This workbook is too large to read in one go; split it into several files."));
 		}
-		[[noreturn]] void Damaged()
+		[[noreturn]] void RefuseDamagedFile()
 		{
 			throw FError(NSLOCTEXT("Sheets", "Damaged", "This workbook is damaged: a part of it cannot be unpacked."));
 		}
@@ -235,7 +235,7 @@ namespace Strata::Core::Sheets
 				Out.resize(static_cast<size_t>(Stat.m_uncomp_size));
 				if (!mz_zip_reader_extract_to_mem(&Zip, static_cast<mz_uint>(Index), Out.data(), Out.size(), 0))
 				{
-					Damaged();
+					RefuseDamagedFile();
 				}
 				return true;
 			}
@@ -245,14 +245,14 @@ namespace Strata::Core::Sheets
 				std::string Text;
 				pugi::xml_document Document;
 				const bool bThere = Part(Name, Text);
-				if (std::count_if(Text.begin(), Text.end(), [](char Ch)
-				{ return Ch == '<' || Ch == '='; }) > static_cast<ptrdiff_t>(MostMarks)) // untested (> as >=): one mark more or less of a million
+				if (std::count_if(Text.begin(), Text.end(), [](char Character)
+				{ return Character == '<' || Character == '='; }) > static_cast<ptrdiff_t>(MostMarks)) // untested (> as >=): one mark more or less of a million
 				{
 					TooBig();
 				}
 				if (bThere && !Document.load_buffer(Text.data(), Text.size(), pugi::parse_default | pugi::parse_ws_pcdata_single))
 				{
-					Damaged();
+					RefuseDamagedFile();
 				}
 				return Document;
 			}
@@ -295,20 +295,20 @@ namespace Strata::Core::Sheets
 			char Closes = 0;
 			for (size_t At = 0; At < Code.size(); ++At)
 			{
-				const char Ch = Code[At];
+				const char Character = Code[At];
 				if (Closes)
 				{
-					Closes = Ch == Closes ? char(0) : Closes;
+					Closes = Character == Closes ? char(0) : Closes;
 				}
-				else if (Ch == '"' || Ch == '[')
+				else if (Character == '"' || Character == '[')
 				{
-					Closes = Ch == '[' ? ']' : '"';
+					Closes = Character == '[' ? ']' : '"';
 				}
-				else if (Ch == '\\' || Ch == '_' || Ch == '*')
+				else if (Character == '\\' || Character == '_' || Character == '*')
 				{
 					++At; // the next one is shown as it is
 				}
-				else if (std::string_view("dmyhsDMYHS").find(Ch) != std::string_view::npos)
+				else if (std::string_view("dmyhsDMYHS").find(Character) != std::string_view::npos)
 				{
 					return true;
 				}
@@ -345,8 +345,8 @@ namespace Strata::Core::Sheets
 			{
 				Column = Column * 26 + static_cast<size_t>(Name[At] - 'A') + 1;
 			}
-			const auto [End, Err] = std::from_chars(Name.data() + At, Name.data() + Name.size(), Row);
-			if (Column == 0 || Column > MostColumns || Err != std::errc() || End != Name.data() + Name.size() || Row == 0 || Row > MostRows) // untested (without "Err != std::errc()"): a number too large is left 0, which is refused beside it
+			const auto [End, ErrorText] = std::from_chars(Name.data() + At, Name.data() + Name.size(), Row);
+			if (Column == 0 || Column > MostColumns || ErrorText != std::errc() || End != Name.data() + Name.size() || Row == 0 || Row > MostRows) // untested (without "ErrorText != std::errc()"): a number too large is left 0, which is refused beside it
 			{
 				return std::nullopt;
 			}
@@ -358,8 +358,8 @@ namespace Strata::Core::Sheets
 		bool NumberIn(std::string& Text, bool bMoment, int64_t From)
 		{
 			double Value = 0;
-			const auto [End, Err] = std::from_chars(Text.data(), Text.data() + Text.size(), Value);
-			if (Err != std::errc() || End != Text.data() + Text.size() || !std::isfinite(Value))
+			const auto [End, ErrorText] = std::from_chars(Text.data(), Text.data() + Text.size(), Value);
+			if (ErrorText != std::errc() || End != Text.data() + Text.size() || !std::isfinite(Value))
 			{
 				return false;
 			}
@@ -426,7 +426,7 @@ namespace Strata::Core::Sheets
 				const size_t Row = Said > 0 ? Said - 1 : Out.Rows.size(); // a row without a number follows the one before
 				if (Row >= MostRows || Row < Out.Rows.size())
 				{
-					Damaged();
+					RefuseDamagedFile();
 				}
 				std::vector<std::string> Values;
 				std::vector<bool> Numbers;
@@ -485,13 +485,13 @@ namespace Strata::Core::Sheets
 
 #ifdef _WIN32
 		// A text of some code page as Windows' own calls take it, and back as UTF-8.
-		std::wstring Wide(std::string_view Bytes, unsigned CodePage)
+		std::wstring ToWindowsText(std::string_view Bytes, unsigned CodePage)
 		{
 			std::wstring Out(Bytes.size(), L'\0'); // never more characters than bytes
 			Out.resize(Bytes.empty() ? 0 : static_cast<size_t>(std::max(0, MultiByteToWideChar(CodePage, 0, Bytes.data(), static_cast<int>(Bytes.size()), Out.data(), static_cast<int>(Out.size())))));
 			return Out;
 		}
-		std::string Utf8(const std::wstring& Text)
+		std::string FromWindowsText(const std::wstring& Text)
 		{
 			std::string Out(Text.size() * 3, '\0');
 			Out.resize(Text.empty() ? 0 : static_cast<size_t>(std::max(0, WideCharToMultiByte(CP_UTF8, 0, Text.data(), static_cast<int>(Text.size()), Out.data(), static_cast<int>(Out.size()), nullptr, nullptr))));
@@ -510,7 +510,7 @@ namespace Strata::Core::Sheets
 #ifdef _WIN32
 			if (!bLittle && !bBig)
 			{
-				return Utf8(Wide(Bytes, 1252));
+				return FromWindowsText(ToWindowsText(Bytes, 1252));
 			}
 			std::wstring Text;
 			for (size_t At = 2; At + 1 < Bytes.size(); At += 2)
@@ -518,7 +518,7 @@ namespace Strata::Core::Sheets
 				const unsigned First = static_cast<unsigned char>(Bytes[At]), Second = static_cast<unsigned char>(Bytes[At + 1]);
 				Text += static_cast<wchar_t>(bLittle ? First | Second << 8 : Second | First << 8);
 			}
-			return Utf8(Text);
+			return FromWindowsText(Text);
 #else
 			std::string Out;
 			const iconv_t Converter = iconv_open("UTF-8", bLittle || bBig ? "UTF-16" : "WINDOWS-1252");
@@ -545,24 +545,24 @@ namespace Strata::Core::Sheets
 			size_t Lines = 0;
 			for (size_t At = 0; At < Text.size() && Lines < 10; ++At)
 			{
-				const char Ch = Text[At];
+				const char Character = Text[At];
 				if (Text.substr(At).starts_with("\"\""))
 				{
 					++At; // two of them are one that belongs to the text, or a text with nothing in it
 					continue;
 				}
-				bQuoted = Ch == '"' ? !bQuoted && bStarts : bQuoted;
-				bStarts = std::string_view(",;\t|\n").find(Ch) != std::string_view::npos;
+				bQuoted = Character == '"' ? !bQuoted && bStarts : bQuoted;
+				bStarts = std::string_view(",;\t|\n").find(Character) != std::string_view::npos;
 				if (!bQuoted)
 				{
-					Lines += Ch == '\n' ? 1 : 0;
-					Seen[Ch] += 1;
+					Lines += Character == '\n' ? 1 : 0;
+					Seen[Character] += 1;
 				}
 			}
 			char Best = ',';
-			for (const char Ch : {';', '\t', '|'})
+			for (const char Character : {';', '\t', '|'})
 			{
-				Best = Seen[Ch] > Seen[Best] || (Best == ',' && Seen[Ch] > 0 && Seen[Ch] == Seen[Best]) ? Ch : Best;
+				Best = Seen[Character] > Seen[Best] || (Best == ',' && Seen[Character] > 0 && Seen[Character] == Seen[Best]) ? Character : Best;
 			}
 			return Best;
 		}
@@ -581,24 +581,24 @@ namespace Strata::Core::Sheets
 	bool SameWord(std::string_view One, std::string_view Other)
 	{
 #ifdef _WIN32
-		const std::wstring First = Wide(One, CP_UTF8), Second = Wide(Other, CP_UTF8);
+		const std::wstring First = ToWindowsText(One, CP_UTF8), Second = ToWindowsText(Other, CP_UTF8);
 		return CompareStringOrdinal(First.data(), static_cast<int>(First.size()), Second.data(), static_cast<int>(Second.size()), TRUE) == CSTR_EQUAL;
 #else
-		static const locale_t Utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+		static const locale_t FromWindowsText = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
 		const auto Small = [](std::string_view Text)
 		{
 			std::wstring Out;
 			std::mbstate_t State{};
-			const locale_t Before = uselocale(Utf8);
+			const locale_t Before = uselocale(FromWindowsText);
 			for (size_t At = 0; At < Text.size();)
 			{
-				wchar_t Ch = 0;
-				const size_t Took = std::mbrtowc(&Ch, Text.data() + At, Text.size() - At, &State);
+				wchar_t Character = 0;
+				const size_t Took = std::mbrtowc(&Character, Text.data() + At, Text.size() - At, &State);
 				if (Took == 0 || Took > Text.size())
 				{
 					break;
 				}
-				Out += static_cast<wchar_t>(std::towlower(static_cast<std::wint_t>(Ch)));
+				Out += static_cast<wchar_t>(std::towlower(static_cast<std::wint_t>(Character)));
 				At += Took;
 			}
 			uselocale(Before);
@@ -657,9 +657,9 @@ namespace Strata::Core::Sheets
 					continue;
 				}
 				Out += '"';
-				for (const char Ch : Text)
+				for (const char Character : Text)
 				{
-					Out += Ch == '"' ? "\"\"" : std::string(1, Ch);
+					Out += Character == '"' ? "\"\"" : std::string(1, Character);
 				}
 				Out += '"';
 			}

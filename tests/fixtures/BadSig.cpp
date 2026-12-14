@@ -4,6 +4,7 @@
 
 using namespace Strata;
 
+inline TMethod<void()> OnlyHere{"_badsig_only_here"};
 inline TMethod<int64_t()> Greeting{"greeting"}; // contacts declares it as returning text
 
 void StrataAppFiles(Strata::FApp&);

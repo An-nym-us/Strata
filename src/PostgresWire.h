@@ -53,8 +53,8 @@ namespace Strata::Core::Wire
 				return std::to_string(Value.IntValue);
 			case ST_FLOAT:
 			{ // the shortest text that names this very number: 0.1 is kept as 0.1 in a numeric column
-				char Buf[40];
-				return std::string(Buf, std::to_chars(Buf, Buf + sizeof Buf, Value.FloatValue).ptr);
+				char Buffer[40];
+				return std::string(Buffer, std::to_chars(Buffer, Buffer + sizeof Buffer, Value.FloatValue).ptr);
 			}
 			case ST_DATE:
 				return FDateValue{Value.IntValue}.ToString();

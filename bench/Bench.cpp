@@ -121,13 +121,13 @@ static double NsPer(uint64_t Count, F&& Body)
 	double Best = 1e300;
 	for (int Round = 0; Round < 5; ++Round)
 	{
-		auto T0 = std::chrono::steady_clock::now();
+		auto StartedAt = std::chrono::steady_clock::now();
 		Body(Count);
-		auto T1 = std::chrono::steady_clock::now();
-		double Ns = std::chrono::duration<double, std::nano>(T1 - T0).count() / static_cast<double>(Count);
-		if (Ns < Best)
+		auto EndedAt = std::chrono::steady_clock::now();
+		double Nanoseconds = std::chrono::duration<double, std::nano>(EndedAt - StartedAt).count() / static_cast<double>(Count);
+		if (Nanoseconds < Best)
 		{
-			Best = Ns;
+			Best = Nanoseconds;
 		}
 	}
 	return Best;
@@ -138,55 +138,55 @@ static volatile double GFsink;
 
 int main()
 {
-	std::string Err;
+	std::string ErrorText;
 	for (st_entry_fn Entry : {&BenchOne, &BenchTwo, &BenchThree})
 	{
-		if (!Host::RegisterStatic(Entry, Err))
+		if (!Host::RegisterStatic(Entry, ErrorText))
 		{
-			std::printf("register: %s\n", Err.c_str());
+			std::printf("register: %s\n", ErrorText.c_str());
 			return 1;
 		}
 	}
-	if (!Host::Install({"bench1"}, Err))
+	if (!Host::Install({"bench1"}, ErrorText))
 	{
-		std::printf("install: %s\n", Err.c_str());
+		std::printf("install: %s\n", ErrorText.c_str());
 		return 1;
 	}
-	auto E1 = Host::NewEnv(); // keeps the classes it was opened with: one implementation
-	if (!Host::Install({"bench3"}, Err))
+	auto EnvOfOneClass = Host::NewEnv(); // keeps the classes it was opened with: one implementation
+	if (!Host::Install({"bench3"}, ErrorText))
 	{
-		std::printf("install: %s\n", Err.c_str());
+		std::printf("install: %s\n", ErrorText.c_str());
 		return 1;
 	}
-	auto E3 = Host::NewEnv(); // three implementations chained by super
-	FEnv Env1(E1.get()), Env3(E3.get());
-	FRecordset R1 = Base::Create(Env1["bench.item"], Env1.Vals({{"name", "x"}}));
-	FRecordset R3 = Base::Create(Env3["bench.item"], Env3.Vals({{"name", "x"}}));
-	auto V1 = MakeVirtual(1);
-	auto V3 = MakeVirtual(3);
+	auto EnvOfThreeClasses = Host::NewEnv(); // three implementations chained by super
+	FEnv BenchEnv(EnvOfOneClass.get()), Env3(EnvOfThreeClasses.get());
+	FRecordset RecordOfOneClass = Base::Create(BenchEnv["bench.item"], BenchEnv.Vals({{"name", "x"}}));
+	FRecordset RecordOfThreeClasses = Base::Create(Env3["bench.item"], Env3.Vals({{"name", "x"}}));
+	auto VirtualOfOneClass = MakeVirtual(1);
+	auto VirtualOfThreeClasses = MakeVirtual(3);
 
-	const uint64_t N = 20'000'000;
-	std::printf("method calls (best of 5, %llu calls each)\n", static_cast<unsigned long long>(N));
+	const uint64_t CallCount = 20'000'000;
+	std::printf("method calls (best of 5, %llu calls each)\n", static_cast<unsigned long long>(CallCount));
 	double Elapsed;
-	Elapsed = NsPer(N, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = V1->Bump(Value);
+	Elapsed = NsPer(CallCount, [&](uint64_t Count)
+	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = VirtualOfOneClass->Bump(Value);
 } GSink = Value; });
 	std::printf("  C++ virtual call                         %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(N, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(R1, Value);
+	Elapsed = NsPer(CallCount, [&](uint64_t Count)
+	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(RecordOfOneClass, Value);
 } GSink = Value; });
 	std::printf("  Strata method, one implementation        %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(N, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = V3->Bump(Value);
+	Elapsed = NsPer(CallCount, [&](uint64_t Count)
+	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = VirtualOfThreeClasses->Bump(Value);
 } GSink = Value; });
 	std::printf("  C++ virtual, 3 levels calling the base   %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(N, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(R3, Value);
+	Elapsed = NsPer(CallCount, [&](uint64_t Count)
+	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(RecordOfThreeClasses, Value);
 } GSink = Value; });
 	std::printf("  Strata method, 3 apps chained by super   %7.2f ns\n", Elapsed);
 	{
 		FBenchThing Thing = Cast<FBenchThing>(Base::Create(Env3["bench.thing"], Env3.Vals({{"name", "x"}})));
-		Elapsed = NsPer(N, [&](uint64_t Count)
+		Elapsed = NsPer(CallCount, [&](uint64_t Count)
 		{
 			int64_t Value = 0;
 			for (uint64_t Index = 0; Index < Count; ++Index)
@@ -196,8 +196,8 @@ int main()
 			GSink = Value;
 		});
 		std::printf("  the same, written as 3 model classes     %7.2f ns\n", Elapsed);
-		FBenchThing Single = Cast<FBenchThing>(Base::Create(Env1["bench.thing"], Env1.Vals({{"name", "x"}})));
-		Elapsed = NsPer(N, [&](uint64_t Count)
+		FBenchThing Single = Cast<FBenchThing>(Base::Create(BenchEnv["bench.thing"], BenchEnv.Vals({{"name", "x"}})));
+		Elapsed = NsPer(CallCount, [&](uint64_t Count)
 		{
 			int64_t Value = 0;
 			for (uint64_t Index = 0; Index < Count; ++Index)
@@ -208,45 +208,45 @@ int main()
 		});
 		std::printf("  model class method, one implementation   %7.2f ns\n", Elapsed);
 	}
-	Elapsed = NsPer(N / 10, [&](uint64_t Count)
+	Elapsed = NsPer(CallCount / 10, [&](uint64_t Count)
 	{
 		int64_t Value = 0;
 		for (uint64_t Index = 0; Index < Count; ++Index)
 		{
-			Value = R1.CallDynamic("bench_bump", {FValue(Value)}).AsInt();
+			Value = RecordOfOneClass.CallDynamic("bench_bump", {FValue(Value)}).AsInt();
 		}
 		GSink = Value;
 	});
 	std::printf("  Strata call by name (dynamic arguments)  %7.2f ns\n", Elapsed);
 
-	const uint32_t R = 200'000;
-	auto T0 = std::chrono::steady_clock::now();
+	const uint32_t RecordCount = 200'000;
+	auto StartedAt = std::chrono::steady_clock::now();
 	std::vector<st_id> Ids;
 	std::vector<double> Plain;
-	for (uint32_t Index = 0; Index < R; ++Index)
+	for (uint32_t Index = 0; Index < RecordCount; ++Index)
 	{
-		FVals Vals = Env1.Vals();
+		FVals Vals = BenchEnv.Vals();
 		Vals.Set(BenchKeys::Amount, static_cast<double>(Index % 100));
-		Ids.push_back(Base::Create(Env1["bench.item"], Vals).Id());
+		Ids.push_back(Base::Create(BenchEnv["bench.item"], Vals).Id());
 		Plain.push_back(static_cast<double>(Index % 100));
 	}
-	double CreateNs = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - T0).count() / R;
-	FRecordset All = Env1["bench.item"].Browse(Ids.data(), R);
+	double CreateNs = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - StartedAt).count() / RecordCount;
+	FRecordset All = BenchEnv["bench.item"].Browse(Ids.data(), RecordCount);
 
-	std::printf("\nfield access over %u records\n", R);
+	std::printf("\nfield access over %u records\n", RecordCount);
 	std::printf("  create one record (in-memory store)      %7.1f ns\n", CreateNs);
-	Elapsed = NsPer(R, [&](uint64_t Count)
+	Elapsed = NsPer(RecordCount, [&](uint64_t Count)
 	{ double Sum = 0; for (uint32_t Index = 0; Index < Count; ++Index){ Sum += All[Index].Get(BenchKeys::Amount);
 } GFsink = Sum; });
 	std::printf("  read one field of one record             %7.2f ns\n", Elapsed);
 	{
-		FBenchThing Things = Cast<FBenchThing>(Env1["bench.thing"]);
-		for (uint32_t Index = 0; Index < R; ++Index)
+		FBenchThing Things = Cast<FBenchThing>(BenchEnv["bench.thing"]);
+		for (uint32_t Index = 0; Index < RecordCount; ++Index)
 		{
 			Things.Create({{"amount", static_cast<double>(Index % 100)}});
 		}
 		FBenchThing Found = Things.Search(FDomain{});
-		Elapsed = NsPer(R, [&](uint64_t)
+		Elapsed = NsPer(RecordCount, [&](uint64_t)
 		{
 			double Sum = 0;
 			for (FBenchThing& Thing : Found)
@@ -257,10 +257,10 @@ int main()
 		});
 		std::printf("  the same, as  Thing.Amount  in a loop    %7.2f ns\n", Elapsed);
 	}
-	Elapsed = NsPer(R, [&](uint64_t)
+	Elapsed = NsPer(RecordCount, [&](uint64_t)
 	{ GFsink = All.Sum(BenchKeys::Amount); });
 	std::printf("  sum a field over the recordset, per row  %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(R, [&](uint64_t Count)
+	Elapsed = NsPer(RecordCount, [&](uint64_t Count)
 	{ double Sum = 0; const double* Ptr = Plain.data(); for (uint32_t Index = 0; Index < Count; ++Index){ Sum += Ptr[Index];
 } GFsink = Sum; });
 	std::printf("  sum a plain std::vector<double>, per row %7.2f ns\n", Elapsed);

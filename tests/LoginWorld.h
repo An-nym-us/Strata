@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Harness.h"
+#include <mutex>
 
 inline const char* const SalPw = "sal's own password";
 inline const char* const NiaPw = "nia's own password";
@@ -31,6 +32,11 @@ inline Strata::Server::FHeaders With(const std::string& Token)
 {
 	return Strata::Server::FHeaders{{"Cookie", "session_id=" + Token}};
 }
+// The token such headers carry.
+inline std::string TokenOf(const Strata::Server::FHeaders& Who)
+{
+	return Who.empty() ? std::string() : Who[0].second.substr(Who[0].second.find('=') + 1);
+}
 // The answer to a login.
 inline Strata::Server::FReply In(const std::string& Login, const std::string& Password, const Strata::Server::FHeaders& Headers = {})
 {
@@ -51,6 +57,7 @@ struct FLoginWorld
 	st_id Partner = 0, Company = 0;
 	double Time = 1000;        // the slowdown's clock is the tests': a wait is noted and passes at once
 	std::vector<double> Waits; // what it made callers wait
+	std::mutex ClockMutex;     // some tests log in on several threads
 
 	explicit FLoginWorld(bool bAdminKnown = true, const FStrings& Apps = {"sale", "thide"})
 	{
@@ -101,9 +108,12 @@ struct FLoginWorld
 	{
 		Waits.clear();
 		Strata::Core::Auth::SetClock([this]
-		{ return Time; },
-		                             [this](double Wait)
 		{
+			std::lock_guard Lock(ClockMutex);
+			return Time;
+		}, [this](double Wait)
+		{
+			std::lock_guard Lock(ClockMutex);
 			Waits.push_back(Wait);
 			Time += Wait;
 		}, Most);

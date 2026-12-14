@@ -1,5 +1,6 @@
 // What apps ship besides code: data files, upgrades, sequences, jobs, texts, views, menus and actions.
 #include "Harness.h"
+#include "PythonText.h"
 
 using namespace Strata;
 
@@ -212,8 +213,8 @@ static constexpr std::string_view TDataViews = R"xml(<?xml version="1.0" encodin
 		<field name="domain">[('size', '&gt;', 0)]</field>
 		<field name="context">{'default_kind': 'core'}</field>
 	</record>
-	<menuitem id="menu_root" name="Teams" sequence="5">
-		<menuitem id="menu_teams" action="action_teams" sequence="1"/>
+	<menuitem id="menu_root" name="Teams" sequence="5" web_icon="tdata,static/icon.svg">
+		<menuitem id="menu_teams" action="action_teams" sequence="1" web_icon="nothing"/>
 		<menuitem id="menu_config" name="Configuration" sequence="90"/>
 	</menuitem>
 </odoo>
@@ -225,11 +226,20 @@ static void TDataStep(const FEnv& Env, const char* Version)
 	FIrConfigParameter Parameters = Cast<FIrConfigParameter>(Env["ir.config_parameter"]);
 	Parameters.SetParam("tdata.steps", Parameters.GetParam("tdata.steps", "") + " " + Version);
 }
+// A .po file as other programs write them: a mark at its start, no empty lines between entries, texts over
+// several lines, a plural, an entry without a text, and no line end after the last.
+static const char* const TDataDutch = "\xEF\xBB\xBFmsgctxt \"T,First\"\nmsgid \"First\"\nmsgstr \"Eerste\"\n"
+									  "msgctxt \"T,Long\"\nmsgid \"\"\n\"A long \"\n\"text\"\nmsgstr \"\"\n\"Een lange \"\n\"tekst\"\n"
+									  "msgctxt \"T,Many\"\nmsgid \"One\"\nmsgid_plural \"Many\"\n\" more\"\nmsgstr \"Een\"\n"
+									  "msgctxt \"T,None\"\nmsgid \"None\"\n\nmsgctxt \"T,Last\"\nmsgid \"Last\"\nmsgstr \"Laatste\"";
+
 STRATA_STATIC_APP(AppTdata, "tdata", "2.0", "")
 {
 	App.Register<FTSkill, FTMember, FTTeam>();
 	App.Data("data/teams.xml", TDataTeams).Data("data/t.member.csv", TDataMembers).Data("data/t.team.csv", TDataTeamsCsv).Data("views/team_views.xml", TDataViews);
+	App.Data("static/icon.svg", "<svg/>").Data("static/notes.txt", "not a picture").Data("static/plain", "nor this");
 	App.Texts("fr", TDataFrench);
+	App.Texts("nl", TDataDutch);
 	App.Migrate("3.0", [](FEnv Env)
 	{ TDataStep(Env, "3.0"); }); // newer than this version: never runs
 	App.Migrate("2.0", [](FEnv Env)
@@ -457,14 +467,14 @@ static void DataTests()
 		CHECK(Parameters.SetParam("web.base.url", "") && Parameters.GetParam("web.base.url", "gone") == "gone");
 		Env.Commit();
 		// From outside, like any method.
-		const FRemote Next = Post("/api/models/ir.sequence/call/next_by_code", J(R"({"args": ["t.member"]})"));
+		const FRemote Next = Post("/api/models/ir.sequence/call/next_by_code", ParseJson(R"({"args": ["t.member"]})"));
 		CHECK(Next.Status == 200 && Next.Body["result"] == "M/" + Year + "/0003");
 	});
 
 	Run("an upgrade runs the steps between the two versions and loads the data files again", [&]
 	{
 		Begin({"tdata"});
-		std::string Err;
+		std::string ErrorText;
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -477,7 +487,7 @@ static void DataTests()
 			Base::Write(Base::Search(Env["ir.module.module"], FDomain{{"name", ST_EQ, "tdata"}}), Env.Vals({{"latest_version", "1.0"}}));
 			Env.Commit();
 		}
-		CHECK(Host::Upgrade({}, Err)); // nobody is named: only apps whose version moved on
+		CHECK(Host::Upgrade({}, ErrorText)); // nobody is named: only apps whose version moved on
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -494,26 +504,26 @@ static void DataTests()
 			Cast<FTTeam>(Env.Ref("tdata.team_web")).Name = "Web, renamed again";
 			Env.Commit();
 		}
-		CHECK(Host::Upgrade({}, Err)); // same version: nothing to do
+		CHECK(Host::Upgrade({}, ErrorText)); // same version: nothing to do
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
 			CHECK(Env.Ref("tdata.team_web").Get("name").AsStr() == "Web, renamed again");
 		}
-		CHECK(Host::Upgrade({"tdata"}, Err)); // named: its files load again, but no step runs
+		CHECK(Host::Upgrade({"tdata"}, ErrorText)); // named: its files load again, but no step runs
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
 			CHECK(Env.Ref("tdata.team_web").Get("name").AsStr() == "Web");
 			CHECK_EQ(Cast<FIrConfigParameter>(Env["ir.config_parameter"]).GetParam("tdata.steps", ""), std::string(" 1.5 2.0"));
 		}
-		CHECK(!Host::Upgrade({"nope"}, Err) && Has(Err, "app 'nope' is not installed"));
+		CHECK(!Host::Upgrade({"nope"}, ErrorText) && Has(ErrorText, "app 'nope' is not installed"));
 	});
 
 	Run("scheduled jobs run when they are due, each in a transaction of its own", [&]
 	{
 		Begin({"tdata"});
-		std::string Err;
+		std::string ErrorText;
 		const FDatetimeValue Past = Now().AddSeconds(-2 * 86400 - 600), Before = Now();
 		st_id CountId = 0, FailId = 0, LaterId = 0, OffId = 0;
 		{
@@ -528,8 +538,8 @@ static void DataTests()
 			{ Jobs.Create({{"name", "Never"}, {"model", "t.team"}, {"method", "x"}, {"interval_number", 0}}); }));
 			Env.Commit();
 		}
-		CHECK_EQ(Host::RunDueJobs(Err), 2);
-		CHECK(Has(Err, "scheduled job 'Fails': no luck today"));
+		CHECK_EQ(Host::RunDueJobs(ErrorText), 2);
+		CHECK(Has(ErrorText, "scheduled job 'Fails': no luck today"));
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -546,14 +556,45 @@ static void DataTests()
 			CHECK(FailNext > Before.Micros && FailNext % (24 * Hour) == 8 * Hour); // months later, still at eight
 			CHECK(Jobs.Browse({LaterId}).Get("lastcall").IsNull() && Jobs.Browse({OffId}).Get("lastcall").IsNull());
 		}
-		Err.clear();
-		CHECK(Host::RunDueJobs(Err) == 0 && Err.empty());
+		ErrorText.clear();
+		CHECK(Host::RunDueJobs(ErrorText) == 0 && ErrorText.empty());
+	});
+
+	Run("python: numbers are read whole, as Python writes them", []
+	{
+		for (const auto& [Written, Number] : {std::pair{"12", 12.0}, std::pair{"-1.5", -1.5}, std::pair{"1e5", 100000.0}, std::pair{"2E-1", 0.2}, std::pair{".5", 0.5}, std::pair{"5.", 5.0}, std::pair{"1_000", 1000.0}})
+		{
+			CHECK_EQ(Core::ReadPython(Written).Real, Number);
+		}
+		for (const char* Not : {"-", ".", "-e5", ".e5", "1e", "12a", "1.2.3", "1_", "007"})
+		{
+			CHECK_ERROR("is not a number", Core::ReadPython(Not));
+		}
+		for (const char* Not : {"1e999", "99999999999999999999"})
+		{
+			CHECK_ERROR("is too big", Core::ReadPython(Not));
+		}
+	});
+
+	Run("a data file: a list of commands takes no other call and no text for one", [&]
+	{
+		Begin({"tdata"});
+		for (const char* Not : {"[Kommand.link(ref('tdata.team_core'))]", "['Command.link']", "['Command.clear']", "[Command.lonk(1)]", "[Command.link()]", "[Other(1)]"})
+		{
+			const Host::FEnvPtr Handle = Host::NewEnv();
+			CHECK_ERROR("each entry is a command", Core::LoadDataFile(*Core::Owner(Handle.get()), "tdata", "data/more.xml", std::string(R"(<odoo><record id="odd" model="t.team"><field name="name">Odd</field><field name="skill_ids" eval=")") + Not + R"("/></record></odoo>)"));
+		}
 	});
 
 	Run("texts: the source in the code, one table per language, the language from the context", [&]
 	{
 		Begin({"tdata"});
-		CHECK_EQ(Host::Languages(), (FStrings{"fr"}));
+		CHECK_EQ(Host::Languages(), (FStrings{"fr", "nl"}));
+		const std::pair<const char*, std::pair<const char*, const char*>> Dutch[] = {{"First", {"First", "Eerste"}}, {"Long", {"A long text", "Een lange tekst"}}, {"Many", {"One", "Een"}}, {"None", {"None", "None"}}, {"Last", {"Last", "Laatste"}}};
+		for (const auto& [Key, Texts] : Dutch)
+		{
+			CHECK_EQ(Host::Translate("nl", "T", Key, Texts.first), std::string(Texts.second));
+		}
 		CHECK_EQ(Host::Translate("fr", "TData", "Hello", "Hello from team {0} ({1} people)"), std::string("Bonjour de l'equipe {0} ({1} personnes)"));
 		CHECK_EQ(Host::Translate("de", "TData", "Hello", "Hello from team {0} ({1} people)"), std::string("Hello from team {0} ({1} people)"));
 		CHECK_EQ(Host::Translate("fr", "TData", "Hello", "Hello, team"), std::string("Hello, team")); // the source moved on: it shows until the table catches up
@@ -581,9 +622,9 @@ static void DataTests()
 			}
 			return ByName;
 		};
-		const FJsonDoc InFrench = Described(Post("/api/models/t.team/fields_get", J(R"({"context": {"lang": "fr"}})")).Body);
+		const FJsonDoc InFrench = Described(Post("/api/models/t.team/fields_get", ParseJson(R"({"context": {"lang": "fr"}})")).Body);
 		CHECK(InFrench["name"]["label"] == "Nom de l'equipe" && InFrench["name"]["help"] == "What the team is called");
-		CHECK(InFrench["kind"]["selection"] == J(R"([{"value": "core", "label": "Core"}, {"value": "guest", "label": "Invite"}])"));
+		CHECK(InFrench["kind"]["selection"] == ParseJson(R"([{"value": "core", "label": "Core"}, {"value": "guest", "label": "Invite"}])"));
 		const FJsonDoc Plain = Described(Post("/api/models/t.team/fields_get").Body);
 		CHECK(Plain["name"]["label"] == "Team name" && Plain["kind"]["selection"][1]["label"] == "Guest");
 		const FRemote Greeted = Post("/api/models/t.team/call/greet", FJsonDoc{{"ids", IdList({Core.Id()})}, {"context", {{"lang", "fr"}}}});
@@ -601,8 +642,8 @@ static void DataTests()
 			Base::Write(Env.Ref("tdata.team_core"), Env.Vals({{"name", "Renamed"}}));
 			Env.Commit();
 		}
-		std::string Err;
-		CHECK(Host::Uninstall("tdata", Err));
+		std::string ErrorText;
+		CHECK(Host::Uninstall("tdata", ErrorText));
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -644,8 +685,8 @@ static void DataTests()
 			Base::Write(Team, Env.Vals({{"name", "Renamed by hand"}}));
 			Env.Commit();
 		}
-		std::string Err;
-		CHECK(Host::Upgrade({"tdata"}, Err));
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"tdata"}, ErrorText));
 		CHECK(Install({"tcols"}));
 		{
 			auto Handle = Host::NewEnv();
@@ -927,11 +968,12 @@ static void ViewTests()
 		CHECK(!Core::PythonToJson("[('ratio', '>', 1" + std::string(400, '0') + ".5)]", Json));
 		CHECK(Core::PythonToJson("[('count', '>', -9223372036854775808)]", Json) && Json == "[[\"count\",\">\",-9223372036854775808]]");
 		// A number is all of what was written: '1.2.3' is not 1.2, and a sign or a point alone is no 0.
-		for (const char* NotNumber : {"[('amount', '>', 1.2.3)]", "[('amount', '>', -)]", "[('amount', '>', +)]", "[('amount', '>', .)]", "[('amount', '>', -.)]", "[1..5]"})
+		for (const char* NotNumber : {"[('amount', '>', 1.2.3)]", "[('amount', '>', -)]", "[('amount', '>', +)]", "[('amount', '>', .)]", "[('amount', '>', -.)]", "[1..5]", "[007]", "[0_7]", "[1__0]", "[1_]", "[_1]", "[1e]", "[1e+]", "[e5]", "[1x]", "[1.5.]", "[0x10]", "[1e999]"})
 		{
 			CHECK(!Core::PythonToJson(NotNumber, Json));
 		}
 		CHECK(Core::PythonToJson("[-.5, +5, 5., 0.25, -0]", Json) && Json == "[-0.5,5,5,0.25,0]");
+		CHECK(Core::PythonToJson("[1_000, 1e3, 1.5E-1, -2e+1, 00, 1_0.2_5]", Json) && Json == "[1000,1000,0.15,-20,0,10.25]");
 		// JSON is written out by calling a function once per level: deeper than a request may go is refused.
 		std::string Normal;
 		CHECK(Core::NormalizeJson(std::string(64, '[') + std::string(64, ']'), Normal) && !Core::NormalizeJson(std::string(65, '[') + std::string(65, ']'), Normal));
@@ -954,17 +996,23 @@ static void ViewTests()
 		const FRemote Menus = Get("/api/menus");
 		// Base's own Settings comes last; the app's menu is the first.
 		CHECK(Menus.Status == 200 && Menus.Body.size() == 2 && Menus.Body[0]["name"] == "Teams" && Menus.Body[0]["action"].is_null() && Menus.Body[0]["sequence"] == 5);
+		CHECK_EQ(Menus.Body[0]["icon"].get<std::string>(), std::string("data:image/svg+xml;base64,PHN2Zy8+")); // the picture the app ships
+		CHECK(!Menus.Body[0]["children"][0].contains("icon"));
+		for (const auto& [App, Name] : {std::pair{"tdata", "static/none.svg"}, std::pair{"tdata", "static/notes.txt"}, std::pair{"tdata", "static/plain"}, std::pair{"tdata", "data/teams.xml"}, std::pair{"nobody", "static/icon.svg"}})
+		{
+			CHECK_EQ(Host::Picture(App, Name), std::string());
+		}
 		CHECK(Menus.Body[1]["name"] == "Settings" && Menus.Body[1]["children"].size() == 4);
 		const FJsonDoc Below = Menus.Body[0]["children"];
 		CHECK(Below.size() == 1 && Below[0]["name"] == "Teams"); // "Configuration" opens nothing and holds nothing: not sent
 		CHECK(Below[0]["action"] == FJsonDoc({{"model", "ir.actions.act_window"}, {"id", ActionId}, {"res_model", "t.team"}}));
 		const FRemote Action = Get("/api/actions/" + std::to_string(ActionId));
 		CHECK(Action.Status == 200 && Action.Body["name"] == "Teams" && Action.Body["res_model"] == "t.team" && Action.Body["target"] == "current" && Action.Body["limit"] == 80);
-		CHECK(Action.Body["view_mode"] == J(R"(["list", "form"])") && Action.Body["views"] == J(R"([[null, "list"], [null, "form"]])"));
-		CHECK(Action.Body["domain"] == J(R"([["size", ">", 0]])") && Action.Body["context"] == J(R"({"default_kind": "core"})") && Action.Body["domain_text"] == "[('size', '>', 0)]");
+		CHECK(Action.Body["view_mode"] == ParseJson(R"(["list", "form"])") && Action.Body["views"] == ParseJson(R"([[null, "list"], [null, "form"]])"));
+		CHECK(Action.Body["domain"] == ParseJson(R"([["size", ">", 0]])") && Action.Body["context"] == ParseJson(R"({"default_kind": "core"})") && Action.Body["domain_text"] == "[('size', '>', 0)]");
 		CHECK(Get("/api/actions/9999").Status == 404);
 		// A model's screens and fields in one request.
-		const FRemote Screens = Post("/api/models/t.team/get_views", J(R"({"views": [[false, "list"], [false, "form"]]})"));
+		const FRemote Screens = Post("/api/models/t.team/get_views", ParseJson(R"({"views": [[false, "list"], [false, "form"]]})"));
 		CHECK(Screens.Status == 200 && Screens.Body["model"] == "t.team" && Screens.Body["views"].size() == 2 && Screens.Body["fields"].size() > 10);
 		CHECK(Screens.Body["views"]["list"]["arch"] == R"(<list><field name="name"/><field name="code"/><field name="size"/></list>)");
 		CHECK(Screens.Body["views"]["form"]["arch"] == Changed && Screens.Body["views"]["form"]["id"] == FormId);
@@ -973,10 +1021,10 @@ static void ViewTests()
 		REFUSED("/api/models/t.team/get_views", R"({"views": "form"})", 400, "\"views\" is a list of [view id or false, type]");
 		REFUSED("/api/models/t.team/get_views", R"({"views": [[false, "kanban"]]})", 422, "model 't.team' has no kanban view");
 		// In another language.
-		const FJsonDoc French = J(R"({"context": {"lang": "fr"}})");
+		const FJsonDoc French = ParseJson(R"({"context": {"lang": "fr"}})");
 		CHECK(Post("/api/menus", French).Body[0]["name"] == "Equipes" && Post("/api/menus", French).Body[0]["children"].size() == 1);
 		CHECK(Post("/api/actions/" + std::to_string(ActionId), French).Body["name"] == "Les equipes");
-		FJsonDoc Asked = J(R"({"views": [[false, "search"]], "context": {"lang": "fr"}})");
+		FJsonDoc Asked = ParseJson(R"({"views": [[false, "search"]], "context": {"lang": "fr"}})");
 		CHECK(Has(Post("/api/models/t.team/get_views", Asked).Body["views"]["search"]["arch"].get<std::string>(), R"(<filter name="remote" string="A distance")"));
 		CHECK(Has(Get("/api/menus").Body.dump(), "\"Teams\""));     // and the next request is not French because that one was
 		CHECK(Has(Get("/api").Body["languages"].dump(), "\"fr\"")); // what a client offers to switch to
@@ -1003,7 +1051,7 @@ static void ViewTests()
 		}
 		const auto Shown = [&](const char* Lang)
 		{
-			const FRemote Got = Post("/api/models/t.team/get_views", JF((std::string(R"({"views": [[#, "form"]], "context": {"lang": ")") + Lang + "\"}}").c_str(), {ViewId}));
+			const FRemote Got = Post("/api/models/t.team/get_views", ParseJsonWithIds((std::string(R"({"views": [[#, "form"]], "context": {"lang": ")") + Lang + "\"}}").c_str(), {ViewId}));
 			return Got.Status == 200 ? Got.Body["views"]["form"]["arch"].get<std::string>() : Got.Error();
 		};
 		CHECK_EQ(Shown("en"), std::string("<form><p><field name=\"size\"/> Remote <b>Nobody's words</b></p></form>"));
@@ -1020,8 +1068,8 @@ static void ViewTests()
 	Run("an app that leaves takes its changes to other apps' screens with it", [&]
 	{
 		Begin({"tview"});
-		std::string Err;
-		CHECK(Host::Uninstall("tview", Err));
+		std::string ErrorText;
+		CHECK(Host::Uninstall("tview", ErrorText));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK_EQ(ArchOf(Env["t.team"], 0, "list"), std::string(R"(<list><field name="name"/><field name="size"/></list>)"));

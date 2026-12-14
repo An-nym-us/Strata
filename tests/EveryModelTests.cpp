@@ -2,309 +2,24 @@
 // of every app there is, asked by a user of each kind. A new route, model or field is covered the
 // day it is added, with nothing to write here. A model none of whose records can be made from its
 // fields alone fails the test until MakeOne() is told how.
-#include "LoginWorld.h"
+#include "EveryWorld.h"
 
 using namespace Strata;
-
-namespace
-{
-	// Someone who asks, and what they answered to so far is checked against.
-	struct FWhoAsks
-	{
-		std::string Name;
-		Server::FHeaders Who;
-	};
-
-	// What the registry says of the installed models, kept for the length of a test.
-	struct FModelFacts
-	{
-		std::string Name;
-		bool bTransient = false;
-		std::vector<std::string> Methods; // those a request may name
-		struct FFieldFacts
-		{
-			std::string Name, Comodel;
-			uint32_t Type = 0;
-			bool bStored = false, bRequired = false, bMany = false;
-			bool bPart = false;     // the record is a part of the one it links to, and goes with it
-			bool bComputed = false; // worked out from other fields
-		};
-		std::vector<FFieldFacts> Fields;
-	};
-	std::vector<FModelFacts> EveryModel()
-	{
-		std::vector<FModelFacts> Out;
-		auto Handle = Host::NewEnv();
-		FEnv Env(Handle.get());
-		for (const auto& Model : Core::Owner(Env.Raw())->Reg->Models)
-		{
-			if (Model->bAbstract)
-			{
-				continue;
-			}
-			FModelFacts Facts;
-			Facts.Name = Model->NameS;
-			Facts.bTransient = Model->bTransient;
-			for (const Core::FField& Field : Model->Fields)
-			{
-				Facts.Fields.push_back({Core::NameToText(Field.Name), Field.Comodel ? Core::NameToText(Field.Comodel) : "", Field.Type, Field.Stored() && !Field.bInherited, Field.Required(),
-				                        Field.Type == ST_F_ONE2MANY || Field.Type == ST_F_MANY2MANY,
-				                        // a model that is reached through one record (a message, an activity) is a part of that one alone
-				                        Field.Type == ST_F_MANY2ONE && Field.Required() && Field.Ondelete == ST_OD_CASCADE && !Field.bInherited && (!Model->Through || Field.Name == Model->Through),
-				                        Field.Computed()});
-			}
-			Out.push_back(std::move(Facts));
-		}
-		return Out;
-	}
-
-	// Everything the database holds, as text: the same before and after means nothing was changed.
-	std::map<std::string, std::string> WholeDatabase()
-	{
-		std::map<std::string, std::string> Out;
-		auto Handle = Host::NewEnv();
-		FEnv Env(Handle.get());
-		Core::FEnv* Host = Core::Owner(Env.Raw());
-		for (const auto& Model : Host->Reg->Models)
-		{
-			if (Model->bAbstract)
-			{
-				continue;
-			}
-			std::vector<std::string> Columns;
-			for (const Core::FField& Field : Model->Fields)
-			{
-				const bool bColumn = !Field.Column.empty() && Field.Type != ST_F_ONE2MANY && Field.Type != ST_F_MANY2MANY && Field.Stored() && !Field.bInherited;
-				// Sessions and keys note when they were last used: that is not a change anyone asked for.
-				if (bColumn && Field.Column != "last_use" && Field.Column != "last_seen")
-				{
-					Columns.push_back(Field.Column);
-				}
-			}
-			const std::vector<st_id> Ids = Host->Store().Search(Model->Table, {}, {});
-			const std::vector<std::vector<Core::FVal>> Rows = Host->Store().Read(Model->Table, Ids, Columns);
-			for (size_t Row = 0; Row < Ids.size(); ++Row)
-			{
-				std::string& Text = Out[Model->NameS + "(" + std::to_string(Ids[Row]) + ")"];
-				for (size_t At = 0; At < Columns.size(); ++At)
-				{
-					Text += Columns[At] + "=" + (Rows[Row][At].IsNull() ? "-" : Rows[Row][At].Text()) + ";";
-				}
-			}
-			for (const Core::FField& Field : Model->Fields)
-			{
-				if (Field.Type != ST_F_MANY2MANY || Field.Computed() || Field.bInherited)
-				{
-					continue;
-				}
-				for (const auto& [One, Other] : Host->Store().RelRead({Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids))
-				{
-					Out[Model->NameS + "(" + std::to_string(One) + ")"] += Core::NameToText(Field.Name) + "+" + std::to_string(Other) + ";";
-				}
-			}
-		}
-		return Out;
-	}
-	// The first few records that differ between two of the above.
-	std::string Differences(const std::map<std::string, std::string>& Before, const std::map<std::string, std::string>& After)
-	{
-		std::string Out;
-		int Left = 4;
-		for (const auto& [Record, Text] : After)
-		{
-			const auto Was = Before.find(Record);
-			if ((Was == Before.end() || Was->second != Text) && Left-- > 0)
-			{
-				Out += Record + (Was == Before.end() ? " is new: " + Text : " was " + Was->second + " is " + Text) + "\n";
-			}
-		}
-		for (const auto& [Record, Text] : Before)
-		{
-			if (!After.count(Record) && Left-- > 0)
-			{
-				Out += Record + " is gone\n";
-			}
-		}
-		return Out;
-	}
-
-	// Makes one record of a model as the system, from what its fields need; `Nth` makes texts
-	// that must differ differ. Throws when the model wants more than that.
-	// With `Company`, a model that says which company a record is of makes it of that one.
-	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth = 0, st_id Company = 0);
-
-	// A value for a field that must have one.
-	FValue Needed(FEnv& Env, const FModelFacts::FFieldFacts& Field, const std::vector<std::pair<std::string, std::string>>& Choices, int Nth, int Depth)
-	{
-		static std::deque<std::string> Texts; // a value only points at its text
-		switch (Field.Type)
-		{
-			case ST_F_BOOL:
-				return FValue(true);
-			case ST_F_INT:
-				return FValue(int64_t(Nth + 1));
-			case ST_F_FLOAT:
-			case ST_F_MONETARY:
-				return FValue(Nth + 1.5);
-			case ST_F_SELECTION:
-				Texts.push_back(Choices.empty() ? "" : Choices.front().first);
-				return FValue(std::string_view(Texts.back()));
-			case ST_F_DATE:
-				return FValue(Today());
-			case ST_F_DATETIME:
-				return FValue(Now());
-			case ST_F_MANY2ONE:
-			{
-				const FRecordset There = Base::Search(Env[Field.Comodel], FDomain().Limit(1).OrderBy("id desc"));
-				return FValue::Ref(There.IsEmpty() ? MakeOne(Env, Field.Comodel, Nth, Depth + 1) : There.Id());
-			}
-			default:
-				Texts.push_back("every " + Field.Name + " " + std::to_string(Nth));
-				return FValue(std::string_view(Texts.back()));
-		}
-	}
-
-	st_id MakeOne(FEnv& Env, const std::string& Model, int Nth, int Depth, st_id Company)
-	{
-		if (Depth > 4)
-		{
-			throw FError("the models it needs need each other");
-		}
-		FVals Vals = Env.Vals({});
-		// What a model asks beyond its fields' own declarations. Add a line when a new model needs one.
-		static const std::map<std::string, std::vector<std::pair<std::string, std::string>>> Special = {
-			{"ir.ui.view", {{"arch", "<list><field name=\"name\"/></list>"}, {"type", "list"}, {"model", "res.partner"}}},
-			{"ir.actions.act_window", {{"res_model", "res.partner"}}},
-			{"ir.ui.menu", {}},
-		};
-		const auto Known = Special.find(Model);
-		if (Known != Special.end())
-		{
-			for (const auto& [Name, Text] : Known->second)
-			{
-				Vals.Set(Name, FValue(std::string_view(Text)));
-			}
-		}
-		Core::FEnv* Host = Core::Owner(Env.Raw());
-		const Core::FModelClass* Class = Host->Reg->Get(Core::MakePermanentName(Model));
-		for (const Core::FField& Field : Class->Fields)
-		{
-			const std::string Name = Core::NameToText(Field.Name);
-			if (Company && Name == "company_id" && !Field.Computed() && Field.Type == ST_F_MANY2ONE)
-			{
-				Vals.Set(Name, FValue::Ref(Company));
-			}
-			const bool bWrites = !Field.Computed() && Field.Type != ST_F_ONE2MANY && Field.Type != ST_F_MANY2MANY;
-			const bool bName = Name == "name" || Name == "login";
-			if (!bWrites || Vals.Has(Name) || !((Field.Required() && !Field.bHasDefault && Field.DefaultMethod.empty()) || bName))
-			{
-				continue;
-			}
-			if (Field.bInherited && !Field.Required())
-			{
-				continue;
-			}
-			Vals.Set(Name, Needed(Env, {Name, Field.Comodel ? Core::NameToText(Field.Comodel) : "", Field.Type}, Field.Selection, Nth, Depth));
-		}
-		return Base::Create(Env[Model], Vals).Id();
-	}
-
-	// The ids in an answer's list of records or ids.
-	std::set<st_id> IdsOf(const FJsonDoc& List)
-	{
-		std::set<st_id> Out;
-		for (const FJsonDoc& One : List)
-		{
-			Out.insert(One.is_object() ? One["id"].get<st_id>() : One.is_array() ? One[0].get<st_id>()
-			                                                                     : One.get<st_id>());
-		}
-		return Out;
-	}
-	std::string Shorten(const std::string& Text)
-	{
-		return Text.size() > 300 ? Text.substr(0, 300) + "..." : Text;
-	}
-
-	// A check whose place is the model, user and way in, not the line.
-	void Hold(bool bHolds, const std::string& Where, const std::string& What)
-	{
-		++GChecks;
-		if (!bHolds)
-		{
-			Fail(__FILE__, __LINE__, Where + ": " + Shorten(What));
-		}
-	}
-
-	// A login world with every app there is installed, a second company with a salesperson of its
-	// own, someone who works in both, and at least two records of every model.
-	struct FEveryWorld : FLoginWorld
-	{
-		std::vector<FWhoAsks> People;
-		st_id South = 0;
-
-		FEveryWorld()
-		{
-			FStrings Apps = GMounted;
-			Apps.push_back("tvault");
-			CHECK(Install(Apps));
-			AsSystem([&](FEnv& Env)
-			{
-				South = Base::Create(Env["res.company"], Env.Vals({{"name", "South"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
-				const st_id Salesman = Env.Ref("sale.group_sale_salesman").Id();
-				const auto User = [&](const char* Login, st_id Role, st_id Home, std::initializer_list<st_id> Companies)
-				{
-					return Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"password", SalPw}, {"group_ids", FValue::Ids({Role})}, {"company_id", FValue::Ref(Home)}, {"company_ids", FValue::Ids(Companies)}})).Id();
-				};
-				const st_id Bob = User("bob", Salesman, South, {South});
-				User("duo", Env.Ref("sale.group_sale_manager").Id(), Company, {Company, South});
-				const st_id Theirs = Base::Create(Env["res.partner"], Env.Vals({{"name", "South only"}, {"company_ids", FValue::Ids({South})}})).Id();
-				Base::Create(Env["sale.order"], Env.Vals({{"name", "O-south"}, {"partner_id", FValue::Ref(Theirs)}, {"user_id", FValue::Ref(Bob)}, {"company_id", FValue::Ref(South)}}));
-				Base::Create(Env["res.partner"], Env.Vals({{"name", "Archived"}, {"active", false}}));
-				Env.Commit();
-			});
-			for (const FModelFacts& Model : EveryModel())
-			{
-				AsSystem([&](FEnv& Env)
-				{
-					for (int Nth = 0; Nth < 2; ++Nth)
-					{
-						try
-						{
-							MakeOne(Env, Model.Name, Nth);
-							Env.Commit();
-						}
-						catch (const FError& Problem)
-						{
-							Env.Rollback();
-							const bool bEnough = Base::SearchCount(Env[Model.Name], FDomain().WithArchived()) > 1;
-							Hold(bEnough, Model.Name, std::string("no record of it could be made, so nothing is known of it; tell MakeOne() what it needs: ") + Problem.what());
-							break;
-						}
-					}
-				});
-			}
-			for (const auto& [Login, Password] : std::vector<std::pair<const char*, const char*>>{{"sal", SalPw}, {"bob", SalPw}, {"duo", SalPw}, {"nia", NiaPw}, {"eva", EvaPw}, {"admin", AdminPw}})
-			{
-				People.push_back({Login, LogIn(Login, Password)});
-				CHECK(!People.back().Who.empty());
-			}
-		}
-	};
-} // namespace
+using namespace Everything;
 
 static void EveryPathTests()
 {
 	Run("every path: without a session it answers 401, and while a password must be changed 403", [&]
 	{
-		FLoginWorld W;
+		FLoginWorld World;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["res.users"].Browse({W.Nia}), Env.Vals({{"must_change_password", true}}));
+			Base::Write(Env["res.users"].Browse({World.Nia}), Env.Vals({{"must_change_password", true}}));
 			Env.Commit();
 		});
 		const Server::FHeaders Nia = LogIn("nia", NiaPw);
 		CHECK(!Nia.empty());
-		const std::set<std::string> Anyone{"/api/session/login", "/api/session/logout"}, Changing{"/api/session", "/api/session/login", "/api/session/logout", "/api/session/password"};
+		const std::set<std::string> Anyone{"/api/session/login", "/api/session/logout", "/api/session/passkeys/question", "/api/session/passkeys/login"}, Changing{"/api/session", "/api/session/login", "/api/session/logout", "/api/session/password", "/api/session/passkeys/question", "/api/session/passkeys/login", "/api/mcp"}; // an agent's key alone opens that one (AgentTests.cpp)
 		const FStrings All = Server::Paths();
 		for (const char* Path : {"/api", "/api/menus", "/api/actions/<id>", "/api/models/<model>", "/api/models/<model>/search", "/api/rpc/atomic", "/api/session", "/api/session/apikeys/of"})
 		{ // one of each kind: a list that lost some would walk past them
@@ -345,7 +60,7 @@ static void EveryModelTests()
 {
 	Run("every model: what a user may not read is in no answer, whichever way they ask", [&]
 	{
-		FEveryWorld W;
+		FEveryWorld World;
 		const std::vector<FModelFacts> Models = EveryModel();
 		std::map<std::string, std::vector<st_id>> Ids; // every record, archived ones too; of long tables some
 		AsSystem([&](FEnv& Env)
@@ -361,7 +76,7 @@ static void EveryModelTests()
 			}
 		});
 		const FJsonDoc Archived{{"active_test", false}};
-		for (const FWhoAsks& One : W.People)
+		for (const FWhoAsks& One : World.People)
 		{
 			const auto Ask = [&](const std::string& Model, const std::string& Action, const FJsonDoc& Body)
 			{
@@ -371,13 +86,18 @@ static void EveryModelTests()
 			};
 			// What they may read is what reading it alone gives; every other way must agree with it.
 			std::map<std::string, std::set<st_id>> Reads;
-			std::map<std::string, std::set<std::string>> Fields; // by model, what they are told of; none: no such model for them
+			std::map<std::string, std::set<std::string>> Fields;                              // by model, what they are told of; none: no such model for them
+			std::map<std::string, std::vector<std::pair<std::string, std::string>>> Sortable; // those said to be sorted and grouped by, with their type
 			for (const FModelFacts& Model : Models)
 			{
 				const FRemote Told = Ask(Model.Name, "fields_get", FJsonDoc::object());
 				for (const FJsonDoc& Field : Told.Status == 200 ? Told.Body["fields"] : FJsonDoc::array())
 				{
 					Fields[Model.Name].insert(Field["name"].get<std::string>());
+					if (Field["sortable"])
+					{
+						Sortable[Model.Name].emplace_back(Field["name"].get<std::string>(), Field["type"].get<std::string>());
+					}
 				}
 				for (const st_id Id : Ids[Model.Name])
 				{
@@ -442,6 +162,19 @@ static void EveryModelTests()
 				if (Grouped.Status == 200 && Grouped.Body.contains("groups") && !Grouped.Body["groups"].empty())
 				{
 					Hold(Grouped.Body["groups"][0][0] == Given.size(), Where, "read_group counts " + Grouped.Body.dump() + ", search finds " + std::to_string(Given.size()));
+				}
+				for (const auto& [Field, Type] : Sortable[Model.Name])
+				{ // what a list's headers and menus offer is answered
+					if (Type != "one2many" && Type != "many2many")
+					{
+						const FRemote Sorted = Ask(Model.Name, "search", {{"active_test", false}, {"limit", 100000}, {"order", Field + " desc"}});
+						Hold(Sorted.Status == Found.Status && Sorted.Body["ids"].size() == Found.Body["ids"].size(), Where, "sorted by " + Field + ": " + Sorted.Body.dump().substr(0, 300));
+					}
+					if (Type != "one2many" && Type != "binary" && Type != "json")
+					{
+						const FRemote By = Ask(Model.Name, "read_group", {{"groupby", {Field}}, {"aggregates", {"__count"}}});
+						Hold(By.Status == Found.Status, Where, "grouped by " + Field + ": " + By.Body.dump().substr(0, 300));
+					}
 				}
 				for (const FModelFacts::FFieldFacts& Field : Model.Fields)
 				{ // grouped by a link, the records add up and none is refused for what it links to
@@ -516,7 +249,7 @@ static void EveryModelTests()
 
 	Run("every model: what a user may not change stays as it is, whichever way they try", [&]
 	{
-		FEveryWorld W;
+		FEveryWorld World;
 		const std::vector<FModelFacts> Models = EveryModel();
 		std::map<std::string, st_id> Last;
 		AsSystem([&](FEnv& Env)
@@ -526,7 +259,7 @@ static void EveryModelTests()
 				Last[Model.Name] = Base::Search(Env[Model.Name], FDomain().OrderBy("id desc").Limit(1).WithArchived()).Id();
 			}
 		});
-		for (const FWhoAsks& One : W.People)
+		for (const FWhoAsks& One : World.People)
 		{
 			const std::map<std::string, std::string> Before = WholeDatabase();
 			int Tried = 0;
@@ -573,127 +306,17 @@ static void EveryModelTests()
 	});
 }
 
-namespace
-{
-	const TMethod<int64_t(std::string_view, std::string_view, FValue)> PostMessage{"message_post"};
-
-	// The wall's world: beside everything else, of every model that belongs to a company a record
-	// of South alone, marked in its texts, with a comment, something to do and a change of its name.
-	struct FWalledWorld : FEveryWorld
-	{
-		static constexpr const char* Mark = "zqxwall";
-		std::map<std::string, std::vector<st_id>> Walled; // by model
-		FStrings Left;                                    // models no such record could be made of, and why
-		std::deque<std::string> Texts;
-
-		static bool Belongs(const FModelFacts& Model)
-		{
-			const bool bCompany = std::any_of(Model.Fields.begin(), Model.Fields.end(), [](const FModelFacts::FFieldFacts& Field)
-			{ return Field.Name == "company_id" && Field.bStored && Field.Comodel == "res.company"; });
-			// Users and companies are told of by rules of their own (ROADMAP, "Several companies").
-			static const std::set<std::string> Apart{"res.users", "res.company"};
-			return !Model.bTransient && !Apart.count(Model.Name) && (bCompany || Model.Name == "res.partner");
-		}
-		// Puts the record `Id` behind the wall, with what is said and planned on it.
-		void Wall(FEnv& Env, const FModelFacts& Model, st_id Id)
-		{
-			static const std::set<std::string> Marked{"name", "note", "description", "summary", "comment", "ref", "street", "city"};
-			const FRecordset One = Env[Model.Name].Browse({Id});
-			FVals Vals = Env.Vals({});
-			bool bChatter = false;
-			for (const FModelFacts::FFieldFacts& Field : Model.Fields)
-			{
-				bChatter = bChatter || Field.Name == "message_ids";
-				if (Field.Name == (Model.Name == "res.partner" ? "company_ids" : "company_id") && !Field.bComputed)
-				{
-					Vals.Set(Field.Name, Field.bMany ? FValue::Ids({South}) : FValue::Ref(South));
-				}
-				else if (Field.Type == ST_F_MANY2ONE && Field.bStored && !Field.bComputed && Walled.count(Field.Comodel))
-				{ // what is behind the wall links to what is behind it: a task to its project, which gives it its company
-					Vals.Set(Field.Name, FValue::Ref(Walled[Field.Comodel].back()));
-				}
-				if (Field.bStored && (Field.Type == ST_F_CHAR || Field.Type == ST_F_TEXT) && Marked.count(Field.Name))
-				{
-					Vals.Set(Field.Name, FValue(std::string_view(Texts.emplace_back(std::string(Mark) + " " + Field.Name))));
-				}
-			}
-			Base::Write(One, Vals);
-			if (Model.Name != "res.partner" && One.Get("company_id").AsInt() != South)
-			{
-				throw FError("it is not South's");
-			}
-			if (bChatter)
-			{
-				PostMessage(One, Texts.emplace_back(std::string(Mark) + " said"), "comment", FValue::Ids(std::vector<st_id>{}));
-				Base::Create(Env[Model.Name + ".activity"], Env.Vals({{"res_id", FValue::Ref(Id)}, {"summary", std::string_view(Texts.emplace_back(std::string(Mark) + " to do"))}, {"date_deadline", "2026-12-20"}}));
-				Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(Sal)}, {"res_model", Model.Name}, {"res_id", FValue::Ref(Id)}, {"reason", "mention"}}));
-			}
-		}
-		FWalledWorld()
-		{
-			MultiCompany(true);
-			for (const FModelFacts& Model : EveryModel())
-			{
-				if (!Belongs(Model))
-				{
-					continue;
-				}
-				AsSystem([&](FEnv& Env)
-				{
-					try
-					{
-						const st_id Id = MakeOne(Env, Model.Name, 7, 0, South);
-						Wall(Env, Model, Id);
-						Env.Commit();
-						Walled[Model.Name].push_back(Id);
-					}
-					catch (const FError& Why)
-					{
-						Env.Rollback();
-						Left.push_back(Model.Name + ": " + Why.what());
-					}
-				});
-			}
-		}
-	};
-
-	// What is asked of a model to read it, each way with each body that way takes.
-	std::vector<std::pair<std::string, FJsonDoc>> WaysToRead(const FModelFacts& Model, const std::vector<st_id>& Walled)
-	{
-		const FJsonDoc Ids = Walled.empty() ? FJsonDoc::array({1}) : FJsonDoc(Walled);
-		const FJsonDoc Named = FJsonDoc::array({FJsonDoc::array({"name", "ilike", "qxwal"})}); // not the mark itself: a refusal may repeat what was asked
-		std::vector<std::pair<std::string, FJsonDoc>> Out{
-			{"search", FJsonDoc::object()}, {"search", {{"domain", Named}}}, {"count", {{"domain", Named}}}, {"read", {{"ids", Ids}}}, {"exists", {{"ids", Ids}}}, {"search_read", {{"limit", 100000}, {"context", {{"active_test", false}}}}}, {"search_read", {{"domain", Named}}}, {"name_search", {{"name", "qxwal"}}}, {"name_search", {{"name", ""}, {"limit", 100000}}}, {"default_get", FJsonDoc::object()}, {"fields_get", FJsonDoc::object()}, {"get_views", J(R"({"views": [[false, "form"], [false, "list"], [false, "search"]]})")}, {"export", {{"fields", {"id"}}, {"format", "csv"}}}, {"read_group", {{"groupby", FJsonDoc::array()}, {"aggregates", {"__count"}}}}, {"call/display_name", {{"ids", Ids}}}};
-		for (const FModelFacts::FFieldFacts& Field : Model.Fields)
-		{
-			if (Field.bStored && (Field.Type == ST_F_MANY2ONE || Field.Type == ST_F_CHAR))
-			{
-				Out.push_back({"read_group", {{"groupby", FJsonDoc::array({Field.Name})}, {"aggregates", {"__count"}}, {"context", {{"active_test", false}}}}});
-				Out.push_back({"export", {{"fields", {Field.Name}}, {"format", "csv"}}});
-			}
-		}
-		for (const std::string& Method : Model.Methods)
-		{ // on the walled records themselves: a method is no way round the wall
-			if (Method != "unlink" && Method != "write" && Method != "create" && Method != "copy")
-			{
-				Out.push_back({"call/" + Method, {{"ids", Ids}}});
-			}
-		}
-		return Out;
-	}
-} // namespace
-
 // The owner, 2026-12-12: "when a user is assigned a company, they shoudl have no knowlege that
 // other comapines exist". Whatever is asked, the mark of the other company's records is in no answer.
 static void CompanyWallTests()
 {
 	Run("every model: a read-only field is refused from outside, whoever asks", [&]
 	{
-		const FEveryWorld W;
+		const FEveryWorld World;
 		int Tried = 0;
 		for (const FModelFacts& Model : EveryModel())
 		{
-			for (const FWhoAsks& One : W.People)
+			for (const FWhoAsks& One : World.People)
 			{
 				const FRemote Told = AskAs(One.Who, "GET", "/api/models/" + Model.Name);
 				if (Told.Status != 200)
@@ -718,10 +341,10 @@ static void CompanyWallTests()
 
 	Run("company wall: what belongs to another company alone is in no answer to one who does not work there, whatever they ask", [&]
 	{
-		FWalledWorld W;
+		FWalledWorld World;
 		const std::vector<FModelFacts> Models = EveryModel();
-		Hold(W.Walled.count("sale.order") && W.Walled.count("res.partner") && W.Walled.size() >= 3, "the wall", "too little is behind it: " + std::to_string(W.Walled.size()) + " models");
-		for (const std::string& Why : W.Left)
+		Hold(World.Walled.count("sale.order") && World.Walled.count("res.partner") && World.Walled.size() >= 3, "the wall", "too little is behind it: " + std::to_string(World.Walled.size()) + " models");
+		for (const std::string& Why : World.Left)
 		{
 			Hold(false, "the wall", "no record of South alone could be made: " + Why);
 		}
@@ -740,9 +363,9 @@ static void CompanyWallTests()
 			Hold(At == std::string::npos, Where, "tells of what belongs to South alone: " + (At == std::string::npos ? std::string() : Text.substr(At > 100 ? At - 100 : 0, 260)));
 		};
 		// The mark is there to be found: who works in both companies reads it.
-		const FRemote Duos = On(W.People[2].Who, "sale.order", "search_read", {{"context", {{"allowed_company_ids", {W.Company, W.South}}}}});
-		Hold(W.People[2].Name == "duo" && Duos.Body.dump().find(FWalledWorld::Mark) != std::string::npos, "duo", "does not find the marked order: the test would notice nothing");
-		for (const FWhoAsks& One : W.People)
+		const FRemote Duos = On(World.People[2].Who, "sale.order", "search_read", {{"context", {{"allowed_company_ids", {World.Company, World.South}}}}});
+		Hold(World.People[2].Name == "duo" && Duos.Body.dump().find(FWalledWorld::Mark) != std::string::npos, "duo", "does not find the marked order: the test would notice nothing");
+		for (const FWhoAsks& One : World.People)
 		{
 			if (One.Name != "sal" && One.Name != "nia")
 			{
@@ -750,12 +373,12 @@ static void CompanyWallTests()
 			}
 			for (const FModelFacts& Model : Models)
 			{
-				const auto Found = W.Walled.find(Model.Name);
-				for (const auto& [Action, Body] : WaysToRead(Model, Found == W.Walled.end() ? std::vector<st_id>() : Found->second))
+				const auto Found = World.Walled.find(Model.Name);
+				for (const auto& [Action, Body] : WaysToRead(Model, Found == World.Walled.end() ? std::vector<st_id>() : Found->second))
 				{
 					Clean(On(One.Who, Model.Name, Action, Body), One.Name + " " + Model.Name + "/" + Action + " " + Shorten(Body.dump()));
 					FJsonDoc There = Body; // and said to be working where they do not work
-					There["context"] = {{"allowed_company_ids", {W.South}}};
+					There["context"] = {{"allowed_company_ids", {World.South}}};
 					Clean(On(One.Who, Model.Name, Action, There), One.Name + " " + Model.Name + "/" + Action + " as if in South");
 				}
 				Clean(AskAs(One.Who, "GET", "/api/models/" + Model.Name), One.Name + " GET " + Model.Name);

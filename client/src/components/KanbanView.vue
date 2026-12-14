@@ -359,11 +359,12 @@ export default {
 
     // ---- the cards' own buttons, and the way in and out ---------------------------------------
 
-    const openCard = (record) => (parts.opens ? search.openAction(record.id, parts.opens) : search.open(record.id))
+    const everyCard = () => data.columns.flatMap((column) => column.records.map((record) => record.id))
+    const openCard = (record) => (parts.opens ? search.openAction(record.id, parts.opens) : search.open(record.id, everyCard()))
     const press = async (record, attrs) => {
       data.menu = null
       if (attrs.type === 'open' || attrs.type === 'edit') {
-        await search.open(record.id)
+        await search.open(record.id, everyCard())
       } else if (attrs.type === 'action') {
         await search.openAction(record.id, attrs.name)
       } else if (attrs.type === 'object' && (!attrs.confirm || (await sure(attrs.confirm, attrs.string || t('Go on'))))) {
@@ -470,6 +471,6 @@ export default {
       </form>
     </section>
   </transition-group>
-  <div v-else class="empty">{{ t('Loading...') }}</div>
+  <div v-else class="empty">{{ t('Cooking...') }}</div>
 </div>
 </template>

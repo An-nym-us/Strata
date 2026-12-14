@@ -3,6 +3,11 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
+#: app.json
+msgctxt "app.contacts,summary"
+msgid "People and companies"
+msgstr "Personnes et sociétés"
+
 #: model res.partner
 msgctxt "res.partner,field.email"
 msgid "Email"

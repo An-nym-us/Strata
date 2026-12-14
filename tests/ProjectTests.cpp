@@ -10,6 +10,15 @@ static const TMethod<void()> MakeSamples{"_make_samples"};
 
 // Two projects, one open to every project user and one to the people invited, with two stages;
 // a manager and two users, of which Ann is invited to the closed one.
+// An app that finds tasks by the one they stand below, whoever asks.
+static TMethod<void()> NotBelow{"_t_not_below"};
+static TMethod<FValue(int64_t, FValue)> SearchBelow{"_t_search_below"};
+STRATA_STATIC_APP(AppTbelow, "tbelow", "1.0", "project")
+{
+	App.Extend("project.task").Field("t_below", Integer().Compute(NotBelow).Search("_t_search_below")).Method(NotBelow, [](TCall<void()>&) {}).Method(SearchBelow, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue Top)
+	{ return Self.Env().Hold(FDomain{{"id", ST_CHILD_OF, Top.AsInt()}}); });
+}
+
 struct FProjectWorld
 {
 	st_id Boss = 0, Ann = 0, Ben = 0;
@@ -17,9 +26,9 @@ struct FProjectWorld
 	st_id ToDo = 0, Done = 0;
 	st_id OpenTask = 0, ClosedTask = 0, BensTask = 0, BensOwn = 0; // BensTask is in the closed project, BensOwn in none
 
-	FProjectWorld()
+	explicit FProjectWorld(const std::vector<std::string>& Apps = {"project"})
 	{
-		Begin({"project"});
+		Begin(Apps);
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset User = Env.Ref("project.group_project_user"), Manager = Env.Ref("project.group_project_manager");
@@ -65,29 +74,69 @@ static void AccessTests()
 {
 	Run("project: a closed project and its tasks are seen by the invited, the assigned and the managers", [&]
 	{
-		const FProjectWorld W;
-		CHECK_EQ(FProjectWorld::Finds(W.Boss, "project.project"), Sorted({W.Open, W.Closed}));
-		CHECK_EQ(FProjectWorld::Finds(W.Ann, "project.project"), Sorted({W.Open, W.Closed}));
-		CHECK_EQ(FProjectWorld::Finds(W.Ben, "project.project"), Sorted({W.Open}));
-		CHECK_EQ(FProjectWorld::Finds(W.Boss, "project.task"), Sorted({W.OpenTask, W.ClosedTask, W.BensTask})); // a task of no project is its assignee's own
-		CHECK_EQ(FProjectWorld::Finds(W.Ann, "project.task"), Sorted({W.OpenTask, W.ClosedTask, W.BensTask}));
-		CHECK_EQ(FProjectWorld::Finds(W.Ben, "project.task"), Sorted({W.OpenTask, W.BensTask, W.BensOwn}));
+		const FProjectWorld World;
+		CHECK_EQ(FProjectWorld::Finds(World.Boss, "project.project"), Sorted({World.Open, World.Closed}));
+		CHECK_EQ(FProjectWorld::Finds(World.Ann, "project.project"), Sorted({World.Open, World.Closed}));
+		CHECK_EQ(FProjectWorld::Finds(World.Ben, "project.project"), Sorted({World.Open}));
+		CHECK_EQ(FProjectWorld::Finds(World.Boss, "project.task"), Sorted({World.OpenTask, World.ClosedTask, World.BensTask})); // a task of no project is its assignee's own
+		CHECK_EQ(FProjectWorld::Finds(World.Ann, "project.task"), Sorted({World.OpenTask, World.ClosedTask, World.BensTask}));
+		CHECK_EQ(FProjectWorld::Finds(World.Ben, "project.task"), Sorted({World.OpenTask, World.BensTask, World.BensOwn}));
+	});
+
+	Run("project: a search in the tree of tasks goes only by way of tasks one may see", [&]
+	{
+		const FProjectWorld World({"project", "tbelow"});
+		st_id Top = 0, Middle = 0;
+		AsSystem([&](FEnv& Env) { // ben's task stands under two he does not see, and one of his own under it
+			Top = FProjectWorld::Task(Env, "top", World.Closed);
+			Middle = FProjectWorld::Task(Env, "middle", World.Closed);
+			Base::Write(Env["project.task"].Browse({Middle}), Env.Vals({{"parent_id", FValue::Ref(Top)}}));
+			Base::Write(Env["project.task"].Browse({World.BensTask}), Env.Vals({{"parent_id", FValue::Ref(Middle)}}));
+			Base::Write(Env["project.task"].Browse({World.BensOwn}), Env.Vals({{"parent_id", FValue::Ref(World.BensTask)}}));
+			Env.Commit();
+		});
+		const auto Finds = [](st_id Who, const char* Field, st_op Sign, st_id Of)
+		{
+			const Host::FEnvPtr Handle = Host::NewEnvAs(Who);
+			const FEnv Env(Handle.get());
+			return Sorted(Base::Search(Env["project.task"], FDomain{{Field, Sign, FValue::Ref(Of)}}).Ids());
+		};
+		const std::vector<st_id> None;
+		for (const st_id Hidden : {Top, Middle, st_id(987654)})
+		{ // that there is one is not told
+			CHECK_EQ(Finds(World.Ben, "id", ST_CHILD_OF, Hidden), None);
+			CHECK_EQ(Finds(World.Ben, "parent_id", ST_CHILD_OF, Hidden), None);
+			CHECK_EQ(Finds(World.Ben, "id", ST_PARENT_OF, Hidden), None);
+		}
+		CHECK_EQ(Finds(World.Ben, "id", ST_CHILD_OF, World.BensTask), Sorted({World.BensTask, World.BensOwn}));
+		CHECK_EQ(Finds(World.Ben, "id", ST_PARENT_OF, World.BensOwn), Sorted({World.BensTask, World.BensOwn}));
+		{ // an app's own search may go by way of any, and tells of those ben may see
+			const Host::FEnvPtr Handle = Host::NewEnvAs(World.Ben);
+			const FEnv Env(Handle.get());
+			CHECK_EQ(Sorted(Base::Search(Env["project.task"], FDomain{{"t_below", ST_EQ, static_cast<int64_t>(Top)}}).Ids()), Sorted({World.BensTask, World.BensOwn}));
+		}
+		CHECK_EQ(Finds(World.Ann, "id", ST_CHILD_OF, Top), Sorted({Top, Middle, World.BensTask})); // what is ben's own is not hers to see
+		AsSystem([&](FEnv& Env) {                                                                  // a hidden one in the middle: what is below it is not told to stand below the one above
+			Base::Write(Env["project.task"].Browse({Top}), Env.Vals({{"user_ids", FValue::Ids({World.Ben})}}));
+			Env.Commit();
+		});
+		CHECK_EQ(Finds(World.Ben, "id", ST_CHILD_OF, Top), Sorted({Top}));
 	});
 
 	Run("project: a task made in no project is its maker's, unless it was given to somebody", [&]
 	{
-		const FProjectWorld W;
-		const Host::FEnvPtr Handle = Host::NewEnvAs(W.Ann);
+		const FProjectWorld World;
+		const Host::FEnvPtr Handle = Host::NewEnvAs(World.Ann);
 		const FEnv Env(Handle.get());
 		const auto Whose = [&](std::initializer_list<std::pair<std::string_view, FValue>> Values)
 		{ return Base::Create(Env["project.task"], Env.Vals(Values)).Mapped("user_ids").Ids(); };
-		CHECK_EQ(Whose({{"name", "mine"}}), std::vector<st_id>{W.Ann});
-		CHECK_EQ(Whose({{"name", "mine too"}, {"project_id", FValue()}}), std::vector<st_id>{W.Ann});
-		CHECK_EQ(Whose({{"name", "the team's"}, {"project_id", FValue::Ref(W.Open)}}), std::vector<st_id>{});
-		AsSystem([&](FEnv& Su)
+		CHECK_EQ(Whose({{"name", "mine"}}), std::vector<st_id>{World.Ann});
+		CHECK_EQ(Whose({{"name", "mine too"}, {"project_id", FValue()}}), std::vector<st_id>{World.Ann});
+		CHECK_EQ(Whose({{"name", "the team's"}, {"project_id", FValue::Ref(World.Open)}}), std::vector<st_id>{});
+		AsSystem([&](FEnv& SystemEnv)
 		{
-			const auto Archived = Su.WithContext({{"active_test", false}}); // the system user is archived
-			CHECK(Su["project.task"].Browse({FProjectWorld::Task(Su, "the system's", 0)}).Mapped("user_ids").IsEmpty());
+			const auto Archived = SystemEnv.WithContext({{"active_test", false}}); // the system user is archived
+			CHECK(SystemEnv["project.task"].Browse({FProjectWorld::Task(SystemEnv, "the system's", 0)}).Mapped("user_ids").IsEmpty());
 		});
 	});
 }
@@ -96,37 +145,37 @@ static void StateTests()
 {
 	Run("project: a task starts in its project's first stage, and is put there when it moves to another project", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
-			const FRecordset Task = Env["project.task"].Browse({W.OpenTask});
-			CHECK_EQ(Task.Get("stage_id").AsInt(), W.ToDo);
+			const FRecordset Task = Env["project.task"].Browse({World.OpenTask});
+			CHECK_EQ(Task.Get("stage_id").AsInt(), World.ToDo);
 			const st_id Other = Base::Create(Env["project.task.type"], Env.Vals({{"name", "Only here"}})).Id();
 			const st_id Elsewhere = Base::Create(Env["project.project"], Env.Vals({{"name", "Elsewhere"}, {"type_ids", FValue::Ids({Other})}})).Id();
-			Base::Write(Task, Env.Vals({{"project_id", FValue::Ref(W.Closed)}}));
-			CHECK_EQ(Task.Get("stage_id").AsInt(), W.ToDo); // that project has the stage as well
+			Base::Write(Task, Env.Vals({{"project_id", FValue::Ref(World.Closed)}}));
+			CHECK_EQ(Task.Get("stage_id").AsInt(), World.ToDo); // that project has the stage as well
 			Base::Write(Task, Env.Vals({{"project_id", FValue::Ref(Elsewhere)}}));
 			CHECK_EQ(Task.Get("stage_id").AsInt(), Other);
 			// Several at once: each whose stage is there as well keeps it.
-			const FRecordset Both = Env["project.task"].Browse({W.ClosedTask, W.BensTask});
-			Base::Write(Both[0], Env.Vals({{"stage_id", FValue::Ref(W.Done)}}));
+			const FRecordset Both = Env["project.task"].Browse({World.ClosedTask, World.BensTask});
+			Base::Write(Both[0], Env.Vals({{"stage_id", FValue::Ref(World.Done)}}));
 			Base::Write(Both[1], Env.Vals({{"stage_id", FValue::Ref(Other)}}));
-			Base::Write(Both, Env.Vals({{"project_id", FValue::Ref(W.Open)}}));
-			CHECK(Both[0].Get("stage_id").AsInt() == W.Done && Both[1].Get("stage_id").AsInt() == W.ToDo);
+			Base::Write(Both, Env.Vals({{"project_id", FValue::Ref(World.Open)}}));
+			CHECK(Both[0].Get("stage_id").AsInt() == World.Done && Both[1].Get("stage_id").AsInt() == World.ToDo);
 		});
 	});
 
 	Run("project: a state follows the stage and what the task waits for, and the end is noted", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset Tasks = Env["project.task"];
-			const FRecordset First = Tasks.Browse({W.OpenTask}), Then = Tasks.Browse({W.ClosedTask});
+			const FRecordset First = Tasks.Browse({World.OpenTask}), Then = Tasks.Browse({World.ClosedTask});
 			Base::Write(First, Env.Vals({{"state", "03_approved"}}));
 			Base::Write(First, Env.Vals({{"name", "same stage"}}));
 			CHECK_EQ(StateOf(Env, First.Id()), std::string("03_approved"));
-			Base::Write(First, Env.Vals({{"stage_id", FValue::Ref(W.Done)}}));
+			Base::Write(First, Env.Vals({{"stage_id", FValue::Ref(World.Done)}}));
 			CHECK_EQ(StateOf(Env, First.Id()), std::string("01_in_progress")); // in another stage it is under way again
 			Base::Write(Then, Env.Vals({{"depend_on_ids", FValue::Ids(First)}}));
 			CHECK_EQ(StateOf(Env, Then.Id()), std::string("04_waiting_normal"));
@@ -134,7 +183,7 @@ static void StateTests()
 			Base::Write(First, Env.Vals({{"state", "1_done"}}));
 			CHECK(!First.Get("date_end").IsNull());
 			CHECK_EQ(StateOf(Env, Then.Id()), std::string("01_in_progress"));
-			Base::Write(First, Env.Vals({{"stage_id", FValue::Ref(W.ToDo)}}));
+			Base::Write(First, Env.Vals({{"stage_id", FValue::Ref(World.ToDo)}}));
 			CHECK_EQ(StateOf(Env, First.Id()), std::string("1_done")); // what is over stays over, whatever column it is in
 			Base::Write(First, Env.Vals({{"state", "01_in_progress"}}));
 			CHECK(First.Get("date_end").IsNull());
@@ -146,24 +195,24 @@ static void StateTests()
 
 	Run("project: a stage that was chosen stays, a project without stages gives none, and an ending is noted once", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset Tasks = Env["project.task"];
 			const st_id Bare = Base::Create(Env["project.project"], Env.Vals({{"name", "Bare"}})).Id();
 			const auto StageOf = [&](st_id Id)
 			{ return Tasks.Browse({Id}).Get("stage_id").AsInt(); };
-			const FRecordset Chosen = Base::Create(Tasks, Env.Vals({{"name", "chosen"}, {"project_id", FValue::Ref(W.Open)}, {"stage_id", FValue::Ref(W.Done)}}));
-			CHECK_EQ(StageOf(Chosen.Id()), W.Done);
+			const FRecordset Chosen = Base::Create(Tasks, Env.Vals({{"name", "chosen"}, {"project_id", FValue::Ref(World.Open)}, {"stage_id", FValue::Ref(World.Done)}}));
+			CHECK_EQ(StageOf(Chosen.Id()), World.Done);
 			CHECK_EQ(StageOf(FProjectWorld::Task(Env, "bare", Bare)), 0);
-			Base::Write(Chosen, Env.Vals({{"project_id", FValue::Ref(W.Closed)}})); // which has that stage too
-			CHECK_EQ(StageOf(Chosen.Id()), W.Done);
+			Base::Write(Chosen, Env.Vals({{"project_id", FValue::Ref(World.Closed)}})); // which has that stage too
+			CHECK_EQ(StageOf(Chosen.Id()), World.Done);
 			Base::Write(Chosen, Env.Vals({{"project_id", FValue::Ref(Bare)}}));
-			CHECK_EQ(StageOf(Chosen.Id()), W.Done);
+			CHECK_EQ(StageOf(Chosen.Id()), World.Done);
 			Base::Write(Chosen, Env.Vals({{"project_id", FValue()}}));
-			CHECK_EQ(StageOf(Chosen.Id()), W.Done);
+			CHECK_EQ(StageOf(Chosen.Id()), World.Done);
 			const st_id Elsewhere = Base::Create(Env["project.task.type"], Env.Vals({{"name", "Elsewhere"}})).Id();
-			Base::Write(Chosen, Env.Vals({{"project_id", FValue::Ref(W.Open)}, {"stage_id", FValue::Ref(Elsewhere)}})); // both said: as said
+			Base::Write(Chosen, Env.Vals({{"project_id", FValue::Ref(World.Open)}, {"stage_id", FValue::Ref(Elsewhere)}})); // both said: as said
 			CHECK_EQ(StageOf(Chosen.Id()), Elsewhere);
 
 			Base::Write(Chosen, Env.Vals({{"state", "1_done"}}));
@@ -173,62 +222,62 @@ static void StateTests()
 			CHECK_EQ(Chosen.Get("date_end").AsDatetime().ToString(), Long.ToString()); // over it was already
 			CHECK(Base::Create(Tasks, Env.Vals({{"name", "the system's"}})).Related("user_ids").IsEmpty());
 		});
-		const Host::FEnvPtr Handle = Host::NewEnvAs(W.Ann);
+		const Host::FEnvPtr Handle = Host::NewEnvAs(World.Ann);
 		const FEnv Env(Handle.get());
-		CHECK_EQ(Base::Create(Env["project.task"], Env.Vals({{"name", "in a project"}, {"project_id", FValue::Ref(W.Open)}, {"stage_id", FValue::Ref(W.ToDo)}})).Related("user_ids").Num(), 0u); // only one of no project is its maker's
-		CHECK_EQ(Base::Create(Env["project.task"], Env.Vals({{"name", "nobody's"}, {"user_ids", FValue::Ids({W.Ann, W.Ben})}})).Related("user_ids").Num(), 2u);
+		CHECK_EQ(Base::Create(Env["project.task"], Env.Vals({{"name", "in a project"}, {"project_id", FValue::Ref(World.Open)}, {"stage_id", FValue::Ref(World.ToDo)}})).Related("user_ids").Num(), 0u); // only one of no project is its maker's
+		CHECK_EQ(Base::Create(Env["project.task"], Env.Vals({{"name", "nobody's"}, {"user_ids", FValue::Ids({World.Ann, World.Ben})}})).Related("user_ids").Num(), 2u);
 	});
 	Run("project: tasks do not wait for each other in a circle, nor is one a part of itself", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset& Tasks = Env["project.task"];
 			const auto Links = [&](const char* Field, st_id From, const FValue& To)
 			{ Base::Write(Tasks.Browse({From}), Env.Vals({{Field, To}})); };
-			Links("depend_on_ids", W.OpenTask, FValue::Ids({W.ClosedTask}));
-			Links("depend_on_ids", W.ClosedTask, FValue::Ids({W.BensTask}));
-			CHECK_ERROR("depend on each other", Links("depend_on_ids", W.BensTask, FValue::Ids({W.OpenTask})));
+			Links("depend_on_ids", World.OpenTask, FValue::Ids({World.ClosedTask}));
+			Links("depend_on_ids", World.ClosedTask, FValue::Ids({World.BensTask}));
+			CHECK_ERROR("depend on each other", Links("depend_on_ids", World.BensTask, FValue::Ids({World.OpenTask})));
 			Env.Rollback();
-			Links("parent_id", W.ClosedTask, FValue::Ref(W.BensTask));
-			CHECK_ERROR("part of itself", Links("parent_id", W.BensTask, FValue::Ref(W.ClosedTask)));
+			Links("parent_id", World.ClosedTask, FValue::Ref(World.BensTask));
+			CHECK_ERROR("part of itself", Links("parent_id", World.BensTask, FValue::Ref(World.ClosedTask)));
 		});
 		// The same from the other side of the table, by a request of its own.
 		const auto Write = [](st_id Task, const char* Values, std::initializer_list<st_id> Ids)
-		{ return Post("/api/models/project.task/write", FJsonDoc{{"ids", {Task}}, {"values", JF(Values, Ids)}}).Status; };
-		CHECK_EQ(Write(W.OpenTask, R"({"depend_on_ids": [#]})", {W.ClosedTask}), 200);
-		CHECK_EQ(Write(W.OpenTask, R"({"dependent_ids": [#]})", {W.ClosedTask}), 422);
+		{ return Post("/api/models/project.task/write", FJsonDoc{{"ids", {Task}}, {"values", ParseJsonWithIds(Values, Ids)}}).Status; };
+		CHECK_EQ(Write(World.OpenTask, R"({"depend_on_ids": [#]})", {World.ClosedTask}), 200);
+		CHECK_EQ(Write(World.OpenTask, R"({"dependent_ids": [#]})", {World.ClosedTask}), 422);
 		// A circle that got into the table some other way stops nothing.
-		Post("/api/models/project.task/write", JF(R"({"ids": [#], "values": {"depend_on_ids": []}})", {W.OpenTask}));
+		Post("/api/models/project.task/write", ParseJsonWithIds(R"({"ids": [#], "values": {"depend_on_ids": []}})", {World.OpenTask}));
 		AsSystem([&](FEnv& Env)
 		{
-			Core::Owner(Env.Raw())->Store().RelAdd({"task_dependencies_rel", "task_id", "depends_on_id"}, W.OpenTask, {W.ClosedTask});
-			Core::Owner(Env.Raw())->Store().RelAdd({"task_dependencies_rel", "task_id", "depends_on_id"}, W.ClosedTask, {W.OpenTask});
+			Core::Owner(Env.Raw())->Store().RelAdd({"task_dependencies_rel", "task_id", "depends_on_id"}, World.OpenTask, {World.ClosedTask});
+			Core::Owner(Env.Raw())->Store().RelAdd({"task_dependencies_rel", "task_id", "depends_on_id"}, World.ClosedTask, {World.OpenTask});
 			Env.Commit();
 		});
-		CHECK_EQ(Write(W.OpenTask, R"({"state": "1_done"})", {}), 200);
-		CHECK_EQ(Write(W.OpenTask, R"({"state": "01_in_progress"})", {}), 200);
+		CHECK_EQ(Write(World.OpenTask, R"({"state": "1_done"})", {}), 200);
+		CHECK_EQ(Write(World.OpenTask, R"({"state": "01_in_progress"})", {}), 200);
 	});
 
 	Run("project: many tasks that wait for many settle at once, and a blocker named from its own side or deleted counts", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset Tasks = Env["project.task"];
 			// Twenty-five layers of two, each waiting for both before it: every path is 2 to the 25th.
-			std::vector<st_id> Before{W.OpenTask};
+			std::vector<st_id> Before{World.OpenTask};
 			for (int Layer = 0; Layer < 25; ++Layer)
 			{
-				const std::vector<st_id> Now{FProjectWorld::Task(Env, "one", W.Open), FProjectWorld::Task(Env, "two", W.Open)};
+				const std::vector<st_id> Now{FProjectWorld::Task(Env, "one", World.Open), FProjectWorld::Task(Env, "two", World.Open)};
 				Base::Write(Tasks.Browse(Now), Env.Vals({{"depend_on_ids", FValue::Ids(Before)}}));
 				Before = Now;
 			}
 			CHECK_EQ(StateOf(Env, Before[0]), std::string("04_waiting_normal"));
-			Base::Write(Tasks.Browse({W.OpenTask}), Env.Vals({{"state", "1_done"}}));
+			Base::Write(Tasks.Browse({World.OpenTask}), Env.Vals({{"state", "1_done"}}));
 			CHECK_EQ(StateOf(Env, Before[0]), std::string("04_waiting_normal"));
 
-			const st_id Blocker = FProjectWorld::Task(Env, "blocker", W.Open), Waits = FProjectWorld::Task(Env, "waits", W.Open);
+			const st_id Blocker = FProjectWorld::Task(Env, "blocker", World.Open), Waits = FProjectWorld::Task(Env, "waits", World.Open);
 			Base::Write(Tasks.Browse({Blocker}), Env.Vals({{"dependent_ids", FValue::Ids({Waits})}}));
 			CHECK_EQ(StateOf(Env, Waits), std::string("04_waiting_normal"));
 			Base::Write(Tasks.Browse({Blocker}), Env.Vals({{"dependent_ids", FValue::Ids({})}}));
@@ -236,7 +285,7 @@ static void StateTests()
 			Base::Write(Tasks.Browse({Waits}), Env.Vals({{"depend_on_ids", FValue::Ids({Blocker})}}));
 			CHECK_EQ(StateOf(Env, Waits), std::string("04_waiting_normal"));
 			// One of two is enough, whichever comes first.
-			const st_id Second = FProjectWorld::Task(Env, "second", W.Open);
+			const st_id Second = FProjectWorld::Task(Env, "second", World.Open);
 			Base::Write(Tasks.Browse({Waits}), Env.Vals({{"depend_on_ids", FValue::Ids(std::vector<st_id>{Blocker, Second})}}));
 			for (const auto& [Over, Open] : {std::pair{Blocker, Second}, std::pair{Second, Blocker}})
 			{
@@ -252,14 +301,14 @@ static void StateTests()
 
 	Run("project: a stage in use is not deleted, and the refusal counts only the tasks one may see", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		const auto Refusal = [&](st_id Uid)
 		{
 			const Host::FEnvPtr Handle = Host::NewEnvAs(Uid);
 			const FEnv Env(Handle.get());
 			try
 			{
-				Base::Unlink(Env["project.task.type"].Browse({W.Done}));
+				Base::Unlink(Env["project.task.type"].Browse({World.Done}));
 			}
 			catch (const FError& Error)
 			{
@@ -269,23 +318,23 @@ static void StateTests()
 		};
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.task"].Browse({W.ClosedTask}), Env.Vals({{"stage_id", FValue::Ref(W.Done)}}));
+			Base::Write(Env["project.task"].Browse({World.ClosedTask}), Env.Vals({{"stage_id", FValue::Ref(World.Done)}}));
 			Env.Commit();
 		});
-		CHECK_EQ(Refusal(W.Ben), std::string("cannot delete this Task Stage: it is still in use"));
-		CHECK_EQ(Refusal(W.Ann), std::string("cannot delete this Task Stage: 1 Task record still refers to it through 'Stage'"));
+		CHECK_EQ(Refusal(World.Ben), std::string("cannot delete this Task Stage: it is still in use"));
+		CHECK_EQ(Refusal(World.Ann), std::string("cannot delete this Task Stage: 1 Task record still refers to it through 'Stage'"));
 	});
 
 	Run("project: a project counts its tasks and those not over", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.task"].Browse({W.ClosedTask}), Env.Vals({{"state", "1_done"}}));
-			const FRecordset Project = Env["project.project"].Browse({W.Closed});
+			Base::Write(Env["project.task"].Browse({World.ClosedTask}), Env.Vals({{"state", "1_done"}}));
+			const FRecordset Project = Env["project.project"].Browse({World.Closed});
 			CHECK_EQ(Project.Get("task_count").AsInt(), 2);
 			CHECK_EQ(Project.Get("open_task_count").AsInt(), 1);
-			CHECK_EQ(Env["project.project"].Browse({W.Open}).Get("open_task_count").AsInt(), 1);
+			CHECK_EQ(Env["project.project"].Browse({World.Open}).Get("open_task_count").AsInt(), 1);
 		});
 	});
 }
@@ -294,24 +343,24 @@ static void FilterTests()
 {
 	Run("project: the filters of the task list ask for what they say", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		const auto Found = [&](const char* Domain, std::initializer_list<st_id> Ids)
 		{
 			std::vector<st_id> Out;
-			const FRemote Got = Post("/api/models/project.task/search", {{"domain", JF(Domain, Ids)}});
+			const FRemote Got = Post("/api/models/project.task/search", {{"domain", ParseJsonWithIds(Domain, Ids)}});
 			for (const FJsonDoc& Id : Got.Body["ids"])
 			{
 				Out.push_back(Id.get<st_id>());
 			}
 			return Sorted(Out);
 		};
-		CHECK_EQ(Found(R"([["user_ids", "=", false]])", {}), Sorted({W.OpenTask, W.ClosedTask}));
-		CHECK_EQ(Found(R"([["user_ids", "=", null]])", {}), Sorted({W.OpenTask, W.ClosedTask}));
-		CHECK_EQ(Found(R"([["user_ids", "!=", false]])", {}), Sorted({W.BensTask}));
+		CHECK_EQ(Found(R"([["user_ids", "=", false]])", {}), Sorted({World.OpenTask, World.ClosedTask}));
+		CHECK_EQ(Found(R"([["user_ids", "=", null]])", {}), Sorted({World.OpenTask, World.ClosedTask}));
+		CHECK_EQ(Found(R"([["user_ids", "!=", false]])", {}), Sorted({World.BensTask}));
 		REFUSED("/api/models/project.task/search", R"({"domain": [["user_ids", "=", true]]})", 422, "takes a record id or a list of them");
 		// One id stands for a list of one.
-		CHECK_EQ(Found(R"([["user_ids", "in", #]])", {W.Ben}), Sorted({W.BensTask}));
-		CHECK_EQ(Found(R"([["user_ids", "not in", #]])", {W.Ben}), Sorted({W.OpenTask, W.ClosedTask}));
+		CHECK_EQ(Found(R"([["user_ids", "in", #]])", {World.Ben}), Sorted({World.BensTask}));
+		CHECK_EQ(Found(R"([["user_ids", "not in", #]])", {World.Ben}), Sorted({World.OpenTask, World.ClosedTask}));
 	});
 }
 
@@ -319,26 +368,26 @@ static void BoardTests()
 {
 	Run("boards: grouping with \"expand\" gives every column of the project, empty ones too, and which start folded", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		st_id Alone = 0;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.task.type"].Browse({W.Done}), Env.Vals({{"fold", true}}));
+			Base::Write(Env["project.task.type"].Browse({World.Done}), Env.Vals({{"fold", true}}));
 			Alone = Base::Create(Env["project.task.type"], Env.Vals({{"name", "Of no project"}})).Id();
-			Base::Write(Env["project.task"].Browse({W.BensTask}), Env.Vals({{"stage_id", FValue()}}));
+			Base::Write(Env["project.task"].Browse({World.BensTask}), Env.Vals({{"stage_id", FValue()}}));
 			Env.Commit();
 		});
 		const auto Columns = [&](const char* Body, std::initializer_list<st_id> Ids)
-		{ return Post("/api/models/project.task/read_group", JF(Body, Ids)).Body; };
-		const FJsonDoc Board = Columns(R"({"domain": [["project_id", "=", #]], "groupby": ["stage_id"], "aggregates": ["__count", "allocated_hours:sum"], "expand": true})", {W.Closed});
-		CHECK_EQ(Board["groups"], JF(R"([[null, 1, 0.0], [[#, "To Do"], 1, 0.0], [[#, "Done"], 0, null]])", {W.ToDo, W.Done}));
-		CHECK_EQ(Board["folded"], JF("[#]", {W.Done}));
+		{ return Post("/api/models/project.task/read_group", ParseJsonWithIds(Body, Ids)).Body; };
+		const FJsonDoc Board = Columns(R"({"domain": [["project_id", "=", #]], "groupby": ["stage_id"], "aggregates": ["__count", "allocated_hours:sum"], "expand": true})", {World.Closed});
+		CHECK_EQ(Board["groups"], ParseJsonWithIds(R"([[null, 1, 0.0], [[#, "To Do"], 1, 0.0], [[#, "Done"], 0, null]])", {World.ToDo, World.Done}));
+		CHECK_EQ(Board["folded"], ParseJsonWithIds("[#]", {World.Done}));
 		// Of no project in particular: the columns there are tasks in, and those of no project.
-		const FJsonDoc All = Columns(R"({"domain": ["|", ["project_id", "=", #], ["project_id", "=", #]], "groupby": ["stage_id"], "expand": true})", {W.Open, W.Closed});
-		CHECK_EQ(All["groups"], JF(R"([[null, 1], [[#, "To Do"], 2], [[#, "Of no project"], 0]])", {W.ToDo, Alone}));
+		const FJsonDoc All = Columns(R"({"domain": ["|", ["project_id", "=", #], ["project_id", "=", #]], "groupby": ["stage_id"], "expand": true})", {World.Open, World.Closed});
+		CHECK_EQ(All["groups"], ParseJsonWithIds(R"([[null, 1], [[#, "To Do"], 2], [[#, "Of no project"], 0]])", {World.ToDo, Alone}));
 		CHECK_EQ(All["folded"], FJsonDoc::array());
-		const FJsonDoc Plain = Columns(R"({"domain": [["project_id", "=", #]], "groupby": ["state"], "expand": true})", {W.Closed});
-		CHECK_EQ(Plain["groups"], JF(R"([["01_in_progress", 2]])", {}));
+		const FJsonDoc Plain = Columns(R"({"domain": [["project_id", "=", #]], "groupby": ["state"], "expand": true})", {World.Closed});
+		CHECK_EQ(Plain["groups"], ParseJsonWithIds(R"([["01_in_progress", 2]])", {}));
 		CHECK(!Columns(R"({"groupby": ["stage_id"], "expand": false})", {}).contains("folded"));
 		const char* const Path = "/api/models/project.task/read_group";
 		REFUSED(Path, R"({"groupby": ["stage_id"], "expand": 1})", 400, "\"expand\" is true or false");
@@ -350,7 +399,7 @@ static void BoardTests()
 
 	Run("calendars: a calendar or a Gantt view names fields that can say when, and a model with such fields has one by itself", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const auto View = [&](const char* Model, const char* Type, const std::string& Attributes)
@@ -386,7 +435,7 @@ static void BoardTests()
 			Env.Commit();
 		});
 		const auto Views = [&](const char* Model)
-		{ return Post("/api/models/" + std::string(Model) + "/get_views", {{"views", J(R"([[false, "calendar"], [false, "gantt"]])")}}); };
+		{ return Post("/api/models/" + std::string(Model) + "/get_views", {{"views", ParseJson(R"([[false, "calendar"], [false, "gantt"]])")}}); };
 		const FJsonDoc Own = Views("project.project").Body["views"];
 		CHECK_EQ(Own["calendar"]["arch"], R"(<calendar date_start="date_start" date_stop="date"/>)");
 		CHECK_EQ(Own["gantt"]["arch"], R"(<gantt date_start="date_start" date_stop="date"/>)");
@@ -404,23 +453,23 @@ static void BoardTests()
 
 	Run("records: made many at once, each has its own links, and none is left of a batch that failed", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const FRecordset Tags = Env["project.tags"].CreateMany({Env.Vals({{"name", "a"}}), Env.Vals({{"name", "b"}}), Env.Vals({{"name", "c"}})});
 			const std::vector<st_id> Tag = Tags.Ids();
 			const auto Tasks = [&](const FValue& Last)
 			{
-				return Env["project.task"].CreateMany({Env.Vals({{"name", "one"}, {"tag_ids", FValue::Ids(std::vector<st_id>{Tag[0], Tag[1], Tag[0]})}, {"depend_on_ids", FValue::Ids(std::vector<st_id>{W.OpenTask})}}),
+				return Env["project.task"].CreateMany({Env.Vals({{"name", "one"}, {"tag_ids", FValue::Ids(std::vector<st_id>{Tag[0], Tag[1], Tag[0]})}, {"depend_on_ids", FValue::Ids(std::vector<st_id>{World.OpenTask})}}),
 				                                       Env.Vals({{"name", "two"}}),
-				                                       Env.Vals({{"name", Last}, {"tag_ids", FValue::Ids(std::vector<st_id>{Tag[2]})}, {"depend_on_ids", FValue::Ids(std::vector<st_id>{W.OpenTask})}})});
+				                                       Env.Vals({{"name", Last}, {"tag_ids", FValue::Ids(std::vector<st_id>{Tag[2]})}, {"depend_on_ids", FValue::Ids(std::vector<st_id>{World.OpenTask})}})});
 			};
 			const FRecordset Made = Tasks("three");
 			Env.Commit();
 			CHECK_EQ(Sorted(Made[0].Related("tag_ids").Ids()), Sorted({Tag[0], Tag[1]}));
 			CHECK(Made[1].Related("tag_ids").IsEmpty());
 			CHECK_EQ(Made[2].Related("tag_ids").Ids(), std::vector<st_id>{Tag[2]});
-			CHECK_EQ(Sorted(Env["project.task"].Browse({W.OpenTask}).Related("dependent_ids").Ids()), Sorted({Made[0].Id(), Made[2].Id()}));
+			CHECK_EQ(Sorted(Env["project.task"].Browse({World.OpenTask}).Related("dependent_ids").Ids()), Sorted({Made[0].Id(), Made[2].Id()}));
 			CHECK_ERROR("'Title' is required", Tasks(FValue()));
 			Env.Rollback();
 			CHECK_EQ(Base::Search(Env["project.task"], FDomain{{"tag_ids", ST_IN, FValue::Ids(Tag)}}).Ids().size(), 2u);
@@ -429,8 +478,8 @@ static void BoardTests()
 		st_id Done = 0;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.project"].Browse({W.Open}), Env.Vals({{"company_id", FValue::Ref(1)}}));
-			Done = Env["project.task"].CreateMany({Env.Vals({{"name", "over"}, {"project_id", FValue::Ref(W.Open)}, {"state", "1_done"}}), Env.Vals({{"name", "other"}, {"project_id", FValue::Ref(W.Open)}})})[0].Id();
+			Base::Write(Env["project.project"].Browse({World.Open}), Env.Vals({{"company_id", FValue::Ref(1)}}));
+			Done = Env["project.task"].CreateMany({Env.Vals({{"name", "over"}, {"project_id", FValue::Ref(World.Open)}, {"state", "1_done"}}), Env.Vals({{"name", "other"}, {"project_id", FValue::Ref(World.Open)}})})[0].Id();
 			Env.Commit();
 		});
 		AsSystem([&](FEnv& Env)
@@ -443,19 +492,19 @@ static void BoardTests()
 
 	Run("records: several are written at once, each with its own values, or none of them", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		const char* const Path = "/api/models/project.task/write";
 		const auto Names = [&]
-		{ return Post("/api/models/project.task/read", JF(R"({"ids": [#, #], "fields": ["name"]})", {W.ClosedTask, W.BensTask})).Body["records"]; };
+		{ return Post("/api/models/project.task/read", ParseJsonWithIds(R"({"ids": [#, #], "fields": ["name"]})", {World.ClosedTask, World.BensTask})).Body["records"]; };
 		const auto Was = Names();
-		CHECK(Post(Path, JF(R"({"each": [{"id": #, "values": {"name": "One"}}, {"id": #, "values": {"name": "Two"}}]})", {W.ClosedTask, W.BensTask})).Body["ok"] == true);
+		CHECK(Post(Path, ParseJsonWithIds(R"({"each": [{"id": #, "values": {"name": "One"}}, {"id": #, "values": {"name": "Two"}}]})", {World.ClosedTask, World.BensTask})).Body["ok"] == true);
 		CHECK(Names()[0]["name"] == "One" && Names()[1]["name"] == "Two");
-		CHECK(Post(Path, JF(R"({"each": [{"id": #, "values": {"name": "Three"}}, {"id": #, "values": {"name": null}}]})", {W.ClosedTask, W.BensTask})).Status == 422);
+		CHECK(Post(Path, ParseJsonWithIds(R"({"each": [{"id": #, "values": {"name": "Three"}}, {"id": #, "values": {"name": null}}]})", {World.ClosedTask, World.BensTask})).Status == 422);
 		CHECK(Names()[0]["name"] == "One"); // the first one's was taken back
-		CHECK(Post(Path, J(R"({"each": []})")).Body["ok"] == true);
+		CHECK(Post(Path, ParseJson(R"({"each": []})")).Body["ok"] == true);
 		for (const char* Wrong : {R"({"each": 3})", R"({"each": [3]})", R"({"each": [{"id": 1}]})", R"({"each": [{"id": "1", "values": {}}]})", R"({"each": [{"id": 1, "values": {}, "more": 1}]})", R"({"each": [], "ids": [1]})"})
 		{
-			const FRemote Got = Post(Path, J(Wrong));
+			const FRemote Got = Post(Path, ParseJson(Wrong));
 			CHECK_EQ(Got.Status, 400);
 			CHECK(Has(Got.Error(), "\"each\"") || Has(Got.Error(), "'ids'") || Has(Got.Error(), "\"ids\""));
 		}
@@ -463,7 +512,7 @@ static void BoardTests()
 
 	Run("charts: a chart or a pivot view that cannot be added up is refused, and a model without one still has one", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const auto View = [&](const char* Type, const std::string& Fields)
@@ -486,57 +535,57 @@ static void BoardTests()
 			Env.Rollback();
 			CHECK_ERROR("interval=\"hour\"", Project(R"(<field name="date" interval="hour"/>)"));
 		});
-		const FJsonDoc Plain = Post("/api/models/project.project/get_views", {{"views", J(R"([[false, "graph"], [false, "pivot"]])")}}).Body["views"];
+		const FJsonDoc Plain = Post("/api/models/project.project/get_views", {{"views", ParseJson(R"([[false, "graph"], [false, "pivot"]])")}}).Body["views"];
 		CHECK(Plain["graph"]["arch"] == "<graph/>" && Plain["pivot"]["arch"] == "<pivot/>");
 	});
 
 	Run("charts: tasks are counted by each person they are for, by the hour and the day of the person's own clock, and the largest groups first", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			const auto Due = [&](st_id Task, const char* At, double Hours, const std::vector<st_id>& Whose)
 			{ Base::Write(Env["project.task"].Browse({Task}), Env.Vals({{"date_deadline", At}, {"allocated_hours", Hours}, {"user_ids", FValue::Ids(Whose)}})); };
-			Due(W.OpenTask, "2026-12-12 03:30:00", 2.0, {W.Ann, W.Ben}); // the evening of the 11th in Chicago
-			Due(W.ClosedTask, "2026-12-12 03:59:59", 3.0, {W.Ben});
-			Due(W.BensTask, "2026-12-12 06:00:00", 1.0, {}); // midnight there: the 12th
-			Base::Write(Env["project.task"].Browse({W.ClosedTask}), Env.Vals({{"date_end", "2026-12-11 12:00:00"}}));
-			Base::Write(Env["project.task"].Browse({W.BensOwn}), Env.Vals({{"user_ids", FValue::Ids({})}}));
+			Due(World.OpenTask, "2026-12-12 03:30:00", 2.0, {World.Ann, World.Ben}); // the evening of the 11th in Chicago
+			Due(World.ClosedTask, "2026-12-12 03:59:59", 3.0, {World.Ben});
+			Due(World.BensTask, "2026-12-12 06:00:00", 1.0, {}); // midnight there: the 12th
+			Base::Write(Env["project.task"].Browse({World.ClosedTask}), Env.Vals({{"date_end", "2026-12-11 12:00:00"}}));
+			Base::Write(Env["project.task"].Browse({World.BensOwn}), Env.Vals({{"user_ids", FValue::Ids({})}}));
 			Env.Commit();
 		});
 		const auto Groups = [&](const char* Body, std::initializer_list<st_id> Ids = {})
-		{ return Post("/api/models/project.task/read_group", JF(Body, Ids)).Body["groups"]; };
+		{ return Post("/api/models/project.task/read_group", ParseJsonWithIds(Body, Ids)).Body["groups"]; };
 		// Each person has every task that is theirs, so a task of two counts for both; those of nobody are one group.
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["__count", "allocated_hours:sum"]})"), JF(R"([[[#, "ann"], 1, 2.0], [[#, "ben"], 2, 5.0], [null, 1, 1.0]])", {W.Ann, W.Ben}));
-		CHECK_EQ(Groups(R"({"groupby": ["project_id", "user_ids"], "domain": [["project_id", "!=", false]]})"), JF(R"([[[#, "Open"], [#, "ann"], 1], [[#, "Open"], [#, "ben"], 1], [[#, "Closed"], [#, "ben"], 1], [[#, "Closed"], null, 1]])", {W.Open, W.Ann, W.Open, W.Ben, W.Closed, W.Ben, W.Closed}));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["__count", "allocated_hours:sum"]})"), ParseJsonWithIds(R"([[[#, "ann"], 1, 2.0], [[#, "ben"], 2, 5.0], [null, 1, 1.0]])", {World.Ann, World.Ben}));
+		CHECK_EQ(Groups(R"({"groupby": ["project_id", "user_ids"], "domain": [["project_id", "!=", false]]})"), ParseJsonWithIds(R"([[[#, "Open"], [#, "ann"], 1], [[#, "Open"], [#, "ben"], 1], [[#, "Closed"], [#, "ben"], 1], [[#, "Closed"], null, 1]])", {World.Open, World.Ann, World.Open, World.Ben, World.Closed, World.Ben, World.Closed}));
 		// The same days and hours on two clocks.
-		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "domain": [["date_deadline", "!=", false]]})"), J(R"([["2026-12-12 00:00:00", 3]])"));
-		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "domain": [["date_deadline", "!=", false]], "context": {"tz": "America/Chicago"}})"), J(R"([["2026-12-11 00:00:00", 2], ["2026-12-12 00:00:00", 1]])"));
-		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:hour"], "context": {"tz": "America/Chicago"}})"), J(R"([["2026-12-11 21:00:00", 2], ["2026-12-12 00:00:00", 1]])"));
-		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:hour"], "domain": [["date_deadline", "!=", false]]})"), J(R"([["2026-12-12 03:00:00", 2], ["2026-12-12 06:00:00", 1]])"));
+		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "domain": [["date_deadline", "!=", false]]})"), ParseJson(R"([["2026-12-12 00:00:00", 3]])"));
+		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "domain": [["date_deadline", "!=", false]], "context": {"tz": "America/Chicago"}})"), ParseJson(R"([["2026-12-11 00:00:00", 2], ["2026-12-12 00:00:00", 1]])"));
+		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:hour"], "context": {"tz": "America/Chicago"}})"), ParseJson(R"([["2026-12-11 21:00:00", 2], ["2026-12-12 00:00:00", 1]])"));
+		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:hour"], "domain": [["date_deadline", "!=", false]]})"), ParseJson(R"([["2026-12-12 03:00:00", 2], ["2026-12-12 06:00:00", 1]])"));
 		// The largest first, those without a total last; the limit counts after the order.
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["allocated_hours:sum"], "order": "allocated_hours:sum desc", "limit": 2})"), JF(R"([[[#, "ben"], 5.0], [[#, "ann"], 2.0]])", {W.Ben, W.Ann}));
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["allocated_hours:sum"], "order": "allocated_hours:sum", "offset": 1})"), JF(R"([[[#, "ann"], 2.0], [[#, "ben"], 5.0]])", {W.Ann, W.Ben}));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["allocated_hours:sum"], "order": "allocated_hours:sum desc", "limit": 2})"), ParseJsonWithIds(R"([[[#, "ben"], 5.0], [[#, "ann"], 2.0]])", {World.Ben, World.Ann}));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["allocated_hours:sum"], "order": "allocated_hours:sum", "offset": 1})"), ParseJsonWithIds(R"([[[#, "ann"], 2.0], [[#, "ben"], 5.0]])", {World.Ann, World.Ben}));
 		// Of as many tasks, by the second order; a project none of whose tasks has ended has no last end, and comes last whichever way.
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["__count", "allocated_hours:sum"], "order": "__count, allocated_hours:sum"})"), JF(R"([[null, 1, 1.0], [[#, "ann"], 1, 2.0], [[#, "ben"], 2, 5.0]])", {W.Ann, W.Ben}));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "aggregates": ["__count", "allocated_hours:sum"], "order": "__count, allocated_hours:sum"})"), ParseJsonWithIds(R"([[null, 1, 1.0], [[#, "ann"], 1, 2.0], [[#, "ben"], 2, 5.0]])", {World.Ann, World.Ben}));
 		for (const char* Way : {"", " desc"})
 		{
 			const FJsonDoc Found = Groups((std::string(R"({"groupby": ["project_id"], "aggregates": ["date_end:max"], "order": "date_end:max)") + Way + "\"}").c_str());
 			CHECK(Found.size() > 1 && !Found[0][1].is_null());
 			CHECK(Found.back()[1].is_null());
 		}
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "order": "user_ids desc"})"), JF(R"([[[#, "ben"], 2], [[#, "ann"], 1], [null, 1]])", {W.Ben, W.Ann}));
-		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "aggregates": ["allocated_hours:max"], "order": "allocated_hours:max desc"})"), J(R"([["2026-12-12 00:00:00", 3.0]])"));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"], "order": "user_ids desc"})"), ParseJsonWithIds(R"([[[#, "ben"], 2], [[#, "ann"], 1], [null, 1]])", {World.Ben, World.Ann}));
+		CHECK_EQ(Groups(R"({"groupby": ["date_deadline:day"], "aggregates": ["allocated_hours:max"], "order": "allocated_hours:max desc"})"), ParseJson(R"([["2026-12-12 00:00:00", 3.0]])"));
 		// A person who is not shown (archived) is no group: their tasks are nobody's.
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["res.users"].Browse({W.Ben}), Env.Vals({{"active", false}}));
+			Base::Write(Env["res.users"].Browse({World.Ben}), Env.Vals({{"active", false}}));
 			Env.Commit();
 		});
-		CHECK_EQ(Groups(R"({"groupby": ["user_ids"]})"), JF(R"([[[#, "ann"], 1], [null, 2]])", {W.Ann}));
+		CHECK_EQ(Groups(R"({"groupby": ["user_ids"]})"), ParseJsonWithIds(R"([[[#, "ann"], 1], [null, 2]])", {World.Ann}));
 		// "Has none", as Odoo writes it, of a moment, a text and a link.
 		const auto Found = [&](const char* Domain)
-		{ return Post("/api/models/project.task/count", FJsonDoc{{"domain", J(Domain)}}).Body["count"].get<int>(); };
+		{ return Post("/api/models/project.task/count", FJsonDoc{{"domain", ParseJson(Domain)}}).Body["count"].get<int>(); };
 		CHECK(Found(R"([["date_deadline", "=", false]])") == 0 && Found(R"([["date_deadline", "!=", false]])") == 3);
 		CHECK(Found(R"([["description", "=", false]])") == 3 && Found(R"([["description", "!=", false]])") == 0);
 		CHECK(Found(R"([["partner_id", "=", false]])") == 3 && Found(R"([["active", "!=", false]])") == 3 && Found(R"([["allocated_hours", "=", false]])") == 0);
@@ -606,9 +655,9 @@ static void BoardTests()
 
 	Run("project: a read-only field is not set from outside, on any way a value comes in", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		const char* const Says = "'Ending Date' on Task is read-only: it cannot be set from outside";
-		const std::string Id = std::to_string(W.OpenTask), Project = std::to_string(W.Open);
+		const std::string Id = std::to_string(World.OpenTask), Project = std::to_string(World.Open);
 		const std::string Given = R"({"name": "x", "date_end": "2026-12-11 12:00:00"})";
 		const auto Denied = [&](const std::string& Action, const std::string& Body)
 		{ REFUSED(("/api/models/project.task/" + Action).c_str(), Body.c_str(), 422, Says); };
@@ -619,23 +668,23 @@ static void BoardTests()
 		Denied("copy", R"({"ids": [)" + Id + R"(], "values": )" + Given + "}");
 		Denied("call/write", R"({"ids": [)" + Id + R"(], "args": [)" + Given + "]}");
 		REFUSED("/api/models/project.project/write", ("{\"ids\": [" + Project + "], \"values\": {\"task_ids\": [[0, 0, " + Given + "]]}}").c_str(), 422, Says);
-		REFUSED("/api/models/project.task/write", (R"({"ids": [)" + Id + R"(], "values": {"message_follower_ids": [)" + std::to_string(W.Ben) + "]}}").c_str(), 422, "'Followers' on Task is read-only");
+		REFUSED("/api/models/project.task/write", (R"({"ids": [)" + Id + R"(], "values": {"message_follower_ids": [)" + std::to_string(World.Ben) + "]}}").c_str(), 422, "'Followers' on Task is read-only");
 		// A default in the request's context is the sender's word too: it is left aside.
 		const FRemote Made = Post("/api/models/project.task/create", FJsonDoc{{"values", {{"name", "plain"}}}, {"context", {{"default_date_end", "2026-12-11 12:00:00"}}}});
 		CHECK_EQ(Made.Status, 200);
 		// A form that is being filled in sends all it holds, and nothing is saved by it.
-		CHECK_EQ(Post("/api/models/project.task/onchange", J((R"({"id": )" + Id + R"(, "field": "name", "values": )" + Given + "}").c_str())).Status, 200);
+		CHECK_EQ(Post("/api/models/project.task/onchange", ParseJson((R"({"id": )" + Id + R"(, "field": "name", "values": )" + Given + "}").c_str())).Status, 200);
 		// That is so for the form alone: what is saved later in the same batch is refused again.
 		const std::string Batch = R"([{"jsonrpc": "2.0", "id": 1, "method": "project.task.onchange", "params": {"id": )" + Id + R"(, "field": "name", "values": )" + Given +
 		                          R"(}}, {"jsonrpc": "2.0", "id": 2, "method": "project.task.write", "params": {"ids": [)" + Id + R"(], "values": )" + Given + "}}]";
-		const std::string Answered = Post("/api/rpc/atomic", J(Batch.c_str())).Body.dump();
+		const std::string Answered = Post("/api/rpc/atomic", ParseJson(Batch.c_str())).Body.dump();
 		CHECK(Answered.find("is read-only: it cannot be set from outside") != std::string::npos);
 		// Who made a record and when is kept by Strata: what a client says of it is left aside, as in Odoo, and refuses nothing.
-		CHECK_EQ(Post("/api/models/project.task/write", J((R"({"ids": [)" + Id + R"(], "values": {"create_uid": 1, "write_date": "2001-01-01 00:00:00"}})").c_str())).Status, 200);
+		CHECK_EQ(Post("/api/models/project.task/write", ParseJson((R"({"ids": [)" + Id + R"(], "values": {"create_uid": 1, "write_date": "2001-01-01 00:00:00"}})").c_str())).Status, 200);
 		AsSystem([&](FEnv& Env)
 		{
 			CHECK(Env["project.task"].Browse({Made.Body["id"].get<st_id>()}).Get("date_end").IsNull());
-			const FRecordset Task = Env["project.task"].Browse({W.OpenTask});
+			const FRecordset Task = Env["project.task"].Browse({World.OpenTask});
 			CHECK(Task.Get("date_end").IsNull());
 			Base::Write(Task, Env.Vals({{"date_end", "2026-12-11 12:00:00"}})); // an app's code sets it
 			CHECK(!Task.Get("date_end").IsNull());
@@ -644,39 +693,39 @@ static void BoardTests()
 
 	Run("project: an archived stage is not listed with its project's, and stays linked to it", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.task.type"].Browse({W.Done}), Env.Vals({{"active", false}}));
+			Base::Write(Env["project.task.type"].Browse({World.Done}), Env.Vals({{"active", false}}));
 			Env.Commit();
 		});
 		const auto Stages = [&]
-		{ return Post("/api/models/project.project/read", JF(R"({"ids": [#], "fields": ["type_ids"]})", {W.Open})).Body["records"][0]["type_ids"]; };
-		CHECK_EQ(Stages(), JF("[#]", {W.ToDo}));
-		CHECK_EQ(Post("/api/models/project.project/write", JF(R"({"ids": [#], "values": {"type_ids": [#]}})", {W.Open, W.ToDo})).Status, 200);
-		CHECK_EQ(Stages(), JF("[#]", {W.ToDo}));
+		{ return Post("/api/models/project.project/read", ParseJsonWithIds(R"({"ids": [#], "fields": ["type_ids"]})", {World.Open})).Body["records"][0]["type_ids"]; };
+		CHECK_EQ(Stages(), ParseJsonWithIds("[#]", {World.ToDo}));
+		CHECK_EQ(Post("/api/models/project.project/write", ParseJsonWithIds(R"({"ids": [#], "values": {"type_ids": [#]}})", {World.Open, World.ToDo})).Status, 200);
+		CHECK_EQ(Stages(), ParseJsonWithIds("[#]", {World.ToDo}));
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["project.task.type"].Browse({W.Done}), Env.Vals({{"active", true}}));
+			Base::Write(Env["project.task.type"].Browse({World.Done}), Env.Vals({{"active", true}}));
 			Env.Commit();
 		});
-		CHECK_EQ(Stages(), JF("[#, #]", {W.Done, W.ToDo}));
+		CHECK_EQ(Stages(), ParseJsonWithIds("[#, #]", {World.Done, World.ToDo}));
 	});
 
 	Run("boards: a card moved among the first of a long column stays there, and the rest stays below", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		std::vector<st_id> Column;
 		const auto Read = [&]
 		{
 			AsSystem([&](FEnv& Env)
-			{ Column = Base::Search(Env["project.task"], FDomain{{"stage_id", ST_EQ, FValue::Ref(W.Done)}}).Ids(); });
+			{ Column = Base::Search(Env["project.task"], FDomain{{"stage_id", ST_EQ, FValue::Ref(World.Done)}}).Ids(); });
 		};
 		AsSystem([&](FEnv& Env)
 		{
 			for (int Count = 0; Count < 30; ++Count)
 			{
-				Base::Write(Env["project.task"].Browse({FProjectWorld::Task(Env, "one", W.Open)}), Env.Vals({{"stage_id", FValue::Ref(W.Done)}}));
+				Base::Write(Env["project.task"].Browse({FProjectWorld::Task(Env, "one", World.Open)}), Env.Vals({{"stage_id", FValue::Ref(World.Done)}}));
 			}
 			Env.Commit();
 		});
@@ -689,32 +738,53 @@ static void BoardTests()
 		CHECK_EQ(Column, Wanted);
 	});
 
+	Run("chatter: a change of what a task is about tells the names, whatever kind of record they are of", [&]
+	{
+		const FProjectWorld World;
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Contact = Base::Create(Env["res.partner"], Env.Vals({{"name", "Azure"}})), Task = Env["project.task"].Browse({World.OpenTask});
+		const auto Told = [&]
+		{
+			const FRecordset Last = Base::Search(Env["project.task.message"], FDomain{{"res_id", ST_EQ, World.OpenTask}, {"changed_field", ST_EQ, "about_id"}}.OrderBy("id desc").Limit(1));
+			return FJsonDoc::parse(Last.Sudo().Get("changes").AsStr())[0];
+		};
+		Task.Set("about_id", "res.partner," + std::to_string(Contact.Id()));
+		CHECK(Told()["old"].is_null() && Told()["new"]["name"] == "Azure");
+		Task.Set("about_id", "project.project," + std::to_string(World.Open));
+		CHECK(Told()["old"]["name"] == "Azure" && Told()["new"]["name"] == "Open");
+		Task.Set("about_id", "res.partner," + std::to_string(Contact.Id()));
+		Base::Unlink(Contact);
+		Task.Set("about_id", FValue());
+		CHECK(Told()["old"]["name"] == "" && Told()["new"].is_null()); // what it was about is gone, and its name with it
+	});
+
 	Run("project: whoever a new task is given to follows it, however the request says it", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		for (const char* How : {R"([#])", R"([[6, 0, [#]]])", R"([[4, #]])", R"([[5], [4, #]])"})
 		{
-			const FRemote Made = Post("/api/models/project.task/create", {{"values", {{"name", "given"}, {"project_id", W.Open}, {"user_ids", JF(How, {W.Ann})}}}});
+			const FRemote Made = Post("/api/models/project.task/create", {{"values", {{"name", "given"}, {"project_id", World.Open}, {"user_ids", ParseJsonWithIds(How, {World.Ann})}}}});
 			CHECK_EQ(Made.Status, 200);
 			AsSystem([&](FEnv& Env)
 			{
 				const FRecordset Task = Env["project.task"].Browse({Made.Body["id"].get<st_id>()});
-				CHECK_EQ(Task.Related("user_ids").Ids(), (std::vector<st_id>{W.Ann}));
-				CHECK(Task.Related("message_follower_ids").Contains(W.Ann));
-				CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain{{"res_model", ST_EQ, "project.task"}, {"res_id", ST_EQ, Task.Id()}, {"user_id", ST_EQ, W.Ann}}), 1);
+				CHECK_EQ(Task.Related("user_ids").Ids(), (std::vector<st_id>{World.Ann}));
+				CHECK(Task.Related("message_follower_ids").Contains(World.Ann));
+				CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain{{"res_model", ST_EQ, "project.task"}, {"res_id", ST_EQ, Task.Id()}, {"user_id", ST_EQ, World.Ann}}), 1);
 			});
 		}
 	});
 
 	Run("boards: a dragged record and its column's new order are one step, kept whole or not at all", [&]
 	{
-		const FProjectWorld W;
+		const FProjectWorld World;
 		st_id Three[3] = {};
 		AsSystem([&](FEnv& Env)
 		{
 			for (st_id& One : Three)
 			{
-				One = FProjectWorld::Task(Env, "one", W.Open);
+				One = FProjectWorld::Task(Env, "one", World.Open);
 			}
 			Base::Write(Env["project.task"].Browse({Three[1]}), Env.Vals({{"sequence", 7}}));
 			Env.Commit();
@@ -732,20 +802,20 @@ static void BoardTests()
 			return Out;
 		};
 		const std::string Path = "/api/models/project.task/resequence";
-		CHECK_EQ(Post(Path, JF(R"({"ids": [#, #, #], "moved": {"id": #, "values": {"stage_id": #}}})", {Three[2], Three[0], Three[1], Three[2], W.Done})).Status, 200);
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": [#, #, #], "moved": {"id": #, "values": {"stage_id": #}}})", {Three[2], Three[0], Three[1], Three[2], World.Done})).Status, 200);
 		CHECK_EQ(Order(), (std::vector<int64_t>{6, 7, 6})); // the last keeps its number, the two above share one: they are in order by their ids
 		AsSystem([&](FEnv& Env)
-		{ CHECK_EQ(Env["project.task"].Browse({Three[2]}).Get("stage_id").AsInt(), W.Done); });
-		CHECK_EQ(Post(Path, JF(R"({"ids": []})", {})).Status, 200);
+		{ CHECK_EQ(Env["project.task"].Browse({Three[2]}).Get("stage_id").AsInt(), World.Done); });
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": []})", {})).Status, 200);
 		// A record of the column that is gone: the move is not kept either.
-		CHECK(Post(Path, JF(R"({"ids": [#, 999999], "moved": {"id": #, "values": {"stage_id": #}}})", {Three[0], Three[0], W.Done})).Status >= 400);
+		CHECK(Post(Path, ParseJsonWithIds(R"({"ids": [#, 999999], "moved": {"id": #, "values": {"stage_id": #}}})", {Three[0], Three[0], World.Done})).Status >= 400);
 		AsSystem([&](FEnv& Env)
-		{ CHECK_EQ(Env["project.task"].Browse({Three[0]}).Get("stage_id").AsInt(), W.ToDo); });
+		{ CHECK_EQ(Env["project.task"].Browse({Three[0]}).Get("stage_id").AsInt(), World.ToDo); });
 		CHECK_EQ(Order(), (std::vector<int64_t>{6, 7, 6}));
 		// Dragged to the end of the whole column; and only what is out of order is written.
-		CHECK_EQ(Post(Path, JF(R"({"ids": [#, #, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[1], Three[2], Three[2]})).Status, 200);
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": [#, #, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[1], Three[2], Three[2]})).Status, 200);
 		CHECK_EQ(Order(), (std::vector<int64_t>{6, 7, 8}));
-		CHECK_EQ(Post(Path, JF(R"({"ids": [#, #, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[1], Three[2], Three[1]})).Status, 200);
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": [#, #, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[1], Three[2], Three[1]})).Status, 200);
 		CHECK_EQ(Order(), (std::vector<int64_t>{6, 7, 8}));
 		// No number is left before the smallest there is, nor after the largest.
 		const auto Number = [&](st_id Task, int64_t To)
@@ -757,9 +827,9 @@ static void BoardTests()
 			});
 		};
 		Number(Three[2], INT64_MIN);
-		CHECK_EQ(Post(Path, JF(R"({"ids": [#, #]})", {Three[0], Three[2]})).Status, 422);
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": [#, #]})", {Three[0], Three[2]})).Status, 422);
 		Number(Three[0], INT64_MAX);
-		CHECK_EQ(Post(Path, JF(R"({"ids": [#, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[2], Three[2]})).Status, 422);
+		CHECK_EQ(Post(Path, ParseJsonWithIds(R"({"ids": [#, #], "moved": {"id": #, "values": {}}})", {Three[0], Three[2], Three[2]})).Status, 422);
 		REFUSED(Path, R"({"ids": [1], "field": "name"})", 400, "keeps no order");
 		REFUSED(Path, R"({"ids": [1], "field": "nothing"})", 400, "keeps no order");
 		REFUSED(Path, R"({"ids": [1], "moved": 5})", 400, "\"moved\" is the record dragged");
@@ -817,7 +887,7 @@ static void BoardTests()
 	});
 }
 
-static const FArea GArea("project", {}, []
+static const FArea GArea("project", {&AppTbelow}, []
 {
 	AccessTests();
 	StateTests();

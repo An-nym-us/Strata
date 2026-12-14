@@ -46,7 +46,7 @@ function tokenize(source) {
 // What a field's value counts as in an expression.
 function plain(value) {
   if (value && typeof value === 'object' && !Array.isArray(value) && 'id' in value) {
-    return value.id // a many2one
+    return value.model ? `${value.model},${value.id}` : value.id // a reference, a many2one
   }
   return value === undefined ? null : value
 }

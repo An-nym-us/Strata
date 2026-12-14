@@ -57,7 +57,7 @@ function Test([string]$Name, [string]$Exe, [string[]]$More) {
         $out = & $Exe @More 2>&1 | ForEach-Object { "$_" }
     }
     $code = $LASTEXITCODE
-    $out | Select-String -CaseSensitive -Pattern "FAIL" | Select-Object -First 30 | ForEach-Object { Write-Host "  $($_.Line)" }
+    $out | Select-String -CaseSensitive -Pattern "FAIL" | ForEach-Object { Write-Host "  $($_.Line)" }
     Show-Report $out
     $sum = $out | Select-String -Pattern "\d+ checks, \d+ failed" | Select-Object -Last 1
     $said = if ($sum) { $sum.Line.Trim() } else { "no result, exit $code" }

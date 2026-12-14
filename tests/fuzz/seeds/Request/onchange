@@ -1,0 +1,2 @@
+onchange
+{"id": 1, "values": {"kind": "two", "partner_id": null, "line_ids": [[0, 0, {"name": "z"}]]}, "field": "kind"}

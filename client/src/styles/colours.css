@@ -1,0 +1,94 @@
+/* The colours for dark and light, the sizes and times everything is made from, and what holds on every screen. */
+:root {
+  /* Dark is what the client starts in; the switch in the bar chooses light. */
+  color-scheme: dark;
+  --ink: #e6eaf0;
+  --ink-soft: #9aa5b4;
+  --line: #2f3947;
+  --line-soft: #232b36;
+  --line-strong: #4a566a;
+  --paper: #1a2029;
+  --ground: #11151b;
+  --hover: #222a35;
+  --accent: #2dd4bf;
+  --accent-strong: #5eead4;
+  --accent-ink: #06201d;
+  --accent-soft: #123b38;
+  --accent-soft-ink: #99f0e3;
+  --danger: #f97066;
+  --danger-bg: #b42318;
+  --ok-bg: #1a7f4b;
+  --bar: #0b0f14;
+  --tip: #0f141b;
+  --radius: 6px;
+  /* What tells the parts of a chart apart, in this order and never more: checked for colour-blind
+     eyes against the paper of each theme. `rest` is what was added up as "Others". */
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+  --series-rest: #6b7686;
+  font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  color: var(--ink);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --ink: #1d2530;
+  --ink-soft: #5b6676;
+  --line: #dfe3e8;
+  --line-soft: #eef0f3;
+  --line-strong: #b9c1cb;
+  --paper: #ffffff;
+  --ground: #f3f5f7;
+  --hover: #f7f9fa;
+  --accent: #0f766e;
+  --accent-strong: #0c5f59;
+  --accent-ink: #ffffff;
+  --accent-soft: #d7efec;
+  --accent-soft-ink: #0b4f4a;
+  --danger: #b42318;
+  --bar: #16323a;
+  --tip: #ffffff;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --series-rest: #8c96a3;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.muted {
+  color: var(--ink-soft);
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

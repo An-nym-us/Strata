@@ -1,7 +1,7 @@
 // Strata: what an app ships besides code. Records to load when it is installed
-// or upgraded (Odoo's XML and CSV data files), texts per language (.po files),
-// and the bookkeeping of which app is in the database at which version.
-#include "Core.h"
+// or upgraded (Odoo's XML and CSV data files), and the bookkeeping of which app is in the database at which version.
+#include "EnvParts.h"
+#include "PythonText.h"
 
 #include <Strata/BaseModels.h>
 #include <pugixml.hpp>
@@ -18,130 +18,12 @@ namespace Strata::Core
 {
 	namespace
 	{
-		// ---- .po files: one language's texts ------------------------------------------
-
-		struct FPoEntry
-		{
-			std::string Context, Source, Text;
-		};
-
-		// What a line holds between its first and last quote.
-		std::string PoString(std::string_view Line)
-		{
-			const size_t First = Line.find('"'), Last = Line.rfind('"');
-			std::string Out;
-			if (First == std::string_view::npos || Last <= First)
-			{
-				return Out;
-			}
-			for (size_t At = First + 1; At < Last; ++At)
-			{
-				char Ch = Line[At];
-				if (Ch == '\\' && At + 1 < Last)
-				{
-					const char Next = Line[++At];
-					Ch = Next == 'n' ? '\n' : Next == 't' ? '\t'
-					                      : Next == 'r'   ? '\r'
-					                                      : Next;
-				}
-				Out += Ch;
-			}
-			return Out;
-		}
-
-		bool StartsWith(std::string_view Text, std::string_view Start)
-		{
-			return Text.substr(0, Start.size()) == Start;
-		}
-
-		std::vector<FPoEntry> ParsePo(std::string_view Bytes)
-		{
-			if (StartsWith(Bytes, "\xEF\xBB\xBF"))
-			{
-				Bytes.remove_prefix(3);
-			}
-			std::vector<FPoEntry> Out;
-			FPoEntry Entry;
-			std::string* Into = nullptr;
-			bool bHasText = false;
-			const auto Flush = [&]
-			{
-				if (bHasText)
-				{
-					Out.push_back(std::move(Entry));
-				}
-				Entry = FPoEntry{};
-				Into = nullptr;
-				bHasText = false;
-			};
-			for (size_t At = 0; At <= Bytes.size();)
-			{
-				size_t End = Bytes.find('\n', At);
-				if (End == std::string_view::npos)
-				{
-					End = Bytes.size();
-				}
-				std::string_view Line = Bytes.substr(At, End - At);
-				At = End + 1;
-				while (!Line.empty() && std::isspace(static_cast<unsigned char>(Line.back())))
-				{
-					Line.remove_suffix(1);
-				}
-				while (!Line.empty() && std::isspace(static_cast<unsigned char>(Line.front())))
-				{
-					Line.remove_prefix(1);
-				}
-				if (Line.empty())
-				{
-					Flush();
-				}
-				else if (Line[0] == '#')
-				{
-					continue;
-				}
-				else if (StartsWith(Line, "msgctxt"))
-				{
-					if (bHasText)
-					{
-						Flush();
-					}
-					Entry.Context = PoString(Line);
-					Into = &Entry.Context;
-				}
-				else if (StartsWith(Line, "msgid_plural"))
-				{
-					Into = nullptr;
-				}
-				else if (StartsWith(Line, "msgid"))
-				{
-					if (bHasText)
-					{
-						Flush();
-					}
-					Entry.Source = PoString(Line);
-					Into = &Entry.Source;
-				}
-				else if (StartsWith(Line, "msgstr"))
-				{
-					Entry.Text = PoString(Line);
-					Into = &Entry.Text;
-					bHasText = true;
-				}
-				else if (Line[0] == '"' && Into)
-				{
-					*Into += PoString(Line);
-				}
-			}
-			Flush();
-			return Out;
-		}
-
 		// ---- data files ------------------------------------------------------------------
 
 		struct FLoad
 		{
 			FEnv* Env;
-			Strata::FEnv Sdk;
+			Strata::FEnv AppEnv;
 			std::string App, File;
 			std::set<std::string> Seen;                                           // "app.id" of every record the files gave
 			std::unordered_map<std::string, std::pair<std::string, st_id>> Known; // external id: (model, record)
@@ -161,8 +43,8 @@ namespace Strata::Core
 		// The row of ir.model.data for an external id; empty when there is none.
 		FRecordset DataRow(FLoad& Load, const std::string& Full)
 		{
-			const size_t Dot = Full.find('.');
-			return Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Full.substr(0, Dot)}, {"name", ST_EQ, Full.substr(Dot + 1)}});
+			const size_t DotAt = Full.find('.');
+			return Base::Search(Load.AppEnv["ir.model.data"], FDomain{{"module", ST_EQ, Full.substr(0, DotAt)}, {"name", ST_EQ, Full.substr(DotAt + 1)}});
 		}
 
 		// The record an external id names.
@@ -180,6 +62,18 @@ namespace Strata::Core
 				Found = Load.Known.emplace(Full, std::make_pair(std::string(Row.Get("model").AsStr()), static_cast<st_id>(Row.Get("res_id").AsInt()))).first;
 			}
 			return Found->second.second;
+		}
+
+		// The record with this external id as a value of the field: a link, a reference, or its number.
+		FValue LinkTo(FLoad& Load, const FField& Field, std::string_view Id)
+		{
+			const st_id Target = RefId(Load, Id);
+			if (Field.Type == ST_F_REFERENCE)
+			{
+				const FReferred To{Load.Known.at(FullId(Load.App, Id)).first, Target};
+				return Load.AppEnv.Hold(To.Text());
+			}
+			return Field.Type == ST_F_MANY2ONE ? FValue::Ref(Target) : FValue(static_cast<int64_t>(Target));
 		}
 
 		// A view's text with each %(external id)d in it as the number of that record, as Odoo writes the
@@ -206,7 +100,7 @@ namespace Strata::Core
 			const int Slot = Model->Find(FindPermanentName(Name)); // looked up, not added: a name nobody has is no field
 			if (Slot < 0)
 			{
-				Load.Fail("model '" + Model->NameS + "' has no field '" + std::string(Name) + "'");
+				Load.Fail("model '" + Model->NameText + "' has no field '" + std::string(Name) + "'");
 			}
 			return Model->Fields[static_cast<size_t>(Slot)];
 		}
@@ -218,264 +112,33 @@ namespace Strata::Core
 			const std::string Text(bKeepSpace ? Given : Trimmed(Given));
 			if (IsMany(Field.Type))
 			{
-				Load.Fail("field '" + NameToText(Field.Name) + "' of " + Model->NameS + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameToText(Field.Name) + "/id'");
+				Load.Fail("field '" + NameToText(Field.Name) + "' of " + Model->NameText + " lists records: give it with eval=\"[...]\", or in a CSV column named '" + NameToText(Field.Name) + "/id'");
 			}
 			FVal Value;
 			if (const char* Kind = FromText(Field.Type, Text, Value))
 			{
-				Load.Fail("'" + Text + "' is not " + Kind + " (field '" + NameToText(Field.Name) + "' of " + Model->NameS + ")");
+				Load.Fail("'" + Text + "' is not " + Kind + " (field '" + NameToText(Field.Name) + "' of " + Model->NameText + ")");
 			}
-			return Value.IsText() ? FValue(Load.Sdk.Hold(Text)) : FValue(Value.View());
+			return Value.IsText() ? FValue(Load.AppEnv.Hold(Text)) : FValue(Value.View());
 		}
 
-		// ---- eval="...": the small part of Python that data files use ---------------------
+		// ---- eval="...": values written in Python -----------------------------------------
 
-		struct FPy
+		// What eval="..." holds; where it cannot be read, the error names the app and the file.
+		FPythonValue ReadEval(FLoad& Load, std::string_view Source)
 		{
-			enum EKind
+			try
 			{
-				None,
-				Bool,
-				Int,
-				Float,
-				Str,
-				List,
-				Dict,
-				Call
-			} Kind = None;
-			int64_t Number = 0;
-			double Real = 0;
-			std::string Text;       // Str: the text; Call: the function's name
-			std::vector<FPy> Items; // List: its items; Dict: key, value, key, value; Call: what it is given
-		};
+				return ReadPython(Source, [&Load](std::string_view Id)
+				{ return RefId(Load, Id); });
+			}
+			catch (const FError& Problem)
+			{
+				Load.Fail(Problem.what());
+			}
+		}
 
-		class FPyReader
-		{
-			FLoad& Load;
-			std::string_view Src;
-			size_t At = 0;
-
-			[[noreturn]] void Bad(const std::string& Why) const
-			{
-				Load.Fail("eval=\"" + std::string(Src) + "\": " + Why +
-				          ". An eval can hold True, False, None, numbers, quoted texts, ref('id'), lists, and Command.create, update, delete, unlink, link, clear or set");
-			}
-			void Skip()
-			{
-				while (At < Src.size() && std::isspace(static_cast<unsigned char>(Src[At])))
-				{
-					++At;
-				}
-			}
-			bool Take(char Ch)
-			{
-				Skip();
-				if (At < Src.size() && Src[At] == Ch)
-				{
-					++At;
-					return true;
-				}
-				return false;
-			}
-			std::vector<FPy> Sequence(char Close)
-			{
-				std::vector<FPy> Items;
-				while (!Take(Close))
-				{
-					Items.push_back(Value());
-					if (!Take(','))
-					{
-						if (!Take(Close))
-						{
-							Bad(std::string("',' or '") + Close + "' is missing");
-						}
-						break;
-					}
-				}
-				return Items;
-			}
-			// A value inside a value inside a value: each level is a call inside a call, and a
-			// text made of a hundred thousand brackets would run the program out of stack.
-			int Depth = 0;
-			struct FDeeper
-			{
-				int& Depth;
-				explicit FDeeper(int& In)
-					: Depth(In)
-				{
-					++Depth;
-				}
-				~FDeeper()
-				{
-					--Depth;
-				}
-			};
-			FPy Value()
-			{
-				const FDeeper Deeper(Depth);
-				if (Depth > 64)
-				{
-					Bad("it is nested more than 64 deep");
-				}
-				Skip();
-				if (At >= Src.size())
-				{
-					Bad("it ends too soon");
-				}
-				const char Ch = Src[At];
-				FPy Out;
-				if (Ch == '[' || Ch == '(')
-				{
-					++At;
-					Out.Kind = FPy::List;
-					Out.Items = Sequence(Ch == '[' ? ']' : ')');
-					return Out;
-				}
-				if (Ch == '{')
-				{
-					++At;
-					Out.Kind = FPy::Dict;
-					while (!Take('}'))
-					{
-						Out.Items.push_back(Value());
-						if (!Take(':'))
-						{
-							Bad("':' is missing after a key");
-						}
-						Out.Items.push_back(Value());
-						if (!Take(','))
-						{
-							if (!Take('}'))
-							{
-								Bad("',' or '}' is missing");
-							}
-							break;
-						}
-					}
-					return Out;
-				}
-				if (Ch == '\'' || Ch == '"')
-				{
-					Out.Kind = FPy::Str;
-					for (++At; At < Src.size() && Src[At] != Ch; ++At)
-					{
-						if (Src[At] == '\\' && At + 1 < Src.size())
-						{
-							const char Next = Src[++At];
-							Out.Text += Next == 'n' ? '\n' : Next == 't' ? '\t'
-							                                             : Next;
-						}
-						else
-						{
-							Out.Text += Src[At];
-						}
-					}
-					if (At >= Src.size())
-					{
-						Bad("a text is not closed");
-					}
-					++At;
-					return Out;
-				}
-				if (std::isdigit(static_cast<unsigned char>(Ch)) || Ch == '-' || Ch == '+' || Ch == '.')
-				{
-					size_t End = At + 1;
-					bool bFloat = Ch == '.';
-					while (End < Src.size() && (std::isdigit(static_cast<unsigned char>(Src[End])) || Src[End] == '.'))
-					{
-						bFloat = bFloat || Src[End] == '.';
-						++End;
-					}
-					const std::string Number(Src.substr(At, End - At));
-					At = End;
-					Out.Kind = bFloat ? FPy::Float : FPy::Int;
-					bool bFits = true;
-					char* Read = nullptr; // where the number read ends: all of what was written, or it is not one ('1.2.3', a lone '-')
-					errno = 0;
-					if (bFloat)
-					{
-						Out.Real = std::strtod(Number.c_str(), &Read);
-						bFits = std::isfinite(Out.Real);
-					}
-					else
-					{
-						Out.Number = std::strtoll(Number.c_str(), &Read, 10);
-						bFits = errno != ERANGE;
-					}
-					if (Read != Number.c_str() + Number.size() || Number.find_first_of("0123456789") == std::string::npos)
-					{
-						Bad("'" + Number + "' is not a number");
-					}
-					if (!bFits)
-					{ // a number held as "inf" or cut to the largest there is would not be the one written
-						Bad("the number " + Number + " is too big");
-					}
-					return Out;
-				}
-				if (std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_')
-				{
-					size_t End = At;
-					while (End < Src.size() && (std::isalnum(static_cast<unsigned char>(Src[End])) || Src[End] == '_' || Src[End] == '.'))
-					{
-						++End;
-					}
-					const std::string Name(Src.substr(At, End - At));
-					At = End;
-					if (Name == "True" || Name == "False")
-					{
-						Out.Kind = FPy::Bool;
-						Out.Number = Name == "True";
-						return Out;
-					}
-					if (Name == "None")
-					{
-						return Out;
-					}
-					if (!Take('('))
-					{
-						Bad("'" + Name + "' is not known");
-					}
-					Out.Kind = FPy::Call;
-					Out.Text = Name;
-					Out.Items = Sequence(')');
-					if (Name == "ref")
-					{
-						if (!Load.Env)
-						{
-							Bad("ref() is for data files");
-						}
-						if (Out.Items.size() != 1 || Out.Items[0].Kind != FPy::Str)
-						{
-							Bad("ref takes one external id in quotes");
-						}
-						FPy Id;
-						Id.Kind = FPy::Int;
-						Id.Number = RefId(Load, Out.Items[0].Text);
-						return Id;
-					}
-					return Out;
-				}
-				Bad(std::string("'") + Ch + "' is not expected there");
-			}
-
-		public:
-			FPyReader(FLoad& InLoad, std::string_view Source)
-				: Load(InLoad), Src(Source)
-			{
-			}
-			FPy Whole()
-			{
-				FPy Out = Value();
-				Skip();
-				if (At != Src.size())
-				{
-					Bad("there is more after the value");
-				}
-				return Out;
-			}
-		};
-
-		FVals PyVals(FLoad& Load, const FModelClass* Model, const FPy& Dict);
+		FVals PyVals(FLoad& Load, const FModelClass* Model, const FPythonValue& Dict);
 
 		template <class T>
 		T* Kept(FLoad& Load, size_t Count)
@@ -494,30 +157,30 @@ namespace Strata::Core
 
 		// Commands for a field that lists records: Odoo's [(0, 0, {...}), (4, id), (6, 0, [ids])],
 		// Command.create({...}) and the rest, or a plain list of ids (these records and no others).
-		FValue PyCommands(FLoad& Load, const FModelClass* Model, const FField& Field, const FPy& Py)
+		FValue PyCommands(FLoad& Load, const FModelClass* Model, const FField& Field, const FPythonValue& Python)
 		{
-			const std::string Where = "field '" + NameToText(Field.Name) + "' of " + Model->NameS;
-			if (Py.Kind == FPy::None || (Py.Kind == FPy::Bool && !Py.Number))
+			const std::string Where = "field '" + NameToText(Field.Name) + "' of " + Model->NameText;
+			if (Python.Kind == FPythonValue::None || (Python.Kind == FPythonValue::Bool && !Python.Number))
 			{
 				st_command* Clear = Kept<st_command>(Load, 1);
 				*Clear = st_command{};
 				Clear->op = ST_CMD_CLEAR;
 				return CommandsValue(Clear, 1);
 			}
-			if (Py.Kind != FPy::List)
+			if (Python.Kind != FPythonValue::List)
 			{
 				Load.Fail(Where + " lists records: give it a list");
 			}
-			const auto IdsOf = [&](const FPy& List, st_command& Command)
+			const auto IdsOf = [&](const FPythonValue& List, st_command& Command)
 			{
-				if (List.Kind != FPy::List)
+				if (List.Kind != FPythonValue::List)
 				{
 					Load.Fail(Where + ": a list of records is expected, like [ref('a'), ref('b')]");
 				}
 				st_id* Ids = Kept<st_id>(Load, List.Items.size());
 				for (size_t Index = 0; Index < List.Items.size(); ++Index)
 				{
-					if (List.Items[Index].Kind != FPy::Int)
+					if (List.Items[Index].Kind != FPythonValue::Int)
 					{
 						Load.Fail(Where + ": a list of records is expected, like [ref('a'), ref('b')]");
 					}
@@ -526,81 +189,81 @@ namespace Strata::Core
 				Command.ids = Ids;
 				Command.n = static_cast<uint32_t>(List.Items.size());
 			};
-			st_command* Commands = Kept<st_command>(Load, Py.Items.size());
+			st_command* Commands = Kept<st_command>(Load, Python.Items.size());
 			uint32_t Count = 0;
-			const bool bPlain = std::all_of(Py.Items.begin(), Py.Items.end(), [](const FPy& Item)
-			{ return Item.Kind == FPy::Int; });
+			const bool bPlain = std::all_of(Python.Items.begin(), Python.Items.end(), [](const FPythonValue& Item)
+			{ return Item.Kind == FPythonValue::Int; });
 			if (bPlain)
 			{
 				st_command Command{};
 				Command.op = ST_CMD_SET;
-				IdsOf(Py, Command);
+				IdsOf(Python, Command);
 				Commands[Count++] = Command;
 				return CommandsValue(Commands, Count);
 			}
 			static const char* const Names[] = {"create", "update", "delete", "unlink", "link", "clear", "set"};
-			for (const FPy& Item : Py.Items)
+			for (const FPythonValue& Item : Python.Items)
 			{
 				// Both spellings come down to an operation and what it is given.
-				int Op = -1;
-				std::vector<const FPy*> Given;
-				if (Item.Kind == FPy::Call && StartsWith(Item.Text, "Command."))
+				int OperatorCode = -1;
+				std::vector<const FPythonValue*> Given;
+				if (Item.Kind == FPythonValue::Call && Item.Text.starts_with("Command."))
 				{
 					for (int Index = 0; Index < 7; ++Index)
 					{
 						if (Item.Text.substr(8) == Names[Index])
 						{
-							Op = Index;
+							OperatorCode = Index;
 						}
 					}
-					for (const FPy& Arg : Item.Items)
+					for (const FPythonValue& Arg : Item.Items)
 					{
 						Given.push_back(&Arg);
 					}
 				}
-				else if (Item.Kind == FPy::List && !Item.Items.empty() && Item.Items[0].Kind == FPy::Int && Item.Items[0].Number >= 0 && Item.Items[0].Number <= 6)
+				else if (Item.Kind == FPythonValue::List && !Item.Items.empty() && Item.Items[0].Kind == FPythonValue::Int && Item.Items[0].Number >= 0 && Item.Items[0].Number <= 6)
 				{
-					Op = static_cast<int>(Item.Items[0].Number);
+					OperatorCode = static_cast<int>(Item.Items[0].Number);
 					const size_t Has = Item.Items.size();
-					if ((Op == 0 || Op == 6) && Has > 2)
+					if ((OperatorCode == 0 || OperatorCode == 6) && Has > 2)
 					{
 						Given.push_back(&Item.Items[2]);
 					}
-					else if (Op == 1 && Has > 2)
+					else if (OperatorCode == 1 && Has > 2)
 					{
 						Given.push_back(&Item.Items[1]);
 						Given.push_back(&Item.Items[2]);
 					}
-					else if (Op >= 2 && Op <= 4 && Has > 1)
+					else if (OperatorCode >= 2 && OperatorCode <= 4 && Has > 1)
 					{
 						Given.push_back(&Item.Items[1]);
 					}
 				}
 				static const size_t Needs[] = {1, 2, 1, 1, 1, 0, 1};
-				if (Op < 0 || Given.size() != Needs[Op])
+				if (OperatorCode < 0 || Given.size() != Needs[OperatorCode])
 				{
 					Load.Fail(Where + ": each entry is a command, like (0, 0, {'name': 'x'}), (4, ref('a')), (6, 0, [ref('a')]) or Command.link(ref('a'))");
 				}
 				st_command Command{};
-				Command.op = static_cast<uint32_t>(Op);
-				if (Op == ST_CMD_CREATE)
+				Command.op = static_cast<uint32_t>(OperatorCode);
+				if (OperatorCode == ST_CMD_CREATE)
 				{
-					Command.vals = PyVals(Load, Field.Co, *Given[0]).Raw();
+					Command.vals = PyVals(Load, Field.LinkedModel, *Given[0]).Raw();
 				}
-				else if (Op == ST_CMD_SET)
+				else if (OperatorCode == ST_CMD_SET)
 				{
 					IdsOf(*Given[0], Command);
 				}
-				else if (Op != ST_CMD_CLEAR)
+				else if (OperatorCode != ST_CMD_CLEAR)
 				{
-					if (Given[0]->Kind != FPy::Int)
+					if (Given[0]->Kind != FPythonValue::Int)
 					{
 						Load.Fail(Where + ": a command names its record with ref('id')");
 					}
 					Command.id = Given[0]->Number;
-					if (Op == ST_CMD_UPDATE)
+					if (OperatorCode == ST_CMD_UPDATE)
 					{
-						Command.vals = PyVals(Load, Field.Co, *Given[1]).Raw();
+						Command.vals = PyVals(Load, Field.LinkedModel, *Given[1]).Raw();
 					}
 				}
 				Commands[Count++] = Command;
@@ -608,68 +271,68 @@ namespace Strata::Core
 			return CommandsValue(Commands, Count);
 		}
 
-		FValue PyValue(FLoad& Load, const FModelClass* Model, const FField& Field, const FPy& Py)
+		FValue PyValue(FLoad& Load, const FModelClass* Model, const FField& Field, const FPythonValue& Python)
 		{
 			if (IsMany(Field.Type))
 			{
-				return PyCommands(Load, Model, Field, Py);
+				return PyCommands(Load, Model, Field, Python);
 			}
 			const bool bNumber = Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
-			switch (Py.Kind)
+			switch (Python.Kind)
 			{
-				case FPy::None:
+				case FPythonValue::None:
 					return FValue();
-				case FPy::Bool:
+				case FPythonValue::Bool:
 					if (Field.Type == ST_F_BOOL)
 					{
-						return FValue(Py.Number != 0);
+						return FValue(Python.Number != 0);
 					}
-					if (!Py.Number)
+					if (!Python.Number)
 					{
 						return FValue(); // False: nothing, as Odoo writes it
 					}
 					break;
-				case FPy::Int:
+				case FPythonValue::Int:
 					if (Field.Type == ST_F_MANY2ONE)
 					{
-						return FValue::Ref(Py.Number);
+						return FValue::Ref(Python.Number);
 					}
 					if (Field.Type == ST_F_BOOL)
 					{
-						return FValue(Py.Number != 0);
+						return FValue(Python.Number != 0);
 					}
-					return bNumber ? FValue(static_cast<double>(Py.Number)) : Field.Type == ST_F_INT ? FValue(Py.Number)
-					                                                                                 : TextValue(Load, Model, Field, std::to_string(Py.Number));
-				case FPy::Float:
+					return bNumber ? FValue(static_cast<double>(Python.Number)) : Field.Type == ST_F_INT ? FValue(Python.Number)
+					                                                                                     : TextValue(Load, Model, Field, std::to_string(Python.Number));
+				case FPythonValue::Float:
 					if (bNumber)
 					{
-						return FValue(Py.Real);
+						return FValue(Python.Real);
 					}
 					if (Field.Type == ST_F_INT)
 					{
-						return FValue(static_cast<int64_t>(std::llround(Py.Real)));
+						return FValue(static_cast<int64_t>(std::llround(Python.Real)));
 					}
 					break;
-				case FPy::Str:
-					return TextValue(Load, Model, Field, Py.Text);
-				case FPy::List:
-				case FPy::Dict:
-				case FPy::Call:
+				case FPythonValue::Str:
+					return TextValue(Load, Model, Field, Python.Text);
+				case FPythonValue::List:
+				case FPythonValue::Dict:
+				case FPythonValue::Call:
 					break;
 			}
-			Load.Fail("that value does not fit field '" + NameToText(Field.Name) + "' of " + Model->NameS);
+			Load.Fail("that value does not fit field '" + NameToText(Field.Name) + "' of " + Model->NameText);
 		}
 
-		FVals PyVals(FLoad& Load, const FModelClass* Model, const FPy& Dict)
+		FVals PyVals(FLoad& Load, const FModelClass* Model, const FPythonValue& Dict)
 		{
-			if (Dict.Kind != FPy::Dict || !Model)
+			if (Dict.Kind != FPythonValue::Dict || !Model)
 			{
 				Load.Fail("the values of a record are written {'field': value, ...}");
 			}
-			FVals Values = Load.Sdk.Vals();
+			FVals Values = Load.AppEnv.Vals();
 			for (size_t Index = 0; Index + 1 < Dict.Items.size(); Index += 2)
 			{
-				if (Dict.Items[Index].Kind != FPy::Str)
+				if (Dict.Items[Index].Kind != FPythonValue::Str)
 				{
 					Load.Fail("the values of a record are written {'field': value, ...}");
 				}
@@ -682,23 +345,23 @@ namespace Strata::Core
 		// ---- one record -------------------------------------------------------------------
 
 		// Makes the record an external id names, or updates it when it is there already.
-		void Apply(FLoad& Load, const FModelClass* Model, const std::string& Id, const FVals& Values)
+		void MakeOrUpdateRecord(FLoad& Load, const FModelClass* Model, const std::string& Id, const FVals& Values)
 		{
 			if (Id.empty())
 			{
-				Load.Fail("a record of " + Model->NameS + " has no id. Every record needs one, so that loading the file again updates it instead of making another");
+				Load.Fail("a record of " + Model->NameText + " has no id. Every record needs one, so that loading the file again updates it instead of making another");
 			}
-			const FRecordset Records = Load.Sdk[Model->NameS];
+			const FRecordset Records = Load.AppEnv[Model->NameText];
 			const std::string Full = FullId(Load.App, Id);
-			const size_t Dot = Full.find('.');
+			const size_t DotAt = Full.find('.');
 			Load.Seen.insert(Full);
 			const FRecordset Row = DataRow(Load, Full);
 			st_id RecordId = 0;
 			if (!Row.IsEmpty())
 			{
-				if (Row.Get("model").AsStr() != Model->NameS)
+				if (Row.Get("model").AsStr() != Model->NameText)
 				{
-					Load.Fail("the external id '" + Full + "' belongs to a record of " + std::string(Row.Get("model").AsStr()) + ", not of " + Model->NameS);
+					Load.Fail("the external id '" + Full + "' belongs to a record of " + std::string(Row.Get("model").AsStr()) + ", not of " + Model->NameText);
 				}
 				const FRecordset Record = Records.Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
 				if (!Record.IsEmpty())
@@ -709,24 +372,24 @@ namespace Strata::Core
 				else
 				{ // someone deleted it: it is made again
 					RecordId = Base::Create(Records, Values).Id();
-					Base::Write(Row, Load.Sdk.Vals({{"res_id", static_cast<int64_t>(RecordId)}}));
+					Base::Write(Row, Load.AppEnv.Vals({{"res_id", static_cast<int64_t>(RecordId)}}));
 				}
 			}
 			else
 			{
 				RecordId = Base::Create(Records, Values).Id();
-				Base::Create(Load.Sdk["ir.model.data"], Load.Sdk.Vals({{"module", Full.substr(0, Dot)}, {"name", Full.substr(Dot + 1)}, {"model", Model->NameS}, {"res_id", static_cast<int64_t>(RecordId)}}));
-				if (Model->NameS == "res.groups")
+				Base::Create(Load.AppEnv["ir.model.data"], Load.AppEnv.Vals({{"module", Full.substr(0, DotAt)}, {"name", Full.substr(DotAt + 1)}, {"model", Model->NameText}, {"res_id", static_cast<int64_t>(RecordId)}}));
+				if (Model->NameText == "res.groups")
 				{
 					Load.NewRoles.push_back(RecordId);
 				}
 			}
-			Load.Known[Full] = {Model->NameS, RecordId};
+			Load.Known[Full] = {Model->NameText, RecordId};
 		}
 
 		const FModelClass* ModelOf(const FLoad& Load, const std::string& Name, const std::string& Where)
 		{
-			const FModelClass* Model = Load.Env->Reg->Get(FindPermanentName(Name));
+			const FModelClass* Model = Load.Env->ModelRegistry->Get(FindPermanentName(Name));
 			if (!Model || Model->bAbstract)
 			{
 				Load.Fail(Where + ": there is no model '" + Name + "' (is the app that has it in \"depends\"?)");
@@ -744,7 +407,7 @@ namespace Strata::Core
 		{
 			const std::string Id = Node.attribute("id").value();
 			const FModelClass* Model = ModelOf(Load, Node.attribute("model").value(), "<record id=\"" + Id + "\">");
-			FVals Values = Load.Sdk.Vals();
+			FVals Values = Load.AppEnv.Vals();
 			for (const pugi::xml_node& FieldNode : Node.children("field"))
 			{
 				const std::string Name = FieldNode.attribute("name").value();
@@ -754,14 +417,13 @@ namespace Strata::Core
 				{
 					if (IsMany(Field.Type))
 					{
-						Load.Fail("field '" + Name + "' of " + Model->NameS + " lists records: give it with eval=\"[ref('...')]\"");
+						Load.Fail("field '" + Name + "' of " + Model->NameText + " lists records: give it with eval=\"[ref('...')]\"");
 					}
-					const st_id Target = RefId(Load, Ref.value());
-					Value = Field.Type == ST_F_MANY2ONE ? FValue::Ref(Target) : FValue(static_cast<int64_t>(Target));
+					Value = LinkTo(Load, Field, Ref.value());
 				}
 				else if (const pugi::xml_attribute Eval = FieldNode.attribute("eval"))
 				{
-					Value = PyValue(Load, Model, Field, FPyReader(Load, Eval.value()).Whole());
+					Value = PyValue(Load, Model, Field, ReadEval(Load, Eval.value()));
 				}
 				else if (FieldNode.attribute("search") || FieldNode.attribute("file"))
 				{
@@ -774,7 +436,7 @@ namespace Strata::Core
 					{
 						Child.print(Markup, "", pugi::format_raw);
 					}
-					Value = FValue(Load.Sdk.Hold(std::string_view(FieldNode.attribute("type").value()) == "xml" ? WithIds(Load, Markup.str()) : Markup.str()));
+					Value = FValue(Load.AppEnv.Hold(std::string_view(FieldNode.attribute("type").value()) == "xml" ? WithIds(Load, Markup.str()) : Markup.str()));
 				}
 				else
 				{
@@ -782,7 +444,7 @@ namespace Strata::Core
 				}
 				Values.Set(Name, Value);
 			}
-			Apply(Load, Model, Id, Values);
+			MakeOrUpdateRecord(Load, Model, Id, Values);
 		}
 
 		// <menuitem id="menu_orders" name="Orders" parent="menu_sale_root" action="action_orders" sequence="10"/>
@@ -791,7 +453,7 @@ namespace Strata::Core
 		{
 			const std::string Id = Node.attribute("id").value();
 			const FModelClass* Model = ModelOf(Load, "ir.ui.menu", "<menuitem id=\"" + Id + "\">");
-			FVals Values = Load.Sdk.Vals();
+			FVals Values = Load.AppEnv.Vals();
 			std::string Name = Node.attribute("name").value();
 			if (const pugi::xml_attribute Action = Node.attribute("action"))
 			{
@@ -800,7 +462,7 @@ namespace Strata::Core
 				Values.Set("action", ActionModel + "," + std::to_string(ActionId));
 				if (Name.empty())
 				{ // an entry without a name takes its action's
-					Name = std::string(Load.Sdk[ActionModel].Browse({ActionId}).Get("name").AsStr());
+					Name = std::string(Load.AppEnv[ActionModel].Browse({ActionId}).Get("name").AsStr());
 				}
 			}
 			if (!Name.empty())
@@ -818,7 +480,7 @@ namespace Strata::Core
 			}
 			if (const pugi::xml_attribute Icon = Node.attribute("web_icon"))
 			{
-				Values.Set("web_icon", FValue(Load.Sdk.Hold(Icon.value())));
+				Values.Set("web_icon", FValue(Load.AppEnv.Hold(Icon.value())));
 			}
 			if (const pugi::xml_attribute Active = Node.attribute("active"))
 			{
@@ -832,7 +494,7 @@ namespace Strata::Core
 				Roles.push_back(RefId(Load, Role));
 			}
 			Values.Set("group_ids", FValue::Ids(Roles));
-			Apply(Load, Model, Id, Values);
+			MakeOrUpdateRecord(Load, Model, Id, Values);
 			for (const pugi::xml_node& Child : Node.children("menuitem"))
 			{
 				LoadMenu(Load, Child, Id);
@@ -864,7 +526,7 @@ namespace Strata::Core
 				{
 					const std::string Method = Node.attribute("name").value();
 					ModelOf(Load, Node.attribute("model").value(), "<function name=\"" + Method + "\">");
-					Load.Sdk[Node.attribute("model").value()].CallDynamic(Method);
+					Load.AppEnv[Node.attribute("model").value()].CallDynamic(Method);
 				}
 				else if (Tag == "delete")
 				{
@@ -873,9 +535,9 @@ namespace Strata::Core
 					if (!Row.IsEmpty())
 					{
 						const std::string ModelName(Row.Get("model").AsStr());
-						if (Load.Env->Reg->Get(MakePermanentName(ModelName)))
+						if (Load.Env->ModelRegistry->Get(MakePermanentName(ModelName)))
 						{
-							const FRecordset Record = Load.Sdk[ModelName].Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
+							const FRecordset Record = Load.AppEnv[ModelName].Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
 							if (!Record.IsEmpty())
 							{
 								Base::Unlink(Record);
@@ -935,7 +597,7 @@ namespace Strata::Core
 			for (size_t RowIndex = 1; RowIndex < Rows.size(); ++RowIndex)
 			{
 				Load.File = FileName + " line " + std::to_string(RowIndex + 1); // good enough to find it: a cell with a line break in it counts as one
-				FVals Values = Load.Sdk.Vals();
+				FVals Values = Load.AppEnv.Vals();
 				std::string Id;
 				for (size_t Column = 0; Column < Rows[0].size() && Column < Rows[RowIndex].size(); ++Column)
 				{
@@ -984,11 +646,10 @@ namespace Strata::Core
 					}
 					else
 					{
-						const st_id Target = RefId(Load, Trimmed(Cell));
-						Values.Set(Name, Field.Type == ST_F_MANY2ONE ? FValue::Ref(Target) : FValue(static_cast<int64_t>(Target)));
+						Values.Set(Name, LinkTo(Load, Field, Trimmed(Cell)));
 					}
 				}
-				Apply(Load, Model, Id, Values);
+				MakeOrUpdateRecord(Load, Model, Id, Values);
 			}
 			Load.File = FileName;
 		}
@@ -1033,76 +694,13 @@ namespace Strata::Core
 			}
 		}
 
-		std::string JsonText(const std::string& Text)
-		{
-			std::string Out = "\"";
-			for (const char Ch : Text)
-			{
-				if (Ch == '"' || Ch == '\\')
-				{
-					Out += '\\';
-					Out += Ch;
-				}
-				else if (static_cast<unsigned char>(Ch) < 0x20)
-				{
-					char Code[8];
-					std::snprintf(Code, sizeof(Code), "\\u%04x", static_cast<unsigned>(Ch));
-					Out += Code;
-				}
-				else
-				{
-					Out += Ch;
-				}
-			}
-			return Out + "\"";
-		}
-
-		std::string PyJson(const FPy& Py)
-		{
-			std::string Out;
-			char Number[40];
-			switch (Py.Kind)
-			{
-				case FPy::None:
-					return "null";
-				case FPy::Bool:
-					return Py.Number ? "true" : "false";
-				case FPy::Int:
-					return std::to_string(Py.Number);
-				case FPy::Float:
-					std::snprintf(Number, sizeof(Number), "%.17g", Py.Real);
-					return Number;
-				case FPy::Str:
-					return JsonText(Py.Text);
-				case FPy::List:
-					for (const FPy& Item : Py.Items)
-					{
-						Out += (Out.empty() ? "" : ",") + PyJson(Item);
-					}
-					return "[" + Out + "]";
-				case FPy::Dict:
-					for (size_t Index = 0; Index + 1 < Py.Items.size(); Index += 2)
-					{
-						if (Py.Items[Index].Kind != FPy::Str)
-						{
-							throw FError("a key is not a text");
-						}
-						Out += (Out.empty() ? "" : ",") + JsonText(Py.Items[Index].Text) + ":" + PyJson(Py.Items[Index + 1]);
-					}
-					return "{" + Out + "}";
-				case FPy::Call:
-					break;
-			}
-			throw FError("not a plain value");
-		}
-
 		// The records an app's files gave before and give no more go away, newest
 		// first, with their ids. One that something still needs stays. When the app
 		// itself is leaving (`bLeaving`), its own models have gone with their records (DeleteAppData);
 		// an id of one that is met here belongs to an app whose library is gone as well, and stays.
 		void DropUnseen(FLoad& Load, bool bLeaving)
 		{
-			const FRecordset Rows = Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}}.OrderBy("id", true));
+			const FRecordset Rows = Base::Search(Load.AppEnv["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}}.OrderBy("id", true));
 			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 			{
 				const FRecordset Row = Rows[Index];
@@ -1115,7 +713,7 @@ namespace Strata::Core
 					continue;
 				}
 				const std::string ModelName(Row.Get("model").AsStr());
-				const FModelClass* Model = Load.Env->Reg->Get(MakePermanentName(ModelName));
+				const FModelClass* Model = Load.Env->ModelRegistry->Get(MakePermanentName(ModelName));
 				if (!Model || Model->bAbstract)
 				{
 					if (bLeaving)
@@ -1125,16 +723,20 @@ namespace Strata::Core
 				}
 				else
 				{
-					const FRecordset Record = Load.Sdk[ModelName].Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
+					const FRecordset Record = Load.AppEnv[ModelName].Browse({static_cast<st_id>(Row.Get("res_id").AsInt())}).Exists();
 					bool bKept = false;
 					if (!Record.IsEmpty())
 					{
 						try
 						{
-							Load.Sdk.Atomic([&]
+							Load.AppEnv.Atomic([&]
 							{ Base::Unlink(Record); });
 						}
-						catch (const std::exception&)
+						catch (const FFault&)
+						{
+							throw; // a bug is no reason to keep a record
+						}
+						catch (const FError&)
 						{
 							bKept = true;
 						}
@@ -1154,18 +756,18 @@ namespace Strata::Core
 		// one, so the files' own clean-up never takes it.
 		void ReflectModels(FLoad& Load)
 		{
-			const FRecordset Rows = Load.Sdk["ir.model"];
-			for (const auto& Up : Load.Env->Reg->Models)
+			const FRecordset Rows = Load.AppEnv["ir.model"];
+			for (const auto& Up : Load.Env->ModelRegistry->Models)
 			{
 				const FModelClass* Model = Up.get();
-				const bool bTouched = std::any_of(Model->Defs.begin(), Model->Defs.end(), [&](const FModelDef* Def)
-				{ return Def->Name == Model->Name && Def->App && Def->App->Name == Load.App; });
+				const bool bTouched = std::any_of(Model->Defs.begin(), Model->Defs.end(), [&](const FModelDef* Definition)
+				{ return Definition->Name == Model->Name && Definition->App && Definition->App->Name == Load.App; });
 				if (!bTouched)
 				{
 					continue;
 				}
-				const FVals Values = Load.Sdk.Vals({{"model", Model->NameS}, {"name", Model->Description.empty() ? Model->NameS : Model->Description}, {"transient", Model->bTransient}});
-				FRecordset Row = Base::Search(Rows, FDomain{{"model", ST_EQ, Model->NameS}});
+				const FVals Values = Load.AppEnv.Vals({{"model", Model->NameText}, {"name", Model->Description.empty() ? Model->NameText : Model->Description}, {"transient", Model->bTransient}});
+				FRecordset Row = Base::Search(Rows, FDomain{{"model", ST_EQ, Model->NameText}});
 				if (Row.IsEmpty())
 				{
 					Row = Base::Create(Rows, Values);
@@ -1174,9 +776,9 @@ namespace Strata::Core
 				{
 					Base::Write(Row, Values);
 				}
-				std::string Id = Load.App + ".model_" + Model->NameS;
+				std::string Id = Load.App + ".model_" + Model->NameText;
 				std::replace(Id.begin() + static_cast<std::ptrdiff_t>(Load.App.size()) + 1, Id.end(), '.', '_');
-				FIrModelData::Assign(Load.Sdk, Id, Row);
+				FIrModelData::Assign(Load.AppEnv, Id, Row);
 			}
 		}
 
@@ -1191,9 +793,9 @@ namespace Strata::Core
 		std::vector<FSwitch> SwitchesOf(const FAppDef& App)
 		{
 			std::vector<FSwitch> Out;
-			for (const FModelDef& Def : App.Models)
+			for (const FModelDef& Definition : App.Models)
 			{
-				for (const FRuleSwitchDef& Switch : Def.RuleSwitches)
+				for (const FRuleSwitchDef& Switch : Definition.RuleSwitches)
 				{
 					Out.push_back({Switch.Rule.find('.') == std::string::npos ? App.Name + "." + Switch.Rule : Switch.Rule, Switch.Role, Switch.Mode});
 				}
@@ -1214,26 +816,26 @@ namespace Strata::Core
 		// could widen access.
 		void ReflectRules(FLoad& Load, const FAppDef& App)
 		{
-			const FRecordset Rules = Load.Sdk["ir.rule"];
-			for (const FModelDef& Def : App.Models)
+			const FRecordset Rules = Load.AppEnv["ir.rule"];
+			for (const FModelDef& Definition : App.Models)
 			{
-				for (const FRecordRuleDef& Rule : Def.RecordRules)
+				for (const FRecordRuleDef& Rule : Definition.RecordRules)
 				{
 					const std::string Id = Load.App + "." + NameToText(Rule.Key);
-					const FRecordset Model = Base::Search(Load.Sdk["ir.model"], FDomain{{"model", ST_EQ, NameToText(Def.Name)}});
+					const FRecordset Model = Base::Search(Load.AppEnv["ir.model"], FDomain{{"model", ST_EQ, NameToText(Definition.Name)}});
 					const std::string Domain = DomainText(Rule.Domain);
-					const FVals Values = Load.Sdk.Vals({{"name", Rule.Sentence},
-					                                    {"model_id", FValue::Ref(Model.Id())},
-					                                    {"domain_force", Domain},
-					                                    {"global", (Rule.Flags & ST_RULE_GLOBAL) != 0},
-					                                    {"perm_read", (Rule.Perms & ST_PERM_READ) != 0},
-					                                    {"perm_write", (Rule.Perms & ST_PERM_WRITE) != 0},
-					                                    {"perm_create", (Rule.Perms & ST_PERM_CREATE) != 0},
-					                                    {"perm_unlink", (Rule.Perms & ST_PERM_UNLINK) != 0}});
-					const FRecordset Row = Load.Sdk.Ref(Id, false);
+					const FVals Values = Load.AppEnv.Vals({{"name", Rule.Sentence},
+					                                       {"model_id", FValue::Ref(Model.Id())},
+					                                       {"domain_force", Domain},
+					                                       {"global", (Rule.Flags & ST_RULE_GLOBAL) != 0},
+					                                       {"perm_read", (Rule.Perms & ST_PERM_READ) != 0},
+					                                       {"perm_write", (Rule.Perms & ST_PERM_WRITE) != 0},
+					                                       {"perm_create", (Rule.Perms & ST_PERM_CREATE) != 0},
+					                                       {"perm_unlink", (Rule.Perms & ST_PERM_UNLINK) != 0}});
+					const FRecordset Row = Load.AppEnv.Ref(Id, false);
 					if (Row.IsEmpty())
 					{
-						FIrModelData::Assign(Load.Sdk, Id, Base::Create(Rules, Values));
+						FIrModelData::Assign(Load.AppEnv, Id, Base::Create(Rules, Values));
 					}
 					else
 					{
@@ -1244,12 +846,12 @@ namespace Strata::Core
 			for (const FSwitch& Switch : SwitchesOf(App))
 			{
 				const std::string Where = "the record rule '" + Switch.Rule + "' is switched on for the role '" + Switch.Role + "'";
-				const FRecordset Rule = Load.Sdk.Ref(Switch.Rule, false);
+				const FRecordset Rule = Load.AppEnv.Ref(Switch.Rule, false);
 				if (Rule.IsEmpty() || Rule.Model() != "ir.rule")
 				{
 					Load.Fail(Where + ", but no installed app declares that rule");
 				}
-				const FRecordset Role = Load.Sdk.Ref(Switch.Role, false);
+				const FRecordset Role = Load.AppEnv.Ref(Switch.Role, false);
 				if (Role.IsEmpty() || Role.Model() != "res.groups")
 				{
 					Load.Fail(Where + ", which is not a role of an installed app");
@@ -1258,7 +860,7 @@ namespace Strata::Core
 				{
 					Load.Fail(Where + " in an unknown way (allow or forbid)");
 				}
-				Base::Write(Role, Load.Sdk.Vals({{SwitchField(Switch.Mode), FValue::Link(Rule)}}));
+				Base::Write(Role, Load.AppEnv.Vals({{SwitchField(Switch.Mode), FValue::Link(Rule)}}));
 			}
 		}
 
@@ -1267,14 +869,14 @@ namespace Strata::Core
 		// same one. (An administrator's switch is the same link and goes with it.)
 		void DropRules(FLoad& Load, const FAppDef& App)
 		{
-			const FRecordset Ids = Base::Search(Load.Sdk["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}, {"model", ST_EQ, "ir.rule"}});
+			const FRecordset Ids = Base::Search(Load.AppEnv["ir.model.data"], FDomain{{"module", ST_EQ, Load.App}, {"model", ST_EQ, "ir.rule"}});
 			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
 			{
-				Base::Unlink(Load.Sdk["ir.rule"].Browse({static_cast<st_id>(Ids[Index].Get("res_id").AsInt())}).Exists());
+				Base::Unlink(Load.AppEnv["ir.rule"].Browse({static_cast<st_id>(Ids[Index].Get("res_id").AsInt())}).Exists());
 				Base::Unlink(Ids[Index]);
 			}
 			std::set<FSwitch> Staying;
-			for (const FAppDef* Other : Load.Env->Reg->Apps)
+			for (const FAppDef* Other : Load.Env->ModelRegistry->Apps)
 			{
 				if (Other != &App)
 				{
@@ -1286,11 +888,11 @@ namespace Strata::Core
 			}
 			for (const FSwitch& Switch : SwitchesOf(App))
 			{
-				const FRecordset Rule = Load.Sdk.Ref(Switch.Rule, false), Role = Load.Sdk.Ref(Switch.Role, false);
+				const FRecordset Rule = Load.AppEnv.Ref(Switch.Rule, false), Role = Load.AppEnv.Ref(Switch.Role, false);
 				if (!Staying.count(Switch) && !Rule.IsEmpty() && Rule.Model() == "ir.rule" && !Role.IsEmpty() && Role.Model() == "res.groups" &&
 				    (Switch.Mode == ST_RULE_ALLOW || Switch.Mode == ST_RULE_FORBID))
 				{
-					Base::Write(Role, Load.Sdk.Vals({{SwitchField(Switch.Mode), FValue::Unlink(Rule)}}));
+					Base::Write(Role, Load.AppEnv.Vals({{SwitchField(Switch.Mode), FValue::Unlink(Rule)}}));
 				}
 			}
 		}
@@ -1324,8 +926,8 @@ namespace Strata::Core
 		};
 		for (size_t At = 0; At < Bytes.size() && Count <= Most; ++At)
 		{
-			const char Ch = Bytes[At];
-			Count += !bQuoted && (Ch == Separator || Ch == '\n') ? 1 : 0; // untested: room made ahead, and where to stop in a file far too long
+			const char Character = Bytes[At];
+			Count += !bQuoted && (Character == Separator || Character == '\n') ? 1 : 0; // untested: room made ahead, and where to stop in a file far too long
 			if (bQuoted)
 			{
 				if (Bytes.substr(At).starts_with("\"\""))
@@ -1333,31 +935,31 @@ namespace Strata::Core
 					Cell += '"';
 					++At;
 				}
-				else if (Ch == '"')
+				else if (Character == '"')
 				{
 					bQuoted = false;
 				}
 				else
 				{
-					Cell += Ch;
+					Cell += Character;
 				}
 			}
-			else if (Ch == '"' && Cell.empty())
+			else if (Character == '"' && Cell.empty())
 			{ // elsewhere it is a character like any other: 5" pipe
 				bQuoted = bAny = true;
 			}
-			else if (Ch == Separator)
+			else if (Character == Separator)
 			{
 				Row.push_back(std::exchange(Cell, {}));
 				bAny = true;
 			}
-			else if (Ch == '\n')
+			else if (Character == '\n')
 			{
 				EndRow();
 			}
-			else if (Ch != '\r')
+			else if (Character != '\r')
 			{
-				Cell += Ch;
+				Cell += Character;
 				bAny = true;
 			}
 		}
@@ -1401,68 +1003,66 @@ namespace Strata::Core
 		return true;
 	}
 
-	bool PythonToJson(std::string_view Source, std::string& Json)
-	{
-		FLoad Nobody{nullptr, Strata::FEnv(nullptr), std::string(), std::string(), {}, {}, {}};
-		try
-		{
-			Json = PyJson(FPyReader(Nobody, Source).Whole());
-			return IsUtf8(Json); // JSON is UTF-8: a text in another encoding is not a plain value a client could read
-		}
-		catch (const FError&)
-		{
-			return false; // it names things only a client knows (uid, today), or is not Python
-		}
-	}
-
 	void LoadDataFile(FEnv& Env, const std::string& App, const std::string& File, std::string_view Bytes)
 	{
 		FLoad Load{&Env, Strata::FEnv(&Env.Abi), App, std::string(), {}, {}, {}};
 		LoadFile(Load, {File, Bytes});
 	}
 
-	void AddTexts(FRuntime& Runtime, const std::string& Lang, std::string_view Po)
-	{
-		std::unique_lock Lock(Runtime.TextMu);
-		auto& Table = Runtime.Texts[Lang];
-		for (FPoEntry& Entry : ParsePo(Po))
-		{
-			if (!Entry.Context.empty() && !Entry.Text.empty())
-			{
-				Table[Entry.Context] = {std::move(Entry.Source), std::move(Entry.Text)};
-			}
-		}
-	}
-
-	const std::string* TextFor(std::string_view Lang, std::string_view Namespace, std::string_view Key, std::string_view Source)
-	{
-		FRuntime& Runtime = Rt();
-		std::string Name(Namespace);
-		Name += ',';
-		Name += Key;
-		std::shared_lock Lock(Runtime.TextMu);
-		for (std::string Try(Lang); !Try.empty();)
-		{
-			const auto Table = Runtime.Texts.find(Try);
-			if (Table != Runtime.Texts.end())
-			{
-				const auto Found = Table->second.find(Name);
-				if (Found != Table->second.end() && Found->second.first == Source)
-				{
-					return &Found->second.second; // tables only grow: the text stays where it is
-				}
-			}
-			const size_t Cut = Try.rfind('_');
-			Try.resize(Cut == std::string::npos ? 0 : Cut); // fr_BE falls back to fr
-		}
-		return nullptr;
-	}
-
 	// Whether one of the app's definitions is part of a model, its own or that of a model it takes fields from.
 	static bool HasPart(const FModelClass& Model, const std::string& App)
 	{
-		return std::any_of(Model.Mro.begin(), Model.Mro.end(), [&](const FNode& Node)
-		{ return Node.Def ? Node.Def->App && Node.Def->App->Name == App : Node.Cls && Node.Cls != &Model && HasPart(*Node.Cls, App); });
+		return std::any_of(Model.InheritanceOrder.begin(), Model.InheritanceOrder.end(), [&](const FNode& Node)
+		{ return Node.Definition ? Node.Definition->App && Node.Definition->App->Name == App : Node.ModelClass && Node.ModelClass != &Model && HasPart(*Node.ModelClass, App); });
+	}
+
+	// Whether no record of a model has a value in this column.
+	static bool IsEmptyInAll(FEnv& Env, const FModelClass& Model, const FField& Field)
+	{
+		FStoreTerm Valued;
+		Valued.Column = Field.Column;
+		Valued.OperatorCode = ST_NE;
+		return !Env.Store().Count(Model.Table, {Valued}, 1); // access: none, whether any record has a value
+	}
+
+	// The fields with a default that an app brings to a model that was there already: the records it has get that
+	// default too, as in Odoo. A field is new when the classes until now (`Before`) did not have it; where those are
+	// not known (a newer library found at a start), when no record has a value in it.
+	static void FillDefaults(FEnv& Env, const std::string& App, const FRegistry* Before)
+	{
+		for (const auto& Model : Env.ModelRegistry->Models)
+		{
+			const FModelClass* Old = Before ? Before->Get(Model->Name) : nullptr;
+			if (Model->bAbstract || (Before && !Old) || !HasPart(*Model, App)) // untested (without "(Before && !Old)"): a new model has no records yet
+			{
+				continue;
+			}
+			const auto WasThere = [Old](const FField& Field)
+			{ return std::any_of(Field.Formerly.begin(), Field.Formerly.end(), [Old](const std::string& Former)
+			  { return Old->Find(MakePermanentName(Former)) >= 0; }); }; // untested (>= as >): a model's first field is the record's own number
+			std::vector<const FField*> New;
+			for (const FField& Field : Model->Fields)
+			{
+				const bool bHasDefault = Field.DefaultMethodId || !Model->Defaults[Field.Slot].IsNull();
+				if (bHasDefault && !Field.bInherited && !IsMany(Field.Type) && (Old ? Old->Find(Field.Name) < 0 && !WasThere(Field) : IsEmptyInAll(Env, *Model, Field)))
+				{
+					New.push_back(&Field);
+				}
+			}
+			// access: none, a new column is filled for every record
+			const std::vector<st_id> Ids = New.empty() ? std::vector<st_id>() : Env.Store().Search(Model->Table, {}, {});
+			if (Ids.empty()) // untested (never so): nothing is written to no records
+			{
+				continue;
+			}
+			const FVals Defaults = Base::DefaultGet(Strata::FEnv(Env.Raw())[Model->NameText]);
+			FRow Values;
+			for (const FField* Field : New)
+			{
+				Values.emplace_back(Field->Column, Checked(Model.get(), *Field, Defaults.Get(NameToText(Field->Name)).Raw));
+			}
+			Env.Store().Update(Model->Table, Ids, Values);
+		}
 	}
 
 	// The stored computed fields of the models an app has a part in, where the records that are there need them worked
@@ -1470,7 +1070,7 @@ namespace Strata::Core
 	// happens when they are read or the transaction ends, so after the app's migration steps, which still find the old values.
 	static void FillComputed(FEnv& Env, const std::string& App, const FRegistry* Before)
 	{
-		for (const auto& Model : Env.Reg->Models)
+		for (const auto& Model : Env.ModelRegistry->Models)
 		{
 			if (Model->bAbstract || !HasPart(*Model, App))
 			{
@@ -1486,15 +1086,8 @@ namespace Strata::Core
 				}
 				const int At = Old ? Old->Find(Field.Name) : -1;
 				const FField* const Was = At >= 0 ? &Old->Fields[static_cast<size_t>(At)] : nullptr;
-				bool bFill = Before && !(Was && Was->Computed() && Was->Stored() && Was->ComputeName == Field.ComputeName && Was->Depends == Field.Depends);
-				if (!bFill && !IsMany(Field.Type))
-				{
-					FStoreTerm Valued;
-					Valued.Column = Field.Column;
-					Valued.Op = ST_NE;
-					bFill = !Env.Store().Count(Model->Table, {Valued}, 1); // access: none, whether any record has a value
-				}
-				if (bFill)
+				const bool bFill = Before && !(Was && Was->ComputeName == Field.ComputeName && Was->Depends == Field.Depends);
+				if (bFill || (!IsMany(Field.Type) && IsEmptyInAll(Env, *Model, Field)))
 				{
 					// access: none, an upgrade settles a changed stored field for every record
 					const std::vector<st_id> Ids = Env.Store().Search(Model->Table, {}, {});
@@ -1517,9 +1110,9 @@ namespace Strata::Core
 			std::unordered_map<std::string, std::pair<std::string, std::string>> Stored; // name: (state, version)
 		};
 
-		FAppRows AppRows(const Strata::FEnv& Sdk)
+		FAppRows AppRows(const Strata::FEnv& AppEnv)
 		{
-			FAppRows Out{Sdk["ir.module.module"], {}, {}};
+			FAppRows Out{AppEnv["ir.module.module"], {}, {}};
 			const FRecordset All = Base::Search(Out.Modules, FDomain());
 			for (uint32_t Index = 0; Index < All.Num(); ++Index)
 			{
@@ -1543,7 +1136,7 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				RunOwn(Env, Step.Fn, "app '" + App.Name + "', the step to version " + Step.Version);
+				RunOwn(Env, Step.FunctionPointer, "app '" + App.Name + "', the step to version " + Step.Version);
 			}
 		}
 
@@ -1554,9 +1147,9 @@ namespace Strata::Core
 		{
 			for (const st_id Role : Load.NewRoles)
 			{
-				if (RoleOnlyAdds(Load.Sdk, Role))
+				if (RoleOnlyAdds(Load.AppEnv, Role))
 				{
-					Base::Write(Load.Sdk.Ref("base.user_admin", false), Load.Sdk.Vals({{"group_ids", FValue::Ids(&Role, 1, ST_IDS_ADD)}}));
+					Base::Write(Load.AppEnv.Ref("base.user_admin", false), Load.AppEnv.Vals({{"group_ids", FValue::Ids(&Role, 1, ST_IDS_ADD)}}));
 				}
 			}
 		}
@@ -1564,14 +1157,14 @@ namespace Strata::Core
 		// One app of the database brought in line with its code: the steps of an upgrade, its models,
 		// data files, rules and settings, and its row. Nothing, when it is installed in this version
 		// and nobody asked for it.
-		void SyncApp(FEnv& Env, const Strata::FEnv& Sdk, const FAppDef& App, const FAppRows& Apps, const FSync& What)
+		void SyncApp(FEnv& Env, const Strata::FEnv& AppEnv, const FAppDef& App, const FAppRows& Apps, const FSync& What)
 		{
 			const auto Had = Apps.Stored.find(App.Name);
 			const bool bNew = Had == Apps.Stored.end() || Had->second.first != "installed"; // untested (without "Had == Apps.Stored.end()"): the row that is not there would be read
 			const bool bOlder = !bNew && CompareVersions(Had->second.second, App.Version) < 0;
 			// A database without users (a new one, or one made before there were users) gets the
 			// system user with base. Until it exists, what is made names no one as its maker.
-			const bool bNoUsers = App.Name == "base" && NeedsBaseUsers(Sdk); // untested (without "App.Name == "base""): by the time another app is set up, base has made the users
+			const bool bNoUsers = App.Name == "base" && NeedsBaseUsers(AppEnv); // untested (without "App.Name == "base""): by the time another app is set up, base has made the users
 			// untested (without "!bNoUsers"): only a database from before there were users is set up already and has none
 			if (!bNew && !bOlder && !What.Upgrade.count(App.Name) && !What.Fresh.count(App.Name) && !bNoUsers)
 			{
@@ -1581,12 +1174,13 @@ namespace Strata::Core
 			{
 				Env.SetWho(FPrincipal{0, true});
 			}
+			FillDefaults(Env, App.Name, What.Before);
 			if (bOlder)
 			{
 				RunSteps(Env, App, Had->second.second);
 			}
 			FillComputed(Env, App.Name, What.Before);
-			FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}, {}};
+			FLoad Load{&Env, AppEnv, App.Name, std::string(), {}, {}, {}};
 			ReflectModels(Load);
 			LoadAppData(Load, App);
 			ReflectRules(Load, App);
@@ -1598,13 +1192,13 @@ namespace Strata::Core
 			}
 			else if (App.Name == "base")
 			{
-				BaseFirstInstall(Sdk);
+				BaseFirstInstall(AppEnv);
 			}
 			if (bNoUsers)
 			{
 				BaseUsers(Env); // the uid is 1 again from here
 			}
-			const FVals Values = Sdk.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "installed"}, {"latest_version", App.Version}});
+			const FVals Values = AppEnv.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "installed"}, {"latest_version", App.Version}});
 			if (Had == Apps.Stored.end())
 			{
 				Base::Create(Apps.Modules, Values);
@@ -1622,22 +1216,22 @@ namespace Strata::Core
 		}
 
 		// Apps that are mounted but not installed are listed too, so a client can offer them.
-		void ListOthers(const FDatabase& Database, const Strata::FEnv& Sdk, const FAppRows& Apps, const std::set<std::string>& Installed)
+		void ListOthers(const FDatabase& Database, const Strata::FEnv& AppEnv, const FAppRows& Apps, const std::set<std::string>& Installed)
 		{
-			for (const FAppDef& App : Rt().Apps)
+			for (const FAppDef& App : TheRuntime().Apps)
 			{
-				if (!Rt().IsMounted(App) || Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
+				if (!TheRuntime().IsMounted(App) || Installed.count(App.Name) || Database.Off.count(App.Name)) // switched off: still installed
 				{
 					continue;
 				}
 				const auto Had = Apps.Stored.find(App.Name);
 				if (Had == Apps.Stored.end())
 				{
-					Base::Create(Apps.Modules, Sdk.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "uninstalled"}}));
+					Base::Create(Apps.Modules, AppEnv.Vals({{"name", App.Name}, {"shortdesc", App.Summary}, {"summary", App.Summary}, {"state", "uninstalled"}}));
 				}
 				else if (Had->second.first == "installed")
 				{
-					Base::Write(Apps.Modules.Browse({Apps.Rows.at(App.Name)}), Sdk.Vals({{"state", "uninstalled"}}));
+					Base::Write(Apps.Modules.Browse({Apps.Rows.at(App.Name)}), AppEnv.Vals({{"state", "uninstalled"}}));
 				}
 			}
 		}
@@ -1646,21 +1240,21 @@ namespace Strata::Core
 	void SyncApps(FDatabase& Database, const std::vector<FAppDef*>& Order, const FSync& What)
 	{
 		FEnv Env(&Database);
-		const Strata::FEnv Sdk(&Env.Abi);
+		const Strata::FEnv AppEnv(&Env.Abi);
 		try
 		{
-			const FAppRows Apps = AppRows(Sdk);
+			const FAppRows Apps = AppRows(AppEnv);
 			std::set<std::string> Installed;
 			for (const FAppDef* App : Order)
 			{
 				Installed.insert(App->Name);
-				SyncApp(Env, Sdk, *App, Apps, What);
+				SyncApp(Env, AppEnv, *App, Apps, What);
 			}
 			for (size_t At = 0; What.bReady && At < Order.size(); ++At)
 			{
 				RunHooks(Env, *Order[At], ST_HOOK_READY);
 			}
-			ListOthers(Database, Sdk, Apps, Installed);
+			ListOthers(Database, AppEnv, Apps, Installed);
 			Env.Commit();
 		}
 		catch (...)
@@ -1674,6 +1268,7 @@ namespace Strata::Core
 			}
 			throw;
 		}
+		Database.FinishMoves(true);
 	}
 
 	const char* FromText(uint32_t Type, const std::string& Text, FVal& Out)
@@ -1767,15 +1362,17 @@ namespace Strata::Core
 
 	void DropAppRecords(FEnv& Env, const FAppDef& App)
 	{
-		const Strata::FEnv Sdk(&Env.Abi);
-		FLoad Load{&Env, Sdk, App.Name, std::string(), {}, {}, {}};
+		const Strata::FEnv AppEnv(&Env.Abi);
+		FLoad Load{&Env, AppEnv, App.Name, std::string(), {}, {}, {}};
 		DropRules(Load, App);
 		DropSettings(Env, App.Name);
 		DropUnseen(Load, true);
-		const FRecordset Row = Base::Search(Sdk["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
+		// Who ticked the app for an AI agent ticked this one, and not whatever is installed by that name later.
+		Base::Unlink(Base::Search(AppEnv["res.users.agent.app"], FDomain{{"app", ST_EQ, App.Name}}));
+		const FRecordset Row = Base::Search(AppEnv["ir.module.module"], FDomain{{"name", ST_EQ, App.Name}});
 		if (!Row.IsEmpty())
 		{
-			Base::Write(Row, Sdk.Vals({{"state", "uninstalled"}}));
+			Base::Write(Row, AppEnv.Vals({{"state", "uninstalled"}}));
 		}
 	}
 

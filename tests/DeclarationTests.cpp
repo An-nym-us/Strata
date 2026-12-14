@@ -63,6 +63,16 @@ STRATA_STATIC_APP(AppTdecm, "tdecm", "1.0", "")
 	App.Model("t.thing").Description("Thing").Field("name", Char().Tracking(false)).Field("size", Char().Tracking());
 	App.Model("t.gadget").Inherit("t.noted").Field("name", Char());
 	App.Model("t.middle").Abstract().Inherit("t.noted");
+	// Declared twice by one app; and followed ones that are worked out: kept, not kept, and not for everyone.
+	App.Extend("t.thing").Field("name", Override().Help("What it is called"));
+	App.Extend("t.thing").Field("made", Char().Compute(Nothing).Stored().Tracking()).Field("made_up", Char().Compute(Nothing).Tracking()).Field("secretly", Char().Tracking().Groups("base.group_system")).Method(Nothing, [](TCall<void()>& Self)
+	{
+		for (const FRecordset One : FRecordset(Self))
+		{
+			One.Set("made", "x");
+			One.Set("made_up", "y");
+		}
+	});
 }
 STRATA_STATIC_APP(AppTdecn, "tdecn", "1.0", "tdecm")
 {
@@ -107,6 +117,120 @@ STRATA_STATIC_APP(AppTdech, "tdech", "1.0", "")
 	App.Model("t.board").Field("next_id", Many2one("t.board").GroupExpand("_t_columns"));
 	App.Model("t.elsewhere").Field("name", Char()).Method(Columns, [](TCall<FRecordset(FDomain)>& Self, const FDomain&)
 	{ return FRecordset(Self); });
+}
+
+// What is searched by a method: a stored field, one that is not computed, no such method, and one of another shape.
+static TMethod<FValue(int64_t, FValue)> SearchIt{"_t_search_it"};
+static FFieldSpec SearchedField(int Kind)
+{
+	FFieldSpec Field = Boolean();
+	Field.Search(Kind == 2 ? "_t_nowhere" : Kind == 3 ? "_t_nothing"
+	                                                  : "_t_search_it");
+	if (Kind != 1)
+	{
+		Field.Compute(Nothing).Stored(Kind == 0);
+	}
+	return Field;
+}
+static void DeclareSearched(FApp& App, int Kind)
+{
+	App.Model("t.searched").Field("is_so", SearchedField(Kind)).Method(Nothing, [](TCall<void()>&) {}).Method(SearchIt, [](TCall<FValue(int64_t, FValue)>&, int64_t, FValue)
+	{ return FValue(); });
+}
+STRATA_STATIC_APP(AppTdecr, "tdecr", "1.0", "")
+{
+	DeclareSearched(App, 0);
+}
+STRATA_STATIC_APP(AppTdecs, "tdecs", "1.0", "")
+{
+	DeclareSearched(App, 1);
+}
+STRATA_STATIC_APP(AppTdect, "tdect", "1.0", "")
+{
+	DeclareSearched(App, 2);
+}
+STRATA_STATIC_APP(AppTdecu, "tdecu", "1.0", "")
+{
+	DeclareSearched(App, 3);
+}
+
+// A field that had another name: one that is there still, and on a field that keeps nothing itself.
+STRATA_STATIC_APP(AppTdecv, "tdecv", "1.0", "")
+{
+	App.Model("t.renamed").Field("name", Char()).Field("title", Char().RenamedFrom({"older", "name"}));
+}
+STRATA_STATIC_APP(AppTdecw, "tdecw", "1.0", "")
+{
+	App.Model("t.renamed").Field("name", Char()).Field("title", Char().Compute(Nothing).RenamedFrom({"older"})).Method(Nothing, [](TCall<void()>&) {});
+}
+STRATA_STATIC_APP(AppTdecx, "tdecx", "1.0", "")
+{
+	App.Model("t.renamed").Field("name", Char()).Field("title_ids", Many2many("t.renamed").RenamedFrom({"older"}));
+}
+
+// The same, for a field that is a member of a class.
+struct FTRenamedMember : TModel<FTRenamedMember>
+{
+	static constexpr auto _name = "t.renamed_member";
+
+	FChar Name = Char("name");
+	FChar Title = Char("title").RenamedFrom({"name"});
+};
+struct FTSearchedMember : TModel<FTSearchedMember>
+{
+	static constexpr auto _name = "t.searched_member";
+
+	FChar Name = Char("name").Search("_t_nowhere");
+};
+STRATA_STATIC_APP(AppTdecy, "tdecy", "1.0", "")
+{
+	App.Register<FTRenamedMember>();
+}
+STRATA_STATIC_APP(AppTdecz, "tdecz", "1.0", "")
+{
+	App.Register<FTSearchedMember>();
+}
+// A list is not searched by a method either.
+STRATA_STATIC_APP(AppTdecaa, "tdecaa", "1.0", "")
+{
+	App.Model("t.searched").Field("parent_id", Many2one("t.searched")).Field("child_ids", One2many("t.searched", "parent_id").Search("_t_search_it")).Method(SearchIt, [](TCall<FValue(int64_t, FValue)>&, int64_t, FValue)
+	{ return FValue(); });
+}
+// What becomes of a text when something is deleted; a default that does not fit; a related field that ends at a list;
+// and one that depends on what lies behind a link that is not kept.
+STRATA_STATIC_APP(AppTdecab, "tdecab", "1.0", "")
+{
+	App.Model("t.wrong").Field("name", Char().OnDelete(Cascade));
+}
+STRATA_STATIC_APP(AppTdecac, "tdecac", "1.0", "")
+{
+	App.Model("t.wrong").Field("size", Integer().Default("many"));
+}
+STRATA_STATIC_APP(AppTdecad, "tdecad", "1.0", "")
+{
+	App.Model("t.wrong").Field("next_id", Many2one("t.wrong")).Field("friend_ids", Many2many("t.wrong")).Field("their_ids", Related("next_id.friend_ids"));
+}
+STRATA_STATIC_APP(AppTdecae, "tdecae", "1.0", "")
+{
+	App.Model("t.wrong").Field("name", Char()).Field("made_id", Many2one("t.wrong").Compute(Nothing)).Field("title", Char().Compute(Nothing).Depends({"made_id.name"})).Method(Nothing, [](TCall<void()>&) {});
+}
+// Too long is for a text of its own kind, and at least one letter; one column of a table of links, without the other.
+STRATA_STATIC_APP(AppTdecag, "tdecag", "1.0", "")
+{
+	App.Model("t.wrong").Field("size", Integer().Size(4));
+}
+STRATA_STATIC_APP(AppTdecah, "tdecah", "1.0", "")
+{
+	App.Model("t.wrong").Field("name", Char().Size(0));
+}
+STRATA_STATIC_APP(AppTdecai, "tdecai", "1.0", "")
+{
+	App.Model("t.wrong").Field("friend_ids", Many2many("t.wrong").Attr("relation", "t_wrong_rel").Attr("column2", "friend_id"));
+}
+// What a client is told of a field: its conditions, its default; nothing of what it has not.
+STRATA_STATIC_APP(AppTdecaf, "tdecaf", "1.0", "")
+{
+	App.Model("t.told_of").Field("name", Char()).Field("story", Text().TextIndex()).Field("size", Integer().Default(3)).Field("next_id", Many2one("t.told_of").Domain("[('size', '>', 1)]"));
 }
 
 // Models to draw a plain screen for.
@@ -170,8 +294,16 @@ static void DeclarationTests()
 		Base::Create(Env["t.thing.base_note"], Env.Vals({{"res_id", FValue::Ref(Thing.Id())}, {"body", "of a"}}));
 		CHECK_EQ(Thing.Related("note_ids").Num(), 1u);
 		CHECK_EQ(Base::SearchCount(Env["t.gadget.base_note"], FDomain()), 0);
-		CHECK_EQ(Thing.FieldsWith("tracking"), std::vector<std::string>{"size"});
-		Env.Rollback(); // an app's tables are made when nobody is using the others
+		CHECK_EQ(Sorted(Thing.FieldsWith("tracking")), (FStrings{"made", "made_up", "secretly", "size"}));
+		CHECK_EQ(Thing.FieldsWith("@tracking"), FStrings{"made"});
+		{ // of those the one who asks may see
+			const st_id Plain = Base::Create(Env["res.users"], Env.Vals({{"name", "Plain"}, {"login", "plain"}, {"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}})).Id();
+			Env.Commit();
+			const Host::FEnvPtr Theirs = Host::NewEnvAs(Plain);
+			CHECK_EQ(Sorted(FEnv(Theirs.get())["t.thing"].FieldsWith("tracking")), (FStrings{"made", "made_up", "size"}));
+		}
+		CHECK_EQ(Host::Field("t.thing", "name").Apps, std::string("tdecm")); // named once
+		Env.Rollback();                                                      // an app's tables are made when nobody is using the others
 		std::string Why;
 		CHECK(!Install({"tdeco"}, &Why) && Has(Why, "delegates to 't.holder' through 'gone_id', but has no many2one field with that name"));
 		CHECK(!Install({"tdecp"}, &Why) && Has(Why, "through 'code', but has no many2one field with that name"));
@@ -181,11 +313,67 @@ static void DeclarationTests()
 	Run("declarations: a board takes its columns from a method of the model that gives records, for a link to one", []
 	{
 		Begin({});
-		for (const char* App : {"tdece", "tdecf", "tdecg", "tdech"})
+		const std::pair<const char*, const char*> Wrong[] = {{"tdece", "only a link to one record does"}, {"tdecf", "which model 't.board' does not have"}, {"tdecg", "has to take conditions and give records"}, {"tdech", "which model 't.board' does not have"}};
+		for (const auto& [App, Reason] : Wrong)
 		{
 			std::string Why;
 			CHECK(!Install({App}, &Why));
-			CHECK(Has(Why, "takes a board's columns from '_t_") && Has(Why, "it has to be a link to one record"));
+			CHECK(Has(Why, "takes a board's columns from method '_t_") && Has(Why, Reason));
+		}
+	});
+
+	Run("declarations: a renamed field names one that is gone, and keeps a value itself", []
+	{
+		Begin({});
+		for (const char* App : {"tdecv", "tdecw", "tdecx"})
+		{
+			std::string Why;
+			CHECK(!Install({App}, &Why));
+			CHECK(Has(Why, "says it was called") && Has(Why, "a name no field has any more"));
+		}
+	});
+
+	Run("declarations: what a field cannot be is refused, and says why", []
+	{
+		Begin({});
+		const std::pair<const char*, const char*> Wrong[] = {{"tdecy", "a name no field has any more"}, {"tdecz", "only a computed field that is not stored is"}, {"tdecaa", "only a computed field that is not stored is"}, {"tdecab", "on_delete takes SetNull, Restrict or Cascade, on a many2one field"}, {"tdecac", "default of field 't.wrong.size'"}, {"tdecad", "ends at a list of records, which a related field cannot hold"}, {"tdecae", "that link is not stored, so changes behind it cannot be followed"}, {"tdecag", "Size() takes a number of characters, on a Char field"}, {"tdecah", "Size() takes a number of characters, on a Char field"}, {"tdecai", "names one column of its relation table"}};
+		for (const auto& [App, Reason] : Wrong)
+		{
+			std::string Why;
+			CHECK(!Install({App}, &Why));
+			CHECK(Has(Why, Reason));
+		}
+		CHECK(FTRenamedMember().IsEmpty() && FTSearchedMember().IsEmpty()); // made as a record, such a class declares nothing
+	});
+
+	Run("declarations: a client is told a field's conditions and default, and of no default where there is none", []
+	{
+		Begin({"tdecaf"});
+		const FRemote Told = Get("/api/models/t.told_of");
+		const auto Of = [&](const char* Name)
+		{
+			for (const FJsonDoc& Field : Told.Body["fields"])
+			{
+				if (Field["name"] == Name)
+				{
+					return Field;
+				}
+			}
+			return FJsonDoc();
+		};
+		CHECK(Of("size")["default"] == 3 && Of("next_id")["domain"] == "[('size', '>', 1)]");
+		CHECK(!Of("name").contains("default") && !Of("name").contains("domain"));
+	});
+
+	Run("declarations: only a computed field that is not stored is searched by a method, and one that gives conditions", []
+	{
+		Begin({});
+		const std::pair<const char*, const char*> Wrong[] = {{"tdecr", "only a computed field that is not stored is"}, {"tdecs", "only a computed field that is not stored is"}, {"tdect", "which model 't.searched' does not have"}, {"tdecu", "has to take a comparison and a value"}};
+		for (const auto& [App, Reason] : Wrong)
+		{
+			std::string Why;
+			CHECK(!Install({App}, &Why));
+			CHECK(Has(Why, "'t.searched.is_so' is searched by method '_t_") && Has(Why, Reason));
 		}
 	});
 
@@ -269,7 +457,7 @@ static void DeclarationTests()
 	});
 }
 
-static const FArea GArea("declarations", {&AppTdeca, &AppTdecb, &AppTdecc, &AppTdecd, &AppTdeci, &AppTdecj, &AppTdeck, &AppTdecl, &AppTdecm, &AppTdecn, &AppTdeco, &AppTdecp, &AppTdecq, &AppTdece, &AppTdecf, &AppTdecg, &AppTdech, &AppTdraw}, []
+static const FArea GArea("declarations", {&AppTdeca, &AppTdecb, &AppTdecc, &AppTdecd, &AppTdeci, &AppTdecj, &AppTdeck, &AppTdecl, &AppTdecm, &AppTdecn, &AppTdeco, &AppTdecp, &AppTdecq, &AppTdece, &AppTdecf, &AppTdecg, &AppTdech, &AppTdecr, &AppTdecs, &AppTdect, &AppTdecu, &AppTdecv, &AppTdecw, &AppTdecx, &AppTdecy, &AppTdecz, &AppTdecaa, &AppTdecab, &AppTdecac, &AppTdecad, &AppTdecae, &AppTdecaf, &AppTdecag, &AppTdecah, &AppTdecai, &AppTdraw}, []
 {
 	DeclarationTests();
 });

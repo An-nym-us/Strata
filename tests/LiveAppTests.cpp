@@ -2,6 +2,8 @@
 // newer file, removed; one built without protections; and people working meanwhile.
 #include "LoginWorld.h"
 
+#include <Definitions.h>
+
 #include <filesystem>
 #include <thread>
 
@@ -9,35 +11,35 @@ using namespace Strata;
 
 namespace
 {
-	namespace Fs = std::filesystem;
+	namespace FileSystem = std::filesystem;
 
 	// A folder of apps of its own for one test, empty at first and looked through by the runtime.
 	struct FFolder
 	{
-		Fs::path Path;
+		FileSystem::path Path;
 		FFolder()
-			: Path(Fs::temp_directory_path() / ("strata_live_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+			: Path(OwnTempPath("live"))
 		{
-			Fs::create_directories(Path);
+			FileSystem::create_directories(Path);
 			FStrings Errors;
 			Host::MountDir(Path.string(), Errors);
 		}
 		~FFolder()
 		{ // what is loaded cannot be deleted on Windows: the rest goes
-			std::error_code Ec;
-			for (const Fs::directory_entry& Entry : Fs::directory_iterator(Path, Ec))
+			std::error_code FileError;
+			for (const FileSystem::directory_entry& Entry : FileSystem::directory_iterator(Path, FileError))
 			{
-				Fs::remove(Entry.path(), Ec);
+				FileSystem::remove(Entry.path(), FileError);
 			}
-			Fs::remove(Path, Ec);
+			FileSystem::remove(Path, FileError);
 		}
 		FFolder(const FFolder&) = delete;
 		FFolder& operator=(const FFolder&) = delete;
 		void Put(const std::string& Name, const std::u8string& As = u8"") const
 		{
-			Fs::path Into = As.empty() ? Fs::path(Name) : Fs::path(As);
+			FileSystem::path Into = As.empty() ? FileSystem::path(Name) : FileSystem::path(As);
 			Into += STRATA_LIB_EXT;
-			Fs::copy_file(Fs::path(STRATA_FIXTURES_DIR) / (Name + STRATA_LIB_EXT), Path / Into);
+			FileSystem::copy_file(FileSystem::path(STRATA_FIXTURES_DIR) / (Name + STRATA_LIB_EXT), Path / Into);
 		}
 	};
 
@@ -108,7 +110,7 @@ STRATA_STATIC_APP(AppTserved, "tserved", "1.0", "")
 // A currency of an app's own, for a company to use.
 STRATA_STATIC_APP(AppTcoin, "tcoin", "1.0", "")
 {
-	App.Model("t.coined").Field("name", Char());
+	App.Model("t.coined").Field("name", Char()).Field("worth", Integer().Default(1));
 	App.Data("data/coin.xml", R"(<odoo><record id="coin" model="res.currency"><field name="name">TCN</field><field name="symbol">t</field></record></odoo>)");
 	App.Data("views/coined.xml", R"(<odoo><record id="coined_form" model="ir.ui.view"><field name="name">t.coined.form</field><field name="model">t.coined</field><field name="arch" type="xml"><form><field name="name" help="100 %(of it"/></form></field></record></odoo>)");
 }
@@ -117,7 +119,13 @@ STRATA_STATIC_APP(AppTcoin, "tcoin", "1.0", "")
 STRATA_STATIC_APP(AppTadds, "tadds", "1.0", "")
 {
 	App.Model("t.added").Field("name", Char()).Field("partner_ids", Many2many("res.partner").Relation("t_added_partner_rel", "added_id", "partner_id"));
-	App.Extend("res.partner").Field("t_rating", Integer());
+	App.Extend("res.partner").Field("t_rating", Integer()).Field("t_level", Char().Default("new")).Field("t_score", Integer().Default(7));
+}
+
+// An app that only wants a column of another's table to be found faster.
+STRATA_STATIC_APP(AppTindex, "tindex", "1.0", "")
+{
+	App.Extend("res.partner").Field("phone", Char().Index());
 }
 
 // An app that keeps the list of apps from being written while a test says so.
@@ -135,12 +143,26 @@ struct FKeepModule : TModel<FKeepModule>
 		return Super(Vals);
 	}
 };
+struct FKeepCurrency : TModel<FKeepCurrency>
+{
+	static constexpr auto _inherit = "res.currency";
+
+	STRATA_METHOD("unlink", OnUnlink)
+	bool OnUnlink_Implementation(FSuper Super)
+	{
+		if (GFails == -2)
+		{
+			throw std::runtime_error("a bug, on purpose");
+		}
+		return Super();
+	}
+};
 STRATA_STATIC_APP(AppTkeepOut, "tkeepout", "1.0", "")
 {
-	App.Register<FKeepModule>();
+	App.Register<FKeepModule, FKeepCurrency>();
 }
 
-static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTadds, &AppTkeepOut}, []
+static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTadds, &AppTindex, &AppTkeepOut}, []
 {
 	const auto Look = []
 	{
@@ -166,8 +188,13 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		Look();
 		Begin({"grown"});
 		CHECK_EQ(Create("grown.thing", R"({"name": "one", "note": "typed by hand"})").Status, 200);
+		CHECK_EQ(Create("grown.first", R"({"rest": 1})").Status, 200);
 		CHECK_EQ(Grow(Folder, "grown-1.1"), std::string());
-		CHECK_EQ(Thing("loud"), "one!"); // a new stored field is worked out for the records there are
+		CHECK_EQ(Thing("loud"), "one!");                                                                                  // a new stored field is worked out for the records there are
+		CHECK_EQ(Thing("pieces"), 5);                                                                                     // a new field's default too
+		CHECK_EQ(Thing("mood"), "calm");                                                                                  // it would have kept what an older name held, but nothing was called so
+		CHECK(Post("/api/models/grown.first/search", FJsonDoc{{"fields", {"one"}}}).Body["records"][0]["one"].is_null()); // empty before, under its older name
+		CHECK_EQ(Thing("title"), "one");
 		CHECK_EQ(Host::Translate("fr", "Grown", "Thing", "Grown thing"), std::string("Chose grandie"));
 		CHECK(Has(Grow(Folder, "grown-1.2"), "this step fails on purpose"));
 		CHECK_EQ(Thing("note"), "typed by hand");
@@ -175,8 +202,45 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(Grow(Folder, "grown-1.3"), std::string());
 		CHECK_EQ(Thing("kept"), "typed by hand");
 		CHECK_EQ(Thing("note"), "worked out");
-		AsSystem([](FEnv& Env) // set up as a new app once, however often it was upgraded
+		CHECK_EQ(Thing("title"), "one of 7"); // worked out of more than before, by a method of the same name
+		AsSystem([](FEnv& Env)                // set up as a new app once, however often it was upgraded
 		{ CHECK_EQ(std::string(Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "grown.installed"}}).Get("value").AsStr()), std::string("1")); });
+	});
+
+	Run("apps: a renamed field keeps what it held, also when the upgrade that renames it fails once", [&]
+	{
+		const FFolder Folder;
+		Folder.Put("grown-1.0");
+		Look();
+		Begin({"grown"});
+		const st_id One = Create("grown.thing", R"({"name": "one", "word": "typed by hand"})").Body["id"], Two = Create("grown.thing", R"({"name": "two"})").Body["id"];
+		CHECK(Has(Grow(Folder, "grown-1.2"), "this step fails on purpose"));
+		CHECK_EQ(Thing("word"), "typed by hand");
+		CHECK_EQ(Post("/api/models/grown.thing/write", FJsonDoc{{"ids", {One}}, {"values", {{"word", "typed again"}}}}).Status, 200); // the older version goes on
+		CHECK_EQ(Grow(Folder, "grown-1.3"), std::string());
+		const FJsonDoc Kept = Post("/api/models/grown.thing/read", FJsonDoc{{"ids", {One, Two}}, {"fields", {"saying"}}}).Body["records"];
+		CHECK_EQ(Kept[0]["saying"], "typed again");
+		CHECK(Kept[1]["saying"].is_null()); // it was there before, empty: the default is for new fields
+		AsSystem([&](FEnv& Env) {           // the old column is gone, and what is saved from now on goes to the new one
+			const auto IsThere = [&](const char* Column)
+			{
+				try
+				{
+					return !Core::Owner(Env.Raw())->Store().Read("grown_thing", {One}, {Column})[0][0].IsNull();
+				}
+				catch (const std::exception&)
+				{
+					return false; // PostgreSQL knows no such column
+				}
+			};
+			CHECK(IsThere("saying") && !IsThere("word"));
+			Env.Rollback();
+			Base::Write(Env["grown.thing"].Browse({One}), Env.Vals({{"saying", "new"}}));
+			Env.Commit();
+			std::string Why;
+			CHECK(Host::Upgrade({"grown"}, Why));
+		});
+		CHECK_EQ(Thing("saying"), "new");
 	});
 
 	Run("apps: an upgrade over several versions runs their steps the oldest first, in whatever order the app declares them", [&]
@@ -198,11 +262,13 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		Folder.Put("grown-1.0");
 		Look();
 		Host::Close(Why);
-		CHECK(Host::Open(Storage, Why) && Install({"grown"}));
+		CHECK(Host::Open(Storage, Why) && Install({"grown", "tcoin"}));
 		{
 			const Host::FEnvPtr Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
 			Base::Create(Env["grown.thing"], Env.Vals({{"name", "one"}}));
+			Base::Create(Env["grown.heir"], Env.Vals({{"name", "heir"}}));
+			Base::Create(Env["t.coined"], Env.Vals({{"name", "worthless"}, {"worth", FValue()}}));
 			Env.Commit();
 		}
 		CHECK(Host::Close(Why));
@@ -212,8 +278,11 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		{
 			const Host::FEnvPtr Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
-			const FRecordset One = Base::Search(Env["grown.thing"], FDomain());
+			const FRecordset One = Base::Search(Env["grown.thing"], FDomain{{"name", ST_EQ, "one"}});
 			CHECK(One.Get("loud").AsStr() == "one!" && One.Get("size").AsInt() == 7);
+			CHECK_EQ(One.Get("pieces").AsInt(), int64_t(5));
+			CHECK(Base::Search(Env["grown.heir"], FDomain()).Get("pieces").AsInt() == 5); // kept on the record it belongs to
+			CHECK(Base::Search(Env["t.coined"], FDomain()).Get("worth").IsNull());        // emptied by hand in an app that is no newer
 		}
 		CHECK(Host::Close(Why));
 	});
@@ -231,7 +300,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		const FRemote Second = Create("grown.thing", R"({"name": "second"})");
 		CHECK_EQ(Second.Status, 200);
 		const std::string Told = Grow(Folder, "grown-1.1");
-		CHECK(Has(Told, GPostgres.empty() ? "not allowed in this version" : "grown_thing_named")); // a record that breaks the new rule stops the upgrade
+		CHECK(Has(Told, "grown_thing_named")); // a record that breaks the new rule stops the upgrade
 		CHECK_EQ(Served(), 1);
 		CHECK(Has(Create("grown.thing", R"({"name": "first"})").Error(), "That name is not allowed in this version"));
 		CHECK_EQ(Post("/api/models/grown.thing/write", FJsonDoc{{"ids", {Second.Body["id"]}}, {"values", {{"name", "third"}}}}).Status, 200);
@@ -257,6 +326,31 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(Host::LookAgain(Errors), FStrings{});
 		CHECK(Errors.size() == 1 && Has(Errors[0], "Version 1.0 goes on; a version that declares a method differently is taken when the server starts again"));
 		CHECK_EQ(Post("/api/models/grown.thing/call/t_step", FJsonDoc::object()).Body["result"], 1);
+		CHECK_EQ(Core::MethodFind(Core::MakePermanentName("t_fresh")), 0u); // a corrected build may declare what was new in it otherwise
+	});
+	Run("apps: an install gives up on a table somebody else holds, instead of waiting with everybody for it", [&]
+	{
+		Begin({});
+		std::string Why;
+		{
+			const Host::FEnvPtr Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			Base::Create(Env["res.partner"], Env.Vals({{"name", "Not saved yet"}}));
+			Base::SearchCount(Env["res.partner"], FDomain{{"name", ST_EQ, "Not saved yet"}}); // what was written goes to the database
+			const bool bInstalled = Host::Install({"tindex"}, Why);
+			CHECK(bInstalled == GPostgres.empty() && (bInstalled || Has(Why, "an open environment is using that table")));
+		}
+		CHECK(Host::Install({"tindex"}, Why));
+	});
+	Run("apps: a bug met while an app's records are deleted stops the uninstall, and nothing is lost", [&]
+	{
+		Begin({"tcoin", "tkeepout"});
+		std::string Why;
+		GFails = -2;
+		CHECK(!Host::Uninstall("tcoin", Why) && Has(Why, "a bug, on purpose"));
+		GFails = 0;
+		CHECK_EQ(Post("/api/models/res.currency/count", ParseJson(R"({"domain": [["name", "=", "TCN"]]})")).Body["count"], 1);
+		CHECK(Host::Uninstall("tcoin", Why));
 	});
 	Run("apps: of two versions that declare a method differently, the newest is read and the older is not", [&]
 	{
@@ -379,6 +473,12 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 			const FStrings Columns = StoredColumns(Storage, "res_partner");
 			CHECK(std::find(Columns.begin(), Columns.end(), "name") != Columns.end() && std::find(Columns.begin(), Columns.end(), "t_rating") == Columns.end());
 			CHECK(StoredColumns(Storage, "t_added").empty() && StoredColumns(Storage, "t_added_partner_rel").empty());
+			const FStrings Indexes = StoredIndexes(Storage, "res_partner");
+			const auto Counted = [&](std::string_view Ending)
+			{ return std::count_if(Indexes.begin(), Indexes.end(), [&](const std::string& One)
+			  { return One.ends_with(Ending); }); };
+			CHECK(Counted("USING btree (name)") == 1 && Counted("USING gin (name gin_trgm_ops)") == 1); // the text index needs PostgreSQL's pg_trgm, which comes with it
+			CHECK(Counted("USING btree (email)") == 0 && Counted("USING gin (email gin_trgm_ops)") == 1);
 		}
 		AsSystem([&](FEnv& Env)
 		{
@@ -388,7 +488,9 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK(Install({"tadds"})); // it starts afresh, and the same numbers mean other records
 		AsSystem([&](FEnv& Env)
 		{
-			CHECK_EQ(Env["res.partner"].Browse({Person}).Get("t_rating").AsInt(), 0);
+			const FRecordset Rated = Env["res.partner"].Browse({Person});
+			CHECK_EQ(Rated.Get("t_rating").AsInt(), 0);
+			CHECK(Rated.Get("t_level").AsStr() == "new" && Rated.Get("t_score").AsInt() == 7); // what was there before gets the defaults
 			CHECK(Base::Search(Env["t.added"], FDomain{}).IsEmpty());
 			CHECK(Base::Create(Env["t.added"], Env.Vals({{"name", "two"}})).Related("partner_ids").IsEmpty());
 		});
@@ -466,7 +568,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 	Run("apps: a file that is no library is refused as one, whatever it begins with, and other files are left alone", [&]
 	{
 		const FFolder Folder;
-		std::ifstream In(Fs::path(STRATA_FIXTURES_DIR) / (std::string("weak") + STRATA_LIB_EXT), std::ios::binary);
+		std::ifstream In(FileSystem::path(STRATA_FIXTURES_DIR) / (std::string("weak") + STRATA_LIB_EXT), std::ios::binary);
 		const std::string Whole((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
 		const auto Put = [&](const std::string& Name, const std::string& Bytes)
 		{ std::ofstream(Folder.Path / Name, std::ios::binary) << Bytes; };
@@ -531,15 +633,15 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		FStrings Found = Seen()["found"].get<FStrings>();
 		CHECK_EQ(Found, (FStrings{"grown", "leaf"}));
 
-		const Fs::path Half = Folder.Path / (std::string("half-2.0") + STRATA_LIB_EXT);
+		const FileSystem::path Half = Folder.Path / (std::string("half-2.0") + STRATA_LIB_EXT);
 		{
-			std::ifstream Whole(Fs::path(STRATA_FIXTURES_DIR) / (std::string("weak") + STRATA_LIB_EXT), std::ios::binary);
+			std::ifstream Whole(FileSystem::path(STRATA_FIXTURES_DIR) / (std::string("weak") + STRATA_LIB_EXT), std::ios::binary);
 			std::string Bytes(4096, '\0');
 			Whole.read(Bytes.data(), static_cast<std::streamsize>(Bytes.size()));
 			std::ofstream(Half, std::ios::binary) << Bytes;
 		}
 		CHECK_EQ(AppIn(Seen(), "half-2.0")["state"], "refused");
-		CHECK(Fs::remove(Half));
+		CHECK(FileSystem::remove(Half));
 		CHECK_EQ(AppIn(Seen(), "half-2.0"), FJsonDoc::object());
 	});
 
@@ -553,25 +655,25 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(Change("look").Body["found"], FJsonDoc::array());
 		Folder.Put("grown-1.0");
 		FRemote Got = Change("look");
-		CHECK_EQ(Got.Body["found"], J(R"(["grown"])"));
+		CHECK_EQ(Got.Body["found"], ParseJson(R"(["grown"])"));
 		CHECK_EQ(AppIn(Got.Body, "grown")["state"], "uninstalled");
 		CHECK_EQ(Change("look").Body["found"], FJsonDoc::array()); // it is read once
-		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/create", J(R"({"values": {"name": "one"}})")).Status, 404);
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/create", ParseJson(R"({"values": {"name": "one"}})")).Status, 404);
 
 		CHECK_EQ(AppIn(Change("grown/install").Body, "grown")["state"], "installed");
-		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/create", J(R"({"values": {"name": "one"}})")).Status, 200);
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/create", ParseJson(R"({"values": {"name": "one"}})")).Status, 200);
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/call/t_step", FJsonDoc::object()).Body["result"], 1);
 
 		// A newer version waits until the app is upgraded; the old one answers until then.
 		Folder.Put("grown-1.1");
 		Got = Change("look");
-		CHECK_EQ(Got.Body["found"], J(R"(["grown"])"));
+		CHECK_EQ(Got.Body["found"], ParseJson(R"(["grown"])"));
 		CHECK(AppIn(Got.Body, "grown")["version"] == "1.0" && AppIn(Got.Body, "grown")["newer"] == "1.1");
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/call/t_step", FJsonDoc::object()).Body["result"], 1);
 		Got = Change("grown/upgrade");
 		CHECK(AppIn(Got.Body, "grown")["version"] == "1.1" && AppIn(Got.Body, "grown")["newer"] == "");
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/call/t_step", FJsonDoc::object()).Body["result"], 2);
-		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/search", J(R"({"fields": ["name", "size"]})")).Body["records"][0]["size"], 7);
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/search", ParseJson(R"({"fields": ["name", "size"]})")).Body["records"][0]["size"], 7);
 
 		// An upgrade that fails leaves the version that ran, and its records, as they were.
 		Folder.Put("grown-1.2");
@@ -584,16 +686,16 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 
 		// Removed, its models are gone; nothing runs on the older version any more, so the newest is the one there is.
 		// First it is asked what goes, and the app is named once more: it is for good.
-		CHECK_EQ(Change("grown/what_goes").Body["records"], J(R"([{"model": "grown.thing", "description": "grown.thing", "count": 1}])"));
+		CHECK_EQ(Change("grown/what_goes").Body["records"], ParseJson(R"([{"model": "grown.thing", "description": "grown.thing", "count": 1}])"));
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/count", FJsonDoc::object()).Body["count"], 1);
 		CHECK(Change("grown/look").Status == 404 && Change("what_goes").Status == 404);
 		CHECK_EQ(Change("loyalty/install").Status, 200);
-		CHECK_EQ(Change("loyalty/what_goes").Body, J(R"({"records": []})")); // it keeps none yet
-		CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", J(R"({"values": {"name": "S-what", "partner_id": 1, "line_ids": [[0, 0, {"name": "a", "price": 1}], [0, 0, {"name": "b", "price": 2}], [0, 0, {"name": "c", "price": 3}], [0, 0, {"name": "d", "price": 3}], [0, 0, {"name": "e", "price": 3}]]}})")).Status, 200);
-		CHECK_EQ(AskAs(Root, "POST", "/api/apps/thide/uninstall", J(R"({"confirm": "thide"})")).Status, 200); // it needs sale
+		CHECK_EQ(Change("loyalty/what_goes").Body, ParseJson(R"({"records": []})")); // it keeps none yet
+		CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", ParseJson(R"({"values": {"name": "S-what", "partner_id": 1, "line_ids": [[0, 0, {"name": "a", "price": 1}], [0, 0, {"name": "b", "price": 2}], [0, 0, {"name": "c", "price": 3}], [0, 0, {"name": "d", "price": 3}], [0, 0, {"name": "e", "price": 3}]]}})")).Status, 200);
+		CHECK_EQ(AskAs(Root, "POST", "/api/apps/thide/uninstall", ParseJson(R"({"confirm": "thide"})")).Status, 200); // it needs sale
 		for (int Number = 0; Number < 9; ++Number)
 		{ // more orders than lines, whichever of the two is looked at first
-			CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", J(R"({"values": {"name": "S-none", "partner_id": 1}})")).Status, 200);
+			CHECK_EQ(AskAs(Root, "POST", "/api/models/sale.order/create", ParseJson(R"({"values": {"name": "S-none", "partner_id": 1}})")).Status, 200);
 		}
 		const FJsonDoc Goes = Change("sale/what_goes").Body["records"];
 		CHECK(Goes.size() >= 2 && Goes[0]["count"] >= 10);
@@ -602,7 +704,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 			CHECK(Goes[Index]["count"] > 0 && (Index == 0 || Goes[Index]["count"] <= Goes[Index - 1]["count"]));
 		}
 		const auto Uninstall = [&](const std::string& App, const char* Body)
-		{ return AskAs(Root, "POST", "/api/apps/" + App + "/uninstall", J(Body)); };
+		{ return AskAs(Root, "POST", "/api/apps/" + App + "/uninstall", ParseJson(Body)); };
 		for (const char* Body : {"{}", R"({"confirm": true})", R"({"confirm": "leaf"})", R"(["grown"])"})
 		{
 			Got = Uninstall("grown", Body);
@@ -610,7 +712,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		}
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/count", FJsonDoc::object()).Body["count"], 1);
 		const Server::FHeaders Sal = LogIn("sal", SalPw); // who does not administer is told of none of it
-		CHECK(AskAs(Sal, "POST", "/api/apps/grown/what_goes", FJsonDoc::object()).Status == 404 && AskAs(Sal, "POST", "/api/apps/grown/uninstall", J(R"({"confirm": "grown"})")).Status == 404);
+		CHECK(AskAs(Sal, "POST", "/api/apps/grown/what_goes", FJsonDoc::object()).Status == 404 && AskAs(Sal, "POST", "/api/apps/grown/uninstall", ParseJson(R"({"confirm": "grown"})")).Status == 404);
 		Got = Uninstall("grown", R"({"confirm": "grown"})");
 		CHECK(AppIn(Got.Body, "grown")["state"] == "uninstalled" && AppIn(Got.Body, "grown")["version"] == "1.2" && AppIn(Got.Body, "grown")["newer"] == "");
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/grown.thing/search", FJsonDoc::object()).Status, 404);
@@ -647,7 +749,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 	{
 		FLoginWorld World;
 		const Server::FHeaders Root = LogIn("admin", AdminPw);
-		const FRemote Got = AskAs(Root, "POST", "/api/apps/contacts/uninstall", J(R"({"confirm": "contacts"})"));
+		const FRemote Got = AskAs(Root, "POST", "/api/apps/contacts/uninstall", ParseJson(R"({"confirm": "contacts"})"));
 		CHECK_EQ(Got.Status, 422);
 		CHECK(Has(Got.Error(), "app 'contacts' is still needed by 'sale'"));
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Body, "contacts")["needed_by"][0], "sale");
@@ -684,8 +786,8 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 			{
 				while (!bStop)
 				{
-					const FRemote Made = AskAs(Root, "POST", "/api/models/res.partner/create", J(R"({"values": {"name": "Somebody"}})"));
-					const FRemote Seen = AskAs(Sal, "POST", "/api/models/res.partner/search", J(R"({"limit": 5, "fields": ["name"]})"));
+					const FRemote Made = AskAs(Root, "POST", "/api/models/res.partner/create", ParseJson(R"({"values": {"name": "Somebody"}})"));
+					const FRemote Seen = AskAs(Sal, "POST", "/api/models/res.partner/search", ParseJson(R"({"limit": 5, "fields": ["name"]})"));
 					Refused += (Made.Status != 200) + (Seen.Status != 200);
 					Answered += 2;
 				}
@@ -699,7 +801,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 				std::this_thread::yield();
 			}
 			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/install", FJsonDoc::object()).Status, 200);
-			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/uninstall", J(R"({"confirm": "loyalty"})")).Status, 200);
+			CHECK_EQ(AskAs(Root, "POST", "/api/apps/loyalty/uninstall", ParseJson(R"({"confirm": "loyalty"})")).Status, 200);
 		}
 		bStop = true;
 		for (std::thread& Person : People)
@@ -725,19 +827,19 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(AskAs(Root, "POST", "/api/apps/weak/install", FJsonDoc::object()).Status, 422);
 		CHECK(Has(AskAs(Root, "POST", "/api/apps/nothing/run_anyway", FJsonDoc::object()).Body.dump(), "there is no library 'nothing' that was refused"));
 		{ // chosen when its file is gone already
-			const Fs::path File = Folder.Path / (std::string("weak") + STRATA_LIB_EXT);
-			Fs::rename(File, Folder.Path / "aside");
+			const FileSystem::path File = Folder.Path / (std::string("weak") + STRATA_LIB_EXT);
+			FileSystem::rename(File, Folder.Path / "aside");
 			std::string Gone;
 			CHECK(!Host::RunWeak("weak", Gone) && Has(Gone, "could not load it"));
-			Fs::rename(Folder.Path / "aside", File);
+			FileSystem::rename(Folder.Path / "aside", File);
 		}
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/weak/run_anyway", FJsonDoc::object()).Body, "weak")["state"], "uninstalled");
 		AsSystem([](FEnv& Env)
 		{ CHECK_EQ(Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "strata.apps.weak"}}).Get("value").AsStr().substr(0, 31), std::string_view("run without: control-flow guard")); });
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/weak/install", FJsonDoc::object()).Body, "weak")["state"], "installed");
 		std::vector<Host::FAppProblem> Problems;
-		std::string Err;
-		CHECK(Host::CheckApps("", Problems, Err));
+		std::string ErrorText;
+		CHECK(Host::CheckApps("", Problems, ErrorText));
 		CHECK(std::any_of(Problems.begin(), Problems.end(), [](const Host::FAppProblem& One)
 		{ return One.App == "weak" && One.Kind == Host::FAppProblem::Note && Has(One.Text, "runs anyway, as the admin chose, though it was built without control-flow guard"); }));
 		CHECK(Has(AskAs(Root, "POST", "/api/apps/weak/run_anyway", FJsonDoc::object()).Body.dump(), "there is no library 'weak' that was refused")); // nothing is left to accept

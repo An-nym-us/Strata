@@ -65,7 +65,7 @@ namespace Strata
 
 	inline FRecordset FRecordset::Exists() const
 	{
-		if (!Rs.cache || !Rs.n)
+		if (!RawRecords.cache || !RawRecords.n)
 		{
 			return *this;
 		}
@@ -82,7 +82,7 @@ namespace Strata
 		{
 			Raw.push_back(One.Raw());
 		}
-		const st_rs Made = GApi->create_many(EnvPtr, Rs, Raw.data(), static_cast<uint32_t>(Raw.size()));
+		const st_rs Made = GApi->create_many(EnvPtr, RawRecords, Raw.data(), static_cast<uint32_t>(Raw.size()));
 		if (Detail::Failed(EnvPtr))
 		{
 			Detail::Raise(EnvPtr);
@@ -105,7 +105,7 @@ namespace Strata
 		const st_domain Raw = Conditions.Raw();
 		const st_value* Cells = nullptr;
 		uint32_t Rows = 0;
-		if (!GApi->read_group(EnvPtr, Rs, &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
+		if (!GApi->read_group(EnvPtr, RawRecords, &Raw, Keys.data(), static_cast<uint32_t>(Keys.size()), Totals.data(), static_cast<uint32_t>(Totals.size()), &Cells, &Rows))
 		{
 			Detail::Raise(EnvPtr);
 		}
@@ -128,7 +128,7 @@ namespace Strata
 		using FBody = std::remove_reference_t<F>;
 		struct FTramp
 		{
-			static int STRATA_CALL Fn(st_env* Env, st_rs Records, void* User) noexcept
+			static int STRATA_CALL FunctionPointer(st_env* Env, st_rs Records, void* User) noexcept
 			{
 				int Done = 1; // said at the end: after a body that always throws, a return here could not be reached
 				try
@@ -149,7 +149,7 @@ namespace Strata
 			}
 		};
 		const st_domain Raw = Conditions.Raw();
-		if (!GApi->for_each_batch(EnvPtr, Rs, &Raw, BatchSize, &FTramp::Fn, const_cast<void*>(static_cast<const void*>(&Body))))
+		if (!GApi->for_each_batch(EnvPtr, RawRecords, &Raw, BatchSize, &FTramp::FunctionPointer, const_cast<void*>(static_cast<const void*>(&Body))))
 		{
 			Detail::Raise(EnvPtr);
 		}

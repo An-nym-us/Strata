@@ -36,5 +36,19 @@ export function useMatches(model, exclude, within = () => []) {
   }
   const hide = () => setTimeout(() => (state.open = false), 150) // after a click on a match has landed
   const move = (by) => (state.at = Math.max(0, Math.min(state.found.length - 1, state.at + by)))
-  return { state, ask, show, hide, move }
+  // Enter takes the match the mark is on, Escape closes the list; with no list open both are for what the box stands in.
+  const enter = (event, pick) => {
+    event.preventDefault()
+    if (state.open && state.found[state.at]) {
+      event.stopPropagation()
+      pick(state.found[state.at])
+    }
+  }
+  const escape = (event) => {
+    if (state.open) {
+      event.stopPropagation()
+      state.open = false
+    }
+  }
+  return { state, ask, show, hide, move, enter, escape }
 }

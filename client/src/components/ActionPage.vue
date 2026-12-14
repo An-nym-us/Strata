@@ -96,7 +96,7 @@ export default {
 
 <template>
 <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
-<div v-else-if="!loaded" class="empty">{{ t('Loading...') }}</div>
+<div v-else-if="!loaded" class="empty">{{ t('Cooking...') }}</div>
 <form-view v-else-if="loaded.shown" :key="'f' + loaded.path + loaded.lang" :model="loaded.shown.model" :screens="loaded.shown.screens"
   :record-id="loaded.shown.id" :action="loaded.shown.own ? loaded.action : null" :trail="trail" :crumbs="crumbs"></form-view>
 <settings-view v-else-if="isSettings" :key="'s' + loaded.action.id + loaded.lang" :model="loaded.action.res_model" :screens="loaded.screens" :title="loaded.action.name" :trail="trail"></settings-view>

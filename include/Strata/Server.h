@@ -14,6 +14,10 @@
 //   POST /api/session/password/give         {"id": user, "new": ..., "password": one's own}: for who manages users
 //   GET  /api/session/apikeys               one's own keys;  POST {"name", "password"} makes one, shown once
 //   POST /api/session/apikeys/revoke        {"id": ...}
+//   .../api/session/twofactor, .../begin, .../confirm, .../codes, .../off, .../of   two-factor login (README, "Logging in")
+//   .../api/session/passkeys, .../question, .../login, .../begin, .../remove, .../of   passkeys
+//   GET  /api/session/logins                where one is logged in
+//   POST /api/session/logins/end            {"id": ...}, or {"others": true} for every one but this
 //
 //   GET  /api                               the server and its installed apps
 //   GET  /api/apps                          every mounted app
@@ -35,6 +39,7 @@
 // "method" is "<model>.<action>" and "params" is the body the plain route takes.
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -53,9 +58,20 @@ namespace Strata::Server
 		std::string Header(const std::string& Name) const;
 	};
 
+	// What the network address a request came from is called among its headers: the server writes it, never the client.
+	inline constexpr const char* RemoteAddress = "Remote-Address";
+	// And among them, whether the request came over an encrypted connection ("1"): the cookies are then marked for such alone.
+	inline constexpr const char* EncryptedConnection = "Encrypted-Connection";
+
+	// And among them, the name the request was addressed to, without its port: passkeys are made for one name.
+	inline constexpr const char* HostName = "Host-Name";
+	// And the address of this server's pages as that request had it ("https://erp.example.com:8443"); empty unless encrypted.
+	inline constexpr const char* PageAddress = "Page-Address";
+
 	// Answers one request without any network involved. This is what the HTTP
 	// server calls for each request it accepts.
-	// `In`: the request's Cookie and Authorization headers, which say who it is for. A request
+	// `In`: the request's Cookie and Authorization headers, which say who it is for, and what the list of a
+	// person's logins shows: the User-Agent header and RemoteAddress. A request
 	// for no one is answered 401, except the session routes (POST /api/session/login).
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In = {});
 
@@ -67,6 +83,8 @@ namespace Strata::Server
 	inline constexpr int GatePatience = 30'000; // milliseconds
 	// For tests: a shorter wait.
 	void SetGatePatience(int Milliseconds);
+	// For tests: whether a change of the apps waits for the work going on, or is being made.
+	bool IsChangeWaiting();
 
 	// Searches return at most this many records unless the request sets "limit".
 	inline constexpr unsigned DefaultLimit = 100;
@@ -79,15 +97,24 @@ namespace Strata::Server
 		FServer(const FServer&) = delete;
 		FServer& operator=(const FServer&) = delete;
 
-		// Starts answering requests on background threads. Connections are not encrypted yet,
-		// so only addresses of this computer are accepted ("127.0.0.1", "localhost",
-		// "::1"), and requests that a web page on another site makes are refused.
+		// Before Start(): connections are encrypted (HTTPS) with this certificate and its key (PEM texts). The server then
+		// answers under the names and addresses the certificate is for, and no other.
+		bool Encrypt(const std::string& Certificate, const std::string& Key, std::string& ErrorText);
+		// Where to look whether there is a newer certificate and key: once an hour (StartJobs), so that one that ends is
+		// replaced while the server runs. `Look` throws when there is nothing usable; the one in use then stays.
+		void RenewCertificateFrom(std::function<std::pair<std::string, std::string>()> Look);
+		// Looks now. True: connections from here on get another certificate than before.
+		bool RenewCertificate();
+
+		// Starts answering requests on background threads. Without Encrypt() only addresses of this
+		// computer are accepted ("127.0.0.1", "localhost", "::1"): passwords and records never cross a
+		// network readable. Requests that a web page on another site makes are refused.
 		// `Port` 0 picks a free one. It refuses to start when the password hash (Argon2id)
 		// fails its self-test against RFC 9106's published value.
-		bool Start(const std::string& Address, int Port, std::string& Err);
+		bool Start(const std::string& Address, int Port, std::string& ErrorText);
 		int Port() const;
 		// Before Start(): also serve the web client's built pages (client/dist) at "/".
-		bool ServeClient(const std::string& Folder, std::string& Err);
+		bool ServeClient(const std::string& Folder, std::string& ErrorText);
 		// Runs the scheduled jobs (ir.cron) that are due every so often, and once an
 		// hour clears out wizards' records. Stops with the server.
 		void StartJobs(int EverySeconds = 60);
@@ -100,8 +127,9 @@ namespace Strata::Server
 		std::unique_ptr<FImpl> Impl;
 	};
 
-	// A plain HTTP request to a server, for tests and small tools.
+	// A request to a server, for tests and small tools. `Trusted`: the certificate the connection is encrypted with, which
+	// has to be for `Address`; empty for a plain one.
 	FReply Request(const std::string& Address, int Port, const std::string& Method, const std::string& Path, const std::string& Body = "",
-	               const FHeaders& Headers = {}, const std::string& ContentType = "application/json");
+	               const FHeaders& Headers = {}, const std::string& ContentType = "application/json", const std::string& Trusted = "");
 
 } // namespace Strata::Server

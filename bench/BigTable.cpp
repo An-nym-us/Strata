@@ -85,11 +85,11 @@ int main(int ArgCount, char** Args)
 		std::printf("set STRATA_TEST_POSTGRES to libpq connection settings; rows must be 1000 or more\n");
 		return 2;
 	}
-	std::string Err;
+	std::string ErrorText;
 	const std::string Schema = "strata_big_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-	if (!Host::RegisterStatic(&AppBig, Err) || !Host::Open("postgres[" + Schema + "]:" + Settings, Err) || !Host::Install({"big"}, Err))
+	if (!Host::RegisterStatic(&AppBig, ErrorText) || !Host::Open("postgres[" + Schema + "]:" + Settings, ErrorText) || !Host::Install({"big"}, ErrorText))
 	{
-		std::printf("could not start: %s\n", Err.c_str());
+		std::printf("could not start: %s\n", ErrorText.c_str());
 		return 1;
 	}
 	std::printf("big.entry with %lld rows, in PostgreSQL (schema %s)\n", static_cast<long long>(Rows), Schema.c_str());
@@ -218,6 +218,6 @@ int main(int ArgCount, char** Args)
 		std::printf("stopped: %s\n", Problem.what());
 		return 1;
 	}
-	Host::Close(Err);
+	Host::Close(ErrorText);
 	return 0;
 }

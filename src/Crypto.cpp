@@ -5,17 +5,22 @@
 
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
 #include <openssl/rand.h>
+#include <openssl/x509.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <climits>
+#include <ctime>
+#include <iomanip>
 #include <memory>
 #include <semaphore>
+#include <sstream>
 #include <vector>
 
 namespace Strata::Core::Crypto
@@ -34,10 +39,11 @@ namespace Strata::Core::Crypto
 		// Costs a kept text may ask for at most. A kept text is data: one that asks for
 		// terabytes of memory or a billion passes must not be able to stop the server.
 		// No more memory than a new password gets: the Argon2idAtOnce turns count runs, so
-		// this is what bounds what they hold together (4 x 64 MiB). Up to 64 passes keep a
-		// turn about 3 s here.
+		// this is what bounds what they hold together (4 x 64 MiB). More passes than a new one has
+		// are for less memory: all in all no check costs more than four times a new one's.
 		constexpr uint32_t MostMemoryKiB = MemoryNowKiB;
 		constexpr uint32_t MostPasses = 64;
+		constexpr uint64_t MostPassesTimesMemory = uint64_t(4) * PassesNow * MemoryNowKiB;
 		constexpr uint32_t MostLanes = 16;
 		constexpr uint32_t MostRounds = 10'000'000;
 
@@ -70,13 +76,13 @@ namespace Strata::Core::Crypto
 				return false;
 			}
 			uint64_t Value = 0;
-			for (char Ch : Text)
+			for (char Character : Text)
 			{
-				if (Ch < '0' || Ch > '9')
+				if (Character < '0' || Character > '9')
 				{
 					return false;
 				}
-				Value = Value * 10 + static_cast<uint64_t>(Ch - '0');
+				Value = Value * 10 + static_cast<uint64_t>(Character - '0');
 			}
 			if (Value == 0 || Value > Most)
 			{
@@ -177,12 +183,19 @@ namespace Strata::Core::Crypto
 		}
 		else
 		{
-			std::erase_if(Standard, [](char Ch)
+			std::erase_if(Standard, [](char Character)
 			{
-				return Ch == '\n' || Ch == '\r';
+				return Character == '\n' || Character == '\r';
 			});
-			std::replace(Standard.begin(), Standard.end(), '-', '+');
-			std::replace(Standard.begin(), Standard.end(), '_', '/');
+			if (Kind == EBase64::Url)
+			{
+				if (Standard.find_first_of("+/") != std::string::npos)
+				{
+					return false; // each form has its own two signs
+				}
+				std::replace(Standard.begin(), Standard.end(), '-', '+');
+				std::replace(Standard.begin(), Standard.end(), '_', '/');
+			}
 		}
 		size_t Given = 0;
 		for (; !Standard.empty() && Standard.back() == '='; ++Given)
@@ -190,9 +203,9 @@ namespace Strata::Core::Crypto
 			Standard.pop_back();
 		}
 		// OpenSSL lets some other characters pass as line ends; nothing but the 64 does here.
-		const bool bOnlyThe64 = std::all_of(Standard.begin(), Standard.end(), [](unsigned char Ch)
+		const bool bOnlyThe64 = std::all_of(Standard.begin(), Standard.end(), [](unsigned char Character)
 		{
-			return std::isalnum(Ch) || Ch == '+' || Ch == '/';
+			return std::isalnum(Character) || Character == '+' || Character == '/';
 		});
 		if (Given > 2 || !bOnlyThe64 || Standard.size() % 4 == 1 || Standard.size() > static_cast<size_t>(INT_MAX) - 4)
 		{
@@ -244,14 +257,14 @@ namespace Strata::Core::Crypto
 			throw FError("bytes could not be written as hexadecimal");
 		}
 		Out.resize(Bytes.size() * 2);
-		std::transform(Out.begin(), Out.end(), Out.begin(), [](unsigned char Ch)
+		std::transform(Out.begin(), Out.end(), Out.begin(), [](unsigned char Character)
 		{
-			return static_cast<char>(std::tolower(Ch));
+			return static_cast<char>(std::tolower(Character));
 		});
 		return Out;
 	}
 
-	std::string Sha256Hex(std::string_view Text)
+	std::string Sha256(std::string_view Text)
 	{
 		unsigned char Digest[32];
 		unsigned int Length = 0;
@@ -259,7 +272,131 @@ namespace Strata::Core::Crypto
 		{
 			Fail("SHA-256");
 		}
+		return std::string(reinterpret_cast<const char*>(Digest), Length);
+	}
+
+	std::string Sha256Hex(std::string_view Text)
+	{
+		return Hex(Sha256(Text));
+	}
+
+	std::string Sealed(std::string_view Key, std::string_view Text)
+	{
+		unsigned char Digest[32];
+		size_t Length = 0;
+		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA256", nullptr, Key.data(), Key.size(), reinterpret_cast<const unsigned char*>(Text.data()), Text.size(), Digest, sizeof(Digest), &Length) || Length != sizeof(Digest))
+		{
+			Fail("HMAC-SHA-256");
+		}
 		return Hex(std::string_view(reinterpret_cast<const char*>(Digest), Length));
+	}
+
+	namespace
+	{
+		struct FKeyFree
+		{
+			void operator()(EVP_PKEY* Key) const
+			{
+				EVP_PKEY_free(Key);
+			}
+			void operator()(EVP_MD_CTX* Context) const
+			{
+				EVP_MD_CTX_free(Context);
+			}
+		};
+		using FPublicKey = std::unique_ptr<EVP_PKEY, FKeyFree>;
+
+		// A public key read; nothing when it is not one, or of a kind that is not taken.
+		FPublicKey SigningKey(const std::string& PublicKey)
+		{
+			const unsigned char* At = reinterpret_cast<const unsigned char*>(PublicKey.data());
+			FPublicKey Key(d2i_PUBKEY(nullptr, &At, static_cast<long>(PublicKey.size())));
+			char Curve[32] = {};
+			const bool bTaken = Key && (EVP_PKEY_is_a(Key.get(), "ED25519") ||
+			                            (EVP_PKEY_is_a(Key.get(), "EC") && EVP_PKEY_get_group_name(Key.get(), Curve, sizeof(Curve), nullptr) == 1 && std::string_view(Curve) == "prime256v1") ||
+			                            (EVP_PKEY_is_a(Key.get(), "RSA") && EVP_PKEY_get_bits(Key.get()) >= 2048));
+			ERR_clear_error(); // a key that could not be read leaves its reason behind, which is nobody else's
+			return bTaken ? std::move(Key) : nullptr;
+		}
+	} // namespace
+
+	bool IsSigningKey(const std::string& PublicKey)
+	{
+		return SigningKey(PublicKey) != nullptr;
+	}
+
+	bool IsSignedBy(const std::string& PublicKey, std::string_view Text, std::string_view Signature)
+	{
+		const FPublicKey Key = SigningKey(PublicKey);
+		const std::unique_ptr<EVP_MD_CTX, FKeyFree> Context(EVP_MD_CTX_new());
+		// Ed25519 makes the digest itself.
+		const bool bBegun = Key && EVP_DigestVerifyInit(Context.get(), nullptr, EVP_PKEY_is_a(Key.get(), "ED25519") ? nullptr : EVP_sha256(), nullptr, Key.get()) == 1;
+		const bool bRight = bBegun && EVP_DigestVerify(Context.get(), reinterpret_cast<const unsigned char*>(Signature.data()), Signature.size(), reinterpret_cast<const unsigned char*>(Text.data()), Text.size()) == 1;
+		ERR_clear_error();
+		return bRight;
+	}
+
+	std::string TimeCode(std::string_view Secret, int64_t Step)
+	{
+		unsigned char Counter[8], Digest[20];
+		for (size_t Index = 0; Index < sizeof(Counter); ++Index)
+		{
+			Counter[Index] = static_cast<unsigned char>(Step >> (56 - 8 * Index));
+		}
+		size_t Length = 0;
+		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA1", nullptr, Secret.data(), Secret.size(), Counter, sizeof(Counter), Digest, sizeof(Digest), &Length) || Length != sizeof(Digest))
+		{
+			Fail("HMAC-SHA1");
+		}
+		const size_t From = Digest[19] & 15u; // the last half byte says which four bytes make the number
+		const uint32_t Number = (uint32_t(Digest[From] & 127) << 24) | (uint32_t(Digest[From + 1]) << 16) | (uint32_t(Digest[From + 2]) << 8) | Digest[From + 3];
+		const std::string Text = std::to_string(1000000 + Number % 1000000); // a 1 in front keeps the noughts
+		return Text.substr(1);
+	}
+
+	std::string ToBase32(std::string_view Bytes)
+	{
+		std::string Out;
+		uint32_t Held = 0;
+		int Bits = 0;
+		const auto Put = [&](uint32_t Value)
+		{ Out += static_cast<char>(Value < 26 ? 'A' + Value : '2' + (Value - 26)); };
+		for (const char Byte : Bytes)
+		{
+			Held = (Held << 8) | static_cast<unsigned char>(Byte);
+			for (Bits += 8; Bits >= 5; Bits -= 5)
+			{
+				Put((Held >> (Bits - 5)) & 31);
+			}
+		}
+		if (Bits)
+		{
+			Put((Held << (5 - Bits)) & 31);
+		}
+		return Out;
+	}
+
+	std::string FromBase32(std::string_view Text)
+	{
+		std::string Out;
+		uint32_t Held = 0;
+		int Bits = 0;
+		for (const char Letter : Text)
+		{
+			const bool bLetter = Letter >= 'A' && Letter <= 'Z', bDigit = Letter >= '2' && Letter <= '7';
+			if (!bLetter && !bDigit)
+			{
+				return {};
+			}
+			Held = (Held << 5) | static_cast<uint32_t>(bLetter ? Letter - 'A' : Letter - '2' + 26);
+			Bits += 5;
+			if (Bits >= 8)
+			{
+				Bits -= 8;
+				Out += static_cast<char>(Held >> Bits);
+			}
+		}
+		return Out;
 	}
 
 	bool SameSecret(std::string_view Left, std::string_view Right)
@@ -314,7 +451,25 @@ namespace Strata::Core::Crypto
 		return Out;
 	}
 
-	bool SelfTest(std::string& Err)
+	std::string LibraryVersion()
+	{
+		return OpenSSL_version(OPENSSL_VERSION);
+	}
+
+	std::string OldLibraryWarning(const std::string& Version, FDateValue Today)
+	{
+		std::istringstream Words(Version);
+		std::string Name, Number;
+		std::tm Released{};
+		Words >> Name >> Number >> std::get_time(&Released, "%d %b %Y");
+		if (!Words || Today - FDateValue::Of(Released.tm_year + 1900, Released.tm_mon + 1, Released.tm_mday) <= 365)
+		{
+			return "";
+		}
+		return Version + " is more than a year old: what was found unsafe in it since is not fixed here. Install the newest OpenSSL 3 (on Windows it comes with PostgreSQL).";
+	}
+
+	bool SelfTest(std::string& ErrorText)
 	{
 		try
 		{ // RFC 9106 section 5.3: Argon2id with every input set, and the tag it gives
@@ -323,11 +478,11 @@ namespace Strata::Core::Crypto
 			{
 				return true;
 			}
-			Err = "Argon2id does not give RFC 9106's published value, so this OpenSSL cannot be trusted with passwords";
+			ErrorText = "Argon2id does not give RFC 9106's published value, so this OpenSSL cannot be trusted with passwords";
 		}
 		catch (const std::exception& Error)
 		{
-			Err = Error.what();
+			ErrorText = Error.what();
 		}
 		return false;
 	}
@@ -389,7 +544,7 @@ namespace Strata::Core::Crypto
 				}
 				Costs = End == std::string_view::npos ? std::string_view() : Costs.substr(End + 1);
 			}
-			if (!Costs.empty() || Memory < 8 * Lanes || !FromBase64(Parts[4], EBase64::Plain, Salt) || !FromBase64(Parts[5], EBase64::Plain, Want) || Salt.size() < 8 || Want.size() < 16 || Want.size() > 64)
+			if (!Costs.empty() || Memory < 8 * Lanes || uint64_t(Passes) * Memory > MostPassesTimesMemory || !FromBase64(Parts[4], EBase64::Plain, Salt) || !FromBase64(Parts[5], EBase64::Plain, Want) || Salt.size() < 8 || Want.size() < 16 || Want.size() > 64)
 			{
 				return false;
 			}

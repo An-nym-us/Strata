@@ -5,7 +5,8 @@ import { computed, inject, provide, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { and, dated, or, textSearch } from './domain.js'
-import { listQuery, listState, newWith, openedFor, routeOf, sameQuery, trailOf, withRecord } from './trail.js'
+import { state } from './store.js'
+import { listOf, listQuery, listState, newWith, openedFor, routeOf, sameQuery, trailOf, withRecord } from './trail.js'
 import { searchParts } from './views.js'
 
 const NOTHING = '-' // in the address: the person took the filters away that the action starts with
@@ -108,7 +109,11 @@ export function useSearch(props, load) {
     view.withinName = ''
     changed()
   }
-  const open = (record) => router.push(routeOf(withRecord(props.trail, record), written()))
+  // `around`: the ids of the records the view shows, in its order, for the form's "previous" and "next".
+  const open = (record, around = []) => {
+    state.around = { list: listOf(props.trail), ids: around }
+    return router.push(routeOf(withRecord(props.trail, record), written()))
+  }
   // A new record that starts with these values: the day pressed on a calendar, the column of a board.
   const openNew = (values) => router.push(newWith(props.trail, values, written()))
   const openAction = (id, target) => router.push(openedFor(props.trail, id, target, written()))

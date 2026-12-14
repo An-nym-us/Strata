@@ -19,38 +19,40 @@ namespace Strata::Core
 		st_cache* STRATA_CALL ApiEnvCache(st_env* RawEnv, st_name Model)
 		{
 			const FEntry Env = Enter(RawEnv);
-			FModelClass* Cls = Env->Reg->Get(Model);
-			if (!Cls)
+			FModelClass* ModelClass = Env->ModelRegistry->Get(Model);
+			if (!ModelClass)
 			{
 				Env->SetError("there is no model '" + NameToText(Model) + "' (is the app that defines it installed?)");
 				return nullptr;
 			}
-			return &Env->Cache(Cls)->Abi;
+			return &Env->Cache(ModelClass)->Abi;
 		}
 
 		st_rs STRATA_CALL ApiBrowse(st_env* Env, st_cache* Cache, const st_id* Ids, uint32_t Count)
 		{
-			return Browse(Enter(Env), C(Cache), Ids, Count);
+			return Browse(Enter(Env), CacheOf(Cache), Ids, Count);
 		}
 
 		int STRATA_CALL ApiCellGet(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value* Out)
 		{
 			const FEntry Env = Enter(RawEnv);
-			FCache* Cache = C(RawCache);
-			if (!CellGet(Env, Cache, Row, Slot, Out))
-			{
-				return 0;
-			}
-			const FField& Field = Cache->Cls->Fields[Slot];
-			if (Out->type != ST_IDS || Out->len == 0 || !IsMany(Field.Type) || !Field.Co)
-			{
-				return 1;
-			}
+			FCache* Cache = CacheOf(RawCache);
 			try
-			{                                // a list read as ids shows what following it shows (RelGet)
-				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+			{
+				RequireDeclared(Env, Cache, Slot);
+				if (!CellGet(Env, Cache, Row, Slot, Out))
 				{
-					const std::vector<st_id> Mine = ShownOf(Env, Field.Co, std::vector<st_id>(Out->u.ids, Out->u.ids + Out->len));
+					return 0;
+				}
+				const FField& Field = Cache->ModelClass->Fields[Slot];
+				if (Out->type != ST_IDS || Out->len == 0 || !IsMany(Field.Type) || !Field.LinkedModel)
+				{
+					return 1;
+				}
+				// a list read as ids shows what following it shows (ReadLinked)
+				if (RulesMayHideRecords(Env, Field.LinkedModel)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+				{
+					const std::vector<st_id> Mine = ShownOf(Env, Field.LinkedModel, std::vector<st_id>(Out->u.ids, Out->u.ids + Out->len));
 					auto* Kept = static_cast<st_id*>(Env->Arena.Alloc(std::max<size_t>(Mine.size(), 1) * sizeof(st_id)));
 					std::copy(Mine.begin(), Mine.end(), Kept);
 					Out->u.ids = Kept;
@@ -65,14 +67,60 @@ namespace Strata::Core
 			return 0;
 		}
 
-		int STRATA_CALL ApiEnsureLoaded(st_env* Env, st_cache* Cache, uint32_t Slot)
+		int STRATA_CALL ApiEnsureLoaded(st_env* RawEnv, st_cache* Cache, uint32_t Slot)
 		{
-			return EnsureLoaded(Enter(Env), C(Cache), Slot) ? 1 : 0;
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				RequireDeclared(Env, CacheOf(Cache), Slot);
+				return EnsureLoaded(Env, CacheOf(Cache), Slot) ? 1 : 0;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+			}
+			return 0;
 		}
 
-		st_rs STRATA_CALL ApiRelGet(st_env* Env, st_cache* Cache, uint32_t Row, uint32_t Slot)
+		int STRATA_CALL ApiMadeNow(st_env* RawEnv, st_cache* RawCache, uint32_t Row)
 		{
-			return RelGet(Enter(Env), C(Cache), Row, Slot);
+			const FCache* Cache = CacheOf(RawCache);
+			return Owner(RawEnv)->MadeNow.contains({Cache->ModelClass->Abi.index, Cache->Ids[Row]}) ? 1 : 0;
+		}
+
+		int STRATA_CALL ApiValueBefore(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value* Out)
+		{
+			const FEntry Env = Enter(RawEnv);
+			FCache* Cache = CacheOf(RawCache);
+			if (!Env->Telling)
+			{
+				Env->SetError("Before() is for a method that is told of changes (AfterChange), while it runs");
+				return 0;
+			}
+			if (const auto Field = Env->Telling->find({Cache->ModelClass->Abi.index, Slot}); Field != Env->Telling->end())
+			{
+				if (const auto Was = Field->second.find(Cache->Ids[Row]); Was != Field->second.end())
+				{
+					*Out = Was->second.View();
+					return 1;
+				}
+			}
+			return ApiCellGet(RawEnv, RawCache, Row, Slot, Out); // it has not changed, or nobody follows it
+		}
+
+		st_rs STRATA_CALL ApiRelGet(st_env* RawEnv, st_cache* Cache, uint32_t Row, uint32_t Slot)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				RequireDeclared(Env, CacheOf(Cache), Slot);
+				return ReadLinked(Env, CacheOf(Cache), Row, Slot);
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+			}
+			return st_rs{};
 		}
 
 		void* STRATA_CALL ApiAlloc(st_env* Env, uint64_t Bytes)
@@ -83,21 +131,21 @@ namespace Strata::Core
 		int STRATA_CALL ApiCellSet(st_env* RawEnv, st_cache* RawCache, uint32_t Row, uint32_t Slot, st_value Value)
 		{
 			const FEntry Env = Enter(RawEnv);
-			FCache* Cache = C(RawCache);
+			FCache* Cache = CacheOf(RawCache);
 			try
 			{
-				if (Row >= Cache->Ids.size() || Slot >= Cache->Cls->Fields.size())
+				if (Row >= Cache->Ids.size() || Slot >= Cache->ModelClass->Fields.size())
 				{
 					throw FError("set: no such record or field");
 				}
-				const FField& Field = Cache->Cls->Fields[Slot];
+				const FField& Field = Cache->ModelClass->Fields[Slot];
 				if (Field.Computed())
 				{ // inside its compute method this is how the value is given
-					for (auto It = Env->Computing.rbegin(); It != Env->Computing.rend(); ++It)
+					for (auto FoundEntry = Env->Computing.rbegin(); FoundEntry != Env->Computing.rend(); ++FoundEntry)
 					{
-						if (It->Cls == Cache->Cls && (It->Slot == Slot || (It->Method && It->Method == Field.Compute)))
+						if (FoundEntry->ModelClass == Cache->ModelClass && (FoundEntry->Slot == Slot || (FoundEntry->Method && FoundEntry->Method == Field.Compute)))
 						{
-							Assign(Env, *It, Cache, Row, Field, Value);
+							Assign(Env, *FoundEntry, Cache, Row, Field, Value);
 							return 1;
 						}
 					}
@@ -106,12 +154,12 @@ namespace Strata::Core
 				// a record set, the method chain, the checks of every kind). A plain stored field no
 				// method extends and nothing depends on could be set in the cache and noted for the next
 				// flush directly: this is the inner step of every "for each record, set a field" loop.
-				Base::Write(FRecordset(RawEnv, Env->Rows(Cache, {Row})), MakeVals(Env, {{Cache->Cls->Fields[Slot].Name, Value}}));
+				Base::Write(FRecordset(RawEnv, Env->Rows(Cache, {Row})), MakeVals(Env, {{Cache->ModelClass->Fields[Slot].Name, Value}}));
 				return 1;
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
@@ -124,9 +172,9 @@ namespace Strata::Core
 				Flush(Env);
 				return 1;
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
@@ -136,12 +184,16 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
+				if (Env->Who.Agent)
+				{ // what an agent does is saved together with the line that says so (Auth::Agents::NoteDeed)
+					throw FError("what an AI agent asked for is saved as a whole: an app cannot save half of it");
+				}
 				Env->Commit();
 				return 1;
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
@@ -154,9 +206,9 @@ namespace Strata::Core
 				Env->Rollback();
 				return 1;
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
@@ -168,24 +220,24 @@ namespace Strata::Core
 			{
 				return Env->Savepoint();
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
 
-		int STRATA_CALL ApiSavepointEnd(st_env* RawEnv, uint32_t Savepoint, int Keep)
+		int STRATA_CALL ApiSavepointEnd(st_env* RawEnv, uint32_t Savepoint, int KeepChanges)
 		{
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				Env->SavepointEnd(Savepoint, Keep != 0);
+				Env->SavepointEnd(Savepoint, KeepChanges != 0);
 				return 1;
 			}
-			catch (const std::exception& Ex)
+			catch (const std::exception& CaughtError)
 			{
-				Env->Fail(Ex);
+				Env->Fail(CaughtError);
 			}
 			return 0;
 		}
@@ -200,51 +252,51 @@ namespace Strata::Core
 
 		void STRATA_CALL ApiValsSet(st_vals* Vals, st_name Field, st_value Value)
 		{
-			auto* Ptr = reinterpret_cast<FValsObj*>(Vals);
+			auto* Pointer = reinterpret_cast<FValsObj*>(Vals);
 			if (Value.type == ST_STR)
 			{
-				Value.u.s = Ptr->Env->Blob(std::string_view(Value.u.s, Value.len))->data; // keep our own copy
+				Value.u.s = Pointer->Env->Blob(std::string_view(Value.u.s, Value.len))->data; // keep our own copy
 			}
 			if ((Value.type == ST_IDS || Value.type == ST_IDS_ADD || Value.type == ST_IDS_REMOVE) && Value.len)
 			{
-				auto* Copy = static_cast<st_id*>(Ptr->Env->Arena.Alloc(sizeof(st_id) * Value.len));
+				auto* Copy = static_cast<st_id*>(Pointer->Env->Arena.Alloc(sizeof(st_id) * Value.len));
 				std::copy(Value.u.ids, Value.u.ids + Value.len, Copy);
 				Value.u.ids = Copy;
 			}
 			if (Value.type == ST_COMMANDS && Value.len)
 			{
-				auto* Copy = static_cast<st_command*>(Ptr->Env->Arena.Alloc(sizeof(st_command) * Value.len));
+				auto* Copy = static_cast<st_command*>(Pointer->Env->Arena.Alloc(sizeof(st_command) * Value.len));
 				std::copy(static_cast<const st_command*>(Value.u.p), static_cast<const st_command*>(Value.u.p) + Value.len, Copy);
 				for (uint32_t Index = 0; Index < Value.len; ++Index)
 				{
 					if (Copy[Index].ids && Copy[Index].n)
 					{
-						auto* Ids = static_cast<st_id*>(Ptr->Env->Arena.Alloc(sizeof(st_id) * Copy[Index].n));
+						auto* Ids = static_cast<st_id*>(Pointer->Env->Arena.Alloc(sizeof(st_id) * Copy[Index].n));
 						std::copy(Copy[Index].ids, Copy[Index].ids + Copy[Index].n, Ids);
 						Copy[Index].ids = Ids;
 					}
 				}
 				Value.u.p = Copy;
 			}
-			for (auto& Kv : Ptr->Items)
+			for (auto& NameAndValue : Pointer->Items)
 			{
-				if (Kv.first == Field)
+				if (NameAndValue.first == Field)
 				{
-					Kv.second = Value;
+					NameAndValue.second = Value;
 					return;
 				}
 			}
-			Ptr->Items.emplace_back(Field, Value);
+			Pointer->Items.emplace_back(Field, Value);
 		}
 
 		int STRATA_CALL ApiValsGet(const st_vals* Vals, st_name Field, st_value* Out)
 		{
 			const auto* ValsObj = reinterpret_cast<const FValsObj*>(Vals);
-			for (const auto& Kv : ValsObj->Items)
+			for (const auto& NameAndValue : ValsObj->Items)
 			{
-				if (Kv.first == Field)
+				if (NameAndValue.first == Field)
 				{
-					*Out = Kv.second;
+					*Out = NameAndValue.second;
 					return 1;
 				}
 			}
@@ -258,14 +310,14 @@ namespace Strata::Core
 
 		void STRATA_CALL ApiValsAt(const st_vals* Vals, uint32_t Index, st_name* Field, st_value* Value)
 		{
-			const auto& Kv = reinterpret_cast<const FValsObj*>(Vals)->Items[Index];
-			*Field = Kv.first;
-			*Value = Kv.second;
+			const auto& NameAndValue = reinterpret_cast<const FValsObj*>(Vals)->Items[Index];
+			*Field = NameAndValue.first;
+			*Value = NameAndValue.second;
 		}
 
-		void STRATA_CALL ApiSetError(st_env* Env, uint32_t Kind, const char* Msg, uint64_t Len)
+		void STRATA_CALL ApiSetError(st_env* Env, uint32_t Kind, const char* MessageText, uint64_t TextLength)
 		{
-			Owner(Env)->SetError(std::string_view(Msg, static_cast<size_t>(Len)), Kind);
+			Owner(Env)->SetError(std::string_view(MessageText, static_cast<size_t>(TextLength)), Kind);
 		}
 
 		st_str STRATA_CALL ApiGetError(st_env* Env)
@@ -287,15 +339,15 @@ namespace Strata::Core
 			{
 				if (Key == Lang)
 				{
-					const FVal* Now = Env->Ctx(Lang);
+					const FVal* Now = Env->ContextValue(Lang);
 					GLang = Now && Now->IsText() ? Now->StringValue : std::string();
 				}
 				if (Key == Company)
 				{ // rules that name the user's company now choose other records
 					++Env->SeenEpoch;
 				}
-				auto Found = Env->Reg->ContextDependents.find(Key);
-				if (Found != Env->Reg->ContextDependents.end())
+				auto Found = Env->ModelRegistry->ContextDependents.find(Key);
+				if (Found != Env->ModelRegistry->ContextDependents.end())
 				{
 					Invalidate(Env, Found->second);
 				}
@@ -308,11 +360,11 @@ namespace Strata::Core
 			static const st_name Company = MakePermanentName("company_id");
 			try
 			{
-				if (Key == Company && !Env->bSu && Env->Ctx(Key))
+				if (Key == Company && !Env->bAsSystem && Env->ContextValue(Key))
 				{ // a company the context names must be one of the user's (throws otherwise)
 					UserCompany(Env, PlanOf(Env));
 				}
-				if (const FVal* Set = Env->Ctx(Key))
+				if (const FVal* Set = Env->ContextValue(Key))
 				{
 					*Out = Set->View();
 					return 1;
@@ -369,8 +421,8 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				FCache* Cache = C(Record.cache);
-				FModelClass* Model = Cache->Cls;
+				FCache* Cache = CacheOf(Record.cache);
+				FModelClass* Model = Cache->ModelClass;
 				const int Slot = Model->Find(FieldName);
 				if (Record.n != 1 || Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Model->Fields[static_cast<size_t>(Slot)].Stored() || Model->Fields[static_cast<size_t>(Slot)].bInherited ||
 				    Model->Fields[static_cast<size_t>(Slot)].Computed())
@@ -380,8 +432,13 @@ namespace Strata::Core
 				RequireRight(Env, Model, ST_PERM_WRITE);
 				RequireRows(Env, Model, ST_PERM_WRITE, {Cache->Ids[Record.rows[0]]});
 				WriteComputed(Env); // what waits goes first, so the order of changes holds
+				const FField& Field = Model->Fields[static_cast<size_t>(Slot)];
 				const int64_t Was = Env->Store().Increment(Model->Table, Model->Fields[static_cast<size_t>(Slot)].Column, Cache->Ids[Record.rows[0]], By);
 				Cache->Set(Record.rows[0], static_cast<uint32_t>(Slot), FVal::OfInt(Was + By));
+				if (Field.bFollowed) // untested (always so): noted for nobody, it only takes time
+				{
+					NoteChange(Env, Model, Field, Cache->Ids[Record.rows[0]], FVal::OfInt(Was));
+				}
 				*Before = Was;
 				return 1;
 			}
@@ -397,7 +454,7 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				FCache* Cache = C(ModelRs.cache);
+				FCache* Cache = CacheOf(ModelRs.cache);
 				const FRecordset None(Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0});
 				std::vector<uint32_t> Rows;
 				Rows.reserve(Count);
@@ -444,7 +501,7 @@ namespace Strata::Core
 				catch (const std::exception& Problem)
 				{
 					Env->SavepointEnd(Mark, false);
-					Explain(Cache->Cls, Problem);
+					ExplainRefusal(Cache->ModelClass, Problem);
 				}
 				try
 				{
@@ -468,15 +525,22 @@ namespace Strata::Core
 			return st_rs{};
 		}
 
+		// Whether records are grouped by the links of this field: a list of them, kept in a table.
+		bool GroupsByLinks(const FField& Field)
+		{
+			return Field.Type == ST_F_MANY2MANY && !Field.Computed();
+		}
+
 		// Grouping by a list of links: by each record linked to. Those the user is not shown count
 		// as no link, so that a group never tells of one.
 		FStoreGroup ByLinks(FEnv* Env, const FModelClass* Model, const FField& Field, const std::vector<FStoreTerm>& Terms)
 		{
 			RequireShown(Env, Model, Field);
 			FStoreGroup Group;
+			const FField& Kept = KeptField(Model, Field, Group.Through);
 			Group.Ftype = ST_F_MANY2ONE;
-			Group.Rel = FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2};
-			if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+			Group.RelationTable = FRelSpec{Kept.RelationTableName, Kept.RelationColumn1, Kept.RelationColumn2};
+			if (RulesMayHideRecords(Env, Field.LinkedModel)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
 			{
 				std::vector<st_id> Linked;
 				for (const std::vector<FVal>& One : Env->Store().Group(Model->Table, Terms, {Group}, {}, {})) // access: Terms hold the record rules
@@ -486,13 +550,14 @@ namespace Strata::Core
 						Linked.push_back(One[0].IntValue);
 					}
 				}
-				Group.Only = ShownOf(Env, Field.Co, std::move(Linked));
+				Group.Only = ShownOf(Env, Field.LinkedModel, std::move(Linked));
 			}
 			return Group;
 		}
 
-		// The field a read_group names, for `Spec` ("amount:sum"): one the user is shown, kept in the model's own table.
-		const FField& FieldToGroupOrTotal(FEnv* Env, const FModelClass* Model, const std::string& Name, const std::string& Spec)
+		// The field a read_group names, for `Spec` ("amount:sum"): one the user is shown and the database has, with the model
+		// or on the record it delegates to (the links there go to `Through`).
+		const FField& FieldToGroupOrTotal(FEnv* Env, const FModelClass* Model, const std::string& Name, const std::string& Spec, FStorePath& Through)
 		{
 			const int Index = Model->Find(FindPermanentName(Name));
 			if (Index < 0)
@@ -501,11 +566,101 @@ namespace Strata::Core
 			}
 			const FField& Field = Model->Fields[static_cast<size_t>(Index)];
 			RequireShown(Env, Model, Field);
-			if (Field.bInherited || !Field.Stored() || IsMany(Field.Type))
+			const FField& Kept = KeptField(Model, Field, Through);
+			if (!Kept.Stored())
 			{
 				throw FError("'" + Spec + "': totals and groups work on fields stored with the record itself");
 			}
-			return Field;
+			return Kept;
+		}
+
+		// What a read_group groups by: "state", "date:month", "tag_ids".
+		FStoreGroup GroupBySpec(FEnv* Env, const FModelClass* Model, const std::string& Spec, const std::vector<FStoreTerm>& Terms)
+		{
+			const size_t Colon = Spec.find(':');
+			// untested (>= as >): the first field of every model is its id, which is no list of links
+			if (const int Links = Model->Find(FindPermanentName(Spec)); Links >= 0 && GroupsByLinks(Model->Fields[static_cast<size_t>(Links)]))
+			{
+				return ByLinks(Env, Model, Model->Fields[static_cast<size_t>(Links)], Terms);
+			}
+			FStoreGroup Group;
+			const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec, Group.Through);
+			Group.Column = Field.Column;
+			Group.Ftype = Field.Type;
+			if (Colon != std::string::npos)
+			{
+				Group.Granularity = Spec.substr(Colon + 1);
+				static const std::set<std::string> Known{"day", "week", "month", "quarter", "year"};
+				const bool bHour = Field.Type == ST_F_DATETIME && Group.Granularity == "hour";
+				if ((Field.Type != ST_F_DATE && Field.Type != ST_F_DATETIME) || (!Known.count(Group.Granularity) && !bHour))
+				{
+					throw FError("'" + Spec + "': a date can be grouped by day, week, month, quarter or year, a moment by hour as well; other fields take nothing after their name");
+				}
+				Group.Zone = Field.Type == ST_F_DATETIME ? ZoneOf(Env) : std::string();
+			}
+			return Group;
+		}
+
+		// What a read_group adds up: "__count", "amount:sum".
+		FStoreAggregate TotalBySpec(FEnv* Env, const FModelClass* Model, const std::string& Spec)
+		{
+			FStoreAggregate Total;
+			if (Spec == "__count")
+			{
+				return Total;
+			}
+			const size_t Colon = Spec.find(':');
+			static const std::map<std::string, EAggregate> Known{{"sum", EAggregate::Sum}, {"avg", EAggregate::Average}, {"min", EAggregate::Least}, {"max", EAggregate::Most}, {"count", EAggregate::Filled}, {"count_distinct", EAggregate::Different}};
+			const auto Which = Known.find(Colon == std::string::npos ? std::string() : Spec.substr(Colon + 1));
+			if (Which == Known.end())
+			{
+				throw FError("'" + Spec + "': a total is written field:sum, field:avg, field:min, field:max, field:count or field:count_distinct, or __count");
+			}
+			Total.TotalKind = Which->second;
+			const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec, Total.Through);
+			const bool bNumber = Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
+			if ((Total.TotalKind == EAggregate::Sum || Total.TotalKind == EAggregate::Average) && !bNumber)
+			{
+				throw FError("'" + Spec + "': only numbers can be added up or averaged");
+			}
+			Total.Column = Field.Column;
+			Total.Ftype = Field.Type;
+			return Total;
+		}
+
+		// One value of a group as apps get it; `bLink`: it is the number of a record they are grouped by.
+		st_value GroupCell(FEnv* Env, const FVal& Value, bool bLink)
+		{
+			st_value Cell = Value.View();
+			if (Cell.type == ST_STR || Cell.type == ST_BYTES)
+			{
+				Cell.u.s = Env->Blob(std::string_view(Cell.u.s, Cell.len))->data;
+			}
+			if (Cell.type == ST_INT && bLink)
+			{
+				Cell.type = ST_REF;
+			}
+			return Cell;
+		}
+
+		// The slice of the groups a read_group asks for, and their order: by what they are grouped by, or by a total.
+		FStorePage GroupPage(const st_domain& Domain, const st_name* GroupBy, uint32_t GroupCount, const st_name* Aggregates, uint32_t AggregateCount)
+		{
+			FStorePage Page;
+			Page.Limit = Domain.limit;
+			Page.Offset = Domain.offset;
+			for (uint32_t Index = 0; Index < Domain.norder; ++Index)
+			{
+				const st_name Wanted = Domain.order[Index].field;
+				const auto Column = std::find(Aggregates, Aggregates + AggregateCount, Wanted) - Aggregates;
+				const auto Key = std::find(GroupBy, GroupBy + GroupCount, Wanted) - GroupBy;
+				if (Column == AggregateCount && Key == GroupCount)
+				{
+					throw FError("groups are ordered by what they are grouped by or by a total that is asked for, not by '" + NameToText(Wanted) + "'");
+				}
+				Page.ByResult.emplace_back(static_cast<uint32_t>(Key == GroupCount ? GroupCount + Column : Key), Domain.order[Index].desc != 0);
+			}
+			return Page;
 		}
 
 		int STRATA_CALL ApiReadGroup(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, const st_name* GroupBy, uint32_t GroupCount, const st_name* Aggregates,
@@ -514,121 +669,28 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				FModelClass* Model = C(ModelRs.cache)->Cls;
+				FModelClass* Model = CacheOf(ModelRs.cache)->ModelClass;
 				const std::vector<FStoreTerm> Terms = SearchTerms(Env, Model, *Domain);
 				Flush(Env);
 				std::vector<FStoreGroup> By;
-				std::vector<uint32_t> Types; // the field type of each column of the result; 0 for a count
+				std::vector<FStoreAggregate> Totals;
 				for (uint32_t Index = 0; Index < GroupCount; ++Index)
 				{
-					const std::string Spec = NameToText(GroupBy[Index]);
-					const size_t Colon = Spec.find(':');
-					// untested (>= as >): the first field of every model is its id, which is no list of links
-					if (const int Links = Model->Find(GroupBy[Index]); Links >= 0 && Model->Fields[static_cast<size_t>(Links)].Type == ST_F_MANY2MANY && !Model->Fields[static_cast<size_t>(Links)].Computed())
-					{
-						By.push_back(ByLinks(Env, Model, Model->Fields[static_cast<size_t>(Links)], Terms));
-						Types.push_back(ST_F_MANY2ONE);
-						continue;
-					}
-					const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec);
-					FStoreGroup Group;
-					Group.Column = Field.Column;
-					Group.Ftype = Field.Type;
-					if (Colon != std::string::npos)
-					{
-						Group.Granularity = Spec.substr(Colon + 1);
-						static const std::set<std::string> Known{"day", "week", "month", "quarter", "year"};
-						const bool bHour = Field.Type == ST_F_DATETIME && Group.Granularity == "hour";
-						if ((Field.Type != ST_F_DATE && Field.Type != ST_F_DATETIME) || (!Known.count(Group.Granularity) && !bHour))
-						{
-							throw FError("'" + Spec + "': a date can be grouped by day, week, month, quarter or year, a moment by hour as well; other fields take nothing after their name");
-						}
-						Group.Zone = Field.Type == ST_F_DATETIME ? ZoneOf(Env) : std::string();
-					}
-					By.push_back(std::move(Group));
-					Types.push_back(Field.Type);
+					By.push_back(GroupBySpec(Env, Model, NameToText(GroupBy[Index]), Terms));
 				}
-				std::vector<FStoreAggregate> Totals;
 				for (uint32_t Index = 0; Index < AggregateCount; ++Index)
 				{
-					const std::string Spec = NameToText(Aggregates[Index]);
-					FStoreAggregate Total;
-					if (Spec == "__count")
-					{
-						Totals.push_back(Total);
-						Types.push_back(0);
-						continue;
-					}
-					const size_t Colon = Spec.find(':');
-					static const std::pair<const char*, EAggregate> Known[] = {{"sum", EAggregate::Sum}, {"avg", EAggregate::Average}, {"min", EAggregate::Least}, {"max", EAggregate::Most}, {"count", EAggregate::Filled}, {"count_distinct", EAggregate::Different}};
-					const std::string Fn = Colon == std::string::npos ? std::string() : Spec.substr(Colon + 1);
-					bool bKnown = false;
-					for (const auto& [Name, Which] : Known)
-					{
-						if (Fn == Name)
-						{
-							Total.Fn = Which;
-							bKnown = true;
-						}
-					}
-					if (!bKnown)
-					{
-						throw FError("'" + Spec + "': a total is written field:sum, field:avg, field:min, field:max, field:count or field:count_distinct, or __count");
-					}
-					const FField& Field = FieldToGroupOrTotal(Env, Model, Spec.substr(0, Colon), Spec);
-					const bool bNumber = Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT || Field.Type == ST_F_MONETARY;
-					if ((Total.Fn == EAggregate::Sum || Total.Fn == EAggregate::Average) && !bNumber)
-					{
-						throw FError("'" + Spec + "': only numbers can be added up or averaged");
-					}
-					Total.Column = Field.Column;
-					Total.Ftype = Field.Type;
-					Totals.push_back(std::move(Total));
-					const bool bCounts = Totals.back().Fn == EAggregate::Filled || Totals.back().Fn == EAggregate::Different;
-					Types.push_back(bCounts ? 0 : (Totals.back().Fn == EAggregate::Average ? uint32_t(ST_F_FLOAT) : Field.Type));
-				}
-				FStorePage Page;
-				Page.Limit = Domain->limit;
-				Page.Offset = Domain->offset;
-				for (uint32_t Index = 0; Index < Domain->norder; ++Index)
-				{
-					const st_name Wanted = Domain->order[Index].field;
-					const auto Column = std::find(Aggregates, Aggregates + AggregateCount, Wanted) - Aggregates;
-					const auto Key = std::find(GroupBy, GroupBy + GroupCount, Wanted) - GroupBy;
-					if (Column == AggregateCount && Key == GroupCount)
-					{
-						throw FError("groups are ordered by what they are grouped by or by a total that is asked for, not by '" + NameToText(Wanted) + "'");
-					}
-					Page.ByResult.emplace_back(static_cast<uint32_t>(Key == GroupCount ? GroupCount + Column : Key), Domain->order[Index].desc != 0);
+					Totals.push_back(TotalBySpec(Env, Model, NameToText(Aggregates[Index])));
 				}
 				// access: SearchTerms added the record rules
-				const std::vector<std::vector<FVal>> Found = Env->Store().Group(Model->Table, Terms, By, Totals, Page);
-				const size_t Width = Types.size();
+				const std::vector<std::vector<FVal>> Found = Env->Store().Group(Model->Table, Terms, By, Totals, GroupPage(*Domain, GroupBy, GroupCount, Aggregates, AggregateCount));
+				const size_t Width = By.size() + Totals.size();
 				auto* Out = static_cast<st_value*>(Env->Arena.Alloc(sizeof(st_value) * std::max<size_t>(1, Found.size() * Width)));
 				for (size_t Row = 0; Row < Found.size(); ++Row)
 				{
 					for (size_t Column = 0; Column < Width; ++Column)
 					{
-						const FVal& Value = Found[Row][Column];
-						st_value Cell = Value.View();
-						if (Cell.type == ST_STR || Cell.type == ST_BYTES)
-						{
-							Cell.u.s = Env->Blob(std::string_view(Cell.u.s, Cell.len))->data;
-						}
-						if (Cell.type == ST_INT && Types[Column] == ST_F_MANY2ONE)
-						{
-							Cell.type = ST_REF;
-						}
-						if (Cell.type == ST_INT && (Types[Column] == ST_F_FLOAT || Types[Column] == ST_F_MONETARY))
-						{
-							Cell.type = ST_FLOAT;
-							Cell.u.f = static_cast<double>(Value.IntValue);
-						}
-						if (Cell.type == ST_INT && Types[Column] == ST_F_BOOL)
-						{
-							Cell.type = ST_BOOL;
-						}
-						Out[Row * Width + Column] = Cell;
+						Out[Row * Width + Column] = GroupCell(Env, Found[Row][Column], Column < By.size() && By[Column].Ftype == ST_F_MANY2ONE);
 					}
 				}
 				*Cells = Out;
@@ -651,12 +713,13 @@ namespace Strata::Core
 			FLoan(FEnv* From, FEnv* To, st_id Uid = 0)
 				: Owner(From), Borrower(To)
 			{
-				Borrower->Conn = std::move(Owner->Conn);
+				Borrower->OwnConnection = std::move(Owner->OwnConnection);
 				Borrower->bInTx = true;
 				Borrower->TxNow = Owner->TxNow;
 				Borrower->NextSavepoint = Owner->NextSavepoint;
 				Borrower->bWroteAccess = Owner->bWroteAccess;
-				Borrower->Kept = Owner->Kept; // untested: without it they are read again, which only takes longer
+				Borrower->Noted = Owner->Noted; // untested: without it they are only worked out again
+				Borrower->Kept = Owner->Kept;   // untested: without it they are read again, which only takes longer
 				if (Uid)
 				{
 					Borrower->SetWho(FPrincipal{Uid, false});
@@ -665,9 +728,10 @@ namespace Strata::Core
 				{
 					Borrower->Context = Owner->Context;
 					Borrower->SetWho(Owner->Who);
-					Borrower->bSu = Owner->bSu;
+					Borrower->bAsSystem = Owner->bAsSystem;
 					Borrower->Plan = Owner->Plan;
 					Borrower->bDraft = Owner->bDraft;
+					Borrower->Working = Owner->Working;
 				}
 				Owner->bLent = true;
 			}
@@ -676,8 +740,10 @@ namespace Strata::Core
 			~FLoan()
 			{
 				Borrower->Todo.clear();
+				Borrower->Changes.clear(); // untested: the one who borrowed goes next, and what it noted with it
+				Borrower->MadeNow.clear();
 				Borrower->Computed.clear();
-				Owner->Conn = std::move(Borrower->Conn);
+				Owner->OwnConnection = std::move(Borrower->OwnConnection);
 				Borrower->bInTx = false;
 				Borrower->Savepoints.clear();
 				Owner->NextSavepoint = Borrower->NextSavepoint;
@@ -689,12 +755,12 @@ namespace Strata::Core
 			}
 		};
 
-		int STRATA_CALL ApiForEachBatch(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, uint32_t Batch, int(STRATA_CALL* Fn)(st_env*, st_rs, void*), void* User)
+		int STRATA_CALL ApiForEachBatch(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, uint32_t Batch, int(STRATA_CALL* TotalKind)(st_env*, st_rs, void*), void* User)
 		{
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				FModelClass* Model = C(ModelRs.cache)->Cls;
+				FModelClass* Model = CacheOf(ModelRs.cache)->ModelClass;
 				if (!Batch)
 				{
 					Batch = 1000;
@@ -707,16 +773,16 @@ namespace Strata::Core
 				std::vector<uint32_t> Warm; // fields the function read in the batches so far: they come with the search
 				while (bMore)
 				{
-					FEnv Child(Env->Db, Env->Reg);
+					FEnv Child(Env->OwningDatabase, Env->ModelRegistry);
 					const FLoan Loan(Env, &Child);
 					std::vector<FStoreTerm> Terms = SearchTerms(&Child, Model, *Domain);
 					FStoreTerm After;
 					After.Column = "id";
-					After.Op = ST_GT;
+					After.OperatorCode = ST_GT;
 					After.Value = FVal::OfInt(Last);
 					Terms.push_back(std::move(After));
 					FStorePage Page;
-					Page.Order = {{"id", false}};
+					Page.Order = {{"id", false, {}}};
 					Page.Limit = Batch;
 					std::vector<st_id> Ids;
 					std::vector<std::vector<FVal>> Values;
@@ -742,14 +808,14 @@ namespace Strata::Core
 						{
 							FVal Value;
 							std::string Problem;
-							if (!Coerce(Model->Fields[Warm[Column]], Values[Index][Column], Value, Problem))
+							if (!ConvertToFieldType(Model->Fields[Warm[Column]], Values[Index][Column], Value, Problem))
 							{
 								Value = FVal{};
 							}
 							Batched->Set(Records.rows[Index], Warm[Column], Value);
 						}
 					}
-					if (!Fn(Child.Raw(), Records, User))
+					if (!TotalKind(Child.Raw(), Records, User))
 					{
 						Child.Rethrow();
 					}
@@ -802,7 +868,18 @@ namespace Strata::Core
 				{
 					throw FError("an access check needs records of a model");
 				}
-				RequireRight(Env, C(Records.cache)->Cls, Perm);
+				FCache* const Cache = CacheOf(Records.cache);
+				RequireRight(Env, Cache->ModelClass, Perm);
+				std::vector<st_id> Saved;
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
+				{
+					const st_id Id = Records.cache->ids[Records.rows[Index]];
+					if (Id > 0) // a record not saved yet has no rule to meet
+					{
+						Saved.push_back(Id);
+					}
+				}
+				RequireRows(Env, Cache->ModelClass, Perm, Saved);
 				return 1;
 			}
 			catch (const std::exception& Exception)
@@ -818,11 +895,11 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				const FModelClass* Model = C(Records.cache)->Cls;
+				const FModelClass* Model = CacheOf(Records.cache)->ModelClass;
 				std::vector<st_name> Found;
 				for (const FField& Field : Model->Fields)
 				{
-					if (std::find(Field.Marks.begin(), Field.Marks.end(), Attr) != Field.Marks.end() && FieldShown(Env, Model, Field))
+					if (IsMarked(Field, Attr) && FieldShown(Env, Model, Field))
 					{
 						Found.push_back(Field.Name);
 					}
@@ -846,10 +923,10 @@ namespace Strata::Core
 			const FEntry Env = Enter(RawEnv);
 			try
 			{
-				FModelClass* Model = C(Records.cache)->Cls;
+				FModelClass* Model = CacheOf(Records.cache)->ModelClass;
 				FStoreTerm Among;
 				Among.Column = "id";
-				Among.Op = ST_IN;
+				Among.OperatorCode = ST_IN;
 				for (uint32_t Index = 0; Index < Records.n; ++Index)
 				{
 					Among.Ids.push_back(Records.cache->ids[Records.rows[Index]]);
@@ -858,9 +935,9 @@ namespace Strata::Core
 				Flush(Env); // a rule may read a stored computed value
 				Env->Store();
 				{
-					FEnv Other(Env->Db, Env->Reg);
+					FEnv Other(Env->OwningDatabase, Env->ModelRegistry);
 					const FLoan Loan(Env, &Other, Uid);
-					if (Uid > 0 && Allowed(&Other, Model, Perm))
+					if (Uid > 0 && IsOperationAllowed(&Other, Model, Perm))
 					{
 						std::vector<FStoreTerm> Terms = RuleTerms(&Other, Model, Perm);
 						Terms.push_back(std::move(Among));
@@ -881,7 +958,7 @@ namespace Strata::Core
 			return 0;
 		}
 
-		int STRATA_CALL ApiCallDynamic(st_env* RawEnv, st_rs Self, st_name Method, const st_value* Args, uint32_t Count, st_value* Ret)
+		int STRATA_CALL ApiCallDynamic(st_env* RawEnv, st_rs Self, st_name Method, const st_value* Args, uint32_t Count, st_value* Returned)
 		{
 			const FEntry Env = Enter(RawEnv);
 			if (!Self.cache)
@@ -889,23 +966,23 @@ namespace Strata::Core
 				Env->SetError("name-based call on a null recordset");
 				return 0;
 			}
-			FModelClass* Model = C(Self.cache)->Cls;
-			uint32_t Mid = MethodFind(Method);
-			if (!Mid || Mid >= Model->Chains.size() || Model->Chains[Mid].len == 0)
+			FModelClass* Model = CacheOf(Self.cache)->ModelClass;
+			uint32_t MethodNumber = MethodFind(Method);
+			if (!MethodNumber || MethodNumber >= Model->Chains.size() || Model->Chains[MethodNumber].len == 0)
 			{
-				Env->SetError("model '" + Model->NameS + "' has no method '" + NameToText(Method) + "'");
+				Env->SetError("model '" + Model->NameText + "' has no method '" + NameToText(Method) + "'");
 				return 0;
 			}
-			st_call Call{RawEnv, Self, &Model->Chains[Mid], 0, Mid};
-			return Model->ChainThunks[Mid][0](Model->ChainFns[Mid][0], &Call, Args, Count, Ret);
+			st_call Call{RawEnv, Self, &Model->Chains[MethodNumber], 0, MethodNumber};
+			return Model->ChainThunks[MethodNumber][0](Model->ChainFns[MethodNumber][0], &Call, Args, Count, Returned);
 		}
 
 	} // namespace
 
 	std::string ZoneOf(FEnv* Env)
 	{
-		static const st_name Tz = MakePermanentName("tz");
-		const FVal* Given = Env->Ctx(Tz);
+		static const st_name TimeZone = MakePermanentName("tz");
+		const FVal* Given = Env->ContextValue(TimeZone);
 		const std::string Zone = Given && Given->Type == ST_STR ? Given->StringValue : std::string();
 		try
 		{
@@ -922,6 +999,8 @@ namespace Strata::Core
 		Api.env_cache = &ApiEnvCache;
 		Api.browse = &ApiBrowse;
 		Api.cell_get = &ApiCellGet;
+		Api.value_before = &ApiValueBefore;
+		Api.made_now = &ApiMadeNow;
 		Api.ensure_loaded = &ApiEnsureLoaded;
 		Api.rel_get = &ApiRelGet;
 		Api.cell_set = &ApiCellSet;
@@ -954,7 +1033,7 @@ namespace Strata::Core
 		Api.user_may = &ApiUserMay;
 	}
 
-	void Lend(FEnv& Owner, FEnv& Borrower, const std::function<void()>& Work)
+	void WorkInTransactionOf(FEnv& Owner, FEnv& Borrower, const std::function<void()>& Work)
 	{
 		Flush(&Owner);
 		Owner.Store(); // the work is part of the owner's transaction

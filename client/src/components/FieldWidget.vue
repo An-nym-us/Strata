@@ -53,6 +53,7 @@ export default {
 <role-rights v-else-if="field.type === 'json' && attrs.widget === 'role_rights'" :value="value"></role-rights>
 <many2many-tags v-else-if="field.type === 'many2many'" :field="field" :model-value="value || []" :readonly="readonly" :placeholder="attrs.placeholder" :within="within" @update:model-value="set"></many2many-tags>
 <many2one v-else-if="field.type === 'many2one'" :field="field" :model-value="value" :readonly="readonly" :required="required" :placeholder="attrs.placeholder" :within="within" @update:model-value="set"></many2one>
+<reference-field v-else-if="field.type === 'reference'" :field="field" :model-value="value" :readonly="readonly" :required="required" :placeholder="attrs.placeholder" @update:model-value="set"></reference-field>
 <input v-else-if="field.type === 'boolean'" type="checkbox" class="f-check" :checked="!!value" :disabled="readonly" @change="set($event.target.checked)">
 <count-up v-else-if="readonly && isNumber(field) && typeof value === 'number'" class="f-read num" :value="value" :show="showNumber" :digits="digitsOf(field)" :arrive="!form.inLine" :place="form.inLine ? '' : form.model + '/' + form.id + '/' + attrs.name"></count-up>
 <span v-else-if="readonly" class="f-read" :class="{ num: isNumber(field) }">{{ shown }}</span>

@@ -15,7 +15,7 @@ namespace Strata::Core
 
 		struct FNameTable
 		{
-			std::shared_mutex Mu;
+			std::shared_mutex Mutex;
 			std::deque<std::string> Strs{std::string()};
 			std::unordered_map<std::string_view, st_name> Ids;
 		};
@@ -35,18 +35,18 @@ namespace Strata::Core
 		}
 		FNameTable& Table = Names();
 		{
-			std::shared_lock Lock(Table.Mu);
-			auto It = Table.Ids.find(Text);
-			if (It != Table.Ids.end())
+			std::shared_lock Lock(Table.Mutex);
+			auto FoundEntry = Table.Ids.find(Text);
+			if (FoundEntry != Table.Ids.end())
 			{
-				return It->second;
+				return FoundEntry->second;
 			}
 		}
-		std::unique_lock Lock(Table.Mu);
-		auto It = Table.Ids.find(Text);
-		if (It != Table.Ids.end())
+		std::unique_lock Lock(Table.Mutex);
+		auto FoundEntry = Table.Ids.find(Text);
+		if (FoundEntry != Table.Ids.end())
 		{
-			return It->second;
+			return FoundEntry->second;
 		}
 		Table.Strs.emplace_back(Text);
 		st_name Id = static_cast<st_name>(Table.Strs.size() - 1);
@@ -57,9 +57,9 @@ namespace Strata::Core
 	st_name FindPermanentName(std::string_view Text)
 	{
 		FNameTable& Table = Names();
-		std::shared_lock Lock(Table.Mu);
-		auto It = Table.Ids.find(Text);
-		return It == Table.Ids.end() ? 0 : It->second;
+		std::shared_lock Lock(Table.Mutex);
+		auto FoundEntry = Table.Ids.find(Text);
+		return FoundEntry == Table.Ids.end() ? 0 : FoundEntry->second;
 	}
 
 	namespace
@@ -85,9 +85,9 @@ namespace Strata::Core
 		{
 			return Kept;
 		}
-		if (const auto It = GRequestNames.Ids.find(Text); It != GRequestNames.Ids.end())
+		if (const auto FoundEntry = GRequestNames.Ids.find(Text); FoundEntry != GRequestNames.Ids.end())
 		{
-			return It->second;
+			return FoundEntry->second;
 		}
 		GRequestNames.Strs.emplace_back(Text);
 		const st_name Id = RequestNameBit | static_cast<st_name>(GRequestNames.Strs.size() - 1);
@@ -123,7 +123,7 @@ namespace Strata::Core
 			return At < GRequestNames.Strs.size() ? st_str{GRequestNames.Strs[At].data(), GRequestNames.Strs[At].size()} : st_str{"", 0};
 		}
 		FNameTable& Table = Names();
-		std::shared_lock Lock(Table.Mu);
+		std::shared_lock Lock(Table.Mutex);
 		if (Name >= Table.Strs.size())
 		{
 			return st_str{"", 0};

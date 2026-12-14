@@ -17,10 +17,10 @@ const domainRefusal = refusal(/^a search condition is a list/)
 const never = () => false
 
 const FIELDS = {
-  name: { name: 'name', type: 'char', label: 'Name', searchable: true },
-  state: { name: 'state', type: 'selection', label: 'State', searchable: true },
+  name: { name: 'name', type: 'char', label: 'Name', searchable: true, sortable: true },
+  state: { name: 'state', type: 'selection', label: 'State', searchable: true, sortable: true },
   amount: { name: 'amount', type: 'float', label: 'Amount' },
-  partner_id: { name: 'partner_id', type: 'many2one', label: 'Customer', searchable: true },
+  partner_id: { name: 'partner_id', type: 'many2one', label: 'Customer', searchable: true, sortable: true },
   line_ids: { name: 'line_ids', type: 'one2many', label: 'Lines' },
 }
 const VALUES = { state: 'draft', amount: 120.5, active: true, partner_id: { id: 3, name: 'Ada' }, tag_ids: [1, 2], note: null, nested: { inner: 1 } }

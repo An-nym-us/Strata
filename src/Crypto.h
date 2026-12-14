@@ -3,6 +3,8 @@
 // sets their costs and writes their results in the formats other programs read.
 #pragma once
 
+#include <Strata/SdkDates.h>
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,9 +34,26 @@ namespace Strata::Core::Crypto
 	// the URL-safe base64 alphabet so it fits in a cookie or a header as it is.
 	std::string NewToken();
 
+	// SHA-256 of a text, as its 32 bytes.
+	std::string Sha256(std::string_view Text);
+	// A text's seal (HMAC-SHA-256, in hex): only who has the key can make it.
+	std::string Sealed(std::string_view Key, std::string_view Text);
+	// Whether a public key (SubjectPublicKeyInfo) is of a kind passkeys are taken in: the P-256 curve, Ed25519, or
+	// RSA of 2048 bits or more.
+	bool IsSigningKey(const std::string& PublicKey);
+	// Whether a text was signed by who has the other half of such a key.
+	bool IsSignedBy(const std::string& PublicKey, std::string_view Text, std::string_view Signature);
+
 	// SHA-256 of a text, as 64 lowercase hex digits. Tokens are stored this way only:
 	// the database never holds a token that could be used as it is.
 	std::string Sha256Hex(std::string_view Text);
+
+	// The six digits a phone shows for a secret (its bytes) during the half minute `Step` (RFC 6238).
+	std::string TimeCode(std::string_view Secret, int64_t Step);
+	// Bytes as base32 text without padding, the way such a secret is given to a phone, and back.
+	// FromBase32 is empty for a text that is not base32.
+	std::string ToBase32(std::string_view Bytes);
+	std::string FromBase32(std::string_view Text);
 
 	// Two texts compared in a time that does not depend on where they first differ.
 	bool SameSecret(std::string_view Left, std::string_view Right);
@@ -52,12 +71,19 @@ namespace Strata::Core::Crypto
 	// Holds this OpenSSL's Argon2id to RFC 9106's published test value. False, with the
 	// reason in Err, when there is no Argon2id or it gives another value: the server then
 	// refuses to start rather than keep passwords it could not check again.
-	bool SelfTest(std::string& Err);
+	bool SelfTest(std::string& ErrorText);
 
 	// At most this many Argon2id runs go at once in the process; the others wait their
 	// turn. A run takes 64 MiB at most (a kept text asking for more is refused), so a
 	// crowd of logins takes 256 MiB at most.
 	constexpr int Argon2idAtOnce = 4;
+	// The OpenSSL in use, as it says itself: "OpenSSL 3.5.4 30 Sep 2025".
+	std::string LibraryVersion();
+
+	// What to tell whoever starts the server when that OpenSSL came out more than a year before `Today`:
+	// its security fixes since are missing. Empty when it did not, or `Version` gives no date.
+	std::string OldLibraryWarning(const std::string& Version, FDateValue Today);
+
 	// The most Argon2id runs seen going at the same time since the last call, which starts
 	// the count again. For tests.
 	int Argon2idMostAtOnce();

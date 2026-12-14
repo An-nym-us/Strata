@@ -1,0 +1,2 @@
+total_records
+{"model": "fuzz.thing", "domain": [], "groupby": ["kind", "day:month"], "aggregates": ["__count", "price:sum"], "limit": 10}

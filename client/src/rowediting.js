@@ -1,0 +1,121 @@
+// A list whose view says editable="bottom" (or "top") is typed in where it stands, as in Odoo: a
+// press on a row opens it, going on to another row or off the list saves it, Escape drops what was typed.
+import { onBeforeUnmount, reactive, ref } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+
+import { api } from './api.js'
+import { changedValues, missingFields, reactions, startingValues } from './editing.js'
+import { attempt, flashSaved, notify, selfMayHaveChanged } from './store.js'
+import { t } from './texts.js'
+
+const copy = (value) => JSON.parse(JSON.stringify(value))
+
+// `records` gives the list's records in the order they stand in, with undefined where some were not read yet; `defaults` what its action gives new ones;
+// `added` is called with a record just made, `saved` after every save.
+export function rowEditing({ model, fields, names, defaults, records, added, saved }) {
+  // The row being typed in: { record (null for a new one), id, values, original, at: the column pressed }.
+  const row = ref(null)
+  let reacting = null // the model's answer to the last change, while it is under way
+  let saving = null
+
+  const open = (record, values, original, at) => {
+    row.value = reactive({ record, id: record ? record.id : 0, values: copy(values), original: copy(original), at, busy: false })
+  }
+  const changes = () => changedValues(row.value.values, row.value.original, fields, names)
+
+  async function keep() {
+    await reacting
+    const now = row.value
+    const values = changes()
+    if (Object.keys(values).length === 0) {
+      row.value = null // nothing was typed: a new row goes again
+      return true
+    }
+    const missing = missingFields(now.values, fields, names)
+    if (missing.length) {
+      notify(t('Fill in: {0}', missing.map((name) => fields[name].label).join(', ')))
+      return false
+    }
+    now.busy = true
+    const done = await attempt(async () => {
+      if (now.id) {
+        await api.model(model, 'write', { ids: [now.id], values })
+      } else {
+        now.id = (await api.model(model, 'create', { values, context: defaults })).id
+      }
+      const [fresh] = (await api.model(model, 'read', { ids: [now.id], fields: names })).records
+      if (now.record) {
+        Object.assign(now.record, fresh || {})
+      } else if (fresh) {
+        added(fresh)
+      }
+      await selfMayHaveChanged(model)
+      return true
+    })
+    now.busy = false
+    if (done) {
+      row.value = null
+      flashSaved()
+      saved()
+    }
+    return Boolean(done)
+  }
+  // Saves the row being typed in, if any; false when it cannot be saved, and then it stays open.
+  // One save at a time: whoever asks while one is under way waits for that one.
+  function leave() {
+    if (!row.value) {
+      return Promise.resolve(true)
+    }
+    saving = saving || keep().finally(() => (saving = null))
+    return saving
+  }
+  const discard = () => (row.value = null)
+
+  async function edit(record, at = 0) {
+    if ((row.value && row.value.id === record.id) || !(await leave())) {
+      return
+    }
+    open(record, record, record, at)
+  }
+  async function add() {
+    if (!(await leave())) {
+      return
+    }
+    await attempt(async () => {
+      const start = await startingValues(model, fields, names, defaults)
+      open(null, start.values, start.own, 0)
+    })
+  }
+  // Enter: this row is saved and the next one opened; after a new one, another new one.
+  async function next(at) {
+    const { id } = row.value
+    const now = records()
+    const after = id ? now[now.findIndex((record) => record && record.id === id) + 1] : null
+    if (!(await leave())) {
+      return undefined
+    }
+    return id ? after && edit(after, at) : add()
+  }
+  function set(name, value) {
+    row.value.values[name] = value
+  }
+  function react(name) {
+    const now = row.value
+    reacting = now && reactions(model, now.id, now.values, fields, names, name).then((values) => Object.assign(now.values, values))
+    return reacting
+  }
+
+  return { row, edit, add, next, leave, discard, set, react }
+}
+
+// The same for a screen: leaving it, or a press anywhere off the list, saves the row. (A press on
+// another row opens that one, which saves this one first.)
+export function useRowEditing(list) {
+  const editing = rowEditing(list)
+  const away = (event) => editing.row.value && !event.target.closest('.sheet-table, .row-acts, .dialog-ground, .message') && editing.leave()
+  window.addEventListener('pointerdown', away, true)
+  onBeforeUnmount(() => window.removeEventListener('pointerdown', away, true))
+  onBeforeRouteLeave(editing.leave)
+  onBeforeRouteUpdate(editing.leave)
+  return editing
+}

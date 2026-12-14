@@ -47,6 +47,8 @@ export function formatValue(value, field, precision = 'second') {
       const choice = (field.selection || []).find((item) => item.value === value)
       return choice ? choice.label : String(value)
     }
+    case 'reference':
+      return value.name || `#${value.id}`
     case 'many2one':
       return typeof value === 'object' ? value.name || `#${value.id}` : `#${value}`
     case 'one2many':
@@ -61,10 +63,18 @@ export function formatValue(value, field, precision = 'second') {
   }
 }
 
+// A link to a record of any kind, as the server keeps it: "res.partner,5".
+export function referenceText(value) {
+  return value && typeof value === 'object' ? `${value.model},${value.id}` : value || null
+}
+
 // A value as the server takes it when writing.
 export function toServer(value, field) {
   if (field.type === 'many2one') {
     return value && typeof value === 'object' ? value.id : value || null
+  }
+  if (field.type === 'reference') {
+    return referenceText(value)
   }
   if (isNumber(field)) {
     return value === '' || value === null || value === undefined ? (field.required ? 0 : null) : Number(value)
@@ -83,6 +93,9 @@ export function sameValue(left, right, field) {
   if (field.type === 'many2one') {
     const id = (value) => (value && typeof value === 'object' ? value.id : value || null)
     return id(left) === id(right)
+  }
+  if (field.type === 'reference') {
+    return referenceText(left) === referenceText(right)
   }
   if (isMany(field)) {
     const ids = (value) => (Array.isArray(value) ? value : [])

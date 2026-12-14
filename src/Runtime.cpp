@@ -20,6 +20,9 @@
 #	include <dlfcn.h>
 #endif
 
+// Written by the build (strata_pack_files): the words of the base app in other languages, src/i18n/*.po.
+void StrataBaseFiles(::Strata::FApp& App);
+
 namespace Strata::Core
 {
 
@@ -30,11 +33,11 @@ namespace Strata::Core
 
 		struct FMethodTable
 		{
-			std::mutex Mu;
+			std::mutex Mutex;
 			struct FInfo
 			{
 				st_name Name;
-				uint64_t Sig;
+				uint64_t MethodSignature;
 			};
 			std::vector<FInfo> List{FInfo{0, 0}};
 			std::unordered_map<st_name, uint32_t> ByName;
@@ -50,52 +53,63 @@ namespace Strata::Core
 	std::string Lower(std::string_view Text)
 	{
 		std::string Out(Text);
-		std::transform(Out.begin(), Out.end(), Out.begin(), [](char Ch)
-		{ return static_cast<char>(Ch >= 'A' && Ch <= 'Z' ? Ch + 32 : Ch); });
+		std::transform(Out.begin(), Out.end(), Out.begin(), [](char Character)
+		{ return static_cast<char>(Character >= 'A' && Character <= 'Z' ? Character + 32 : Character); });
 		return Out;
 	}
 
-	uint32_t MethodId(st_name Name, uint64_t Sig)
+	uint32_t MethodId(st_name Name, uint64_t MethodSignature)
 	{
 		FMethodTable& Table = Methods();
-		std::lock_guard Lock(Table.Mu);
-		auto It = Table.ByName.find(Name);
-		if (It != Table.ByName.end())
+		std::lock_guard Lock(Table.Mutex);
+		auto FoundEntry = Table.ByName.find(Name);
+		if (FoundEntry != Table.ByName.end())
 		{
-			return Table.List[It->second].Sig == Sig ? It->second : 0;
+			return Table.List[FoundEntry->second].MethodSignature == MethodSignature ? FoundEntry->second : 0;
 		}
-		Table.List.push_back({Name, Sig});
+		Table.List.push_back({Name, MethodSignature});
 		uint32_t Id = static_cast<uint32_t>(Table.List.size() - 1);
 		Table.ByName[Name] = Id;
 		return Id;
 	}
 
+	void ForgetMethodsAfter(uint32_t Count)
+	{
+		FMethodTable& Table = Methods();
+		std::lock_guard Lock(Table.Mutex);
+		while (Table.List.size() > Count + size_t{1})
+		{
+			Table.ByName.erase(Table.List.back().Name);
+			Table.List.pop_back();
+		}
+	}
+
 	uint32_t MethodFind(st_name Name)
 	{
 		FMethodTable& Table = Methods();
-		std::lock_guard Lock(Table.Mu);
-		auto It = Table.ByName.find(Name);
-		return It == Table.ByName.end() ? 0 : It->second;
+		std::lock_guard Lock(Table.Mutex);
+		auto FoundEntry = Table.ByName.find(Name);
+		return FoundEntry == Table.ByName.end() ? 0 : FoundEntry->second;
 	}
 
 	uint32_t MethodCount()
 	{
 		FMethodTable& Table = Methods();
-		std::lock_guard Lock(Table.Mu);
+		std::lock_guard Lock(Table.Mutex);
 		return static_cast<uint32_t>(Table.List.size() - 1);
 	}
 
 	uint64_t MethodSig(uint32_t Id)
 	{
 		FMethodTable& Table = Methods();
-		std::lock_guard Lock(Table.Mu);
-		return Id < Table.List.size() ? Table.List[Id].Sig : 0;
+		std::lock_guard Lock(Table.Mutex);
+		return Id < Table.List.size() ? Table.List[Id].MethodSignature : 0;
 	}
 
 	st_name MethodName(uint32_t Id)
 	{
 		FMethodTable& Table = Methods();
-		std::lock_guard Lock(Table.Mu);
+		std::lock_guard Lock(Table.Mutex);
 		return Id < Table.List.size() ? Table.List[Id].Name : 0;
 	}
 
@@ -105,7 +119,7 @@ namespace Strata::Core
 	{
 
 #ifdef _WIN32
-		void* LibOpen(const std::string& Path, std::string& Err)
+		void* LibOpen(const std::string& Path, std::string& ErrorText)
 		{
 			int Count = MultiByteToWideChar(CP_UTF8, 0, Path.c_str(), -1, nullptr, 0);
 			std::wstring Wide(static_cast<size_t>(Count > 0 ? Count : 1), L'\0');
@@ -119,7 +133,7 @@ namespace Strata::Core
 			SetThreadErrorMode(Was, nullptr); // untested: puts back how this thread shows errors, which nothing here asks for
 			if (!Handle)
 			{
-				Err = "the system could not load it (error " + std::to_string(Why) + ")";
+				ErrorText = "the system could not load it (error " + std::to_string(Why) + ")";
 			}
 			return Handle;
 		}
@@ -132,12 +146,12 @@ namespace Strata::Core
 			FreeLibrary(static_cast<HMODULE>(Handle));
 		}
 #else
-		void* LibOpen(const std::string& Path, std::string& Err)
+		void* LibOpen(const std::string& Path, std::string& ErrorText)
 		{
 			void* Handle = dlopen(Path.c_str(), RTLD_NOW | RTLD_LOCAL);
 			if (!Handle)
 			{
-				Err = std::string("the system could not load it (") + dlerror() + ")";
+				ErrorText = std::string("the system could not load it (") + dlerror() + ")";
 			}
 			return Handle;
 		}
@@ -151,33 +165,33 @@ namespace Strata::Core
 		}
 #endif
 
-		FAppDef* A(st_appdef* AppDef)
+		FAppDef* AppDefinitionOf(st_appdef* AppDef)
 		{
 			return reinterpret_cast<FAppDef*>(AppDef);
 		}
-		FModelDef* M(st_modeldef* ModelDef)
+		FModelDef* ModelDefinitionOf(st_modeldef* ModelDef)
 		{
 			return reinterpret_cast<FModelDef*>(ModelDef);
 		}
 
 		// ---- host functions: definitions ----------------------------------------------------
 
-		st_name STRATA_CALL ApiIntern(const char* Text, uint64_t Len)
+		st_name STRATA_CALL ApiIntern(const char* Text, uint64_t TextLength)
 		{
-			return MakePermanentName(std::string_view(Text, static_cast<size_t>(Len)));
+			return MakePermanentName(std::string_view(Text, static_cast<size_t>(TextLength)));
 		}
 		st_str STRATA_CALL ApiNameStr(st_name Name)
 		{
 			return NameToTextView(Name);
 		}
-		uint32_t STRATA_CALL ApiMethodId(st_name Name, uint64_t Sig)
+		uint32_t STRATA_CALL ApiMethodId(st_name Name, uint64_t MethodSignature)
 		{
-			return MethodId(Name, Sig);
+			return MethodId(Name, MethodSignature);
 		}
 
 		st_modeldef* STRATA_CALL ApiDefModel(st_appdef* AppDef, st_name Name, int Extends)
 		{
-			FAppDef* App = A(AppDef);
+			FAppDef* App = AppDefinitionOf(AppDef);
 			App->Models.emplace_back();
 			FModelDef& ModelDef = App->Models.back();
 			ModelDef.App = App;
@@ -187,15 +201,15 @@ namespace Strata::Core
 		}
 		void STRATA_CALL ApiDefInherit(st_modeldef* ModelDef, st_name Parent)
 		{
-			M(ModelDef)->Inherit.push_back(Parent);
+			ModelDefinitionOf(ModelDef)->Inherit.push_back(Parent);
 		}
 		void STRATA_CALL ApiDefDelegate(st_modeldef* ModelDef, st_name Parent, st_name Link)
 		{
-			M(ModelDef)->Delegates.emplace_back(Parent, Link);
+			ModelDefinitionOf(ModelDef)->Delegates.emplace_back(Parent, Link);
 		}
 		void STRATA_CALL ApiDefAttr(st_modeldef* ModelDef, st_name Key, st_value Value)
 		{
-			M(ModelDef)->Attrs.emplace_back(Key, FVal::From(Value));
+			ModelDefinitionOf(ModelDef)->Attributes.emplace_back(Key, FVal::From(Value));
 		}
 		void STRATA_CALL ApiDefConstraint(st_modeldef* ModelDef, uint32_t Kind, st_name Name, const st_name* Fields, uint32_t FieldCount, const st_domain* Check,
 		                                  const char* Message, uint64_t Length)
@@ -206,7 +220,7 @@ namespace Strata::Core
 			Rule.Fields.assign(Fields, Fields + FieldCount);
 			Rule.Message.assign(Message ? Message : "", Message ? static_cast<size_t>(Length) : 0);
 			Rule.Check = KeepConditions(Check);
-			M(ModelDef)->Constraints.push_back(std::move(Rule));
+			ModelDefinitionOf(ModelDef)->Constraints.push_back(std::move(Rule));
 		}
 		void STRATA_CALL ApiDefRule(st_modeldef* ModelDef, st_name Key, st_name TextKey, const char* Sentence, uint64_t Length, const st_domain* Domain, uint32_t Perms,
 		                            uint32_t Flags)
@@ -218,15 +232,15 @@ namespace Strata::Core
 			Rule.Domain = KeepConditions(Domain);
 			Rule.Perms = Perms;
 			Rule.Flags = Flags;
-			M(ModelDef)->RecordRules.push_back(std::move(Rule)); // checked when the registry is built
+			ModelDefinitionOf(ModelDef)->RecordRules.push_back(std::move(Rule)); // checked when the registry is built
 		}
 		void STRATA_CALL ApiDefRuleOn(st_modeldef* ModelDef, st_name Key, st_name Role, uint32_t Mode)
 		{
-			M(ModelDef)->RuleSwitches.push_back({NameToText(Key), NameToText(Role), Mode}); // the role is looked up when the app is installed
+			ModelDefinitionOf(ModelDef)->RuleSwitches.push_back({NameToText(Key), NameToText(Role), Mode}); // the role is looked up when the app is installed
 		}
 		void STRATA_CALL ApiDefField(st_modeldef* ModelDef, st_name Field, uint32_t Type)
 		{
-			FFieldDef& FieldDef = M(ModelDef)->Field(Field);
+			FFieldDef& FieldDef = ModelDefinitionOf(ModelDef)->Field(Field);
 			if (Type != ST_F_KEEP)
 			{
 				FieldDef.Type = Type;
@@ -234,44 +248,46 @@ namespace Strata::Core
 		}
 		void STRATA_CALL ApiDefFieldAttr(st_modeldef* ModelDef, st_name Field, st_name Key, st_value Value)
 		{
-			M(ModelDef)->Field(Field).Attrs.emplace_back(Key, FVal::From(Value));
+			ModelDefinitionOf(ModelDef)->Field(Field).Attributes.emplace_back(Key, FVal::From(Value));
 		}
-		void STRATA_CALL ApiDefMethod(st_modeldef* ModelDef, uint32_t Method, void* Fn, st_thunk Thunk)
+		void STRATA_CALL ApiDefMethod(st_modeldef* ModelDef, uint32_t Method, void* FunctionPointer, st_thunk Thunk)
 		{
-			if (!Method || !Fn || !Thunk)
+			if (!Method || !FunctionPointer || !Thunk)
 			{
-				M(ModelDef)->App->Error = "a method was registered without a valid key or implementation";
+				ModelDefinitionOf(ModelDef)->App->Error = "a method was registered without a valid key or implementation";
 				return;
 			}
-			M(ModelDef)->Methods.push_back({Method, Fn, Thunk});
+			ModelDefinitionOf(ModelDef)->Methods.push_back({Method, FunctionPointer, Thunk});
 		}
 		void STRATA_CALL ApiDefService(st_appdef* AppDef, st_name Name, uint32_t Scope, st_service_new Make, st_service_free Free)
 		{
-			A(AppDef)->Services.push_back({Name, Scope, Make, Free});
+			AppDefinitionOf(AppDef)->Services.push_back({Name, Scope, Make, Free});
 		}
-		void STRATA_CALL ApiDefHook(st_appdef* AppDef, uint32_t Kind, st_hook_fn Fn)
+		void STRATA_CALL ApiDefHook(st_appdef* AppDef, uint32_t Kind, st_hook_fn FunctionPointer)
 		{
-			A(AppDef)->Hooks.push_back({Kind, Fn});
+			AppDefinitionOf(AppDef)->Hooks.push_back({Kind, FunctionPointer});
 		}
-		void STRATA_CALL ApiDefSubscribe(st_appdef* AppDef, st_name Event, st_event_fn Fn, void* User)
+		void STRATA_CALL ApiDefSubscribe(st_appdef* AppDef, st_name Event, st_event_fn FunctionPointer, void* User)
 		{
-			A(AppDef)->Subs.push_back({Event, Fn, User});
+			AppDefinitionOf(AppDef)->Subs.push_back({Event, FunctionPointer, User});
 		}
-		void STRATA_CALL ApiDefFail(st_appdef* AppDef, const char* Msg, uint64_t Len)
+		void STRATA_CALL ApiDefFail(st_appdef* AppDef, const char* MessageText, uint64_t TextLength)
 		{
-			A(AppDef)->Error.assign(Msg, static_cast<size_t>(Len));
+			AppDefinitionOf(AppDef)->Error.assign(MessageText, static_cast<size_t>(TextLength));
 		}
-		void STRATA_CALL ApiDefData(st_appdef* AppDef, const char* Name, uint64_t NameLen, const char* Bytes, uint64_t Len)
+		void STRATA_CALL ApiDefData(st_appdef* AppDef, const char* Name, uint64_t NameLen, const char* Bytes, uint64_t TextLength)
 		{
-			A(AppDef)->Data.push_back({std::string(Name, static_cast<size_t>(NameLen)), std::string_view(Bytes, static_cast<size_t>(Len))});
+			const FAppDef::FFile File{std::string(Name, static_cast<size_t>(NameLen)), std::string_view(Bytes, static_cast<size_t>(TextLength))};
+			FAppDef* const App = AppDefinitionOf(AppDef);
+			(File.Name.rfind("static/", 0) == 0 ? App->Pictures : App->Data).push_back(File);
 		}
-		void STRATA_CALL ApiDefTexts(st_appdef* AppDef, const char* Lang, uint64_t LangLen, const char* Bytes, uint64_t Len)
+		void STRATA_CALL ApiDefTexts(st_appdef* AppDef, const char* Lang, uint64_t LangLen, const char* Bytes, uint64_t TextLength)
 		{
-			A(AppDef)->Texts.push_back({std::string(Lang, static_cast<size_t>(LangLen)), std::string_view(Bytes, static_cast<size_t>(Len))});
+			AppDefinitionOf(AppDef)->Texts.push_back({std::string(Lang, static_cast<size_t>(LangLen)), std::string_view(Bytes, static_cast<size_t>(TextLength))});
 		}
-		void STRATA_CALL ApiDefMigration(st_appdef* AppDef, const char* Version, uint64_t Len, st_hook_fn Fn)
+		void STRATA_CALL ApiDefMigration(st_appdef* AppDef, const char* Version, uint64_t TextLength, st_hook_fn FunctionPointer)
 		{
-			A(AppDef)->Migrations.push_back({std::string(Version, static_cast<size_t>(Len)), Fn});
+			AppDefinitionOf(AppDef)->Migrations.push_back({std::string(Version, static_cast<size_t>(TextLength)), FunctionPointer});
 		}
 		st_str STRATA_CALL ApiTranslate(st_env* RawEnv, const char* Namespace, uint64_t NamespaceLen, const char* Key, uint64_t KeyLen, const char* Source, uint64_t SourceLen)
 		{
@@ -279,7 +295,7 @@ namespace Strata::Core
 			std::string_view Lang = GLang;
 			if (RawEnv)
 			{
-				const FVal* Set = Owner(RawEnv)->Ctx(LangKey);
+				const FVal* Set = Owner(RawEnv)->ContextValue(LangKey);
 				Lang = Set && Set->IsText() ? std::string_view(Set->StringValue) : std::string_view();
 			}
 			if (!Lang.empty())
@@ -298,12 +314,12 @@ namespace Strata::Core
 		void* STRATA_CALL ApiService(st_env* RawEnv, st_name Name)
 		{
 			const FEntry Env = Enter(RawEnv);
-			if (auto It = Env->Services.find(Name); It != Env->Services.end())
+			if (auto FoundEntry = Env->Services.find(Name); FoundEntry != Env->Services.end())
 			{
-				return It->second.first;
+				return FoundEntry->second.first;
 			}
-			const auto Found = Env->Reg->Services.find(Name);
-			if (Found == Env->Reg->Services.end())
+			const auto Found = Env->ModelRegistry->Services.find(Name);
+			if (Found == Env->ModelRegistry->Services.end())
 			{
 				Env->SetError("no installed app provides the service '" + NameToText(Name) + "'");
 				return nullptr;
@@ -311,41 +327,41 @@ namespace Strata::Core
 			// Services kept for the whole database or process are shared by every thread;
 			// what they do with their own data is theirs to guard.
 			const FServiceDef& Declared = *Found->second;
-			FRuntime& Runtime = Rt();
+			FRuntime& Runtime = TheRuntime();
 			std::lock_guard Lock(Runtime.SharedMu);
-			auto& Shared = (Declared.Scope == ST_SCOPE_DATABASE ? Env->Db->Services : Runtime.Services).Made;
-			if (const auto It = Shared.find(&Declared); It != Shared.end())
+			auto& Shared = (Declared.Scope == ST_SCOPE_DATABASE ? Env->OwningDatabase->Services : Runtime.Services).Made;
+			if (const auto FoundEntry = Shared.find(&Declared); FoundEntry != Shared.end())
 			{
-				return It->second;
+				return FoundEntry->second;
 			}
-			void* Ptr = Declared.Make ? Declared.Make() : nullptr;
-			if (!Ptr)
+			void* Pointer = Declared.Make ? Declared.Make() : nullptr;
+			if (!Pointer)
 			{
 				Env->SetError("service '" + NameToText(Name) + "' could not be created");
 				return nullptr;
 			}
 			if (Declared.Scope == ST_SCOPE_REQUEST)
 			{
-				Env->Services[Name] = {Ptr, Declared.Free};
+				Env->Services[Name] = {Pointer, Declared.Free};
 			}
 			else
 			{
-				Shared[&Declared] = Ptr;
+				Shared[&Declared] = Pointer;
 			}
-			return Ptr;
+			return Pointer;
 		}
 
 		void STRATA_CALL ApiEmit(st_env* RawEnv, st_name Event, const st_value* Args, uint32_t Count)
 		{
 			const FEntry Env = Enter(RawEnv);
-			auto It = Env->Reg->Subs.find(Event);
-			if (It == Env->Reg->Subs.end())
+			auto FoundEntry = Env->ModelRegistry->Subs.find(Event);
+			if (FoundEntry == Env->ModelRegistry->Subs.end())
 			{
 				return;
 			}
-			for (const FSubDef& Sub : It->second)
+			for (const FSubDef& Sub : FoundEntry->second)
 			{
-				Sub.Fn(RawEnv, Sub.User, Args, Count);
+				Sub.FunctionPointer(RawEnv, Sub.User, Args, Count);
 				if (Env->Abi.error)
 				{
 					return;
@@ -387,16 +403,16 @@ namespace Strata::Core
 			}
 		}
 
-		void STRATA_CALL ApiLog(int Level, const char* Msg, uint64_t Len)
+		void STRATA_CALL ApiLog(int Level, const char* MessageText, uint64_t TextLength)
 		{
-			std::fprintf(stderr, "[strata %s] %.*s\n", Level >= 2 ? "error" : "info", static_cast<int>(Len), Msg);
+			std::fprintf(stderr, "[strata %s] %.*s\n", Level >= 2 ? "error" : "info", static_cast<int>(TextLength), MessageText);
 		}
 
 	} // namespace
 
-	void RunOwn(FEnv& Env, st_hook_fn Fn, const std::string& Where)
+	void RunOwn(FEnv& Env, st_hook_fn FunctionPointer, const std::string& Where)
 	{
-		Fn(Env.Raw());
+		FunctionPointer(Env.Raw());
 		if (Env.Abi.error)
 		{
 			Env.Abi.error = 0;
@@ -410,7 +426,7 @@ namespace Strata::Core
 		{
 			if (Hook.Kind == Kind)
 			{
-				RunOwn(Env, Hook.Fn, "app '" + App.Name + "'");
+				RunOwn(Env, Hook.FunctionPointer, "app '" + App.Name + "'");
 			}
 		}
 	}
@@ -429,11 +445,11 @@ namespace Strata::Core
 	void FDatabase::FreeServicesGone()
 	{
 		std::set<const FServiceDef*> Declared;
-		for (const auto& [Name, Service] : Reg->Services)
+		for (const auto& [Name, Service] : ModelRegistry->Services)
 		{
 			Declared.insert(Service);
 		}
-		std::lock_guard Lock(Rt().SharedMu);
+		std::lock_guard Lock(TheRuntime().SharedMu);
 		std::erase_if(Services.Made, [&](const auto& One)
 		{
 			if (Declared.count(One.first))
@@ -488,6 +504,12 @@ namespace Strata::Core
 		DefineBaseApp(Apps.back());
 		DefineBaseModels(Apps.back());
 		ByName["base"] = &Apps.back();
+		Strata::FApp BaseApp(reinterpret_cast<st_appdef*>(&Apps.back()));
+		StrataBaseFiles(BaseApp);
+		for (const FAppDef::FFile& Table : Apps.back().Texts)
+		{
+			AddTexts(*this, Table.Name, Table.Bytes);
+		}
 	}
 
 	FRuntime::~FRuntime()
@@ -496,7 +518,7 @@ namespace Strata::Core
 		// Mounted libraries are deliberately left loaded until the process exits.
 	}
 
-	FRuntime& Rt()
+	FRuntime& TheRuntime()
 	{
 		static FRuntime Runtime;
 		return Runtime;
@@ -505,29 +527,29 @@ namespace Strata::Core
 	static constexpr const char* BuiltIn = "(built in)"; // the path of an app compiled into the program
 
 	// What a library says about itself; nullptr, with the reason, when this host cannot read it.
-	static const st_app_info* InfoOf(st_entry_fn Entry, std::string& Err)
+	static const st_app_info* InfoOf(st_entry_fn Entry, std::string& ErrorText)
 	{
 		const st_app_info* Info = Entry();
 		if (!Info)
 		{
-			Err = "its entry point returned nothing";
+			ErrorText = "its entry point returned nothing";
 			return nullptr;
 		}
 		// The first two fields are checked before anything else is trusted.
 		if (Info->abi_version != STRATA_ABI_VERSION)
 		{
-			Err = "it was built for Strata interface v" + std::to_string(Info->abi_version) + ", this host speaks v" +
-			      std::to_string(STRATA_ABI_VERSION) + (Info->abi_version < STRATA_ABI_VERSION ? ": it is stale, rebuild it" : "");
+			ErrorText = "it was built for Strata interface v" + std::to_string(Info->abi_version) + ", this host speaks v" +
+			            std::to_string(STRATA_ABI_VERSION) + (Info->abi_version < STRATA_ABI_VERSION ? ": it is stale, rebuild it" : "");
 			return nullptr;
 		}
 		if (Info->struct_size != sizeof(st_app_info) || Info->layout_hash != STRATA_LAYOUT_HASH)
 		{
-			Err = "its data layout does not match this host (different SDK headers or struct packing settings)";
+			ErrorText = "its data layout does not match this host (different SDK headers or struct packing settings)";
 			return nullptr;
 		}
 		if (!Info->name || !*Info->name || !Info->define)
 		{
-			Err = "it does not declare an app name";
+			ErrorText = "it does not declare an app name";
 			return nullptr;
 		}
 		return Info;
@@ -541,16 +563,16 @@ namespace Strata::Core
 		                                                                                : nullptr;
 	}
 
-	bool FRuntime::RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Lib, std::string& Err)
+	bool FRuntime::RegisterEntry(st_entry_fn Entry, const std::string& Path, void* Library, std::string& ErrorText)
 	{
-		const st_app_info* Info = InfoOf(Entry, Err);
+		const st_app_info* Info = InfoOf(Entry, ErrorText);
 		if (!Info)
 		{
 			return false;
 		}
 		if (IsOutsideApps(Info->name))
 		{
-			Err = "app names starting with '__' are kept for external ids made outside apps (__export__, __import__)";
+			ErrorText = "app names starting with '__' are kept for external ids made outside apps (__export__, __import__)";
 			return false;
 		}
 		const std::string Given = Info->version ? Info->version : "";
@@ -560,7 +582,7 @@ namespace Strata::Core
 			const std::string& Best = *NewestOf(Info->name);
 			if (Had->second->Path == BuiltIn || CompareVersions(Given, Best) <= 0) // untested (without "Had->second->Path == BuiltIn"): no test has a library named as an app built into the program
 			{
-				Err = "an app named '" + std::string(Info->name) + "' is already mounted" + (Given == Best ? std::string() : ", at version " + Best + ", and this one is " + Given);
+				ErrorText = "an app named '" + std::string(Info->name) + "' is already mounted" + (Given == Best ? std::string() : ", at version " + Best + ", and this one is " + Given);
 				return false;
 			}
 		}
@@ -576,20 +598,22 @@ namespace Strata::Core
 		}
 		catch (const FError& Wrong)
 		{
-			Err = Wrong.what();
+			ErrorText = Wrong.what();
 			Apps.pop_back();
 			return false;
 		}
-		AppDef.Lib = Lib;
+		AppDef.Library = Library;
+		const uint32_t MethodsBefore = MethodCount();
 		int Ok = Info->define(&Api, reinterpret_cast<st_appdef*>(&AppDef));
 		if (!Ok || !AppDef.Error.empty())
 		{
-			Err = AppDef.Error.empty() ? "its definition failed" : AppDef.Error;
+			ErrorText = AppDef.Error.empty() ? "its definition failed" : AppDef.Error;
 			if (Had != ByName.end())
 			{ // a method keeps the arguments it was first known with until the program ends
-				Err += ". Version " + Had->second->Version + " goes on; a version that declares a method differently is taken when the server starts again";
+				ErrorText += ". Version " + Had->second->Version + " goes on; a version that declares a method differently is taken when the server starts again";
 			}
 			Apps.pop_back();
+			ForgetMethodsAfter(MethodsBefore); // a corrected build may declare them otherwise
 			return false;
 		}
 		Newer[AppDef.Name] = &AppDef;
@@ -622,7 +646,7 @@ namespace Strata::Core
 	}
 
 	// The database is kept in memory unless Host::Open() chose other storage first.
-	FDatabase& FRuntime::Db()
+	FDatabase& FRuntime::OwningDatabase()
 	{
 		if (!Database)
 		{
@@ -635,7 +659,7 @@ namespace Strata::Core
 		return *Database;
 	}
 
-	std::unique_ptr<IStore> FDatabase::Lease()
+	std::unique_ptr<IStore> FDatabase::TakeConnection()
 	{
 		{
 			std::lock_guard Lock(PoolMu);
@@ -649,7 +673,7 @@ namespace Strata::Core
 		return Store->Connect();
 	}
 
-	IStore& FDatabase::Awake()
+	IStore& FDatabase::LiveSchemaStore()
 	{
 		if (!Store->Alive()) // untested (always so): a new connection every time would only take longer
 		{
@@ -681,7 +705,7 @@ namespace Strata::Core
 					throw; // untested: as above
 				}
 			}
-			Connection = Lease();
+			Connection = TakeConnection();
 		}
 	}
 
@@ -704,79 +728,6 @@ namespace Strata::Core
 		}
 	}
 
-	// A table for every model that holds records, with its columns, indexes and rules.
-	static void EnsureTables(IStore& Store, const FRegistry& Next)
-	{
-		for (const auto& Model : Next.Models)
-		{
-			if (Model->bAbstract)
-			{
-				continue;
-			}
-			std::vector<FColumnSpec> Cols;
-			for (const FField& Field : Model->Fields)
-			{
-				if (!Field.bInherited && Field.Stored())
-				{
-					Cols.push_back({Field.Column, Field.Type, Field.Required(), Field.Digits});
-				}
-			}
-			Store.EnsureTable(Model->Table, Cols);
-			for (const FField& Field : Model->Fields)
-			{
-				if (Field.bIndex && !Field.bInherited && Field.Stored() && !IsMany(Field.Type))
-				{
-					Store.EnsureIndex(Model->Table, Field.Column);
-				}
-			}
-			std::vector<FStoreConstraint> Rules;
-			for (const FModelClass::FRule& Rule : Model->Rules)
-			{
-				Rules.push_back(Rule.Store);
-			}
-			Store.EnsureConstraints(Model->Table, Rules);
-		}
-	}
-
-	// The link tables of lists, and the references between tables: none is made to a record that is not there.
-	static void EnsureLinks(IStore& Store, const FRegistry& Next)
-	{
-		for (const auto& Model : Next.Models)
-		{
-			if (Model->bAbstract)
-			{
-				continue;
-			}
-			for (const FField& Field : Model->Fields)
-			{
-				if (!Field.bInherited && Field.Type == ST_F_MANY2MANY && !Field.Computed())
-				{
-					Store.EnsureRelation(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2});
-					// The links go with the records on either side, and none is made to a record that is not there.
-					Store.EnsureReference(Field.RelTable, Field.RelCol1, Model->Table, ST_OD_CASCADE); // untested: a record's own links are taken away with it by BaseUnlink already; this is the database's second guard
-					Store.EnsureReference(Field.RelTable, Field.RelCol2, Field.Co->Table, ST_OD_CASCADE);
-				}
-			}
-		}
-		for (const auto& Model : Next.Models)
-		{
-			for (const auto& [Owner, Slot] : Model->Referrers)
-			{
-				if (Owner->IsLogField(static_cast<int>(Slot)))
-				{ // who made and changed a record: always somebody who is there, and cleared when a user is deleted (BaseUnlink),
-					// so that not every row of every table pays PostgreSQL for two checks (the owner's decision, 2026-12-11)
-					Store.DropReference(Owner->Table, Owner->Fields[Slot].Column); // untested: only a database from before that decision has such a check to drop
-					continue;
-				}
-				Store.EnsureReference(Owner->Table, Owner->Fields[Slot].Column, Model->Table, Owner->Fields[Slot].Ondelete);
-				// Finding the records that point at one (an order's lines, what a delete touches) must not read the whole table.
-				// Not for create_uid and write_uid, as in Odoo: every table has them, every insert would pay for two
-				// more indexes, and users are archived rather than deleted.
-				Store.EnsureIndex(Owner->Table, Owner->Fields[Slot].Column); // untested: an index only makes the finding faster
-			}
-		}
-	}
-
 	// Notes on each model the records that switched-off apps' data files made in it.
 	static void MarkOffRecords(IStore& Store, const FRegistry& Next, const std::set<std::string>& Off)
 	{
@@ -791,7 +742,7 @@ namespace Strata::Core
 			{
 				FStoreTerm One;
 				One.Column = "module";
-				One.Op = ST_EQ;
+				One.OperatorCode = ST_EQ;
 				One.Value = FVal::OfStr(App);
 				OffApps.Parts.push_back(std::move(One));
 			}
@@ -810,7 +761,7 @@ namespace Strata::Core
 	std::shared_ptr<FRegistry> MakeRegistry(const std::set<std::string>& Apps)
 	{
 		auto Made = std::make_shared<FRegistry>();
-		for (FAppDef* AppDef : Rt().Order(Apps))
+		for (FAppDef* AppDef : TheRuntime().Order(Apps))
 		{
 			Made->Apps.push_back(AppDef);
 			for (const FModelDef& ModelDef : AppDef->Models)
@@ -822,12 +773,38 @@ namespace Strata::Core
 		return Made;
 	}
 
+	void FDatabase::FinishMoves(bool bDone)
+	{
+		if (Moved.empty())
+		{
+			return;
+		}
+		FStoredParts Old;
+		for (const FMovedColumn& One : Moved)
+		{
+			Old.Columns.emplace_back(One.Table, bDone ? One.From : One.To);
+		}
+		Moved.clear();
+		Store->Begin(); // untested: only so that a failure leaves them all, and the wait for a table ends
+		try
+		{
+			Store->DeleteStored(Old);
+			Store->Commit();
+		}
+		catch (...) // untested: a server that fails just then; both columns are then there, and the next start copies again
+		{
+			Store->Rollback(); // untested: as above
+			throw;             // untested: as above
+		}
+		LetIdleConnectionsGo(); // untested: they may have looked at the table as it was, and plan for it once more
+	}
+
 	void FDatabase::Rebuild(const std::set<std::string>& Want)
 	{
-		Awake(); // it may have waited for days since the last change of apps
+		LiveSchemaStore();  // it may have waited for days since the last change of apps
+		FinishMoves(false); // of a change of apps that failed
 		const std::shared_ptr<FRegistry> Next = MakeRegistry(Want);
-		EnsureTables(*Store, *Next);
-		EnsureLinks(*Store, *Next);
+		EnsureTables(*Store, *Next, Moved);
 		MarkOffRecords(*Store, *Next, Off);
 		// Everything succeeded: swap. Environments already open keep the old registry.
 		for (const FAppDef* AppDef : Next->Apps)
@@ -844,15 +821,13 @@ namespace Strata::Core
 		std::set<std::string> Staying = Want; // a switched-off app stays installed
 		Staying.insert(Off.begin(), Off.end());
 		Store->SaveApps(Staying);
-		Reg = Next;
+		ModelRegistry = Next;
 		FreeServicesGone();
-		++AccessGen; // the models and the rules apps declare changed: every user's access is worked out again
+		++AccessGeneration; // the models and the rules apps declare changed: every user's access is worked out again
 		Installed = Want;
 	}
 
-	// A library's path is kept as UTF-8, whatever letters the folder or the file has: what Windows calls
-	// "the" narrow text of a path is in an alphabet of the computer's country and cannot say every name.
-	static std::filesystem::path PathFrom(const std::string& Utf8)
+	std::filesystem::path PathFrom(const std::string& Utf8)
 	{
 		return std::filesystem::path(std::u8string(Utf8.begin(), Utf8.end()));
 	}
@@ -863,8 +838,8 @@ namespace Strata::Core
 	}
 	bool IsGone(const std::string& Path)
 	{
-		std::error_code Ec;
-		return !std::filesystem::exists(PathFrom(Path), Ec);
+		std::error_code FileError;
+		return !std::filesystem::exists(PathFrom(Path), FileError);
 	}
 
 	// "postgres:<settings>", "postgres[<schema>]:<settings>", or a postgres:// address.
@@ -924,12 +899,12 @@ namespace Strata::Core
 		std::string WeakerThanHost(const std::string& Path)
 		{
 			std::ifstream In(PathFrom(Path), std::ios::binary);
-			IMAGE_DOS_HEADER Dos{};
-			IMAGE_NT_HEADERS64 Nt{};
-			In.read(reinterpret_cast<char*>(&Dos), sizeof(Dos));
-			In.seekg(Dos.e_lfanew);
-			In.read(reinterpret_cast<char*>(&Nt), sizeof(Nt));
-			if (!In || Dos.e_magic != IMAGE_DOS_SIGNATURE || Nt.Signature != IMAGE_NT_SIGNATURE || Nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) // untested (without "!In"): what could not be read is zeros, which no mark of a library is
+			IMAGE_DOS_HEADER DosHeader{};
+			IMAGE_NT_HEADERS64 NtHeaders{};
+			In.read(reinterpret_cast<char*>(&DosHeader), sizeof(DosHeader));
+			In.seekg(DosHeader.e_lfanew);
+			In.read(reinterpret_cast<char*>(&NtHeaders), sizeof(NtHeaders));
+			if (!In || DosHeader.e_magic != IMAGE_DOS_SIGNATURE || NtHeaders.Signature != IMAGE_NT_SIGNATURE || NtHeaders.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) // untested (without "!In"): what could not be read is zeros, which no mark of a library is
 			{
 				return std::string();
 			}
@@ -937,7 +912,7 @@ namespace Strata::Core
 			const auto* const Mine = reinterpret_cast<const IMAGE_NT_HEADERS64*>(Self + reinterpret_cast<const IMAGE_DOS_HEADER*>(Self)->e_lfanew);
 			std::string Out;
 			// What this program lacks itself (a build made to measure a protection) is not asked of an app.
-			for (const char* Name : ProtectionsMissing(Nt.OptionalHeader.DllCharacteristics | ~static_cast<uint32_t>(Mine->OptionalHeader.DllCharacteristics)))
+			for (const char* Name : ProtectionsMissing(NtHeaders.OptionalHeader.DllCharacteristics | ~static_cast<uint32_t>(Mine->OptionalHeader.DllCharacteristics)))
 			{
 				Out += (Out.empty() ? "" : ", ") + std::string(Name);
 			}
@@ -964,7 +939,7 @@ namespace Strata::Core
 	struct FLoaded
 	{
 		std::string Path, File, App, Version, Missing, Why; // Missing: the protections it was built without
-		void* Lib = nullptr;
+		void* Library = nullptr;
 		st_entry_fn Entry = nullptr;
 	};
 	static FLoaded LoadLibraryFile(const std::string& Path, bool bAnyway)
@@ -976,16 +951,16 @@ namespace Strata::Core
 		Out.Missing = WeakerThanHost(Path);
 		if (!Out.Missing.empty())
 		{
-			Rt().Weak[Out.File] = {Path, Out.Missing, false};
+			TheRuntime().Weak[Out.File] = {Path, Out.Missing, false};
 			if (!bAnyway)
 			{
 				Out.Why = "it was built without protections this server has (" + Out.Missing + "): build it again with strata_add_app, or choose to run it anyway";
 				return Out;
 			}
 		}
-		Out.Lib = LibOpen(Path, Out.Why);
-		Out.Entry = Out.Lib ? reinterpret_cast<st_entry_fn>(LibSymbol(Out.Lib, STRATA_ENTRY_SYMBOL)) : nullptr;
-		if (Out.Lib && !Out.Entry)
+		Out.Library = LibOpen(Path, Out.Why);
+		Out.Entry = Out.Library ? reinterpret_cast<st_entry_fn>(LibSymbol(Out.Library, STRATA_ENTRY_SYMBOL)) : nullptr;
+		if (Out.Library && !Out.Entry)
 		{
 			Out.Why = "not a Strata app (no '" STRATA_ENTRY_SYMBOL "' entry point)";
 		}
@@ -998,17 +973,17 @@ namespace Strata::Core
 	}
 
 	// A library that is refused is remembered, so a database that has the app installed can say why it is missing.
-	static bool MountLoaded(FLoaded& Given, std::string& Err)
+	static bool MountLoaded(FLoaded& Given, std::string& ErrorText)
 	{
-		FRuntime& Runtime = Rt();
-		if (!Given.Entry || !Runtime.RegisterEntry(Given.Entry, Given.Path, Given.Lib, Given.Why))
+		FRuntime& Runtime = TheRuntime();
+		if (!Given.Entry || !Runtime.RegisterEntry(Given.Entry, Given.Path, Given.Library, Given.Why))
 		{
-			if (Given.Lib)
+			if (Given.Library)
 			{
-				LibClose(Given.Lib);
+				LibClose(Given.Library);
 			}
 			Runtime.Unmounted[Given.File] = {Given.Path, Given.App, Given.Why};
-			Err = Given.Path + ": " + Given.Why;
+			ErrorText = Given.Path + ": " + Given.Why;
 			return false;
 		}
 		Runtime.Unmounted.erase(Given.File);
@@ -1020,29 +995,29 @@ namespace Strata::Core
 		return true;
 	}
 
-	bool MountLibrary(const std::string& Path, std::string& Err, bool bAnyway)
+	bool MountLibrary(const std::string& Path, std::string& ErrorText, bool bAnyway)
 	{
 		FLoaded Given = LoadLibraryFile(Path, bAnyway);
-		return MountLoaded(Given, Err);
+		return MountLoaded(Given, ErrorText);
 	}
 
-	std::vector<std::string> MountFolder(const std::string& Dir, bool bAgain, std::vector<std::string>& Errors)
+	std::vector<std::string> MountFolder(const std::string& FolderPath, bool bAgain, std::vector<std::string>& Errors)
 	{
-		FRuntime& Runtime = Rt();
+		FRuntime& Runtime = TheRuntime();
 		std::vector<std::string> Files, Mounted;
-		std::error_code Ec;
-		for (const auto& Entry : std::filesystem::directory_iterator(Dir, Ec))
+		std::error_code FileError;
+		for (const auto& Entry : std::filesystem::directory_iterator(FolderPath, FileError))
 		{
-			const std::filesystem::path Ext = Entry.path().extension();
+			const std::filesystem::path Extension = Entry.path().extension();
 			const std::string File = Utf8Of(Entry.path());
-			if ((Ext == ".dll" || Ext == ".so") && !(bAgain && Runtime.Read.count(File))) // untested (without "Ext == ".so""): there are no such files on Windows
+			if ((Extension == ".dll" || Extension == ".so") && !(bAgain && Runtime.Read.count(File))) // untested (without "Extension == ".so""): there are no such files on Windows
 			{
 				Files.push_back(File);
 			}
 		}
-		if (Ec)
+		if (FileError)
 		{
-			Errors.push_back(Dir + ": " + Ec.message());
+			Errors.push_back(FolderPath + ": " + FileError.message());
 		}
 		std::sort(Files.begin(), Files.end());
 		std::vector<FLoaded> Found;
@@ -1059,18 +1034,18 @@ namespace Strata::Core
 			const std::string* const Newest = Each.Version.empty() ? nullptr : Runtime.NewestOf(Each.App);
 			if (Newest && CompareVersions(Each.Version, *Newest) < 0)
 			{ // an older version left beside a newer one: nothing is wrong with it, and nothing is done with it
-				LibClose(Each.Lib);
+				LibClose(Each.Library);
 				Runtime.Read.insert(Each.Path);
 				continue;
 			}
-			std::string Err;
-			if (MountLoaded(Each, Err))
+			std::string ErrorText;
+			if (MountLoaded(Each, ErrorText))
 			{
 				Mounted.push_back(Each.App);
 			}
 			else
 			{
-				Errors.push_back(Err);
+				Errors.push_back(ErrorText);
 			}
 		}
 		return Mounted;
@@ -1110,52 +1085,52 @@ namespace Strata::Host
 
 	const st_host_api* Api()
 	{
-		return &Rt().Api;
+		return &TheRuntime().Api;
 	}
 
-	bool LoadApp(const std::string& Path, std::string& Err)
+	bool LoadApp(const std::string& Path, std::string& ErrorText)
 	{
-		std::unique_lock Lock(Rt().Mu);
-		return MountLibrary(Path, Err);
+		std::unique_lock Lock(TheRuntime().Mutex);
+		return MountLibrary(Path, ErrorText);
 	}
 
-	std::vector<std::string> MountDir(const std::string& Dir, std::vector<std::string>& Errors)
+	std::vector<std::string> MountDir(const std::string& FolderPath, std::vector<std::string>& Errors)
 	{
-		std::unique_lock Lock(Rt().Mu);
-		if (std::find(Rt().Folders.begin(), Rt().Folders.end(), Dir) == Rt().Folders.end())
+		std::unique_lock Lock(TheRuntime().Mutex);
+		if (std::find(TheRuntime().Folders.begin(), TheRuntime().Folders.end(), FolderPath) == TheRuntime().Folders.end())
 		{
-			Rt().Folders.push_back(Dir);
+			TheRuntime().Folders.push_back(FolderPath);
 		}
-		return MountFolder(Dir, false, Errors);
+		return MountFolder(FolderPath, false, Errors);
 	}
 
 	std::vector<std::string> LookAgain(std::vector<std::string>& Errors)
 	{
-		std::unique_lock Lock(Rt().Mu);
+		std::unique_lock Lock(TheRuntime().Mutex);
 		// What was refused and is not in the folder any more has nothing left to say.
-		std::erase_if(Rt().Unmounted, [](const auto& Each)
+		std::erase_if(TheRuntime().Unmounted, [](const auto& Each)
 		{ return IsGone(Each.second.Path); });
-		std::erase_if(Rt().Weak, [](const auto& Each)
+		std::erase_if(TheRuntime().Weak, [](const auto& Each)
 		{ return !Each.second.bRuns && IsGone(Each.second.Path); });
 		std::vector<std::string> Out;
-		for (const std::string& Dir : Rt().Folders)
+		for (const std::string& FolderPath : TheRuntime().Folders)
 		{
-			const std::vector<std::string> Found = MountFolder(Dir, true, Errors);
+			const std::vector<std::string> Found = MountFolder(FolderPath, true, Errors);
 			Out.insert(Out.end(), Found.begin(), Found.end());
 		}
 		return Out;
 	}
 
-	bool RegisterStatic(st_entry_fn Entry, std::string& Err)
+	bool RegisterStatic(st_entry_fn Entry, std::string& ErrorText)
 	{
-		std::unique_lock Lock(Rt().Mu);
-		return Rt().RegisterEntry(Entry, BuiltIn, nullptr, Err);
+		std::unique_lock Lock(TheRuntime().Mutex);
+		return TheRuntime().RegisterEntry(Entry, BuiltIn, nullptr, ErrorText);
 	}
 
 	std::vector<FAppInfo> Apps()
 	{
-		const FRuntime& Runtime = Rt();
-		std::shared_lock Lock(Rt().Mu);
+		const FRuntime& Runtime = TheRuntime();
+		std::shared_lock Lock(TheRuntime().Mutex);
 		std::vector<FAppInfo> Out;
 		for (const FAppDef& AppDef : Runtime.Apps)
 		{
@@ -1181,8 +1156,8 @@ namespace Strata::Host
 
 	std::vector<FRefused> Refused()
 	{
-		const FRuntime& Runtime = Rt();
-		std::shared_lock Lock(Rt().Mu);
+		const FRuntime& Runtime = TheRuntime();
+		std::shared_lock Lock(TheRuntime().Mutex);
 		std::vector<FRefused> Out;
 		for (const auto& [File, Refusal] : Runtime.Unmounted)
 		{
@@ -1194,8 +1169,8 @@ namespace Strata::Host
 	// The apps to set up when `Name` joins those of `Want`: with it whatever it needs. Throws FError.
 	static void AddWithNeeds(const FRuntime& Runtime, const FDatabase& Database, const std::string& Name, std::set<std::string>& Want)
 	{
-		const auto It = Runtime.ByName.find(Name);
-		if (It == Runtime.ByName.end())
+		const auto FoundEntry = Runtime.ByName.find(Name);
+		if (FoundEntry == Runtime.ByName.end())
 		{
 			throw FError("app '" + Name + "' is not mounted");
 		}
@@ -1204,15 +1179,15 @@ namespace Strata::Host
 			throw FError("app '" + Name + "' is switched off: bring it back with strata apps check --on " + Name);
 		}
 		Want.insert(Name);
-		for (const std::string& Dep : It->second->Depends)
+		for (const std::string& NeededApp : FoundEntry->second->Depends)
 		{
-			if (!Runtime.ByName.count(Dep))
+			if (!Runtime.ByName.count(NeededApp))
 			{
-				throw FError("app '" + Name + "' depends on '" + Dep + "', which is not mounted");
+				throw FError("app '" + Name + "' depends on '" + NeededApp + "', which is not mounted");
 			}
-			if (!Want.count(Dep))
+			if (!Want.count(NeededApp))
 			{
-				AddWithNeeds(Runtime, Database, Dep, Want);
+				AddWithNeeds(Runtime, Database, NeededApp, Want);
 			}
 		}
 	}
@@ -1223,7 +1198,7 @@ namespace Strata::Host
 		std::vector<FAppProblem> Built;
 		for (const std::string& Name : Apps)
 		{
-			BuildProblems(*Rt().ByName[Name], {}, Built);
+			BuildProblems(*TheRuntime().ByName[Name], {}, Built);
 		}
 		for (const FAppProblem& Found : Built)
 		{
@@ -1234,16 +1209,16 @@ namespace Strata::Host
 		}
 	}
 
-	bool Install(const std::vector<std::string>& Names, std::string& Err)
+	bool Install(const std::vector<std::string>& Names, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
-			FDatabase& Database = Runtime.Db();
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
+			FDatabase& Database = Runtime.OwningDatabase();
 			std::set<std::string> Want = Database.Installed;
 			const std::set<std::string> Before = Database.Installed;
-			const std::shared_ptr<FRegistry> ClassesBefore = Database.Reg;
+			const std::shared_ptr<FRegistry> ClassesBefore = Database.ModelRegistry;
 			for (const std::string& Name : Names)
 			{
 				AddWithNeeds(Runtime, Database, Name, Want);
@@ -1267,7 +1242,7 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
@@ -1280,8 +1255,8 @@ namespace Strata::Host
 		const auto Needs = [&](const std::string& App, const std::string& Other)
 		{
 			const auto Waits = Runtime.Newer.find(App);
-			const FAppDef& Def = *(Waits == Runtime.Newer.end() ? Runtime.ByName.at(App) : Waits->second);
-			return std::find(Def.Depends.begin(), Def.Depends.end(), Other) != Def.Depends.end();
+			const FAppDef& Definition = *(Waits == Runtime.Newer.end() ? Runtime.ByName.at(App) : Waits->second);
+			return std::find(Definition.Depends.begin(), Definition.Depends.end(), Other) != Definition.Depends.end();
 		};
 		for (size_t Had = 0; Had != Out.size();)
 		{
@@ -1298,13 +1273,13 @@ namespace Strata::Host
 		return Out;
 	}
 
-	bool Upgrade(const std::vector<std::string>& Names, std::string& Err)
+	bool Upgrade(const std::vector<std::string>& Names, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
-			FDatabase& Database = Runtime.Db();
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
+			FDatabase& Database = Runtime.OwningDatabase();
 			for (const std::string& Name : Names)
 			{
 				if (!Database.Installed.count(Name))
@@ -1328,7 +1303,7 @@ namespace Strata::Host
 				SyncApps(Database, Runtime.Order(Before), What);
 				return true;
 			}
-			const std::shared_ptr<FRegistry> ClassesBefore = Database.Reg;
+			const std::shared_ptr<FRegistry> ClassesBefore = Database.ModelRegistry;
 			try
 			{
 				std::set<std::string> Want = Before;
@@ -1357,73 +1332,9 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
-	}
-
-	std::string Translate(const std::string& Lang, const std::string& Namespace, const std::string& Key, const std::string& Source)
-	{
-		const std::string* Text = Core::TextFor(Lang, Namespace, Key, Source);
-		return Text ? *Text : Source;
-	}
-
-	std::vector<FTextInfo> ModelTexts(const std::string& App)
-	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
-		std::vector<FTextInfo> Out;
-		for (const auto& Model : Runtime.Db().Reg->Models)
-		{
-			// The model's own description belongs to the app that first declared it.
-			for (const FNode& Node : Model->Mro)
-			{
-				if (Node.Def && !Node.Def->bExtends && Node.Def->Name == Model->Name && Node.Def->App->Name == App && !Model->Description.empty())
-				{
-					Out.push_back({Model->NameS, "model", Model->Description});
-				}
-			}
-			for (const Core::FField& Field : Model->Fields)
-			{
-				if (std::find(Field.Apps.begin(), Field.Apps.end(), App) == Field.Apps.end() || Field.bInherited)
-				{
-					continue;
-				}
-				const std::string Name = NameToText(Field.Name);
-				if (!Field.Label.empty())
-				{
-					Out.push_back({Model->NameS, "field." + Name, Field.Label});
-				}
-				if (!Field.Help.empty())
-				{
-					Out.push_back({Model->NameS, "help." + Name, Field.Help});
-				}
-				for (const auto& [Value, Label] : Field.Selection)
-				{
-					Out.push_back({Model->NameS, "selection." + Name + "." + Value, Label});
-				}
-			}
-		}
-		std::vector<std::array<std::string, 3>> Screens;
-		ScreenTexts(Runtime.Db(), App, Screens);
-		for (const auto& Text : Screens)
-		{
-			Out.push_back({Text[0], Text[1], Text[2]});
-		}
-		return Out;
-	}
-
-	std::vector<std::string> Languages()
-	{
-		FRuntime& Runtime = Rt();
-		std::shared_lock Lock(Runtime.TextMu);
-		std::vector<std::string> Out;
-		for (const auto& Table : Runtime.Texts)
-		{
-			Out.push_back(Table.first);
-		}
-		std::sort(Out.begin(), Out.end());
-		return Out;
 	}
 
 	// A moment some calendar months later, on the same day of the month where there is one.
@@ -1438,7 +1349,7 @@ namespace Strata::Host
 		return FDatetimeValue{(First + std::min<int64_t>(Day.Day(), Length) - 1) * Detail::MicrosPerDay + Rest};
 	}
 
-	int RunDueJobs(std::string& Err)
+	int RunDueJobs(std::string& ErrorText)
 	{
 		std::vector<st_id> Due;
 		try
@@ -1449,7 +1360,7 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return 0;
 		}
 		int Ran = 0;
@@ -1495,7 +1406,7 @@ namespace Strata::Host
 				if (!Problem.empty())
 				{
 					Values.Set("last_error", Problem);
-					Err += (Err.empty() ? "" : "\n") + ("scheduled job '" + Name + "': " + Problem);
+					ErrorText += (ErrorText.empty() ? "" : "\n") + ("scheduled job '" + Name + "': " + Problem);
 				}
 				Base::Write(Env["ir.cron"].Browse({Id}), Values);
 				Env.Commit();
@@ -1503,7 +1414,7 @@ namespace Strata::Host
 			}
 			catch (const std::exception& Exception)
 			{
-				Err += (Err.empty() ? "" : "\n") + std::string(Exception.what());
+				ErrorText += (ErrorText.empty() ? "" : "\n") + std::string(Exception.what());
 			}
 		}
 		return Ran;
@@ -1527,12 +1438,12 @@ namespace Strata::Host
 		SyncApps(*Runtime.Database, Runtime.Order(Want), What);
 	}
 
-	bool Open(const std::string& Storage, std::string& Err)
+	bool Open(const std::string& Storage, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
 			if (Runtime.Database)
 			{
 				throw FError("the database is already open");
@@ -1576,23 +1487,23 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
 
-	bool Close(std::string& Err)
+	bool Close(std::string& ErrorText)
 	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
+		FRuntime& Runtime = TheRuntime();
+		std::unique_lock Lock(Runtime.Mutex);
 		if (!Runtime.Database)
 		{
-			Err = "the database is not open";
+			ErrorText = "the database is not open";
 			return false;
 		}
 		if (Runtime.Database->OpenEnvs > 0)
 		{
-			Err = "the database still has open environments";
+			ErrorText = "the database still has open environments";
 			return false;
 		}
 		Runtime.Database.reset();
@@ -1601,9 +1512,9 @@ namespace Strata::Host
 
 	std::vector<std::string> Installed()
 	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
-		FDatabase& Database = Runtime.Db();
+		FRuntime& Runtime = TheRuntime();
+		std::unique_lock Lock(Runtime.Mutex);
+		FDatabase& Database = Runtime.OwningDatabase();
 		std::vector<std::string> Out;
 		for (FAppDef* AppDef : Runtime.Order(Database.Installed))
 		{
@@ -1615,10 +1526,10 @@ namespace Strata::Host
 	// Many threads may open environments at once; each environment is then used by one thread at a time.
 	static FEnvPtr NewEnvFor(const FPrincipal& Who)
 	{
-		FRuntime& Runtime = Rt();
+		FRuntime& Runtime = TheRuntime();
 		Core::FEnv* Made = nullptr;
 		{
-			std::shared_lock Lock(Runtime.Mu);
+			std::shared_lock Lock(Runtime.Mutex);
 			if (Runtime.Database)
 			{
 				Made = new Core::FEnv(Runtime.Database.get());
@@ -1626,8 +1537,8 @@ namespace Strata::Host
 		}
 		if (!Made)
 		{
-			std::unique_lock Lock(Runtime.Mu); // nothing was opened yet: start the in-memory database
-			Made = new Core::FEnv(&Runtime.Db());
+			std::unique_lock Lock(Runtime.Mutex); // nothing was opened yet: start the in-memory database
+			Made = new Core::FEnv(&Runtime.OwningDatabase());
 		}
 		Made->SetWho(Who);
 		return FEnvPtr(&Made->Abi);
@@ -1650,7 +1561,7 @@ namespace Strata::Host
 	// The caller holds the runtime lock.
 	static FModelClass* ModelOrNull(const std::string& Model)
 	{
-		return Rt().Db().Reg->Get(MakePermanentName(Model));
+		return TheRuntime().OwningDatabase().ModelRegistry->Get(MakePermanentName(Model));
 	}
 
 	void SetMemoryLimit(size_t Megabytes)
@@ -1663,11 +1574,11 @@ namespace Strata::Host
 		FEnvPtr Handle = NewEnv();
 		Strata::FEnv Env(Handle.get());
 		std::vector<std::string> Names;
-		for (const auto& Model : Owner(Handle.get())->Reg->Models)
+		for (const auto& Model : Owner(Handle.get())->ModelRegistry->Models)
 		{
 			if (Model->bTransient && !Model->bAbstract && Model->CreateDateSlot >= 0)
 			{
-				Names.push_back(Model->NameS);
+				Names.push_back(Model->NameText);
 			}
 		}
 		int64_t Gone = 0;
@@ -1685,15 +1596,15 @@ namespace Strata::Host
 		return Gone;
 	}
 
-	std::vector<std::string> Mro(const std::string& Model)
+	std::vector<std::string> InheritanceOrder(const std::string& Model)
 	{
-		std::unique_lock Lock(Rt().Mu);
+		std::unique_lock Lock(TheRuntime().Mutex);
 		std::vector<std::string> Out;
-		if (FModelClass* Cls = ModelOrNull(Model))
+		if (FModelClass* ModelClass = ModelOrNull(Model))
 		{
-			for (const FNode& Node : Cls->Mro)
+			for (const FNode& Node : ModelClass->InheritanceOrder)
 			{
-				Out.push_back(Node.Cls ? Node.Cls->NameS : Node.Def->App->Name + ":" + NameToText(Node.Def->Name));
+				Out.push_back(Node.ModelClass ? Node.ModelClass->NameText : Node.Definition->App->Name + ":" + NameToText(Node.Definition->Name));
 			}
 		}
 		return Out;
@@ -1701,34 +1612,34 @@ namespace Strata::Host
 
 	std::vector<std::string> Chain(const std::string& Model, const std::string& Method)
 	{
-		std::unique_lock Lock(Rt().Mu);
-		FModelClass* Cls = ModelOrNull(Model);
-		uint32_t Mid = MethodFind(MakePermanentName(Method));
-		if (!Cls || !Mid || Mid >= Cls->ChainOwner.size())
+		std::unique_lock Lock(TheRuntime().Mutex);
+		FModelClass* ModelClass = ModelOrNull(Model);
+		uint32_t MethodNumber = MethodFind(MakePermanentName(Method));
+		if (!ModelClass || !MethodNumber || MethodNumber >= ModelClass->ChainOwner.size())
 		{
 			return {};
 		}
-		return Cls->ChainOwner[Mid];
+		return ModelClass->ChainOwner[MethodNumber];
 	}
 
 	FFieldInfo Field(const std::string& Model, const std::string& Name)
 	{
-		std::unique_lock Lock(Rt().Mu);
+		std::unique_lock Lock(TheRuntime().Mutex);
 		FFieldInfo Info;
-		FModelClass* Cls = ModelOrNull(Model);
-		int Fi = Cls ? Cls->Find(MakePermanentName(Name)) : -1;
-		if (Fi < 0)
+		FModelClass* ModelClass = ModelOrNull(Model);
+		int FieldPosition = ModelClass ? ModelClass->Find(MakePermanentName(Name)) : -1;
+		if (FieldPosition < 0)
 		{
 			return Info;
 		}
-		const Core::FField& Field = Cls->Fields[static_cast<size_t>(Fi)];
+		const Core::FField& Field = ModelClass->Fields[static_cast<size_t>(FieldPosition)];
 		Info.bFound = true;
 		Info.Type = TypeName(Field.Type);
 		Info.Label = Field.Label;
-		Info.DefaultValue = Field.bHasDefault ? Field.Def.Text() : "";
-		for (const auto& Kv : Field.Selection)
+		Info.DefaultValue = Field.bHasDefault ? Field.DefaultValue.Text() : "";
+		for (const auto& NameAndValue : Field.Selection)
 		{
-			Info.Selection += (Info.Selection.empty() ? "" : ",") + Kv.first;
+			Info.Selection += (Info.Selection.empty() ? "" : ",") + NameAndValue.first;
 		}
 		for (const auto& AppName : Field.Apps)
 		{
@@ -1744,17 +1655,17 @@ namespace Strata::Host
 			Info.Depends += (Info.Depends.empty() ? "" : ",") + Dependency;
 		}
 		Info.Comodel = NameToText(Field.Comodel);
-		Info.Relation = Field.RelTable;
-		Info.Column1 = Field.RelCol1;
-		Info.Column2 = Field.RelCol2;
+		Info.Relation = Field.RelationTableName;
+		Info.Column1 = Field.RelationColumn1;
+		Info.Column2 = Field.RelationColumn2;
 		return Info;
 	}
 
 	std::string Describe()
 	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
-		FDatabase& Database = Runtime.Db();
+		FRuntime& Runtime = TheRuntime();
+		std::unique_lock Lock(Runtime.Mutex);
+		FDatabase& Database = Runtime.OwningDatabase();
 		std::ostringstream Out;
 		Out << "installed apps:";
 		for (FAppDef* AppDef : Runtime.Order(Database.Installed))
@@ -1762,12 +1673,12 @@ namespace Strata::Host
 			Out << ' ' << AppDef->Name;
 		}
 		Out << '\n';
-		for (const auto& Model : Database.Reg->Models)
+		for (const auto& Model : Database.ModelRegistry->Models)
 		{
-			Out << "\nmodel " << Model->NameS << (Model->bAbstract ? " (abstract)" : "  table " + Model->Table) << "\n  order:";
-			for (const FNode& Node : Model->Mro)
+			Out << "\nmodel " << Model->NameText << (Model->bAbstract ? " (abstract)" : "  table " + Model->Table) << "\n  order:";
+			for (const FNode& Node : Model->InheritanceOrder)
 			{
-				Out << ' ' << (Node.Cls ? Node.Cls->NameS : "[" + Node.Def->App->Name + "]");
+				Out << ' ' << (Node.ModelClass ? Node.ModelClass->NameText : "[" + Node.Definition->App->Name + "]");
 			}
 			Out << '\n';
 			for (const Core::FField& Field : Model->Fields)
@@ -1783,7 +1694,7 @@ namespace Strata::Host
 				}
 				if (Field.bHasDefault)
 				{
-					Out << ", default " << Field.Def.Text();
+					Out << ", default " << Field.DefaultValue.Text();
 				}
 				if (Field.Computed())
 				{

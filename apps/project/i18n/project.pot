@@ -4,6 +4,11 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
+#: app.json
+msgctxt "app.project,summary"
+msgid "Projects, their tasks and the stages they go through"
+msgstr ""
+
 #: Project.h
 msgctxt "Project,RuleCompany"
 msgid "Projects of the companies the user works in, and those of none"
@@ -317,6 +322,26 @@ msgstr ""
 #: model project.task
 msgctxt "project.task,field.partner_id"
 msgid "Customer"
+msgstr ""
+
+#: model project.task
+msgctxt "project.task,field.about_id"
+msgid "About"
+msgstr ""
+
+#: model project.task
+msgctxt "project.task,help.about_id"
+msgid "What the task is about: a contact or a project."
+msgstr ""
+
+#: model project.task
+msgctxt "project.task,selection.about_id.res.partner"
+msgid "Contact"
+msgstr ""
+
+#: model project.task
+msgctxt "project.task,selection.about_id.project.project"
+msgid "Project"
 msgstr ""
 
 #: model project.task

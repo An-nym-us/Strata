@@ -9,7 +9,7 @@ import { api } from '../api.js'
 import { isMany, isNumber } from '../format.js'
 import { formatNumber } from '../moments.js'
 import { attempt, loadViews } from '../store.js'
-import { listColumns } from '../views.js'
+import { listColumns, rowNames } from '../views.js'
 
 const SHOWN = 200 // lines read at once; a record with more shows how many are left out
 
@@ -22,6 +22,7 @@ export default {
     const form = inject('form')
     const name = props.field.name
     const state = reactive({ columns: [], fields: {}, editable: false, ready: false, hiddenCount: 0, may: {} })
+    let arch = null // the list its columns come from
     const lines = computed(() => (form.lines[name] || []).filter((line) => !line.removed))
     // Lines are typed in place only by someone who may change records of their model.
     const canEdit = computed(() => state.editable && !props.readonly && state.may.write === true)
@@ -30,7 +31,7 @@ export default {
       attempt(async () => {
         const inner = props.node.children.find((child) => child.tag === 'list' || child.tag === 'tree')
         const screens = await loadViews(props.field.model, [[false, 'list']])
-        const arch = inner || screens.list
+        arch = inner || screens.list
         state.fields = screens.fields
         state.may = screens.may
         // The column that points back at this record says nothing here.
@@ -39,7 +40,7 @@ export default {
         form.lineFields[name] = screens.fields
         if (!form.lines[name]) {
           const ids = form.values[name] || []
-          const names = state.columns.map((column) => column.name)
+          const names = rowNames(arch, screens.fields)
           const got = ids.length ? await api.model(props.field.model, 'read', { ids: ids.slice(0, SHOWN), fields: names }) : { records: [] }
           form.lines[name] = got.records.map((record) => ({ key: nextKey++, id: record.id, values: record, original: { ...record }, removed: false }))
           state.hiddenCount = Math.max(0, ids.length - SHOWN)
@@ -52,8 +53,8 @@ export default {
       attempt(async () => {
         const defaults = (await api.model(props.field.model, 'default_get', {})).values || {}
         const values = {}
-        for (const column of state.columns) {
-          values[column.name] = column.name in defaults ? defaults[column.name] : null
+        for (const one of rowNames(arch, state.fields)) {
+          values[one] = one in defaults ? defaults[one] : null
         }
         form.lines[name].push({ key: nextKey++, id: 0, values, original: {}, removed: false })
         form.touched += 1

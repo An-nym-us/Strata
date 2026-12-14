@@ -1,0 +1,50 @@
+# Texts of the app 'loyalty'. Written by `strata gather`.
+# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: app.json
+msgctxt "app.loyalty,summary"
+msgid "Loyalty cards"
+msgstr ""
+
+#: Loyalty.cpp
+msgctxt "Loyalty,RuleOwn"
+msgid "Cards the user handed out"
+msgstr ""
+
+#: Loyalty.cpp
+msgctxt "Loyalty,RuleAll"
+msgid "Every card"
+msgstr ""
+
+#: model loyalty.card
+msgctxt "loyalty.card,model"
+msgid "Loyalty card"
+msgstr ""
+
+#: model loyalty.card
+msgctxt "loyalty.card,field.partner_id"
+msgid "Partner"
+msgstr ""
+
+#: model loyalty.card
+msgctxt "loyalty.card,field.points"
+msgid "Points"
+msgstr ""
+
+#: model loyalty.card
+msgctxt "loyalty.card,field.label"
+msgid "Label"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,loyalty.action_cards"
+msgid "Loyalty Cards"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,loyalty.menu_cards"
+msgid "Loyalty Cards"
+msgstr ""

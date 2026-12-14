@@ -80,15 +80,15 @@ namespace
 				Lines.insert("shown   a part of " + IdOf(Env, View) + " to [" + (*At)[1].str() + "]");
 			}
 		}
-		for (const auto& Model : Core::Owner(Env.Raw())->Reg->Models)
+		for (const auto& Model : Core::Owner(Env.Raw())->ModelRegistry->Models)
 		{
 			for (const Core::FField& Field : Model->Fields)
 			{ // whatever else is kept for roles: menus now, any model that gets such a field later
-				if (Model->bAbstract || Model->NameS == "res.groups" || Model->NameS == "res.users" || Model->NameS == "ir.rule" || Field.Type != ST_F_MANY2MANY || Field.bInherited || Core::NameToText(Field.Comodel) != "res.groups")
+				if (Model->bAbstract || Model->NameText == "res.groups" || Model->NameText == "res.users" || Model->NameText == "ir.rule" || Field.Type != ST_F_MANY2MANY || Field.bInherited || Core::NameToText(Field.Comodel) != "res.groups")
 				{
 					continue;
 				}
-				for (const FRecordset Row : Every(Env, Model->NameS.c_str()))
+				for (const FRecordset Row : Every(Env, Model->NameText.c_str()))
 				{
 					const FRecordset Roles = Row.Related(Core::NameToText(Field.Name));
 					if (!Roles.IsEmpty())
@@ -99,11 +99,11 @@ namespace
 			}
 			if (!Model->bAbstract && Model->bByCode)
 			{
-				Lines.insert("model   " + Model->NameS + " is written by its own methods alone, whatever the rights say");
+				Lines.insert("model   " + Model->NameText + " is written by its own methods alone, whatever the rights say");
 			}
 			if (!Model->bAbstract && Model->Through)
 			{
-				Lines.insert("model   " + Model->NameS + " is for whoever may open, or change, the record in its " + Core::NameToText(Model->Through));
+				Lines.insert("model   " + Model->NameText + " is for whoever may open, or change, the record in its " + Core::NameToText(Model->Through));
 			}
 			for (const Core::FField& Field : Model->Fields)
 			{
@@ -115,7 +115,7 @@ namespace
 				const bool bSecret = (Field.Flags & ST_FF_SECRET) != 0;
 				if ((bSecret || !Roles.empty()) && !Field.bInherited)
 				{
-					Lines.insert("field   " + Model->NameS + "." + Core::NameToText(Field.Name) + (bSecret ? " is never sent" : " for [" + Roles + "]"));
+					Lines.insert("field   " + Model->NameText + "." + Core::NameToText(Field.Name) + (bSecret ? " is never sent" : " for [" + Roles + "]"));
 				}
 			}
 		}
@@ -131,10 +131,10 @@ namespace
 	// a database in use would lose.
 	std::string StoredText(FEnv& Env)
 	{
-		static const std::map<uint32_t, const char*> Types{{ST_F_BOOL, "boolean"}, {ST_F_INT, "integer"}, {ST_F_FLOAT, "float"}, {ST_F_CHAR, "char"}, {ST_F_TEXT, "text"}, {ST_F_SELECTION, "selection"}, {ST_F_MANY2ONE, "link"}, {ST_F_MANY2MANY, "links"}, {ST_F_DATE, "date"}, {ST_F_DATETIME, "datetime"}, {ST_F_MONETARY, "monetary"}, {ST_F_HTML, "html"}, {ST_F_BINARY, "binary"}, {ST_F_JSON, "json"}};
+		static const std::map<uint32_t, const char*> Types{{ST_F_BOOL, "boolean"}, {ST_F_INT, "integer"}, {ST_F_FLOAT, "float"}, {ST_F_CHAR, "char"}, {ST_F_TEXT, "text"}, {ST_F_SELECTION, "selection"}, {ST_F_MANY2ONE, "link"}, {ST_F_MANY2MANY, "links"}, {ST_F_DATE, "date"}, {ST_F_DATETIME, "datetime"}, {ST_F_MONETARY, "monetary"}, {ST_F_HTML, "html"}, {ST_F_BINARY, "binary"}, {ST_F_JSON, "json"}, {ST_F_REFERENCE, "reference"}};
 		static const std::map<uint32_t, const char*> Gone{{ST_OD_CASCADE, "goes with it"}, {ST_OD_RESTRICT, "keeps it from being deleted"}, {ST_OD_SET_NULL, "is cleared"}};
 		std::set<std::string> Lines;
-		for (const auto& Model : Core::Owner(Env.Raw())->Reg->Models)
+		for (const auto& Model : Core::Owner(Env.Raw())->ModelRegistry->Models)
 		{
 			for (const Core::FField& Field : Model->Fields)
 			{
@@ -142,10 +142,10 @@ namespace
 				{
 					continue;
 				}
-				std::string Line = Model->NameS + "." + Core::NameToText(Field.Name) + " " + Types.at(Field.Type);
+				std::string Line = Model->NameText + "." + Core::NameToText(Field.Name) + " " + Types.at(Field.Type);
 				if (Field.Type == ST_F_MANY2MANY)
 				{
-					Line += " to " + Core::NameToText(Field.Comodel) + " in " + Field.RelTable + "(" + Field.RelCol1 + ", " + Field.RelCol2 + ")";
+					Line += " to " + Core::NameToText(Field.Comodel) + " in " + Field.RelationTableName + "(" + Field.RelationColumn1 + ", " + Field.RelationColumn2 + ")";
 				}
 				else
 				{
@@ -153,6 +153,7 @@ namespace
 					Line += Field.Size ? " of " + std::to_string(Field.Size) : "";
 					Line += Field.Required() ? ", required" : "";
 					Line += Field.bIndex ? ", indexed" : "";
+					Line += Field.bTextIndex ? ", any part of it indexed" : "";
 				}
 				for (const auto& [Value, Label] : Field.Selection)
 				{
@@ -162,7 +163,7 @@ namespace
 			}
 			for (const Core::FModelClass::FRule& Rule : Model->Rules)
 			{
-				Lines.insert(Model->NameS + " keeps the rule " + Rule.Store.Name);
+				Lines.insert(Model->NameText + " keeps the rule " + Rule.Store.Name);
 			}
 		}
 		std::string Out;

@@ -4,9 +4,10 @@
 // and external ids that apps ship, the rows Strata keeps of models and apps, and the
 // roles the system user holds. Then what a user may do: the roles they hold (has_group),
 // the rights those give on a model with allow, remove and forbid (check_access), the
-// sentence of a record rule in the reader's language, and a rule's conditions written as
-// Odoo's domain_force text.
-#include "Core.h"
+// sentence of a record rule in the reader's language.
+#include "AccessParts.h"
+#include "Agents.h"
+#include "EnvParts.h"
 
 #include <Strata/BaseModels.h>
 
@@ -30,32 +31,14 @@ namespace Strata::Core
 		TMethod<void()> CheckAccessRows{"_check_access_rows"};           // ir.model.access: the roles of its rows
 		TMethod<void()> CheckRuleRoles{"_check_rule_roles"};             // ir.rule: the roles it is switched on for
 		TMethod<void()> ComputeAccessSummary{"_compute_access_summary"}; // res.groups: what the role may do, to show
+		TMethod<void()> CheckLimits{"_check_limits"};                    // res.groups.limit: it names a company, and no role that manages users
 		TMethod<void()> CheckAdministrator{"_check_administrator"};      // res.users, res.groups: somebody is left who administers
 
-		// One thing a role can allow, remove or forbid: an operation on a model (by its
-		// ir.model id), or a record rule (Operation 0, by its ir.rule id).
-		struct FItem
-		{
-			st_id Target = 0;
-			const char* Operation = nullptr;
-			auto operator<=>(const FItem&) const = default;
-		};
-
-		constexpr std::pair<const char*, const char*> Operations[] = {{"perm_read", "read"}, {"perm_write", "write"}, {"perm_create", "create"}, {"perm_unlink", "unlink"}};
-
-		// The access rows in force: an archived row gives and takes nothing (Odoo reads only active
-		// ones), also when the context asks searches for archived records (active_test false).
-		const FDomain& InForce()
-		{
-			static const FDomain Active{{"active", ST_EQ, true}};
-			return Active;
-		}
-
 		// What one role says itself, by mode ("allow", "remove", "forbid").
-		std::map<std::string, std::set<FItem>> OwnItems(const Strata::FEnv& Env, st_id Role)
+		std::map<std::string, std::set<FItem>> WhatRoleItselfSays(const Strata::FEnv& Env, st_id Role)
 		{
 			std::map<std::string, std::set<FItem>> Out;
-			const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain::All({InForce(), FDomain{{"group_id", ST_EQ, FValue::Ref(Role)}}}));
+			const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain::All({ActiveAccessRows(), FDomain{{"group_id", ST_EQ, FValue::Ref(Role)}}}));
 			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 			{
 				const FRecordset Row = Rows[Index];
@@ -124,15 +107,32 @@ namespace Strata::Core
 			return Found;
 		}
 
+		// Refuses a line of res.groups.limit that says nothing: one without companies, or for a role its person was not given.
+		void RequireLimitMeans(const FRecordset& Line)
+		{
+			const FRecordset Role = Line.Related("group_id"), Person = Line.Related("user_id");
+			if (Line.Related("company_ids").IsEmpty())
+			{
+				throw FError(NSLOCTEXT("Access", "LimitWhere", "Say in which companies the role counts, or take the line away: without it the role counts in all of them."));
+			}
+			const std::vector<st_id> Given = Person.Related("group_ids").Ids();
+			if (std::find(Given.begin(), Given.end(), Role.Id()) == Given.end())
+			{ // it may come with another role, which would go on giving it everywhere
+				throw FError(FLocText::Format(NSLOCTEXT("Access", "LimitNotGiven", "{0} was not given the role '{1}' itself, so this line would limit nothing: limit the role it comes with, or give it first."), std::string(Base::DisplayName(Person)), std::string(Base::DisplayName(Role))));
+			}
+		}
+
 		// Refuses any of these roles that would be built on itself, that allows and removes one
 		// thing, or that allows or removes what a role it is built on forbids. A forbid of the role
 		// itself next to its own allow is let be: the forbid wins anyway.
-		void CheckSaved(const Strata::FEnv& Env, const std::vector<st_id>& Roles)
+		// Everything of every role is looked at, also what whoever saves one may not see.
+		void CheckSaved(const Strata::FEnv& Asked, const std::vector<st_id>& Roles)
 		{
+			const Strata::FEnv Env = Asked.Sudo();
 			for (const st_id Role : Roles)
 			{
 				const std::vector<st_id> Bases = BasesOf(Env, Role);
-				std::map<std::string, std::set<FItem>> Own = OwnItems(Env, Role);
+				std::map<std::string, std::set<FItem>> Own = WhatRoleItselfSays(Env, Role);
 				for (const FItem& Item : Own["allow"])
 				{
 					if (Own["remove"].count(Item))
@@ -142,7 +142,7 @@ namespace Strata::Core
 				}
 				for (const st_id Base : Bases)
 				{
-					const std::set<FItem> Forbidden = OwnItems(Env, Base)["forbid"];
+					const std::set<FItem> Forbidden = WhatRoleItselfSays(Env, Base)["forbid"];
 					for (const char* Mode : {"allow", "remove"})
 					{
 						for (const FItem& Item : Own[Mode])
@@ -166,7 +166,7 @@ namespace Strata::Core
 			std::set<st_id> Seen(Roles.begin(), Roles.end());
 			for (size_t At = 0; At < Found.size(); ++At)
 			{
-				for (const st_id Above : Env["res.groups"].Browse({Found[At]}).Related("implied_by_ids").Ids())
+				for (const st_id Above : Env.Sudo()["res.groups"].Browse({Found[At]}).Related("implied_by_ids").Ids())
 				{
 					if (Seen.insert(Above).second)
 					{
@@ -195,14 +195,14 @@ namespace Strata::Core
 		// Whether `Module` is the name of an app installed in the database these records are in.
 		bool IsInstalledApp(const FRecordset& Records, std::string_view Module)
 		{
-			const std::vector<const FAppDef*>& Apps = HostEnv(Records)->Reg->Apps;
+			const std::vector<const FAppDef*>& Apps = HostEnv(Records)->ModelRegistry->Apps;
 			return std::any_of(Apps.begin(), Apps.end(), [&](const FAppDef* App)
 			{ return App->Name == Module; });
 		}
 
 		// The installed app whose files or code made this record (its external id's module), or "".
 		// Only the system writes those ids (RequireNotAppIds), so this cannot be faked from outside.
-		std::string OwnerApp(const FRecordset& Record)
+		std::string AppThatMadeRecord(const FRecordset& Record)
 		{
 			const FRecordset Ids = Base::Search(Record.Env().Sudo()["ir.model.data"], FDomain{{"model", ST_EQ, Record.Model()}, {"res_id", ST_EQ, static_cast<int64_t>(Record.Id())}});
 			for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
@@ -273,17 +273,17 @@ namespace Strata::Core
 		}
 
 		// Refuses, unless the environment is the system's, to change a role an app ships in
-		// any way but its users, or its access rows at all: the app's files say what such a
+		// any way but its users and how long their logins last, or its access rows at all: the app's files say what such a
 		// role may do, and say it again at every upgrade. A role built on it is the way to change that.
-		void RequireOwnRoles(const FRecordset& Roles, bool bOnlyUsers)
+		void RequireOwnRoles(const FRecordset& Roles, bool bOnlyPeople)
 		{
-			if (IsSuperuser(Roles.RawEnv()) || bOnlyUsers)
+			if (IsSuperuser(Roles.RawEnv()) || bOnlyPeople)
 			{
 				return;
 			}
 			for (uint32_t Index = 0; Index < Roles.Num(); ++Index)
 			{
-				const std::string App = OwnerApp(Roles[Index]);
+				const std::string App = AppThatMadeRecord(Roles[Index]);
 				if (!App.empty())
 				{
 					throw FError("role '" + std::string(Roles[Index].Get("name").AsStr()) + "' comes with the app '" + App +
@@ -301,7 +301,7 @@ namespace Strata::Core
 			}
 			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 			{
-				const std::string App = OwnerApp(Rows[Index]);
+				const std::string App = AppThatMadeRecord(Rows[Index]);
 				if (!App.empty())
 				{
 					throw FError("access row '" + std::string(Rows[Index].Get("name").AsStr()) + "' comes with the app '" + App +
@@ -324,7 +324,7 @@ namespace Strata::Core
 			}
 			for (uint32_t Index = 0; Index < Changed.Num(); ++Index)
 			{
-				const std::string App = OwnerApp(Changed[Index]);
+				const std::string App = AppThatMadeRecord(Changed[Index]);
 				if (!App.empty())
 				{
 					throw FError("role '" + std::string(Changed[Index].Get("name").AsStr()) + "' comes with the app '" + App +
@@ -427,99 +427,88 @@ namespace Strata::Core
 				}
 			}
 		}
+	} // namespace
 
-		// What one role allows and forbids, with the roles it is built on:
-		//   Allow = (what its bases allow) - what it removes itself + what it allows itself
-		//   Forbid = what its bases forbid + what it forbids itself (never taken away)
-		// so a remove holds for the role and those built on it, and a forbid for every role built on it.
-		struct FRoleRights
+	const FRoleRights& RoleRights(const Strata::FEnv& SystemEnv, st_id Role, std::map<st_id, FRoleRights>& Memo, std::set<st_id>& Busy)
+	{
+		if (const auto Known = Memo.find(Role); Known != Memo.end())
 		{
-			std::set<FItem> Allow, Forbid;
-		};
-		const FRoleRights& RoleRights(const Strata::FEnv& Su, st_id Role, std::map<st_id, FRoleRights>& Memo, std::set<st_id>& Busy)
-		{
-			if (const auto Known = Memo.find(Role); Known != Memo.end())
-			{
-				return Known->second;
-			}
-			if (!Busy.insert(Role).second)
-			{
-				throw FError("role " + RoleName(Su, Role) + " is built on itself");
-			}
-			FRoleRights Out;
-			for (const st_id Base : Su["res.groups"].Browse({Role}).Related("implied_ids").Ids())
-			{
-				const FRoleRights& Got = RoleRights(Su, Base, Memo, Busy);
-				Out.Allow.insert(Got.Allow.begin(), Got.Allow.end());
-				Out.Forbid.insert(Got.Forbid.begin(), Got.Forbid.end());
-			}
-			std::map<std::string, std::set<FItem>> Own = OwnItems(Su, Role);
-			for (const FItem& Item : Own["remove"])
-			{
-				Out.Allow.erase(Item);
-			}
-			Out.Allow.insert(Own["allow"].begin(), Own["allow"].end());
-			Out.Forbid.insert(Own["forbid"].begin(), Own["forbid"].end());
-			Busy.erase(Role);
-			return Memo[Role] = std::move(Out);
+			return Known->second;
 		}
-
-		// The roles a user holds as stored (group_ids), each with every role it is built on: what
-		// membership means for has_group. A remove does not take membership away.
-		std::set<st_id> MemberOf(const Strata::FEnv& Su, st_id Uid)
+		if (!Busy.insert(Role).second)
 		{
-			std::set<st_id> Roles;
-			if (Uid <= 0)
-			{
-				return Roles;
-			}
-			for (const st_id Held : Su["res.users"].Browse({Uid}).Related("group_ids").Ids())
-			{
-				Roles.insert(Held);
-				for (const st_id Base : BasesOf(Su, Held))
-				{
-					Roles.insert(Base);
-				}
-			}
-			return Roles;
+			throw FError("role " + RoleName(SystemEnv, Role) + " is built on itself");
 		}
+		FRoleRights Out;
+		for (const st_id Base : SystemEnv["res.groups"].Browse({Role}).Related("implied_ids").Ids())
+		{
+			const FRoleRights& Got = RoleRights(SystemEnv, Base, Memo, Busy);
+			Out.Allow.insert(Got.Allow.begin(), Got.Allow.end());
+			Out.Forbid.insert(Got.Forbid.begin(), Got.Forbid.end());
+		}
+		std::map<std::string, std::set<FItem>> Own = WhatRoleItselfSays(SystemEnv, Role);
+		for (const FItem& Item : Own["remove"])
+		{
+			Out.Allow.erase(Item);
+		}
+		Out.Allow.insert(Own["allow"].begin(), Own["allow"].end());
+		Out.Forbid.insert(Own["forbid"].begin(), Own["forbid"].end());
+		Busy.erase(Role);
+		return Memo[Role] = std::move(Out);
+	}
 
-		// Whether a write names only the role's users.
-		bool OnlyUsers(const FVals& Vals)
+	std::set<st_id> WithBases(const Strata::FEnv& SystemEnv, const std::vector<st_id>& Held)
+	{
+		std::set<st_id> Roles(Held.begin(), Held.end());
+		for (const st_id Role : Held)
+		{
+			const std::vector<st_id> Bases = BasesOf(SystemEnv, Role);
+			Roles.insert(Bases.begin(), Bases.end());
+		}
+		return Roles;
+	}
+
+	namespace
+	{
+		// Whether a write says nothing of what a role may do: only who holds it, and for how many days they stay logged in.
+		bool OnlyPeople(const FVals& Vals)
 		{
 			const auto* Given = reinterpret_cast<const FValsObj*>(Vals.Raw());
 			return Given && std::all_of(Given->Items.begin(), Given->Items.end(), [](const auto& Item)
-			{ return NameToText(Item.first) == "user_ids"; });
+			{
+				const std::string Name = NameToText(Item.first);
+				return Name == "user_ids" || Name == "session_days";
+			});
 		}
 	} // namespace
 
-	bool RoleOnlyAdds(const Strata::FEnv& Su, st_id Role)
+	bool RoleOnlyAdds(const Strata::FEnv& SystemEnv, st_id Role)
 	{
-		std::vector<st_id> All = BasesOf(Su, Role);
+		std::vector<st_id> All = BasesOf(SystemEnv, Role);
 		All.push_back(Role);
 		const FDomain Taking = FDomain{{"share", ST_EQ, true}} || FDomain{{"forbid_rule_ids", ST_NE, FValue()}} || FDomain{{"remove_rule_ids", ST_NE, FValue()}};
-		const bool bRows = !Base::Search(Su["ir.model.access"], FDomain{{"group_id", ST_IN, FValue::Ids(All)}, {"mode", ST_NE, "allow"}}).IsEmpty();
-		return !bRows && Base::Search(Su["res.groups"], FDomain{{"id", ST_IN, FValue::Ids(All)}} && Taking).IsEmpty();
+		const bool bRows = !Base::Search(SystemEnv["ir.model.access"], FDomain{{"group_id", ST_IN, FValue::Ids(All)}, {"mode", ST_NE, "allow"}}).IsEmpty();
+		return !bRows && Base::Search(SystemEnv["res.groups"], FDomain{{"id", ST_IN, FValue::Ids(All)}} && Taking).IsEmpty();
 	}
 
 	std::string RuleSentence(FEnv* Env, st_id Rule)
 	{
-		const Strata::FEnv Su(&Env->SudoAbi);
-		const FRecordset Row = Su["ir.rule"].Browse({Rule}).Exists();
+		const Strata::FEnv SystemEnv(&Env->SudoAbi);
+		const FRecordset Row = SystemEnv["ir.rule"].Browse({Rule}).Exists();
 		std::string Stored = Row.IsEmpty() ? std::string() : std::string(Row.Get("name").AsStr());
-		const FRecordset Id = Base::Search(Su["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"res_id", ST_EQ, static_cast<int64_t>(Rule)}});
+		const FRecordset Id = Base::Search(SystemEnv["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}, {"res_id", ST_EQ, static_cast<int64_t>(Rule)}});
 		if (Id.IsEmpty() || GLang.empty())
 		{
 			return Stored;
 		}
 		const std::string App(Id[0].Get("module").AsStr()), Key(Id[0].Get("name").AsStr());
-		for (const FAppDef* Def : Env->Reg->Apps)
+		for (const FAppDef* Definition : Env->ModelRegistry->Apps)
 		{
-			if (Def->Name != App)
+			if (Definition->Name != App)
 			{
 				continue;
 			}
-			for (const FModelDef& Model : Def->Models)
+			for (const FModelDef& Model : Definition->Models)
 			{
 				for (const FRecordRuleDef& Declared : Model.RecordRules)
 				{
@@ -536,42 +525,40 @@ namespace Strata::Core
 		return Stored;
 	}
 
-	namespace
+	// Odoo's groups list read against the roles someone holds: "a,b,!c" lets through whoever
+	// holds a or b and does not hold c, and "!c" alone everyone but c's holders. A role no
+	// installed app has is held by nobody, and an empty list lets nobody through.
+	bool PassesRoles(const Strata::FEnv& SystemEnv, const std::set<st_id>& Held, const std::vector<std::string>& Named)
 	{
-		// Odoo's groups list read against the roles someone holds: "a,b,!c" lets through whoever
-		// holds a or b and does not hold c, and "!c" alone everyone but c's holders. A role no
-		// installed app has is held by nobody, and an empty list lets nobody through.
-		bool PassesRoles(const Strata::FEnv& Su, const std::set<st_id>& Held, const std::vector<std::string>& Named)
+		bool bAsksForOne = false;
+		bool bHoldsOne = false;
+		for (const std::string& Entry : Named)
 		{
-			bool bAsksForOne = false;
-			bool bHoldsOne = false;
-			for (const std::string& Entry : Named)
+			const bool bNot = Entry.front() == '!';
+			const std::string Name = Entry.substr(bNot ? 1 : 0);
+			const std::optional<bool> bSwitch = SwitchFor(Owner(SystemEnv.Raw()), Name);
+			const FRecordset Role = bSwitch ? FRecordset() : SystemEnv.Ref(Name, false);
+			const bool bHolds = bSwitch ? *bSwitch : !Role.IsEmpty() && Role.Model() == "res.groups" && Held.count(Role.Id()) > 0;
+			if (bNot && bHolds)
 			{
-				const bool bNot = Entry.front() == '!';
-				const std::string Name = Entry.substr(bNot ? 1 : 0);
-				const std::optional<bool> bSwitch = SwitchFor(Owner(Su.Raw()), Name);
-				const FRecordset Role = bSwitch ? FRecordset() : Su.Ref(Name, false);
-				const bool bHolds = bSwitch ? *bSwitch : !Role.IsEmpty() && Role.Model() == "res.groups" && Held.count(Role.Id()) > 0;
-				if (bNot && bHolds)
-				{
-					return false;
-				}
-				bAsksForOne = bAsksForOne || !bNot;
-				bHoldsOne = bHoldsOne || bHolds; // of one asked for: holding one named with "!" has answered already
+				return false;
 			}
-			return !Named.empty() && (bHoldsOne || !bAsksForOne);
+			bAsksForOne = bAsksForOne || !bNot;
+			bHoldsOne = bHoldsOne || bHolds; // of one asked for: holding one named with "!" has answered already
 		}
-	} // namespace
+		return !Named.empty() && (bHoldsOne || !bAsksForOne);
+	}
 
 	bool HoldsAny(FEnv* Env, const std::vector<st_id>& Roles)
 	{
-		if (Env->bSu)
+		if (Env->bAsSystem)
 		{
 			return true;
 		}
-		const std::set<st_id>& Held = PlanOf(Env).Roles;
-		return std::any_of(Roles.begin(), Roles.end(), [&](st_id Role)
-		{ return Held.count(Role) > 0; });
+		// A role that counts in one company worked in is enough: what it opens is checked record by record.
+		return !HoldsAtWork(Env, [&](const FRights& Rights)
+		{ return std::none_of(Roles.begin(), Roles.end(), [&](st_id Role)
+		  { return Rights.Roles.count(Role) > 0; }); });
 	}
 
 	namespace
@@ -584,9 +571,9 @@ namespace Strata::Core
 		}
 	} // namespace
 
-	bool Allowed(FEnv* Env, const FModelClass* Model, uint32_t Perm)
+	bool IsOperationAllowed(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
-		if (Env->bSu)
+		if (Env->bAsSystem)
 		{
 			return true;
 		}
@@ -594,31 +581,59 @@ namespace Strata::Core
 		{
 			Perm &= ST_PERM_READ; // the rest is for code, under sudo
 		}
+		if (Env->Who.Agent)
+		{ // an AI agent: what its person did not tick is not there for it, whatever they may do themselves
+			Perm &= AgentMay(*Env->Who.Agent, Model);
+		}
 		if (const FField* Link = Model->ThroughLink())
 		{
-			return Allowed(Env, Link->Co, ThroughPerm(Perm));
+			return IsOperationAllowed(Env, Link->LinkedModel, ThroughPerm(Perm));
 		}
+		const auto Allows = [&](const FRights& Rights)
+		{ return (Rights.Allow[Model->Abi.index] & ~Rights.Forbid[Model->Abi.index] & Perm) != 0; };
 		const FAccessPlan& Plan = PlanOf(Env);
-		return (Plan.Allow[Model->Abi.index] & ~Plan.Forbid[Model->Abi.index] & Perm) != 0;
+		if (!Plan.InCompany.empty() && IsOfCompanies(Plan, Model))
+		{ // in one company worked in is enough: RuleTerms holds each record to the rights in its own
+			return !HoldsAtWork(Env, [&](const FRights& Rights)
+			{ return !Allows(Rights); });
+		}
+		return HoldsAtWork(Env, Allows);
 	}
 
 	bool HoldsNamed(FEnv* Env, const std::vector<std::string>& Roles)
 	{
-		if (Env->bSu)
+		if (Env->bAsSystem)
 		{
 			return true;
 		}
-		return PassesRoles(Strata::FEnv(&Env->SudoAbi), PlanOf(Env).Roles, Roles);
+		return HoldsAtWork(Env, [&](const FRights& Rights)
+		{ return PassesRoles(Strata::FEnv(&Env->SudoAbi), Rights.Roles, Roles); });
 	}
 
 	bool KnowsModel(FEnv* Env, const FModelClass* Model)
 	{
-		return Allowed(Env, Model, ST_PERM_ALL);
+		return IsOperationAllowed(Env, Model, ST_PERM_ALL);
+	}
+
+	// Whether an AI agent may read every record a related field goes through. A person is shown the field whatever they
+	// may read; of an agent its person said which records it may touch.
+	static bool IsPathTicked(FEnv* Env, const FModelClass* Model, const FField& Field)
+	{
+		for (const st_name Step : Field.Related)
+		{
+			if (!IsOperationAllowed(Env, Model, ST_PERM_READ))
+			{
+				return false;
+			}
+			const FModelClass* const Next = Model->Fields[static_cast<size_t>(Model->Find(Step))].LinkedModel;
+			Model = Next ? Next : Model; // the last step leads nowhere
+		}
+		return true;
 	}
 
 	bool FieldShown(FEnv* Env, const FModelClass* Model, const FField& Field)
 	{
-		if (Env->bSu)
+		if (Env->bAsSystem)
 		{
 			return true;
 		}
@@ -626,16 +641,24 @@ namespace Strata::Core
 		{
 			return false;
 		}
-		if (IsMany(Field.Type) && Field.Co && !Allowed(Env, Field.Co, ST_PERM_READ))
+		if (IsMany(Field.Type) && Field.LinkedModel && !IsOperationAllowed(Env, Field.LinkedModel, ST_PERM_READ))
 		{
 			return false; // a list of records the user may read none of: there is nothing in it for them
+		}
+		if (Env->Who.Agent && !IsPathTicked(Env, Model, Field))
+		{
+			return false;
 		}
 		if (Field.Groups.empty())
 		{
 			return true;
 		}
-		const std::vector<uint8_t>& Hidden = PlanOf(Env).Hidden[Model->Abi.index];
-		return Field.Slot >= Hidden.size() || !Hidden[Field.Slot];
+		const auto Shows = [&](const FRights& Rights)
+		{
+			const std::vector<uint8_t>& Hidden = Rights.Hidden[Model->Abi.index];
+			return Field.Slot >= Hidden.size() || !Hidden[Field.Slot];
+		};
+		return HoldsAtWork(Env, Shows, true);
 	}
 
 	bool HasGroup(FEnv* Env, std::string_view Xmlid)
@@ -645,204 +668,35 @@ namespace Strata::Core
 			return *bSwitch;
 		}
 		// speed: walks the user's roles through the cache at every call; the plan could hold the set.
-		const Strata::FEnv Su(&Env->SudoAbi);
-		const FRecordset Role = Su.Ref(Xmlid, false);
-		return !Role.IsEmpty() && Role.Model() == "res.groups" && MemberOf(Su, Env->Who.Uid).count(Role.Id());
+		const Strata::FEnv SystemEnv(&Env->SudoAbi);
+		const FRecordset Role = SystemEnv.Ref(Xmlid, false);
+		if (Role.IsEmpty() || Role.Model() != "res.groups" || Env->Who.Uid <= 0)
+		{
+			return false;
+		}
+		const FRecordset User = SystemEnv["res.users"].Browse({Env->Who.Uid});
+		const FRoleLimits Limits = RoleLimitsOf(User);
+		if (Limits.empty() || Env->bPlanning) // untested (without "Env->bPlanning"): nothing asks for a role while a user's access is worked out
+		{
+			return WithBases(SystemEnv, RolesCountingIn(User.Related("group_ids").Ids(), Limits, 0)).count(Role.Id()) > 0;
+		}
+		return HoldsAtWork(Env, [&](const FRights& Rights)
+		{ return Rights.Roles.count(Role.Id()) > 0; });
 	}
 
 	namespace
 	{
-		// Works a user's access out from the tables, under sudo: their own row, what their roles
-		// allow and forbid, the access rows that hold for everyone, and the rules that hold for them.
-		// A user that is gone or archived is allowed nothing.
-		std::shared_ptr<FAccessPlan> BuildPlan(FEnv* Env)
-		{
-			// speed: about fifteen searches, and more per role held, each time an access table changes
-			// and for each user; one pass over the few tables for all users at once would do.
-			const Strata::FEnv Su(&Env->SudoAbi);
-			auto Plan = std::make_shared<FAccessPlan>();
-			const size_t Count = Env->Reg->Models.size();
-			Plan->Reg = Env->Reg.get();
-			Plan->Allow.assign(Count, 0);
-			Plan->Forbid.assign(Count, 0);
-			Plan->Ruled.assign(Count, 0);
-			Plan->Rules.resize(Count);
-			Plan->Hidden.resize(Count);
-			const st_id Uid = Env->Who.Uid;
-			const FRecordset User = Uid > 0 ? Su["res.users"].Browse({Uid}).Exists() : Su["res.users"];
-			if (User.IsEmpty() || !User.Get("active").AsBool())
-			{
-				return Plan;
-			}
-			Plan->Partner = User.Related("partner_id").IsEmpty() ? 0 : User.Related("partner_id").Id();
-			Plan->Company = User.Related("company_id").IsEmpty() ? 0 : User.Related("company_id").Id();
-			Plan->Companies = User.Related("company_ids").Ids();
-			if (Plan->Company && std::find(Plan->Companies.begin(), Plan->Companies.end(), Plan->Company) == Plan->Companies.end())
-			{
-				Plan->Companies.push_back(Plan->Company);
-			}
-
-			// The place in the registry of each model the tables name by its ir.model row.
-			std::map<st_id, uint32_t> IndexOf;
-			const FRecordset Models = Base::Search(Su["ir.model"], FDomain());
-			for (uint32_t Index = 0; Index < Models.Num(); ++Index)
-			{
-				if (const FModelClass* Model = Env->Reg->Get(MakePermanentName(Models[Index].Get("model").AsStr())))
-				{
-					IndexOf[Models.Id(Index)] = Model->Abi.index;
-				}
-			}
-			const auto BitsOf = [](const FRecordset& Row)
-			{
-				uint8_t Bits = 0;
-				for (uint32_t Which = 0; Which < 4; ++Which)
-				{
-					Bits |= Row.Get(Operations[Which].first).AsBool() ? static_cast<uint8_t>(1u << Which) : uint8_t(0);
-				}
-				return Bits;
-			};
-
-			std::map<st_id, FRoleRights> Memo;
-			std::set<st_id> Busy;
-			std::set<FItem> Allowed, Forbidden;
-			for (const st_id Held : User.Related("group_ids").Ids())
-			{
-				const FRoleRights& Rights = RoleRights(Su, Held, Memo, Busy);
-				Allowed.insert(Rights.Allow.begin(), Rights.Allow.end());
-				Forbidden.insert(Rights.Forbid.begin(), Rights.Forbid.end());
-			}
-			for (const auto& [Items, Bits] : {std::pair{&Allowed, &Plan->Allow}, std::pair{&Forbidden, &Plan->Forbid}})
-			{
-				for (const FItem& Item : *Items)
-				{
-					const auto Found = IndexOf.find(Item.Target);
-					if (!Item.Operation || Found == IndexOf.end())
-					{
-						continue;
-					}
-					for (uint32_t Which = 0; Which < 4; ++Which)
-					{
-						if (Operations[Which].second == Item.Operation)
-						{
-							(*Bits)[Found->second] |= static_cast<uint8_t>(1u << Which);
-						}
-					}
-				}
-			}
-			// Rows with no role hold for every user. A model nobody is given anything on is the administrators'.
-			std::vector<uint8_t> bHasRows(Count, 0);
-			const FRecordset Rows = Base::Search(Su["ir.model.access"], InForce());
-			for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
-			{
-				const FRecordset Row = Rows[Index];
-				const auto Found = IndexOf.find(Row.Get("model_id").AsInt());
-				if (Found == IndexOf.end())
-				{
-					continue;
-				}
-				bHasRows[Found->second] = 1;
-				if (!Row.Related("group_id").IsEmpty())
-				{
-					continue;
-				}
-				Plan->Allow[Found->second] |= BitsOf(Row); // the table holds no such row that does anything but allow
-			}
-			if (HasGroup(Env, "base.group_system"))
-			{
-				for (size_t Index = 0; Index < Count; ++Index)
-				{
-					if (!bHasRows[Index])
-					{
-						Plan->Allow[Index] = ST_PERM_ALL;
-					}
-				}
-			}
-
-			// The fields kept for some roles: hidden unless the user's roles pass the field's list.
-			Plan->Roles = MemberOf(Su, Uid);
-			for (const auto& Model : Env->Reg->Models)
-			{
-				for (const FField& Field : Model->Fields)
-				{
-					if (Field.Groups.empty())
-					{
-						continue;
-					}
-					std::vector<uint8_t>& Hidden = Plan->Hidden[Model->Abi.index];
-					Hidden.resize(Model->Fields.size(), 0);
-					Hidden[Field.Slot] = PassesRoles(Su, Plan->Roles, Field.Groups) ? 0 : 1;
-				}
-			}
-
-			// The rules: each ir.rule row with what its app declared under the row's external id.
-			std::map<std::string, std::pair<const FModelClass*, const FRecordRuleDef*>> Declared;
-			for (const auto& Model : Env->Reg->Models)
-			{
-				for (const FModelClass::FDeclaredRule& Rule : Model->RecordRules)
-				{
-					Declared[Rule.Id] = {Model.get(), Rule.Def};
-				}
-			}
-			std::map<st_id, std::string> ExternalId;
-			const FRecordset Named = Base::Search(Su["ir.model.data"], FDomain{{"model", ST_EQ, "ir.rule"}});
-			for (uint32_t Index = 0; Index < Named.Num(); ++Index)
-			{
-				ExternalId[Named[Index].Get("res_id").AsInt()] = std::string(Named[Index].Get("module").AsStr()) + "." + std::string(Named[Index].Get("name").AsStr());
-			}
-			const FRecordset Rules = Base::Search(Su["ir.rule"], FDomain());
-			for (uint32_t Index = 0; Index < Rules.Num(); ++Index)
-			{
-				const FRecordset Row = Rules[Index];
-				const auto Found = IndexOf.find(Row.Get("model_id").AsInt());
-				if (Found == IndexOf.end())
-				{
-					continue;
-				}
-				FAccessPlan::FRule Rule;
-				Rule.Id = Row.Id();
-				Rule.Perms = BitsOf(Row);
-				const auto Known = Declared.find(ExternalId[Rule.Id]);
-				if (Known != Declared.end() && Known->second.first->Abi.index == Found->second)
-				{
-					Rule.Def = Known->second.second;
-				}
-				std::vector<FAccessPlan::FRule::EHow> Ways;
-				if (Row.Get("global").AsBool())
-				{
-					Ways.push_back(FAccessPlan::FRule::Global);
-				}
-				else
-				{
-					if (Allowed.count({Rule.Id, nullptr}))
-					{
-						Ways.push_back(FAccessPlan::FRule::Allow);
-					}
-					if (Forbidden.count({Rule.Id, nullptr}))
-					{
-						Ways.push_back(FAccessPlan::FRule::Forbid);
-					}
-				}
-				for (const FAccessPlan::FRule::EHow How : Ways)
-				{
-					Rule.How = How;
-					Plan->Rules[Found->second].push_back(Rule);
-					Plan->Ruled[Found->second] |= static_cast<uint8_t>(Rule.Perms);
-				}
-			}
-			return Plan;
-		}
-
 		// One rule as conditions for the store, with the user put in where the rule has a stand-in.
 		// A rule no installed app declares chooses no record: its conditions cannot be read back.
-		std::vector<FStoreTerm> Compiled(FEnv* Env, const FAccessPlan& Plan, FModelClass* Model, const FAccessPlan::FRule& Rule)
+		std::vector<FStoreTerm> RuleAsConditions(FEnv* Env, const FAccessPlan& Plan, FModelClass* Model, const FRights::FRule& Rule)
 		{
-			if (!Rule.Def)
+			if (!Rule.Definition)
 			{
 				FStoreTerm Never;
 				Never.Group = FStoreTerm::Any; // one of no conditions never holds
 				return {Never};
 			}
-			std::vector<FConstraintDef::FCondition> Shaped = Rule.Def->Domain;
+			std::vector<FConstraintDef::FCondition> Shaped = Rule.Definition->Domain;
 			for (FConstraintDef::FCondition& Condition : Shaped)
 			{
 				if (Condition.Value.Type != ST_ENVREF)
@@ -855,17 +709,17 @@ namespace Strata::Core
 				if (Which == ST_ENVREF_COMPANIES)
 				{
 					Condition.Ids = WorkingIn(Env);
-					if (Condition.Op == ST_PARENT_OF)
+					if (Condition.OperatorCode == ST_PARENT_OF)
 					{
 						Condition.Ids = WithParents(Env, Condition.Ids);
-						Condition.Op = ST_IN;
+						Condition.OperatorCode = ST_IN;
 					}
 					continue;
 				}
 				Condition.Value.IntValue = Which == ST_ENVREF_USER ? Env->Who.Uid : (Which == ST_ENVREF_PARTNER ? Plan.Partner : UserCompany(Env, Plan));
 				if (Condition.Value.IntValue <= 0)
 				{ // comparing with nothing would choose other records than the rule means
-					throw FAccessError("the record rule '" + Rule.Def->Sentence + "' needs your " + (Which == ST_ENVREF_PARTNER ? "contact" : "company") + ", and your user has none");
+					throw FAccessError("the record rule '" + Rule.Definition->Sentence + "' needs your " + (Which == ST_ENVREF_PARTNER ? "contact" : "company") + ", and your user has none");
 				}
 			}
 			const std::vector<st_term> Terms = TermsOf(Shaped);
@@ -873,76 +727,9 @@ namespace Strata::Core
 		}
 	} // namespace
 
-	const FAccessPlan& PlanOf(FEnv* Env)
-	{
-		FDatabase* Db = Env->Db;
-		const uint64_t Gen = Db->AccessGen.load();
-		const auto Current = [&](const std::shared_ptr<const FAccessPlan>& Plan)
-		{
-			return Plan && Plan->Reg == Env->Reg.get() && (Env->bWroteAccess || Plan->Gen == Gen);
-		};
-		if (Current(Env->Plan))
-		{
-			return *Env->Plan;
-		}
-		++Env->SeenEpoch; // what the user may read is being settled anew
-		if (!Env->bWroteAccess)
-		{
-			const std::lock_guard Lock(Db->PlanMu);
-			const auto Known = Db->Plans.find(Env->Who.Uid);
-			if (Known != Db->Plans.end() && Current(Known->second))
-			{
-				Env->Plan = Known->second;
-				return *Env->Plan;
-			}
-		}
-		if (Env->bPlanning)
-		{
-			throw FFault("a user's access was needed to work that same access out");
-		}
-		struct FPlanning
-		{
-			FEnv* Env;
-			explicit FPlanning(FEnv* InEnv)
-				: Env(InEnv)
-			{
-				Env->bPlanning = true;
-			}
-			~FPlanning()
-			{
-				Env->bPlanning = false;
-			}
-		} Planning(Env);
-		// The tables are read again from storage: what this environment read of them before may be what changed.
-		for (auto& Cache : Env->Caches)
-		{
-			if (Cache && Cache->Cls->bAccessTable)
-			{
-				for (auto& Column : Cache->States)
-				{
-					std::fill(Column.begin(), Column.end(), uint8_t(0));
-				}
-				std::fill(Cache->Gone.begin(), Cache->Gone.end(), uint8_t(0));
-			}
-		}
-		std::shared_ptr<FAccessPlan> Built = BuildPlan(Env);
-		Built->Gen = Gen;
-		Env->Plan = Built;
-		if (!Env->bWroteAccess)
-		{
-			const std::lock_guard Lock(Db->PlanMu);
-			Db->Plans[Env->Who.Uid] = Env->Plan;
-		}
-		return *Env->Plan;
-	}
-
-	// Odoo's rule, with Strata's remove and forbid: the user may do the operation if a role they hold
-	// allows it, or an active row with no role does (every user), or nobody is given anything on the
-	// model and the user is an administrator (base.group_system); and no role they hold forbids it,
-	// which no allow overrides, an administrator's included.
 	void RequireRight(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
-		if (Env->bSu)
+		if (Env->bAsSystem)
 		{
 			return;
 		}
@@ -951,9 +738,9 @@ namespace Strata::Core
 		{
 			throw FError("an access check names one operation: read, write, create or unlink");
 		}
-		if (!Allowed(Env, Model, Perm))
+		if (!IsOperationAllowed(Env, Model, Perm))
 		{
-			throw FAccessError("you may not " + std::string(Operations[Which].second) + " " + Model->Description + " records (" + Model->NameS + ")");
+			throw FAccessError("you may not " + std::string(Operations[Which].second) + " " + Model->Description + " records (" + Model->NameText + ")");
 		}
 	}
 
@@ -964,38 +751,43 @@ namespace Strata::Core
 		std::vector<std::string> UnseenFields(FEnv* Env, const FModelClass* Model)
 		{
 			std::vector<std::string> Out;
-			const FField* Link = Model->AboutField && !Env->bSu ? Model->ThroughLink() : nullptr;
-			for (size_t Slot = 0; Link && Slot < Link->Co->Fields.size(); ++Slot)
+			const FField* Link = Model->AboutField && !Env->bAsSystem ? Model->ThroughLink() : nullptr;
+			for (size_t Slot = 0; Link && Slot < Link->LinkedModel->Fields.size(); ++Slot)
 			{
-				if (!FieldShown(Env, Link->Co, Link->Co->Fields[Slot]))
+				if (!FieldShown(Env, Link->LinkedModel, Link->LinkedModel->Fields[Slot]))
 				{
-					Out.push_back(NameToText(Link->Co->Fields[Slot].Name));
+					Out.push_back(NameToText(Link->LinkedModel->Fields[Slot].Name));
 				}
 			}
 			return Out;
 		}
 	} // namespace
 
-	bool Ruled(FEnv* Env, const FModelClass* Model, uint32_t Perm)
+	bool HasRecordRules(FEnv* Env, const FModelClass* Model, uint32_t Perm)
 	{
 		if (const FField* Link = Model->ThroughLink())
 		{
 			// untested (always so): the rules would then be asked for where there are none, which only takes longer
-			return Ruled(Env, Link->Co, ThroughPerm(Perm)) || !UnseenFields(Env, Model).empty();
+			return HasRecordRules(Env, Link->LinkedModel, ThroughPerm(Perm)) || !UnseenFields(Env, Model).empty();
 		}
-		return !Env->bSu && (PlanOf(Env).Ruled[Model->Abi.index] & Perm);
+		if (Env->bAsSystem)
+		{
+			return false;
+		}
+		const FAccessPlan& Plan = PlanOf(Env);
+		return (Plan.Everywhere->HasRecordRules[Model->Abi.index] & Perm) || DiffersByCompany(Plan, Model, Perm);
 	}
 
 	namespace
 	{
 		// Whether the user may work in the company.
-		bool IsTheirs(const FAccessPlan& Plan, st_id Company)
+		bool MayWorkInCompany(const FAccessPlan& Plan, st_id Company)
 		{
 			return std::find(Plan.Companies.begin(), Plan.Companies.end(), Company) != Plan.Companies.end();
 		}
 
 		// What is said of a company that is not the user's, whether or not there is such a company.
-		std::string NotTheirs(st_id Company)
+		std::string NotYourCompanyMessage(st_id Company)
 		{
 			return "company " + std::to_string(Company) + " is not one of the companies you work in";
 		}
@@ -1003,46 +795,36 @@ namespace Strata::Core
 
 	st_id UserCompany(FEnv* Env, const FAccessPlan& Plan)
 	{
-		static const st_name Key = MakePermanentName("company_id");
-		const FVal* Set = Env->Ctx(Key);
-		if (!Set)
+		const std::optional<st_id> Given = CompanyGiven(Env);
+		if (!Given)
 		{
 			return Env->Working.empty() ? Plan.Company : Env->Working.front();
 		}
-		const st_id Id = Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
-		if (Id && !IsTheirs(Plan, Id))
+		if (*Given && !MayWorkInCompany(Plan, *Given))
 		{
-			throw FAccessError(NotTheirs(Id));
+			throw FAccessError(NotYourCompanyMessage(*Given));
 		}
-		return Id;
+		return *Given;
 	}
 
-	namespace
+	std::optional<st_id> CompanyGiven(FEnv* Env)
 	{
-		// The field that says which companies a model's records belong to: company_ids (several)
-		// or company_id (one), a link to res.company. Null: its records are every company's.
-		const FField* CompanyField(const FModelClass* Model)
+		static const st_name Key = MakePermanentName("company_id");
+		const FVal* const Set = Env->ContextValue(Key);
+		if (!Set)
 		{
-			for (const char* Name : {"company_ids", "company_id"})
-			{
-				const st_name Known = FindPermanentName(Name);
-				const int Slot = Known ? Model->Find(Known) : -1;
-				if (Slot >= 0 && Model->Fields[static_cast<size_t>(Slot)].Co && Model->Fields[static_cast<size_t>(Slot)].Co->NameS == "res.company")
-				{
-					return &Model->Fields[static_cast<size_t>(Slot)];
-				}
-			}
-			return nullptr;
+			return std::nullopt;
 		}
-	} // namespace
+		return Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
+	}
 
 	void CheckCompanies(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
 	{
-		const FModelClass* Model = Cache->Cls;
+		const FModelClass* Model = Cache->ModelClass;
 		std::vector<const FField*> Marked;
 		for (const FField& Field : Model->Fields)
 		{
-			if (Field.bCheckCompany && Field.Co)
+			if (Field.bCheckCompany && Field.LinkedModel)
 			{
 				Marked.push_back(&Field);
 			}
@@ -1063,7 +845,7 @@ namespace Strata::Core
 			const std::vector<st_id> Mine = Record.Related(NameToText(Own->Name)).Ids();
 			for (const FField* Field : Marked)
 			{
-				const FField* Theirs = CompanyField(Field->Co);
+				const FField* Theirs = CompanyField(Field->LinkedModel);
 				const FRecordset Linked = Theirs ? Record.Related(NameToText(Field->Name)) : FRecordset();
 				for (uint32_t At = 0; Theirs && At < Linked.Num(); ++At)
 				{
@@ -1074,7 +856,7 @@ namespace Strata::Core
 					});
 					if (!Shared.empty() && !bEveryOne)
 					{ // the other record's companies are not named: the user may know nothing of them
-						throw FError(Field->Label + ": '" + std::string(Base::DisplayName(Linked[At])) + "' is not shared with every company this record belongs to");
+						throw FError(FLocText::Format(NSLOCTEXT("Access", "NotShared", "{0}: '{1}' is not shared with every company this record belongs to"), DeclaredText(Model, "field." + NameToText(Field->Name), Field->Label), std::string(Base::DisplayName(Linked[At]))));
 					}
 				}
 			}
@@ -1087,7 +869,7 @@ namespace Strata::Core
 		// else is theirs: the other companies are not there (the owner, 2026-12-11).
 		bool OneCompany(FEnv* Env, const FAccessPlan& Plan)
 		{
-			return !Env->bSu && Plan.Company != 0 && SwitchFor(Env, "base.group_multi_company") == std::optional<bool>(false); // untested (without "!Env->bSu"; without "Plan.Company != 0"): nobody asks it under sudo, and who has no company may work in none either way
+			return !Env->bAsSystem && Plan.Company != 0 && SwitchFor(Env, "base.group_multi_company") == std::optional<bool>(false); // untested (without "!Env->bAsSystem"; without "Plan.Company != 0"): nobody asks it under sudo, and who has no company may work in none either way
 		}
 	} // namespace
 
@@ -1098,11 +880,11 @@ namespace Strata::Core
 		std::vector<st_id> Chosen;
 		for (const st_id Id : Companies)
 		{
-			if (bOne ? Id != Plan.Company : !IsTheirs(Plan, Id))
+			if (bOne ? Id != Plan.Company : !MayWorkInCompany(Plan, Id))
 			{
 				if (!bKept)
 				{
-					throw FAccessError(NotTheirs(Id));
+					throw FAccessError(NotYourCompanyMessage(Id));
 				}
 			}
 			else if (std::find(Chosen.begin(), Chosen.end(), Id) == Chosen.end())
@@ -1114,7 +896,7 @@ namespace Strata::Core
 		{
 			Chosen.push_back(Plan.Company);
 		}
-		Env->Working = std::move(Chosen);
+		Env->SetWorking(std::move(Chosen));
 	}
 
 	std::vector<st_id> WorkingIn(FEnv* Env)
@@ -1128,14 +910,14 @@ namespace Strata::Core
 	static std::vector<FStoreTerm> ThroughTerms(FEnv* Env, const FModelClass* Model, const FField& Mine, uint32_t Perm)
 	{
 		std::vector<FStoreTerm> Out;
-		if (Ruled(Env, Mine.Co, ThroughPerm(Perm))) // untested (always so): without rules the condition holds for every record, and only takes longer
-		{                                           // "the record it belongs to passes that model's rules"
+		if (HasRecordRules(Env, Mine.LinkedModel, ThroughPerm(Perm))) // untested (always so): without rules the condition holds for every record, and only takes longer
+		{                                                             // "the record it belongs to passes that model's rules"
 			FStoreTerm Term;
 			Term.Link = std::make_shared<FStoreLink>();
 			Term.Link->Kind = FStoreLink::Parent; // untested: it is so from the start
-			Term.Link->Table = Mine.Co->Table;
+			Term.Link->Table = Mine.LinkedModel->Table;
 			Term.Link->Column = Mine.Column;
-			Term.Link->Terms = RuleTerms(Env, Mine.Co, ThroughPerm(Perm));
+			Term.Link->Terms = RuleTerms(Env, Mine.LinkedModel, ThroughPerm(Perm));
 			Out.push_back(std::move(Term));
 		}
 		// speed: the fields are gone through at every search of such records; the answer could be kept with the user's plan.
@@ -1143,9 +925,44 @@ namespace Strata::Core
 		{ // "and it is about no field this user may not see" (one about no field at all passes)
 			FStoreTerm Term;
 			Term.Column = Model->Fields[static_cast<size_t>(Model->Find(Model->AboutField))].Column;
-			Term.Op = ST_NE;
+			Term.OperatorCode = ST_NE;
 			Term.Value = FVal::OfStr(Unseen);
 			Out.push_back(std::move(Term));
+		}
+		return Out;
+	}
+
+	// Several conditions as one: all hold.
+	static FStoreTerm Together(std::vector<FStoreTerm> Parts)
+	{
+		FStoreTerm Out;
+		Out.Group = FStoreTerm::All;
+		Out.Parts = std::move(Parts);
+		return Out;
+	}
+
+	std::vector<FStoreTerm> TermsOfRights(FEnv* Env, FModelClass* Model, uint32_t Perm, const FRights& Rights)
+	{
+		FStoreTerm Allowing, Forbidding;
+		Allowing.Group = Forbidding.Group = FStoreTerm::Any;
+		for (const FRights::FRule& Rule : Rights.Rules[Model->Abi.index])
+		{
+			if ((Rule.Perms & Perm) && Rule.How != FRights::FRule::Global)
+			{
+				(Rule.How == FRights::FRule::Allow ? Allowing : Forbidding).Parts.push_back(Together(RuleAsConditions(Env, PlanOf(Env), Model, Rule)));
+			}
+		}
+		std::vector<FStoreTerm> Out;
+		if (!Allowing.Parts.empty())
+		{ // Odoo's: with any rule switched on for the user's roles, a record must meet one of them
+			Out.push_back(std::move(Allowing));
+		}
+		if (!Forbidding.Parts.empty())
+		{
+			FStoreTerm None;
+			None.Group = FStoreTerm::Not;
+			None.Parts.push_back(std::move(Forbidding));
+			Out.push_back(std::move(None));
 		}
 		return Out;
 	}
@@ -1153,7 +970,7 @@ namespace Strata::Core
 	std::vector<FStoreTerm> RuleTerms(FEnv* Env, FModelClass* Model, uint32_t Perm)
 	{
 		std::vector<FStoreTerm> Out;
-		if (!Ruled(Env, Model, Perm)) // untested (never so): what follows then finds no rule, and only takes longer
+		if (!HasRecordRules(Env, Model, Perm)) // untested (never so): what follows then finds no rule, and only takes longer
 		{
 			return Out;
 		}
@@ -1162,37 +979,15 @@ namespace Strata::Core
 			return ThroughTerms(Env, Model, *Mine, Perm);
 		}
 		const FAccessPlan& Plan = PlanOf(Env);
-		FStoreTerm Allowed, Forbidden;
-		Allowed.Group = Forbidden.Group = FStoreTerm::Any;
-		for (const FAccessPlan::FRule& Rule : Plan.Rules[Model->Abi.index])
+		for (const FRights::FRule& Rule : Plan.Everywhere->Rules[Model->Abi.index])
 		{
-			if (!(Rule.Perms & Perm))
+			if ((Rule.Perms & Perm) && Rule.How == FRights::FRule::Global)
 			{
-				continue;
-			}
-			FStoreTerm Whole;
-			Whole.Group = FStoreTerm::All;
-			Whole.Parts = Compiled(Env, Plan, Model, Rule);
-			if (Rule.How == FAccessPlan::FRule::Global)
-			{
-				Out.push_back(std::move(Whole));
-			}
-			else
-			{
-				(Rule.How == FAccessPlan::FRule::Allow ? Allowed : Forbidden).Parts.push_back(std::move(Whole));
+				Out.push_back(Together(RuleAsConditions(Env, Plan, Model, Rule)));
 			}
 		}
-		if (!Allowed.Parts.empty())
-		{ // Odoo's: with any rule switched on for the user's roles, a record must meet one of them
-			Out.push_back(std::move(Allowed));
-		}
-		if (!Forbidden.Parts.empty())
-		{
-			FStoreTerm None;
-			None.Group = FStoreTerm::Not;
-			None.Parts.push_back(std::move(Forbidden));
-			Out.push_back(std::move(None));
-		}
+		std::vector<FStoreTerm> OfRoles = DiffersByCompany(Plan, Model, Perm) ? TermsByCompany(Env, Model, Perm) : TermsOfRights(Env, Model, Perm, *Plan.Everywhere);
+		Out.insert(Out.end(), std::make_move_iterator(OfRoles.begin()), std::make_move_iterator(OfRoles.end()));
 		return Out;
 	}
 
@@ -1200,7 +995,7 @@ namespace Strata::Core
 	{
 		if (Perm == ST_PERM_CREATE)
 		{
-			return "you may not create this " + Model->Description + " record: the record rules of your roles leave it out (" + Model->NameS + ")";
+			return "you may not create this " + Model->Description + " record: the record rules of your roles leave it out (" + Model->NameText + ")";
 		}
 		std::string List;
 		for (size_t Index = 0; Index < Ids.size() && Index < 5; ++Index)
@@ -1209,20 +1004,16 @@ namespace Strata::Core
 		}
 		const bool bOne = Ids.size() == 1;
 		const char* What = Perm == ST_PERM_WRITE ? "change" : (Perm == ST_PERM_UNLINK ? "delete" : "read");
-		return std::string(bOne ? "record " : "records ") + Model->NameS + "(" + List + (Ids.size() > 5 ? ", ..." : "") + ")" + (bOne ? " does" : " do") + " not exist, or you may not " + What +
+		return std::string(bOne ? "record " : "records ") + Model->NameText + "(" + List + (Ids.size() > 5 ? ", ..." : "") + ")" + (bOne ? " does" : " do") + " not exist, or you may not " + What +
 		       (bOne ? " it" : " them");
 	}
 
-	void RequireRows(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids)
+	// Throws an FAccessError unless every one of these records is there and meets the conditions.
+	static void RequireMeeting(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids, std::vector<FStoreTerm> Terms)
 	{
-		if (Ids.empty() || !Ruled(Env, Model, Perm))
-		{
-			return;
-		}
-		std::vector<FStoreTerm> Terms = RuleTerms(Env, Model, Perm);
 		FStoreTerm Among;
 		Among.Column = "id";
-		Among.Op = ST_IN;
+		Among.OperatorCode = ST_IN;
 		Among.Ids = Ids;
 		std::sort(Among.Ids.begin(), Among.Ids.end());
 		Among.Ids.erase(std::unique(Among.Ids.begin(), Among.Ids.end()), Among.Ids.end());
@@ -1240,85 +1031,41 @@ namespace Strata::Core
 		}
 	}
 
-	std::string DomainText(const std::vector<FConstraintDef::FCondition>& Conditions)
+	// The name of a company is its contact's, and a user's name and address are theirs: an AI agent, which may touch neither
+	// companies nor users, does not change them by way of the contact either.
+	static void RequireNobodysContact(FEnv* Env, const FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids)
 	{
-		const auto Quoted = [](const std::string& Text)
+		if (Env->bAsSystem || !Env->Who.Agent || !(Perm & (ST_PERM_WRITE | ST_PERM_UNLINK)) || Model->NameText != "res.partner")
 		{
-			std::string Out = "'";
-			for (const char Ch : Text)
-			{
-				Out += Ch == '\\' || Ch == '\'' ? std::string("\\") + Ch : (Ch == '\n' ? std::string("\\n") : std::string(1, Ch));
-			}
-			return Out + "'";
-		};
-		const auto Value = [&](const FConstraintDef::FCondition& Condition) -> std::string
-		{
-			const FVal& Given = Condition.Value;
-			switch (Given.Type)
-			{
-				case ST_NULL:
-				case ST_IDS:
-				{
-					if (Given.Type == ST_NULL && Condition.Ids.empty() && Condition.Op != ST_IN && Condition.Op != ST_NOT_IN)
-					{
-						return "False";
-					}
-					std::string List = "[";
-					for (const st_id Id : Condition.Ids)
-					{
-						List += (List.size() > 1 ? ", " : "") + std::to_string(Id);
-					}
-					return List + "]";
-				}
-				case ST_BOOL:
-					return Given.IntValue ? "True" : "False";
-				case ST_ENVREF:
-				{
-					static const char* const Names[] = {"user.id", "user.partner_id.id", "company_id", "company_ids"};
-					return Given.IntValue >= ST_ENVREF_USER && Given.IntValue <= ST_ENVREF_COMPANIES ? Names[Given.IntValue - 1] : "None";
-				}
-				case ST_STR:
-				case ST_DATE:
-				case ST_DATETIME:
-					return Quoted(Given.Text());
-				default:
-					return Given.Text();
-			}
-		};
-		std::string Out = "[";
-		for (const FConstraintDef::FCondition& Condition : Conditions)
-		{
-			Out += Out.size() > 1 ? ", " : "";
-			switch (Condition.Op)
-			{
-				case ST_AND:
-					Out += "'&'";
-					continue;
-				case ST_OR:
-					Out += "'|'";
-					continue;
-				case ST_NOT:
-					Out += "'!'";
-					continue;
-				case ST_TRUE:
-				case ST_WITH_ARCHIVED:
-					Out += "(1, '=', 1)";
-					continue;
-				default:
-					break;
-			}
-			const char* Op = "?";
-			for (const auto& [Name, Known] : OpNames)
-			{
-				if (static_cast<uint32_t>(Known) == Condition.Op)
-				{
-					Op = Name;
-					break;
-				}
-			}
-			Out += "(" + Quoted(NameToText(Condition.Field)) + ", '" + Op + "', " + Value(Condition) + ")";
+			return;
 		}
-		return Out + "]";
+		const Strata::FEnv SystemEnv(&Env->SudoAbi);
+		for (const char* Whose : {"res.company", "res.users"})
+		{
+			if (Base::SearchCount(SystemEnv[Whose], FDomain{{"partner_id", ST_IN, FValue::Ids(Ids)}}.WithArchived()) > 0)
+			{
+				throw FAccessError("the contact of a company or of a user is not changed by an AI agent");
+			}
+		}
+	}
+
+	void RequireRows(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids)
+	{
+		RequireNobodysContact(Env, Model, Perm, Ids);
+		if (!Ids.empty() && HasRecordRules(Env, Model, Perm))
+		{
+			RequireMeeting(Env, Model, Perm, Ids, RuleTerms(Env, Model, Perm));
+		}
+	}
+
+	bool HasCompanyRights(FEnv* Env, const FModelClass* Model, uint32_t Perm)
+	{
+		return !Env->bAsSystem && !Model->ThroughLink() && DiffersByCompany(PlanOf(Env), Model, Perm);
+	}
+
+	void RequireCompanyRights(FEnv* Env, FModelClass* Model, uint32_t Perm, const std::vector<st_id>& Ids)
+	{
+		RequireMeeting(Env, Model, Perm, Ids, TermsByCompany(Env, Model, Perm, false));
 	}
 
 	void RequireSystemForRoot(const st_env* Env)
@@ -1335,11 +1082,11 @@ namespace Strata::Core
 		{
 			return;
 		}
-		const Strata::FEnv Su = Env.Sudo();
-		const std::vector<st_id> Roles = WithBuiltOn(Su, {Su.Ref("base.group_system").Id()});
-		if (Base::Search(Su["res.users"], FDomain{{"group_ids", ST_IN, FValue::Ids(Roles)}}.Limit(1)).IsEmpty())
+		const Strata::FEnv SystemEnv = Env.Sudo();
+		const std::vector<st_id> Roles = WithBuiltOn(SystemEnv, {SystemEnv.Ref("base.group_system").Id()});
+		if (Base::Search(SystemEnv["res.users"], FDomain{{"group_ids", ST_IN, FValue::Ids(Roles)}}.Limit(1)).IsEmpty())
 		{
-			throw FError(FLocText("Base", "KeepAnAdministrator", "This would leave nobody to administer the database. At least one active user must hold the Settings role."));
+			throw FError(NSLOCTEXT("Base", "KeepAnAdministrator", "This would leave nobody to administer the database. At least one active user must hold the Settings role."));
 		}
 	}
 
@@ -1349,11 +1096,11 @@ namespace Strata::Core
 		// model what the role and the roles it is built on allow, less what they forbid, and the record
 		// rules switched on for it. It is the working-out a user's access is built from (RoleRights),
 		// for this role alone; what holds for everyone whatever their roles is not a role's and is left out.
-		std::string RoleSummary(const Strata::FEnv& Su, st_id Role)
+		std::string RoleSummary(const Strata::FEnv& SystemEnv, st_id Role)
 		{
 			std::map<st_id, FRoleRights> Memo;
 			std::set<st_id> Busy;
-			const FRoleRights Rights = RoleRights(Su, Role, Memo, Busy);
+			const FRoleRights Rights = RoleRights(SystemEnv, Role, Memo, Busy);
 			struct FLine
 			{
 				uint8_t Allow = 0, Forbid = 0;
@@ -1366,10 +1113,10 @@ namespace Strata::Core
 				{
 					if (!Item.Operation)
 					{
-						const FRecordset Rule = Su["ir.rule"].Browse({Item.Target}).Exists();
+						const FRecordset Rule = SystemEnv["ir.rule"].Browse({Item.Target}).Exists();
 						if (!Rule.IsEmpty())
 						{
-							RuleLines.insert({std::string(Rule.Related("model_id").Get("name").AsStr()), bForbid, RuleSentence(Owner(Su.Raw()), Item.Target)});
+							RuleLines.insert({std::string(Rule.Related("model_id").Get("name").AsStr()), bForbid, RuleSentence(Owner(SystemEnv.Raw()), Item.Target)});
 						}
 						continue;
 					}
@@ -1385,7 +1132,7 @@ namespace Strata::Core
 			std::map<std::pair<std::string, std::string>, nlohmann::ordered_json> ByName; // in the order of the models' names
 			for (const auto& [ModelRow, Line] : Lines)
 			{
-				const FRecordset Model = Su["ir.model"].Browse({ModelRow}).Exists();
+				const FRecordset Model = SystemEnv["ir.model"].Browse({ModelRow}).Exists();
 				if (Model.IsEmpty())
 				{
 					continue;
@@ -1416,8 +1163,8 @@ namespace Strata::Core
 				Models.push_back(std::move(One));
 			}
 			// An administrator also has every model no role is given anything on.
-			const FRecordset Settings = Su.Ref("base.group_system", false);
-			std::vector<st_id> Held = BasesOf(Su, Role);
+			const FRecordset Settings = SystemEnv.Ref("base.group_system", false);
+			std::vector<st_id> Held = BasesOf(SystemEnv, Role);
 			Held.push_back(Role);
 			const bool bRest = !Settings.IsEmpty() && std::find(Held.begin(), Held.end(), Settings.Id()) != Held.end();
 			return nlohmann::ordered_json{{"models", std::move(Models)}, {"rules", std::move(Rules)}, {"rest", bRest}}.dump();
@@ -1432,10 +1179,10 @@ namespace Strata::Core
 			FModelBuilder(ModelDefOf(App, "res.groups"))
 				.Method(ComputeAccessSummary, [](TCall<void()>& Self)
 			{
-				const Strata::FEnv Su = Self.Env().Sudo();
+				const Strata::FEnv SystemEnv = Self.Env().Sudo();
 				for (uint32_t Index = 0; Index < Self.Num(); ++Index)
 				{
-					Self[Index].Set("access_summary", FValue(RoleSummary(Su, Self.Id(Index))));
+					Self[Index].Set("access_summary", FValue(RoleSummary(SystemEnv, Self.Id(Index))));
 				}
 			}).Method(CheckRoles, [](TCall<void()>& Self)
 			{ CheckSaved(Self.Env(), Self.Ids()); })
@@ -1443,11 +1190,15 @@ namespace Strata::Core
 				// A new base reaches every role built on this one too: each is checked against its bases as they are now.
 				// (A forbid added to the role itself is not checked against them: the forbid wins over their allows.)
 				.Method(CheckBases, [](TCall<void()>& Self)
-			{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Ids())); })
-				.Constrains("_check_implied_ids", {"implied_ids"})
+			{
+				CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Ids()));
+				RequireLimitsAllowed(Self.Env().Sudo());
+			}).Constrains("_check_implied_ids", {"implied_ids"})
 				.Method(CheckBuiltOnThis, [](TCall<void()>& Self)
-			{ CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids())); })
-				.Constrains("_check_implied_by_ids", {"implied_by_ids"})
+			{
+				CheckSaved(Self.Env(), WithBuiltOn(Self.Env(), Self.Related("implied_by_ids").Ids()));
+				RequireLimitsAllowed(Self.Env().Sudo());
+			}).Constrains("_check_implied_by_ids", {"implied_by_ids"})
 				.Method(CheckAdministrator, [](TCall<void()>& Self)
 			{ RequireAdministrator(Self.Env()); })
 				.Constrains("_check_administrator", {"user_ids", "implied_ids"})
@@ -1456,7 +1207,7 @@ namespace Strata::Core
 			  { return Self.Super(Vals); }); })
 				.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 			{
-				RequireOwnRoles(Self, OnlyUsers(Vals));
+				RequireOwnRoles(Self, OnlyPeople(Vals));
 				bool bDone = false;
 				SaveRoles(Self, Vals, [&]
 				{
@@ -1497,6 +1248,25 @@ namespace Strata::Core
 				});
 			}
 		}
+
+		// The limits of roles to companies are asked again whenever what they rest on changes.
+		void DefineLimitMethods(FAppDef& App)
+		{
+			FModelBuilder(ModelDefOf(App, "res.groups.limit")).Method(CheckLimits, [](TCall<void()>& Self)
+			{
+				for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+				{
+					RequireLimitMeans(Self[Index]);
+				}
+				RequireLimitsAllowed(Self.Env().Sudo());
+			}).Constrains("_check_limits", {"user_id", "group_id", "company_ids"});
+			for (const auto& [Model, Roles] : {std::pair("res.users", "group_ids"), std::pair("res.groups", "user_ids")})
+			{
+				FModelBuilder(ModelDefOf(App, Model)).Method(CheckLimits, [](TCall<void()>& Self)
+				{ RequireLimitsAllowed(Self.Env().Sudo()); })
+					.Constrains("_check_limits", {Roles});
+			}
+		}
 	} // namespace
 
 	void DefineAccessMethods(FAppDef& App)
@@ -1516,8 +1286,10 @@ namespace Strata::Core
 
 		FModelBuilder(ModelDefOf(App, "ir.model.access"))
 			.Method(CheckAccessRows, [](TCall<void()>& Self)
-		{ CheckSaved(Self.Env(), LinkedIds(Self, "group_id")); })
-			.Constrains("_check_access_rows", {"group_id", "model_id", "mode", "perm_read", "perm_write", "perm_create", "perm_unlink", "active"})
+		{
+			CheckSaved(Self.Env(), LinkedIds(Self, "group_id"));
+			RequireLimitsAllowed(Self.Env().Sudo());
+		}).Constrains("_check_access_rows", {"group_id", "model_id", "mode", "perm_read", "perm_write", "perm_create", "perm_unlink", "active"})
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{ return SaveChecked(Self, [&]
 		  { return Self.Super(Vals); }, RequireOwnRows); })
@@ -1543,6 +1315,7 @@ namespace Strata::Core
 			CheckSaved(Self.Env(), Roles);
 		}).Constrains("_check_rule_roles", {"groups"});
 		DefineSystemKept(App);
+		DefineLimitMethods(App);
 		// res.users: after a change of who is active or of someone's roles, an administrator is left.
 		FModelBuilder(ModelDefOf(App, "res.users")).Method(CheckAdministrator, [](TCall<void()>& Self)
 		{ RequireAdministrator(Self.Env()); })

@@ -19,7 +19,7 @@
 //   // untested: <why>
 //   // untested (always so): <why>
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { breaksOf, withBreaks } from './breaks.mjs'
@@ -44,7 +44,12 @@ const apart = {
   'apps/project_demo/ProjectDemo.cpp': 'made-up records to look at: which task falls in which stage is a throw of dice',
 }
 
-const say = (text) => console.log(text)
+const progress = join(out, 'progress.txt') // what is said, as it is said: the check shows it only at the end
+mkdirSync(out, { recursive: true })
+const say = (text) => {
+  console.log(text)
+  appendFileSync(progress, `${new Date().toLocaleTimeString()} ${text}\n`)
+}
 const stop = (text) => {
   say(`error: ${text}`)
   process.exit(2)
@@ -408,7 +413,12 @@ const likely = (one, test) => {
   const near = (noticers.get(one.file) || []).filter((each) => each.name === test.name).map((each) => Math.abs(each.line - one.line))
   return Math.min(100, ...near) // farther away it says nothing
 }
-const failsWith = async (test, some) => (await runTest(program, test.at, [], { ...base, ...test.store.env, STRATA_BREAK: some.map((one) => one.id).join(',') }, test.ms * 8 + 15000)).failed > 0
+// One that ran out of time or died may only have met a busy computer: it is asked once more, with time to spare.
+const failsWith = async (test, some) => {
+  const env = { ...base, ...test.store.env, STRATA_BREAK: some.map((one) => one.id).join(',') }
+  const first = await runTest(program, test.at, [], env, test.ms * 8 + 15000)
+  return (first.crashed ? await runTest(program, test.at, [], env, test.ms * 20 + 60000) : first).failed > 0
+}
 const noticedBy = (one, test) => {
   one.noticed.push(test.name)
   before.set(keyOf(one), test.name)
@@ -512,8 +522,7 @@ if (process.argv.includes('--tests')) {
       for (let at = 0; at < Math.min(300, passed.length); at += 1) {
         const one = passed[Math.floor((at * passed.length) / Math.min(300, passed.length))] // spread over all it passes by
         const test = own.find((each) => each.breaks.has(one.id))
-        const result = await runTest(program, test.at, [], { ...base, ...test.store.env, STRATA_BREAK: String(one.id) }, test.ms * 8 + 15000)
-        if (result.failed) {
+        if (await failsWith(test, [one])) {
           return
         }
       }

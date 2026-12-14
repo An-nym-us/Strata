@@ -1,5 +1,10 @@
 // The server's answers as JSON over HTTP: every route, what it refuses, batches, and the client's pages.
 #include "Harness.h"
+#include "LoginWorld.h"
+
+#include <Certificate.h>
+
+#include <openssl/ssl.h>
 
 using namespace Strata;
 
@@ -16,7 +21,8 @@ namespace RemoteKeys
 	inline TMethod<bool(FRecordset)> Merge{"t_merge"};
 	inline TMethod<bool()> Secret{"_t_secret"};
 	inline TMethod<bool()> Spoil{"t_spoil"};
-	inline TMethod<bool()> Break{"t_break"}; // fails with a bug, not a refusal
+	inline TMethod<bool(std::string_view)> Complain{"t_complain"}; // refuses, as the kind it is asked for
+	inline TMethod<bool()> Break{"t_break"};                       // fails with a bug, not a refusal
 } // namespace RemoteKeys
 
 STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
@@ -56,6 +62,21 @@ STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 	{
 		Base::Write(Self, Self.Env().Vals({{"name", "spoiled"}}));
 		throw FError("spoiled on purpose");
+	}).Method(RemoteKeys::Complain, [](TCall<bool(std::string_view)>&, std::string_view Kind) -> bool
+	{
+		if (Kind == "ValidationError")
+		{
+			throw FValidationError("not such a value");
+		}
+		if (Kind == "MissingError")
+		{
+			throw FMissingError("it is gone");
+		}
+		if (Kind == "AccessError")
+		{
+			throw FAccessError("not for you");
+		}
+		throw FUserError("it cannot be done now");
 	}).Method(RemoteKeys::Break, [](TCall<bool()>&) -> bool
 	{ throw std::out_of_range("vector subscript out of range"); });
 }
@@ -66,14 +87,14 @@ static void RemoteTests()
 	auto Note = [&](const FJsonDoc& Values)
 	{ return Post(Notes + "/create", FJsonDoc{{"values", Values}}).Body["id"].get<st_id>(); };
 	auto AllIds = [&]
-	{ return Post(Notes + "/search", J(R"({"limit": 0})")).Body["ids"]; };
+	{ return Post(Notes + "/search", ParseJson(R"({"limit": 0})")).Body["ids"]; };
 
 	Run("remote: the server describes its apps, models, fields and methods", [&]
 	{
 		CHECK(Fresh({"tremote"}));
 		FRemote Info = Get("/api");
 		CHECK_EQ(Info.Status, 200);
-		CHECK(Info.Body["installed"] == J(R"(["base", "tremote"])"));
+		CHECK(Info.Body["installed"] == ParseJson(R"(["base", "tremote"])"));
 		CHECK_EQ(Info.Body["interface"].get<int>(), STRATA_ABI_VERSION);
 		bool bInstalled = false;
 		const FRemote Apps = Get("/api/apps");
@@ -86,7 +107,7 @@ static void RemoteTests()
 		}
 		CHECK(bInstalled);
 		FRemote Models = Get("/api/models");
-		CHECK(std::find(Models.Body.begin(), Models.Body.end(), J(R"({"model": "t.note", "description": "Note", "order": "id", "abstract": false, "transient": false})")) != Models.Body.end());
+		CHECK(std::find(Models.Body.begin(), Models.Body.end(), ParseJson(R"({"model": "t.note", "description": "Note", "order": "id", "abstract": false, "transient": false})")) != Models.Body.end());
 
 		FRemote Described = Get(Notes);
 		CHECK_EQ(Described.Status, 200);
@@ -108,9 +129,9 @@ static void RemoteTests()
 		{
 			Methods[Item["name"].get<std::string>()] = Item;
 		}
-		CHECK(Methods["t_add"]["args"] == J(R"(["integer"])") && Methods["t_add"]["returns"] == "integer" && Methods["t_add"]["remote"] == true);
-		CHECK(Methods["create"]["args"] == J(R"(["values"])") && Methods["create"]["returns"] == "records" && Methods["create"]["apps"] == J(R"(["base"])"));
-		CHECK(Methods["search"]["args"] == J(R"(["conditions"])"));
+		CHECK(Methods["t_add"]["args"] == ParseJson(R"(["integer"])") && Methods["t_add"]["returns"] == "integer" && Methods["t_add"]["remote"] == true);
+		CHECK(Methods["create"]["args"] == ParseJson(R"(["values"])") && Methods["create"]["returns"] == "records" && Methods["create"]["apps"] == ParseJson(R"(["base"])"));
+		CHECK(Methods["search"]["args"] == ParseJson(R"(["conditions"])"));
 		CHECK(Methods["_t_secret"]["remote"] == false); // an app's own helper
 		CHECK(Methods["t_merge"]["remote"] == false);   // takes records, which cannot come from outside
 
@@ -126,7 +147,7 @@ static void RemoteTests()
 	Run("remote: create, read, search, write and unlink, each request its own transaction", [&]
 	{
 		CHECK(Fresh({"tremote"}));
-		FRemote Made = Post(Notes + "/create", J(R"({"values": {"name": "first", "points": 3, "ratio": 0.5, "done": true}})"));
+		FRemote Made = Post(Notes + "/create", ParseJson(R"({"values": {"name": "first", "points": 3, "ratio": 0.5, "done": true}})"));
 		CHECK_EQ(Made.Status, 200);
 		const st_id First = Made.Body["id"].get<st_id>();
 		CHECK(First > 0);
@@ -147,11 +168,11 @@ static void RemoteTests()
 		CHECK(Entry["points"] == 0);                                               // the default
 		CHECK(Entry["ratio"].is_null() && Entry["child_ids"] == FJsonDoc::array());
 
-		FRemote Found = Post(Notes + "/search", J(R"({"domain": [["points", ">", 2]], "fields": ["name"]})"));
+		FRemote Found = Post(Notes + "/search", ParseJson(R"({"domain": [["points", ">", 2]], "fields": ["name"]})"));
 		CHECK(Found.Body["ids"] == IdList({First}) && Found.Body["more"] == false);
 		CHECK(Found.Body["records"] == FJsonDoc::array({FJsonDoc{{"id", First}, {"name", "first"}}}));
-		CHECK(Post(Notes + "/search", J(R"({"domain": [["parent_id.name", "=", "first"]]})")).Body["ids"] == IdList({Second}));
-		CHECK(Post(Notes + "/search", J(R"({"domain": [["child_ids", "=", null]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"domain": [["parent_id.name", "=", "first"]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"domain": [["child_ids", "=", null]]})")).Body["ids"] == IdList({Second}));
 
 		// Pages: results come in id order, and "more" says whether to ask again.
 		FRemote Page = Post(Notes + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"id", "in", IdList({First, Second})})})}, {"limit", 1}});
@@ -160,16 +181,16 @@ static void RemoteTests()
 		CHECK(Page.Body["ids"] == IdList({Second}) && Page.Body["more"] == false);
 		// "|", "&" and "!" stand before what they apply to; "order" and "offset" choose the page; count only counts.
 		const st_id Third = Note({{"name", "third"}, {"points", 7}});
-		CHECK(Post(Notes + "/search", J(R"({"domain": ["|", ["points", ">", 5], ["name", "=", "second"]]})")).Body["ids"] == IdList({Second, Third}));
-		CHECK(Post(Notes + "/search", J(R"({"domain": ["!", ["points", ">", 2]]})")).Body["ids"] == IdList({Second}));
-		CHECK(Post(Notes + "/search", J(R"({"domain": ["&", "!", ["name", "=", "first"], "|", ["points", "=", 3], ["points", "=", 0]]})")).Body["ids"] == IdList({Second}));
-		CHECK(Post(Notes + "/search", J(R"({"order": "points desc, name"})")).Body["ids"] == IdList({Third, First, Second}));
-		Page = Post(Notes + "/search", J(R"({"order": "name", "offset": 1, "limit": 1})"));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"domain": ["|", ["points", ">", 5], ["name", "=", "second"]]})")).Body["ids"] == IdList({Second, Third}));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"domain": ["!", ["points", ">", 2]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"domain": ["&", "!", ["name", "=", "first"], "|", ["points", "=", 3], ["points", "=", 0]]})")).Body["ids"] == IdList({Second}));
+		CHECK(Post(Notes + "/search", ParseJson(R"({"order": "points desc, name"})")).Body["ids"] == IdList({Third, First, Second}));
+		Page = Post(Notes + "/search", ParseJson(R"({"order": "name", "offset": 1, "limit": 1})"));
 		CHECK(Page.Body["ids"] == IdList({Second}) && Page.Body["more"] == true);
-		Page = Post(Notes + "/search", J(R"({"order": "name", "offset": 2, "limit": 1})"));
+		Page = Post(Notes + "/search", ParseJson(R"({"order": "name", "offset": 2, "limit": 1})"));
 		CHECK(Page.Body["ids"] == IdList({Third}) && Page.Body["more"] == false);
-		CHECK(Post(Notes + "/count", J(R"({"domain": [["points", ">", 2]]})")).Body["count"] == 2);
-		CHECK(Post(Notes + "/count", J("{}")).Body["count"] == 3);
+		CHECK(Post(Notes + "/count", ParseJson(R"({"domain": [["points", ">", 2]]})")).Body["count"] == 2);
+		CHECK(Post(Notes + "/count", ParseJson("{}")).Body["count"] == 3);
 		Refused(__LINE__, Notes + "/search", R"({"domain": ["|", ["points", ">", 5]]})", 400, "incomplete");
 		Refused(__LINE__, Notes + "/search", R"({"domain": ["or", ["points", ">", 5], ["points", "<", 1]]})", 400, "only \"|\" (or)");
 		Refused(__LINE__, Notes + "/search", R"({"order": "name sideways"})", 400, "is not understood");
@@ -192,7 +213,7 @@ static void RemoteTests()
 
 		CHECK(Post(Notes + "/unlink", FJsonDoc{{"ids", IdList({Second})}}).Body["ok"] == true);
 		FRemote Gone = Post(Notes + "/read", FJsonDoc{{"ids", IdList({Second})}});
-		CHECK_EQ(Gone.Status, 422);
+		CHECK_EQ(Gone.Status, 404);
 		CHECK(Has(Gone.Error(), "does not exist"));
 		CHECK(AllIds() == IdList({First}));
 	});
@@ -205,8 +226,13 @@ static void RemoteTests()
 		CHECK_EQ(Spoiled.Status, 422);
 		CHECK(Has(Spoiled.Error(), "spoiled on purpose"));
 		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({Keep})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "keep");
-		CHECK_EQ(Post(Notes + "/create", J(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
+		CHECK_EQ(Post(Notes + "/create", ParseJson(R"({"values": {"points": 1}})")).Status, 422); // a note needs a name
 		CHECK(AllIds() == IdList({Keep}));
+		// A bug is no refusal: the client learns that it failed, the log what.
+		const auto Broken = Post(Notes + "/call/t_break", FJsonDoc{{"ids", IdList({Keep})}});
+		CHECK(Broken.Status == 500 && !Has(Broken.Error(), "subscript"));
+		const FJsonDoc Rpc = Post("/api/rpc", FJsonDoc{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "t.note.t_break"}, {"params", {{"ids", IdList({Keep})}}}}).Body;
+		CHECK(Rpc["error"]["code"] == -32603 && !Has(Rpc.dump(), "subscript"));
 	});
 
 	Run("remote: a method that fails with a bug says so on its way through the plain-C interface", [&]
@@ -237,6 +263,35 @@ static void RemoteTests()
 		}
 		CHECK(bFault && bRefusal);
 		Env.Rollback();
+	});
+
+	Run("remote: a refusal keeps the kind Odoo gives it, for an app's code and in the answer", [&]
+	{
+		CHECK(Fresh({"tremote"}));
+		const std::pair<const char*, int> Kinds[] = {{"UserError", 422}, {"ValidationError", 422}, {"MissingError", 404}, {"AccessError", 403}};
+		for (const auto& [Kind, Status] : Kinds)
+		{
+			const FRemote Told = Post(Notes + "/call/t_complain", FJsonDoc{{"ids", FJsonDoc::array()}, {"args", FJsonDoc::array({Kind})}});
+			CHECK_EQ(Told.Status, Status);
+			CHECK_EQ(Told.Body["error"]["name"], Kind);
+		}
+		const FRemote Unnamed = Post(Notes + "/create", ParseJson(R"({"values": {"points": 1}})"));
+		CHECK_EQ(Unnamed.Body["error"]["name"], "ValidationError");                      // a required field left empty
+		CHECK(!Post("/api/nowhere", FJsonDoc::object()).Body["error"].contains("name")); // no model refused: there is no such address
+		auto Handle = Host::NewEnv();
+		const FEnv Env(Handle.get());
+		const FRecordset Gone = Base::Create(Env["t.note"], Env.Vals({{"name", "n"}}));
+		Base::Unlink(Gone);
+		bool bMissing = false;
+		try
+		{
+			Gone.Get("name");
+		}
+		catch (const FMissingError& Refusal)
+		{
+			bMissing = Has(Refusal.what(), "does not exist");
+		}
+		CHECK(bMissing);
 	});
 
 	Run("remote: what a client sends is checked before it reaches a model", [&]
@@ -282,22 +337,22 @@ static void RemoteTests()
 		{
 			return Post(Notes + "/call/" + Method, FJsonDoc{{"ids", Ids}, {"args", Args}});
 		};
-		CHECK(Call("t_add", J("[5]"), IdList({NoteA, NoteB})).Body["result"] == 13); // 6 + 7
+		CHECK(Call("t_add", ParseJson("[5]"), IdList({NoteA, NoteB})).Body["result"] == 13); // 6 + 7
 		CHECK(Post(Notes + "/read", FJsonDoc{{"ids", IdList({NoteA, NoteB})}, {"fields", {"points"}}}).Body["records"] ==
 		      FJsonDoc::array({FJsonDoc{{"id", NoteA}, {"points", 6}}, FJsonDoc{{"id", NoteB}, {"points", 7}}}));
-		CHECK(Call("t_rename", J(R"(["new"])"), IdList({NoteA})).Body["result"] == true);
-		CHECK(Call("display_name", J("[]"), IdList({NoteA})).Body["result"] == "new");
-		CHECK(Call("t_scale", J("[2.5]")).Body["result"] == 5.0);
-		CHECK(Call("t_scale", J("[2]")).Body["result"] == 4.0); // a whole number is a number
-		CHECK(Call("t_echo", J(R"(["hi"])")).Body["result"] == "hi");
-		CHECK(Call("t_echo", J("[7]")).Body["result"] == 7);
-		CHECK(Call("t_echo", J("[1.5]")).Body["result"] == 1.5);
-		CHECK(Call("t_echo", J("[true]")).Body["result"] == true);
-		CHECK(Call("t_echo", J("[null]")).Body["result"].is_null());
-		CHECK(Call("t_echo", J("[[1, 2]]")).Body["result"] == J("[1, 2]"));
-		CHECK(Call("t_find", J(R"([[["points", ">", 6]]])")).Body["result"] == IdList({NoteB}));
-		CHECK(Call("search", J("[[]]")).Body["result"] == IdList({NoteA, NoteB}));
-		const FJsonDoc Made = Call("t_make", J(R"([{"name": "made", "parent_id": 1}])")).Body["result"];
+		CHECK(Call("t_rename", ParseJson(R"(["new"])"), IdList({NoteA})).Body["result"] == true);
+		CHECK(Call("display_name", ParseJson("[]"), IdList({NoteA})).Body["result"] == "new");
+		CHECK(Call("t_scale", ParseJson("[2.5]")).Body["result"] == 5.0);
+		CHECK(Call("t_scale", ParseJson("[2]")).Body["result"] == 4.0); // a whole number is a number
+		CHECK(Call("t_echo", ParseJson(R"(["hi"])")).Body["result"] == "hi");
+		CHECK(Call("t_echo", ParseJson("[7]")).Body["result"] == 7);
+		CHECK(Call("t_echo", ParseJson("[1.5]")).Body["result"] == 1.5);
+		CHECK(Call("t_echo", ParseJson("[true]")).Body["result"] == true);
+		CHECK(Call("t_echo", ParseJson("[null]")).Body["result"].is_null());
+		CHECK(Call("t_echo", ParseJson("[[1, 2]]")).Body["result"] == ParseJson("[1, 2]"));
+		CHECK(Call("t_find", ParseJson(R"([[["points", ">", 6]]])")).Body["result"] == IdList({NoteB}));
+		CHECK(Call("search", ParseJson("[[]]")).Body["result"] == IdList({NoteA, NoteB}));
+		const FJsonDoc Made = Call("t_make", ParseJson(R"([{"name": "made", "parent_id": 1}])")).Body["result"];
 		CHECK(Made.is_array() && Made.size() == 1);
 		CHECK(AllIds().size() == 3);
 	});
@@ -328,13 +383,13 @@ static void RemoteTests()
 		CHECK_EQ(Over.Status, 422);
 		CHECK(Has(Over.Error(), "over the customer's credit limit"));
 		// What an order is worth is its lines as well: one whose lines alone pass the limit is refused too.
-		const st_id Lined = Post(Orders + "/create", FJsonDoc{{"values", {{"name", "R-3"}, {"partner_id", Ada}, {"line_ids", J(R"([[0, 0, {"name": "Sofa", "price": 390}], [0, 0, {"name": "Rug", "price": 20}]])")}}}}).Body["id"].get<st_id>();
+		const st_id Lined = Post(Orders + "/create", FJsonDoc{{"values", {{"name", "R-3"}, {"partner_id", Ada}, {"line_ids", ParseJson(R"([[0, 0, {"name": "Sofa", "price": 390}], [0, 0, {"name": "Rug", "price": 20}]])")}}}}).Body["id"].get<st_id>();
 		Over = Post(Orders + "/call/confirm", FJsonDoc{{"ids", IdList({Lined})}});
 		CHECK(Over.Status == 422 && Has(Over.Error(), "order R-3 is over the customer's credit limit"));
 		CHECK(Post(Orders + "/unlink", FJsonDoc{{"ids", IdList({Lined})}}).Status == 200);
 		Got = Post(Orders + "/search", FJsonDoc{{"domain", FJsonDoc::array({FJsonDoc::array({"partner_id", "=", Ada})})}, {"fields", {"state"}}}).Body["records"];
 		CHECK(Got == FJsonDoc::array({FJsonDoc{{"id", Order}, {"state", "sale"}}, FJsonDoc{{"id", Big}, {"state", "draft"}}}));
-		CHECK(Post(Partners + "/call/greeting", FJsonDoc{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada *member* [credit 400]"); // three apps, one method
+		CHECK(Post(Partners + "/call/greeting", FJsonDoc{{"ids", IdList({Ada})}}).Body["result"] == "Hello Ada [credit 400] *member*"); // three apps, one method
 
 		// A form that is still being filled in saves nothing and uses nothing up: the next record gets the next
 		// id, the next order the next number, and what an app does when a record is saved has not happened.
@@ -354,8 +409,8 @@ static void RemoteTests()
 		CHECK(Got[0]["name"] == "S00001" && Got[1]["name"] == "S00002");
 		CHECK(Post(Partners + "/read", FJsonDoc{{"ids", IdList({Ada})}, {"fields", {"name"}}}).Body["records"][0]["name"] == "Ada");
 
-		CHECK(Post(Orders + "/search", J(R"({"domain": [["line_ids.price", ">", 100]]})")).Body["ids"] == IdList({Order}));
-		CHECK(Post(Partners + "/search", J(R"({"domain": [["revenue", ">=", 340]]})")).Body["ids"] == IdList({Ada}));
+		CHECK(Post(Orders + "/search", ParseJson(R"({"domain": [["line_ids.price", ">", 100]]})")).Body["ids"] == IdList({Order}));
+		CHECK(Post(Partners + "/search", ParseJson(R"({"domain": [["revenue", ">=", 340]]})")).Body["ids"] == IdList({Ada}));
 		FRemote Set = Post(Orders + "/write", FJsonDoc{{"ids", IdList({Order})}, {"values", {{"total_amount", 1}}}});
 		CHECK_EQ(Set.Status, 422);
 		CHECK(Has(Set.Error(), "cannot be set directly"));
@@ -363,7 +418,7 @@ static void RemoteTests()
 		CHECK_EQ(Choice.Status, 422);
 		CHECK(Has(Choice.Error(), "does not have the choice 'nope'"));
 		CHECK_EQ(Post(Partners + "/unlink", FJsonDoc{{"ids", IdList({Ada})}}).Status, 422); // she has orders
-		CHECK(Post(Partners + "/search", J(R"({"domain": [["name", "=", "Ada"]]})")).Body["ids"] == IdList({Ada}));
+		CHECK(Post(Partners + "/search", ParseJson(R"({"domain": [["name", "=", "Ada"]]})")).Body["ids"] == IdList({Ada}));
 
 		const FRemote Described = Get(Orders);
 		FJsonDoc Fields = FJsonDoc::object();
@@ -372,9 +427,9 @@ static void RemoteTests()
 			Fields[Item["name"].get<std::string>()] = Item;
 		}
 		CHECK(Fields["total_amount"]["computed"] == true && Fields["total_amount"]["stored"] == true && Fields["total_amount"]["readonly"] == true);
-		CHECK(Fields["total_amount"]["depends"] == J(R"(["line_ids.price"])"));
+		CHECK(Fields["total_amount"]["depends"] == ParseJson(R"(["line_ids.price"])"));
 		CHECK(Fields["partner_email"]["related"] == "partner_id.email" && Fields["partner_email"]["searchable"] == false);
-		CHECK(Fields["state"]["selection"] == J(R"([{"value": "draft", "label": "Draft"}, {"value": "sale", "label": "Confirmed"}])"));
+		CHECK(Fields["state"]["selection"] == ParseJson(R"([{"value": "draft", "label": "Draft"}, {"value": "sale", "label": "Confirmed"}])"));
 		CHECK(Fields["partner_id"]["on_delete"] == "restrict" && Fields["partner_id"]["model"] == "res.partner");
 
 		const st_id Card = Make("/api/models/loyalty.card", {{"name", "Nia"}, {"points", 7}, {"email", "nia@example.com"}});
@@ -387,12 +442,12 @@ static void RemoteTests()
 		CHECK(Fresh({"tremote"}));
 		auto Rpc = [&](const FJsonDoc& Body)
 		{ return Remote("POST", "/api/rpc", Body); };
-		FRemote One = Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}})"));
+		FRemote One = Rpc(ParseJson(R"({"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}})"));
 		CHECK_EQ(One.Status, 200);
 		CHECK(One.Body["jsonrpc"] == "2.0" && One.Body["id"] == 1 && !One.Body.contains("error"));
 		const st_id Created = One.Body["result"]["id"].get<st_id>();
 
-		FJsonDoc Calls = J(R"([
+		FJsonDoc Calls = ParseJson(R"([
             {"jsonrpc": "2.0", "id": "x", "method": "t.note.create", "params": {"values": {"name": "b"}}},
             {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"points": 5}}},
             {"jsonrpc": "2.0", "method": "t.note.create", "params": {"values": {"name": "quiet"}}},
@@ -431,9 +486,9 @@ static void RemoteTests()
 		CHECK_EQ(Quiet.Status, 204);
 		CHECK(Quiet.Body.empty());
 		CHECK(FJsonDoc::parse(Asked("POST", "/api/rpc", "{oops").Body)["error"]["code"] == -32700);
-		CHECK(Rpc(J("[]")).Body["error"]["code"] == -32600);
-		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "model", "params": {"model": "t.note"}})")).Body["result"]["model"] == "t.note");
-		CHECK(Rpc(J(R"({"jsonrpc": "2.0", "id": 1, "method": "nothing"})")).Body["error"]["code"] == -32601);
+		CHECK(Rpc(ParseJson("[]")).Body["error"]["code"] == -32600);
+		CHECK(Rpc(ParseJson(R"({"jsonrpc": "2.0", "id": 1, "method": "model", "params": {"model": "t.note"}})")).Body["result"]["model"] == "t.note");
+		CHECK(Rpc(ParseJson(R"({"jsonrpc": "2.0", "id": 1, "method": "nothing"})")).Body["error"]["code"] == -32601);
 	});
 
 	Run("remote: an all-or-nothing batch is one transaction", [&]
@@ -441,7 +496,7 @@ static void RemoteTests()
 		CHECK(Fresh({"tremote"}));
 		auto Atomic = [&](const FJsonDoc& Body)
 		{ return Remote("POST", "/api/rpc/atomic", Body); };
-		FRemote Bad = Atomic(J(R"([
+		FRemote Bad = Atomic(ParseJson(R"([
             {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a"}}},
             {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"points": 5}}},
             {"jsonrpc": "2.0", "id": 3, "method": "t.note.create", "params": {"values": {"name": "c"}}}
@@ -451,7 +506,7 @@ static void RemoteTests()
 		CHECK(Bad.Body[2]["error"]["code"] == -32002 && Has(Bad.Body[2]["error"]["message"], "not run: call 2"));
 		CHECK(AllIds() == FJsonDoc::array());
 
-		FRemote Good = Atomic(J(R"([
+		FRemote Good = Atomic(ParseJson(R"([
             {"jsonrpc": "2.0", "id": 1, "method": "t.note.create", "params": {"values": {"name": "a", "points": 1}}},
             {"jsonrpc": "2.0", "id": 2, "method": "t.note.create", "params": {"values": {"name": "b", "points": 2}}},
             {"jsonrpc": "2.0", "id": 3, "method": "t.note.search", "params": {"domain": [["points", ">", 0]], "fields": ["name"]}}
@@ -464,14 +519,14 @@ static void RemoteTests()
 	Run("remote: over HTTP, only this computer and its own pages may ask", [&]
 	{
 		CHECK(Fresh({"tremote"}));
-		std::string Err;
+		std::string ErrorText;
 		{
 			Server::FServer Elsewhere;
-			CHECK(!Elsewhere.Start("0.0.0.0", 0, Err)); // anyone on the network could reach it
-			CHECK(Has(Err, "no encrypted connections"));
+			CHECK(!Elsewhere.Start("0.0.0.0", 0, ErrorText)); // anyone on the network could reach it
+			CHECK(Has(ErrorText, "without encrypted connections"));
 		}
 		Server::FServer Server;
-		CHECK(Server.Start("127.0.0.1", 0, Err));
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
 		const int Port = Server.Port();
 		CHECK(Port > 0);
 		auto Ask = [&](const char* Method, const std::string& Path, const std::string& Body = "", const Server::FHeaders& Headers = {},
@@ -541,19 +596,19 @@ static void ClientPagesTest()
 	Run("the web client's pages are served next to /api", [&]
 	{
 		namespace fs = std::filesystem;
-		const fs::path Folder = fs::temp_directory_path() / "strata_client_pages_test";
+		const fs::path Folder = OwnTempPath("client_pages");
 		fs::remove_all(Folder);
 		fs::create_directories(Folder / "assets");
-		std::string Err;
+		std::string ErrorText;
 		{
 			Server::FServer Empty;
-			CHECK(!Empty.ServeClient(Folder.string(), Err) && Has(Err, "there is no index.html in"));
+			CHECK(!Empty.ServeClient(Folder.string(), ErrorText) && Has(ErrorText, "there is no index.html in"));
 		}
 		std::ofstream(Folder / "index.html") << "<!doctype html><title>Strata</title><script src=\"/assets/app.js\"></script>";
 		std::ofstream(Folder / "assets" / "app.js") << "console.log('strata')";
 		Server::FServer Server;
-		CHECK(Server.ServeClient(Folder.string(), Err));
-		CHECK(Server.Start("127.0.0.1", 0, Err));
+		CHECK(Server.ServeClient(Folder.string(), ErrorText));
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
 		const Server::FReply Page = Server::Request("127.0.0.1", Server.Port(), "GET", "/");
 		CHECK(Page.Status == 200 && Has(Page.Body, "<title>Strata</title>") && Has(Page.Header("Content-Type"), "text/html"));
 		CHECK_EQ(Page.Header("Cache-Control"), std::string("no-cache")); // a client built again is seen at once
@@ -566,9 +621,220 @@ static void ClientPagesTest()
 		CHECK(Info.Status == 200 && Has(Info.Body, "\"interface\""));
 		CHECK(Info.Header("X-Content-Type-Options") == "nosniff" && Info.Header("Cache-Control") == "no-store");
 		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/nothing.txt").Status, 404);
-		CHECK(!Server.ServeClient(Folder.string(), Err) && Has(Err, "before the server starts"));
+		CHECK(!Server.ServeClient(Folder.string(), ErrorText) && Has(ErrorText, "before the server starts"));
 		Server.Stop();
 		fs::remove_all(Folder);
+	});
+}
+
+// How many certificates somebody who connects is shown: both ends are here, and no network is between them.
+static int CertificatesShown(Core::FServedCertificate& Served)
+{
+	SSL_CTX *const ServerContext = SSL_CTX_new(TLS_server_method()), *const ClientContext = SSL_CTX_new(TLS_client_method());
+	Served.ServeWith(ServerContext);
+	SSL *const Serving = SSL_new(ServerContext), *const Connecting = SSL_new(ClientContext);
+	BIO *ServerEnd = nullptr, *ClientEnd = nullptr;
+	BIO_new_bio_pair(&ServerEnd, 0, &ClientEnd, 0);
+	SSL_set_bio(Serving, ServerEnd, ServerEnd);
+	SSL_set_bio(Connecting, ClientEnd, ClientEnd);
+	SSL_set_accept_state(Serving);
+	SSL_set_connect_state(Connecting);
+	for (int Turn = 0; Turn < 10; ++Turn)
+	{
+		SSL_do_handshake(Connecting);
+		SSL_do_handshake(Serving);
+	}
+	const STACK_OF(X509)* const Shown = SSL_get_peer_cert_chain(Connecting);
+	const int Count = Shown ? sk_X509_num(Shown) : 0;
+	SSL_free(Serving);
+	SSL_free(Connecting);
+	SSL_CTX_free(ServerContext);
+	SSL_CTX_free(ClientContext);
+	return Count;
+}
+
+static void EncryptedTests()
+{
+	using Core::FCertificate;
+	Run("encrypted: Strata's own certificate is for the names it is given, keeps until it ends or a name is new, and is never half of a pair", []
+	{
+		namespace fs = std::filesystem;
+		const std::vector<std::string> Names{"localhost", "127.0.0.1", "erp.example.com"};
+		const FCertificate Made = Core::MakeCertificate(Names);
+		for (const std::string& Name : Names)
+		{
+			CHECK(Core::IsCertificateFor(Made.Certificate, Name));
+		}
+		CHECK(Core::IsCertificateFor(Made.Certificate, "ERP.example.com"));
+		for (const char* Name : {"", "example.com", "a.erp.example.com", "127.0.0.2", "localhost.example.com", "Strata"})
+		{
+			CHECK(!Core::IsCertificateFor(Made.Certificate, Name));
+		}
+		CHECK(Core::IsOwnCertificate(Made.Certificate));
+		CHECK_EQ(Core::CertificateFingerprint(Made.Certificate).size(), size_t(32 * 3 - 1));
+		CHECK_ERROR("not a name or an address", Core::MakeCertificate({"a.example,IP:10.0.0.1"}));
+		CHECK_ERROR("cannot be read", Core::IsCertificateFor("no certificate", "localhost"));
+
+		const fs::path Folder = OwnTempPath("certificate");
+		fs::remove_all(Folder);
+		const FCertificate First = Core::OwnCertificate(Folder.string(), Names);
+		CHECK_EQ(Core::OwnCertificate(Folder.string(), Names).Certificate, First.Certificate); // people trusted it: it stays
+		CHECK_EQ(Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate, First.Certificate);
+		const FCertificate More = Core::OwnCertificate(Folder.string(), {"localhost", "new.example.com"});
+		CHECK(More.Certificate != First.Certificate && Core::IsCertificateFor(More.Certificate, "new.example.com"));
+		// It stays one for the names of before: a computer back on yesterday's network needs no other.
+		CHECK(Core::NamesOfCertificate(More.Certificate) == (std::vector<std::string>{"localhost", "new.example.com", "127.0.0.1", "erp.example.com"}));
+		CHECK_EQ(Core::OwnCertificate(Folder.string(), Names).Certificate, More.Certificate);
+		std::vector<std::string> Many(Core::MostCertificateNames - 1, "a.example");
+		for (size_t Index = 0; Index < Many.size(); ++Index)
+		{
+			Many[Index] = "n" + std::to_string(Index) + ".example";
+		}
+		CHECK_EQ(Core::NamesOfCertificate(Core::OwnCertificate(Folder.string(), Many).Certificate).size(), Core::MostCertificateNames); // and no more of them than that
+		CHECK(Core::NamesOfCertificate(Core::MakeCertificate({"::1"}).Certificate) == (std::vector<std::string>{"0:0:0:0:0:0:0:1"}));
+		CHECK(Core::CertificateDaysLeft(First.Certificate) == Core::CertificateDays - 1 || Core::CertificateDaysLeft(First.Certificate) == Core::CertificateDays);
+		const int Ended = Core::CertificateDaysLeft(Core::MakeCertificate({"localhost"}, -1).Certificate);
+		CHECK(Ended == -1 || Ended == -2); // a slow computer comes to the second line a second later
+		CHECK_ERROR("no folder to keep", Core::OwnCertificate("", Names));
+		// An address is kept once, however it is written.
+		const std::string Six = (Folder / "six").string();
+		Core::OwnCertificate(Six, {"::1"});
+		CHECK_EQ(Core::NamesOfCertificate(Core::OwnCertificate(Six, {"::1", "a.example"}).Certificate).size(), size_t(2));
+		const auto Put = [&](const char* File, const std::string& Text)
+		{ std::ofstream(Folder / File, std::ios::binary) << Text; };
+		const auto Kept = [&](int Days) { // whether one that ends in so many days is still used
+			const FCertificate Old = Core::MakeCertificate({"localhost"}, Days);
+			Put("strata.crt", Old.Certificate);
+			Put("strata.key", Old.Key);
+			return Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate == Old.Certificate;
+		};
+		CHECK(Kept(Core::RenewDays + 1) && !Kept(Core::RenewDays - 1) && !Kept(-1));
+		Put("strata.key", First.Key); // another one's key, and then no certificate at all: both are made again
+		CHECK(Core::IsCertificateFor(Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate, "localhost"));
+		Put("strata.crt", "nothing");
+		CHECK(Core::IsCertificateFor(Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate, "localhost"));
+
+		const std::string File = (Folder / "strata.crt").string(), KeyFile = (Folder / "strata.key").string();
+		CHECK_EQ(Core::ReadCertificate(File, KeyFile).Certificate, Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate);
+		CHECK_ERROR("nothing to read in", Core::ReadCertificate(File, KeyFile + ".no"));
+		CHECK_ERROR("nothing to read in", Core::ReadCertificate(File + ".no", KeyFile));
+		Put("strata.key", First.Key);
+		CHECK_ERROR("is not the one the certificate in", Core::ReadCertificate(File, KeyFile));
+		Put("strata.key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n");
+		CHECK_ERROR("not protected by a password", Core::ReadCertificate(File, KeyFile)); // and nobody is asked for one
+		fs::remove_all(Folder);
+
+		const std::vector<std::string> Own = Core::NamesOfThisComputer();
+		CHECK(Own.size() > 3 && Own[0] == "localhost"); // and what it is called
+		CHECK(Core::IsCertificateFor(Core::MakeCertificate(Own).Certificate, Own[3]));
+		CHECK(!Core::OwnCertificateFolder().empty());
+	});
+
+	Run("encrypted: other computers may connect then, under the certificate's names only, and the login's cookie never crosses unencrypted", []
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		const FCertificate Pair = Core::MakeCertificate({"localhost", "127.0.0.2", "erp.example.com"}), Other = Core::MakeCertificate({"127.0.0.2"});
+		Server::FServer Server;
+		CHECK(!Server.Encrypt(Pair.Certificate, Other.Key, ErrorText) && Has(ErrorText, "cannot be encrypted"));
+		CHECK(Server.Encrypt(Pair.Certificate, Pair.Key, ErrorText));
+		CHECK(Server.Start("127.0.0.2", 0, ErrorText)); // not this computer's usual address, and yet one no firewall asks about
+		CHECK(!Server.Encrypt(Pair.Certificate, Pair.Key, ErrorText) && Has(ErrorText, "before it starts"));
+		const int Port = Server.Port();
+		const std::string Login = FJsonDoc{{"login", "sal"}, {"password", SalPw}}.dump();
+		const auto Ask = [&](const char* Method, const std::string& Path, const std::string& Body = "", const Server::FHeaders& Headers = {})
+		{ return Server::Request("127.0.0.2", Port, Method, Path, Body, Headers, "application/json", Pair.Certificate); };
+		const Server::FReply Entered = Ask("POST", "/api/session/login", Login);
+		CHECK_EQ(Entered.Status, 200);
+		CHECK(Has(Entered.Header("Set-Cookie"), "; HttpOnly; SameSite=Strict; Secure"));
+		// Its cookies are called so that no page read unencrypted can plant one; the plain names count for nothing here.
+		const std::string Token = CookieSet(Entered, "__Secure-session_id");
+		CHECK(!Token.empty() && !CookieSet(Entered, "__Secure-strata_device").empty() && CookieSet(Entered, "session_id").empty());
+		CHECK_EQ(Ask("GET", "/api/session", "", {{"Cookie", "session_id=planted; __Secure-session_id=" + Token}}).Status, 200);
+		CHECK_EQ(Ask("GET", "/api/session", "", With(Token)).Status, 401);
+		CHECK_EQ(Server::Handle("GET", "/api/session", "", {{"Cookie", "__Secure-session_id=" + Token}}).Status, 401);
+		CHECK(Entered.Header("Strict-Transport-Security").empty()); // its own certificate: nobody is locked out before they trusted it
+		// A connection that is not encrypted, or whose certificate is another one's, is none.
+		CHECK_EQ(Server::Request("127.0.0.2", Port, "GET", "/api/session").Status, 0);
+		CHECK_EQ(Server::Request("127.0.0.2", Port, "GET", "/api/session", "", {}, "application/json", Other.Certificate).Status, 0);
+		// By its names, and for its own pages.
+		const std::string Own = "erp.example.com:" + std::to_string(Port);
+		CHECK_EQ(Ask("GET", "/api/session", "", {{"Host", Own}}).Status, 401);
+		CHECK_EQ(Ask("GET", "/api/session", "", {{"Host", "ERP.example.com"}, {"Origin", "https://erp.example.com"}}).Status, 401);
+		CHECK_EQ(Ask("GET", "/api/session", "", {{"Host", "evil.example"}}).Status, 403);
+		CHECK_EQ(Ask("GET", "/api/session", "", {{"Host", ""}}).Status, 403);
+		for (const char* Origin : {"http://erp.example.com", "https://localhost:5173", "https://evil.example", "https://erp.example.com:1"})
+		{
+			CHECK_EQ(Ask("GET", "/api/session", "", {{"Host", "erp.example.com"}, {"Origin", Origin}}).Status, 403);
+		}
+		Server.Stop();
+	});
+
+	Run("remote: a large request is only read from somebody who is logged in", []
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		Server::FServer Server;
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
+		const auto Ask = [&](size_t Size, const Server::FHeaders& Headers)
+		{ return Server::Request("127.0.0.1", Server.Port(), "POST", "/api/models/res.partner/search", "{}" + std::string(Size - 2, ' '), Headers).Status; };
+		CHECK_EQ(Ask(size_t(64) * 1024, {}), 401);
+		CHECK_EQ(Ask(64 * 1024 + 1, {}), 413);
+		CHECK_EQ(Ask(64 * 1024 + 1, {{"Cookie", "session_id=made-up"}}), 413);
+		CHECK_EQ(Ask(64 * 1024 + 1, LogIn("sal", SalPw)), 200);
+		// An AI agent is known by its own key, at its own door.
+		const std::string Key = "Bearer " + AskAs(LogIn("sal", SalPw), "POST", "/api/session/agents", {{"name", "a"}, {"password", SalPw}, {"apps", FJsonDoc::array({{{"app", "sale"}, {"look", true}}})}}).Body["key"].get<std::string>();
+		const auto Agent = [&](const Server::FHeaders& Headers)
+		{ return Server::Request("127.0.0.1", Server.Port(), "POST", "/api/mcp", R"({"jsonrpc": "2.0", "id": 1, "method": "ping"})" + std::string(size_t(64) * 1024, ' '), Headers).Status; };
+		CHECK_EQ(Agent({{"Authorization", Key}}), 200);
+		CHECK_EQ(Agent(LogIn("sal", SalPw)), 413);
+		CHECK_EQ(Ask(64 * 1024 + 1, {{"Authorization", Key}}), 413);
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "POST", "/api/session/login", "", {{"Transfer-Encoding", "chunked"}}).Status, 411); // it says no length
+		// Nothing but a POST brings a body, of any size and from anybody.
+		const auto Get = [&](const char* Length)
+		{ return Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session", "", {{"Content-Length", Length}}); };
+		CHECK_EQ(Get("0").Status, 401);
+		CHECK(Get("1").Status == 400 && Has(Get("1").Body, "only a POST request has a body"));
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session", "", {{"Transfer-Encoding", "chunked"}}).Status, 400);
+		// A page served from elsewhere on this computer can read why it was refused.
+		const Server::FReply Told = Server::Request("127.0.0.1", Server.Port(), "POST", "/api/session/login", "{}", {{"Origin", "http://localhost:5173"}}, "text/plain");
+		CHECK(Told.Status == 415 && Told.Header("Access-Control-Allow-Origin") == "http://localhost:5173");
+		CHECK(Server::Request("127.0.0.1", Server.Port(), "POST", "/api/session/login", "{}", {{"Origin", "https://evil.example"}}).Header("Access-Control-Allow-Origin").empty());
+		Server.Stop();
+	});
+
+	Run("encrypted: a newer certificate is taken up while the server runs, and one that cannot be used is not", []
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		const FCertificate Old = Core::MakeCertificate({"127.0.0.1"}), New = Core::MakeCertificate({"127.0.0.1"});
+		std::pair<std::string, std::string> Found{Old.Certificate, Old.Key};
+		Server::FServer Server;
+		CHECK(Server.Encrypt(Old.Certificate, Old.Key, ErrorText) && !Server.RenewCertificate()); // nowhere to look
+		Server.RenewCertificateFrom([&]
+		{ return Found; });
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
+		const auto Trusting = [&](const FCertificate& One)
+		{ return Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session", "", {}, "application/json", One.Certificate).Status; };
+		CHECK(!Server.RenewCertificate() && Trusting(Old) == 401 && Trusting(New) == 0);
+		Found = {New.Certificate, Old.Key};
+		CHECK_ERROR("not the one the certificate was made for", Server.RenewCertificate());
+		CHECK_EQ(Trusting(Old), 401);
+		Found.second = New.Key;
+		CHECK(Server.RenewCertificate() && !Server.RenewCertificate());
+		CHECK(Trusting(New) == 401 && Trusting(Old) == 0);
+		Server.Stop();
+	});
+
+	Run("encrypted: a certificate is shown together with those it was signed by", []
+	{
+		const FCertificate Own = Core::MakeCertificate({"localhost"}), Above = Core::MakeCertificate({"above.example"}), Top = Core::MakeCertificate({"top.example"});
+		Core::FServedCertificate Served;
+		Served.Take({Own.Certificate + Above.Certificate + Top.Certificate, Own.Key});
+		CHECK(Served.IsFor("localhost") && !Served.IsFor("above.example"));
+		CHECK_EQ(CertificatesShown(Served), 3);
+		Served.Take(Own);
+		CHECK_EQ(CertificatesShown(Served), 1);
 	});
 }
 
@@ -576,4 +842,5 @@ static const FArea GArea("remote", {&AppTremote}, []
 {
 	RemoteTests();
 	ClientPagesTest();
+	EncryptedTests();
 });

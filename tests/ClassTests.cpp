@@ -51,6 +51,10 @@ STRATA_STATIC_APP(AppTbad, "tbad", "1.0", "")
 {
 	App.Extend("t.nowhere").Field("x", Char());
 }
+STRATA_STATIC_APP(AppTbadpart, "tbadpart", "1.0", "ta1")
+{
+	App.Extend("t.a").Field("amount", Integer().TextIndex());
+}
 STRATA_STATIC_APP(AppTdup, "tdup", "1.0", "ta1")
 {
 	App.Model("t.a").Field("x", Char());
@@ -272,7 +276,7 @@ static void StaticTests()
 	Run("resolution order of an extended model is [model, newest, oldest]", []
 	{
 		CHECK(Fresh({"ta2"}));
-		CHECK_EQ(Host::Mro("t.a"), (FStrings{"t.a", "ta2:t.a", "ta1:t.a", "base", "base:base"}));
+		CHECK_EQ(Host::InheritanceOrder("t.a"), (FStrings{"t.a", "ta2:t.a", "ta1:t.a", "base", "base:base"}));
 		CHECK_EQ(Host::Chain("t.a", "t_who"), (FStrings{"ta2", "ta1"}));
 	});
 
@@ -308,7 +312,7 @@ static void StaticTests()
 	Run("resolution order through another model matches Odoo's documented example", []
 	{
 		CHECK(Fresh({"ta2", "tb2"}));
-		CHECK_EQ(Host::Mro("t.b"), (FStrings{"t.b", "tb2:t.b", "t.a", "ta2:t.a", "ta1:t.a", "tb1:t.b", "base", "base:base"}));
+		CHECK_EQ(Host::InheritanceOrder("t.b"), (FStrings{"t.b", "tb2:t.b", "t.a", "ta2:t.a", "ta1:t.a", "tb1:t.b", "base", "base:base"}));
 	});
 
 	Run("the classes are built from the apps that are installed, not from all that are mounted", []
@@ -586,6 +590,7 @@ static void ComputedTests()
 		CHECK(Why.find("depends on itself, directly or through other computed fields") != std::string::npos);
 		CHECK(!Install({"tnometh"}, &Why));
 		CHECK(Why.find("is computed by method 't_compute_never', which model 't.nm' does not have") != std::string::npos);
+		CHECK(!Install({"tbadpart"}, &Why) && Has(Why, "TextIndex() is for a Char or a Text"));
 		CHECK(!Install({"tbaddep"}, &Why));
 		CHECK(Why.find("depends on 'ghost', but model 't.bd' has no field 'ghost'") != std::string::npos);
 		CHECK(!Install({"tbadrel"}, &Why));
@@ -641,7 +646,7 @@ static void ComputedTests()
 	});
 }
 
-static const FArea GArea("classes", {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep, &AppTbadrel, &AppTbadreq, &AppTdel, &AppTdelbad, &AppTtree, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2}, []
+static const FArea GArea("classes", {&AppTa1, &AppTa2, &AppTa3, &AppTb1, &AppTb2, &AppTbad, &AppTdup, &AppTkeep, &AppTmany1, &AppTmany2, &AppTmany3, &AppTcomp1, &AppTcomp2, &AppTcomp3, &AppTcyc, &AppTnometh, &AppTbaddep, &AppTbadpart, &AppTbadrel, &AppTbadreq, &AppTdel, &AppTdelbad, &AppTtree, &AppTorder, &AppTbadorder, &AppTclass1, &AppTclass2}, []
 {
 	StaticTests();
 	RelationTests();

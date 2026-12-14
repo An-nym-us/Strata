@@ -139,19 +139,19 @@ static void SudoTests()
 		CHECK_EQ(std::string(Env.User().Get("login").AsStr()), std::string("bea"));
 		CHECK(Env.User().IsSudo()); // read as Odoo's env.user is
 		const FRecordset Role = Env.Ref("base.group_user");
-		const FRecordset Su = Role.Sudo();
-		CHECK(!Role.IsSudo() && Su.IsSudo() && !Su.Sudo(false).IsSudo());
-		CHECK_EQ(Su.Env().Uid(), Bea);             // the same user under sudo
-		CHECK(Su.Raw().cache == Role.Raw().cache); // and the same records
-		CHECK(Su.RawEnv()->main == Role.RawEnv());
+		const FRecordset SystemEnv = Role.Sudo();
+		CHECK(!Role.IsSudo() && SystemEnv.IsSudo() && !SystemEnv.Sudo(false).IsSudo());
+		CHECK_EQ(SystemEnv.Env().Uid(), Bea);             // the same user under sudo
+		CHECK(SystemEnv.Raw().cache == Role.Raw().cache); // and the same records
+		CHECK(SystemEnv.RawEnv()->main == Role.RawEnv());
 
 		// The host's checks (an app's role takes changes to its users only) see which of the two a
 		// call came through, down the method chain: refused plainly, done under sudo, refused again.
 		const std::string Refused = "comes with the app 'base'";
 		CHECK_ERROR(Refused, Base::Write(Role, Env.Vals({{"comment", "plain"}})));
-		CHECK(Base::Write(Su, Env.Vals({{"comment", "under sudo"}})));
+		CHECK(Base::Write(SystemEnv, Env.Vals({{"comment", "under sudo"}})));
 		CHECK_ERROR(Refused, Base::Write(Role, Env.Vals({{"comment", "plain again"}})));
-		CHECK_ERROR(Refused, Base::Write(Su.Sudo(false), Env.Vals({{"comment", "sudo taken off"}})));
+		CHECK_ERROR(Refused, Base::Write(SystemEnv.Sudo(false), Env.Vals({{"comment", "sudo taken off"}})));
 		CHECK_EQ(std::string(Role.Get("comment").AsStr()), std::string("under sudo"));
 		// Records reached through a link carry it; reached without it, they do not.
 		const FRecordset Held = Env["res.users"].Browse({2}).Sudo().Related("group_ids");
@@ -167,7 +167,7 @@ static void SudoTests()
 			CHECK_EQ(Batch.Env().Uid(), Bea);
 			CHECK_ERROR(Refused, Base::Write(Batch, Env.Vals({{"comment", "in a batch"}})));
 		});
-		Su.ForEachBatch(FDomain{{"id", ST_EQ, static_cast<int64_t>(Role.Id())}}, 10, [&](const FRecordset& Batch)
+		SystemEnv.ForEachBatch(FDomain{{"id", ST_EQ, static_cast<int64_t>(Role.Id())}}, 10, [&](const FRecordset& Batch)
 		{
 			++Batches;
 			CHECK(Batch.IsSudo());
@@ -406,8 +406,8 @@ static void SudoTests()
 			CHECK(!(Flags("res.users", "login") & ST_FF_SECRET) && !(Flags("t.ruled", "name") & ST_FF_SECRET));
 		});
 		// An upgrade puts the rows back as the code says, without making them twice.
-		std::string Err;
-		CHECK(Host::Upgrade({"truled"}, Err));
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"truled"}, ErrorText));
 		Look([&](FEnv& Env)
 		{
 			CHECK_EQ(Env.Ref("truled.t_ruled_comp").Id(), CompId);
@@ -416,7 +416,7 @@ static void SudoTests()
 			CHECK_EQ(Env.Ref("truled.t_ruled_personal").Related("groups").Num(), 1u);
 		});
 		// The app leaves: its rules go, and the switches on them.
-		CHECK(Host::Uninstall("truled", Err));
+		CHECK(Host::Uninstall("truled", ErrorText));
 		Look([&](FEnv& Env)
 		{
 			CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
@@ -493,8 +493,8 @@ static void SudoTests()
 			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"rule_groups", FValue::Link(Env["ir.rule"].Browse({Imported}))}}));
 			Env.Commit();
 		}
-		std::string Err;
-		CHECK(Host::Upgrade({"truled"}, Err));
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"truled"}, ErrorText));
 		{
 			auto Handle = Host::NewEnv();
 			FEnv Env(Handle.get());
@@ -504,7 +504,7 @@ static void SudoTests()
 			CHECK(std::find(On.begin(), On.end(), Imported) != On.end());
 			CHECK_EQ(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).Num(), 5u);
 		}
-		CHECK(Host::Uninstall("truled", Err));
+		CHECK(Host::Uninstall("truled", ErrorText));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK(Base::Search(Env["ir.rule"], FDomain{{"model_id.model", ST_EQ, "t.ruled"}}).IsEmpty());
@@ -523,12 +523,12 @@ static void SudoTests()
 		};
 		const char* const Nowhere = "truled.t_ruled_nowhere";
 		CHECK(Switched("base.group_system", "forbid_rule_ids", Nowhere) && Switched("base.group_user", "rule_groups", Nowhere));
-		std::string Err;
-		CHECK(Host::Uninstall("trulesw1", Err));
-		CHECK_EQ(Err, std::string());
+		std::string ErrorText;
+		CHECK(Host::Uninstall("trulesw1", ErrorText));
+		CHECK_EQ(ErrorText, std::string());
 		CHECK(!Switched("base.group_system", "forbid_rule_ids", Nowhere));
 		CHECK(Switched("base.group_user", "rule_groups", Nowhere)); // trulesw2 still gives it
-		CHECK(Host::Uninstall("trulesw2", Err));
+		CHECK(Host::Uninstall("trulesw2", ErrorText));
 		CHECK(!Switched("base.group_user", "rule_groups", Nowhere));
 		// truled's own switches stay with truled.
 		CHECK(Switched("base.group_user", "rule_groups", "truled.t_ruled_personal") && Switched("base.group_erp_manager", "forbid_rule_ids", "truled.t_ruled_quoted"));

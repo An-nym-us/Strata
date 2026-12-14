@@ -3,6 +3,11 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
+#: app.json
+msgctxt "app.mail,summary"
+msgid "Comments, changes and planned activities on any record"
+msgstr "Commentaires, modifications et activités planifiées sur tout enregistrement"
+
 #: Mail.h
 msgctxt "Mail,OutOfReach"
 msgid "This record does not exist, or you may not read it."

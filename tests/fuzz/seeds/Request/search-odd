@@ -1,0 +1,2 @@
+search
+{"domain": ["|", ["line_ids.qty", "in", [1, 2]], "!", ["kind", "not in", ["one", "two"]], ["parent_id", "child_of", 1]]}

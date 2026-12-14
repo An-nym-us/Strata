@@ -1,6 +1,4 @@
-// The base model's create, write and unlink, with defaults, checks and the commands of to-many fields.
-#include "Core.h"
-
+// The base model's write and unlink, with the checks and the commands of to-many fields that create shares.
 #include "EnvParts.h"
 
 #include <algorithm>
@@ -8,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <optional>
-#include <random>
 
 namespace Strata::Core
 {
@@ -16,50 +13,11 @@ namespace Strata::Core
 	namespace
 	{
 
-		using FPassed = std::map<st_name, std::vector<std::pair<st_name, st_value>>>;
-
-		FRecordset ModelOf(FEnv* Env, st_name Name)
-		{
-			FCache* Pc = Env->Cache(Env->Reg->Get(Name));
-			return FRecordset(Env->Raw(), st_rs{&Pc->Abi, nullptr, 0, 0});
-		}
-
-		// ---- computed fields ----------------------------------------------------------------
-		//
-		// A computed field is worked out by a method of its model. When a field it
-		// depends on changes, the records affected are found by following the path
-		// backwards, and their value is marked out of date. A value that is not stored
-		// is then worked out when it is next read; a stored one at the latest before a
-		// search or a commit, a whole batch of records at a time.
-
-		std::string NotSettable(const FModelClass* Model, const FField& Field)
-		{
-			return "'" + Field.Label + "' on " + Model->Description + " is worked out from other fields and cannot be set directly";
-		}
-
-		// Refuses an empty value for a required field, except in a form still being filled in.
-		void RequireValue(const FEnv* Env, const FModelClass* Model, const FField& Field, const FVal& Value)
-		{
-			if (Field.Required() && Value.IsNull() && !Env->bDraft)
-			{
-				throw FError("'" + Field.Label + "' is required on " + Model->Description);
-			}
-		}
-
-		// Whether nothing the database checks can refuse this value in this field: it may then wait
-		// and go out with others, and no error is put off to a later line. What can be refused: a link
-		// to a record that may be gone, and a text too long for the field's index (a third of a page).
-		bool IsCertain(const FEnv* Env, const FField& Field, const FVal& Value)
-		{
-			constexpr size_t LongestIndexed = 2000;
-			return Value.IsNull() || (Field.Type == ST_F_MANY2ONE ? Env->IsThere(Field.Co, Value.IntValue) : !Field.bIndex || Value.StringValue.size() <= LongestIndexed);
-		}
-
 		// A list of changes to the records of a to-many field, applied in order: Odoo's commands.
 		void ApplyCommands(FEnv* Env, FCache* Cache, uint32_t Row, const FField& Field, const st_value& Value)
 		{
-			const std::string Where = "field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "'";
-			if (!Field.Co)
+			const std::string Where = "field '" + Cache->ModelClass->NameText + "." + NameToText(Field.Name) + "'";
+			if (!Field.LinkedModel)
 			{
 				throw FError(Where + " refers to model '" + NameToText(Field.Comodel) + "', which is not installed");
 			}
@@ -122,142 +80,109 @@ namespace Strata::Core
 			}
 		}
 
-		// An amount of money is kept to the decimals of its currency.
-		void RoundMoney(FEnv* Env, st_id Currency, FVal& Amount)
-		{
-			static const st_name ModelName = MakePermanentName("res.currency"), PlacesName = MakePermanentName("decimal_places");
-			FModelClass* Currencies = Env->Reg->Get(ModelName);
-			const int Places = Currencies ? Currencies->Find(PlacesName) : -1;
-			if (Places < 0 || Currency <= 0 || Amount.Type != ST_FLOAT)
-			{
-				return;
-			}
-			FCache* Cache = Env->Cache(Currencies);
-			st_value Decimals{};
-			if (!CellGet(Env, Cache, Cache->Row(Currency), static_cast<uint32_t>(Places), &Decimals))
-			{
-				Env->Abi.error = 0; // no such currency: the amount stays as given
-				return;
-			}
-			if (Decimals.type == ST_INT)
-			{
-				Amount.FloatValue = RoundDigits(Amount.FloatValue, static_cast<int>(Decimals.u.i));
-			}
-		}
-
-		// Runs the methods that check records; `Slots` are the fields written, or null for a new record.
-		void RunChecks(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
-		{
-			FModelClass* Model = Cache->Cls;
-			if (Env->bDraft)
-			{
-				return; // a form being filled in is checked when it is saved
-			}
-			for (const FModelClass::FCheck& Check : Model->Checks)
-			{
-				bool bWanted = !Slots;
-				for (size_t Index = 0; !bWanted && Index < Slots->size(); ++Index)
-				{
-					bWanted = std::find(Check.Slots.begin(), Check.Slots.end(), (*Slots)[Index]) != Check.Slots.end();
-				}
-				if (!bWanted)
-				{
-					continue;
-				}
-				st_call Call{Env->Raw(), Records, &Model->Chains[Check.Method], 0, Check.Method};
-				reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Check.Method][0])(&Call);
-				if (Env->Abi.error)
-				{
-					Env->Rethrow();
-				}
-			}
-		}
-
-		// An id for a record that only lives until a form's question is answered. It comes from far
-		// above anything a table hands out (2^62 and up), and at random, so that two people working
-		// on the same kind of form never wait for each other's number.
-		st_id DraftId()
-		{
-			static thread_local std::mt19937_64 Random{std::random_device{}()};
-			return (static_cast<st_id>(1) << 62) | static_cast<st_id>(Random() >> 3);
-		}
-
-		// What create_uid and write_uid get: the environment's user, the real one also under sudo
-		// (Odoo). Empty while base makes its first records, before there is any user (uid 0).
-		FVal ActingUser(const FEnv* Env)
-		{
-			FVal Who;
-			if (Env->Who.Uid)
-			{
-				Who.Type = ST_REF;
-				Who.IntValue = Env->Who.Uid;
-			}
-			return Who;
-		}
-
-		// What a field of a new record starts with: the value given; else what default_get said, for
-		// a model that overrides it (`Decided`); else the context's default, the field's own
-		// default method, or the default declared with the field.
-		FVal StartValue(FEnv* Env, FCache* Cache, const FField& Field, const st_value* Given, const FValsObj* Decided)
-		{
-			FModelClass* Model = Cache->Cls;
-			if (Given)
-			{
-				return Checked(Model, Field, *Given);
-			}
-			if (Decided)
-			{
-				FVal Value;
-				for (const auto& [Key, Said] : Decided->Items)
-				{
-					if (Key == Field.Name)
-					{
-						Value = Checked(Model, Field, Said);
-					}
-				}
-				return Value;
-			}
-			if (const FVal* FromContext = Env->Context.empty() ? nullptr : ContextDefault(Env, Model, Field))
-			{
-				return Checked(Model, Field, FromContext->View());
-			}
-			if (!Field.DefaultMethodId)
-			{
-				return Model->Defaults[Field.Slot];
-			}
-			// a method gives the default; it is called on the model, with no records
-			st_call Ask{Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0}, &Model->Chains[Field.DefaultMethodId], 0, Field.DefaultMethodId};
-			st_value Said{};
-			if (!Model->ChainThunks[Field.DefaultMethodId][0](Model->ChainFns[Field.DefaultMethodId][0], &Ask, nullptr, 0, &Said))
-			{
-				Env->Rethrow();
-			}
-			return Checked(Model, Field, Said);
-		}
-
 	} // namespace
+
+	FRecordset ModelOf(FEnv* Env, st_name Name)
+	{
+		FCache* ParentModelClass = Env->Cache(Env->ModelRegistry->Get(Name));
+		return FRecordset(Env->Raw(), st_rs{&ParentModelClass->Abi, nullptr, 0, 0});
+	}
+
+	std::string NotSettable(const FModelClass* Model, const FField& Field)
+	{
+		return "'" + Field.Label + "' on " + Model->Description + " is worked out from other fields and cannot be set directly";
+	}
+
+	bool IsCertain(const FEnv* Env, const FField& Field, const FVal& Value)
+	{
+		constexpr size_t LongestIndexed = 2000;
+		return Value.IsNull() || (Field.Type == ST_F_MANY2ONE ? Env->IsThere(Field.LinkedModel, Value.IntValue) : !Field.bIndex || Value.StringValue.size() <= LongestIndexed);
+	}
+
+	void RoundMoney(FEnv* Env, st_id Currency, FVal& Amount)
+	{
+		static const st_name ModelName = MakePermanentName("res.currency"), PlacesName = MakePermanentName("decimal_places");
+		FModelClass* Currencies = Env->ModelRegistry->Get(ModelName);
+		const int Places = Currencies ? Currencies->Find(PlacesName) : -1;
+		if (Places < 0 || Currency <= 0 || Amount.Type != ST_FLOAT)
+		{
+			return;
+		}
+		FCache* Cache = Env->Cache(Currencies);
+		st_value Decimals{};
+		if (!CellGet(Env, Cache, Cache->Row(Currency), static_cast<uint32_t>(Places), &Decimals))
+		{
+			Env->Abi.error = 0; // no such currency: the amount stays as given
+			return;
+		}
+		if (Decimals.type == ST_INT)
+		{
+			Amount.FloatValue = RoundDigits(Amount.FloatValue, static_cast<int>(Decimals.u.i));
+		}
+	}
+
+	void RunChecks(FEnv* Env, FCache* Cache, st_rs Records, const std::vector<uint32_t>* Slots)
+	{
+		FModelClass* Model = Cache->ModelClass;
+		if (Env->bDraft)
+		{
+			return; // a form being filled in is checked when it is saved
+		}
+		for (const FModelClass::FCheck& Check : Model->Checks)
+		{
+			bool bWanted = !Slots;
+			for (size_t Index = 0; !bWanted && Index < Slots->size(); ++Index)
+			{
+				bWanted = std::find(Check.Slots.begin(), Check.Slots.end(), (*Slots)[Index]) != Check.Slots.end();
+			}
+			if (!bWanted)
+			{
+				continue;
+			}
+			RunMethod(Env, Model, Check.Method, Records);
+		}
+	}
+
+	FVal ActingUser(const FEnv* Env)
+	{
+		FVal Who;
+		if (Env->Who.Uid)
+		{
+			Who.Type = ST_REF;
+			Who.IntValue = Env->Who.Uid;
+		}
+		return Who;
+	}
 
 	FVals MakeVals(FEnv* Env, const std::vector<std::pair<st_name, st_value>>& Items)
 	{
 		FVals Vals(GApi->vals_new(Env->Raw()));
-		for (const auto& Kv : Items)
+		for (const auto& NameAndValue : Items)
 		{
-			GApi->vals_set(Vals.Raw(), Kv.first, Kv.second);
+			GApi->vals_set(Vals.Raw(), NameAndValue.first, NameAndValue.second);
 		}
 		return Vals;
+	}
+
+	void RequireValue(const FEnv* Env, const FModelClass* Model, const FField& Field, const FVal& Value)
+	{
+		if (Field.Required() && Value.IsNull() && !Env->bDraft)
+		{
+			throw FValidationError("'" + Field.Label + "' is required on " + Model->Description);
+		}
 	}
 
 	FVal Checked(const FModelClass* Model, const FField& Field, const st_value& Raw)
 	{
 		FVal Value;
-		std::string Err;
-		if (!Coerce(Field, FVal::From(Raw), Value, Err))
+		std::string ErrorText;
+		if (!ConvertToFieldType(Field, FVal::From(Raw), Value, ErrorText))
 		{
-			throw FError("field '" + Model->NameS + "." + NameToText(Field.Name) + "' " + Err);
+			throw FError("field '" + Model->NameText + "." + NameToText(Field.Name) + "' " + ErrorText);
 		}
 		if (Value.Type == ST_STR && (Value.StringValue.find('\0') != std::string::npos || !IsUtf8(Value.StringValue)))
 		{ // neither can be kept by PostgreSQL, nor sent to a client
-			throw FError("field '" + Model->NameS + "." + NameToText(Field.Name) + "' takes UTF-8 text without zero bytes");
+			throw FError("field '" + Model->NameText + "." + NameToText(Field.Name) + "' takes UTF-8 text without zero bytes");
 		}
 		return Value;
 	}
@@ -284,28 +209,28 @@ namespace Strata::Core
 		}
 		else if (Value.type != ST_NULL)
 		{
-			throw FError("field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "' expects a list of record ids");
+			throw FError("field '" + Cache->ModelClass->NameText + "." + NameToText(Field.Name) + "' expects a list of record ids");
 		}
 		const uint32_t Given = Value.type == ST_NULL ? uint32_t(ST_IDS) : Value.type; // null clears the list
-		const uint32_t Op = bNew && Given == ST_IDS && Field.Type == ST_F_MANY2MANY ? uint32_t(ST_IDS_ADD) : Given;
+		const uint32_t OperatorCode = bNew && Given == ST_IDS && Field.Type == ST_F_MANY2MANY ? uint32_t(ST_IDS_ADD) : Given;
 		const st_id Id = Cache->Ids[Row];
 
 		if (Field.Type == ST_F_MANY2MANY)
 		{
-			const FRelSpec Rel{Field.RelTable, Field.RelCol1, Field.RelCol2};
-			IStore& Store = Env->Store();
-			Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::Before);
-			if (Op == ST_IDS)
+			const FRelSpec RelationTable{Field.RelationTableName, Field.RelationColumn1, Field.RelationColumn2};
+			IStore& Store = Env->StoreToChange();
+			MarkDependentsOutOfDate(Env, Cache->ModelClass, {Field.Slot}, {Id}, EWhen::Before);
+			if (OperatorCode == ST_IDS)
 			{
-				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
-				{                            // a new list replaces what its writer could see: links to hidden and archived records stay (Odoo)
+				if (RulesMayHideRecords(Env, Field.LinkedModel)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+				{                                                // a new list replaces what its writer could see: links to hidden and archived records stay (Odoo)
 					// access: read to keep, never shown: the hidden links go back as they were
 					std::vector<st_id> Linked;
-					for (const auto& [Mine, Other] : Store.RelRead(Rel, {Id}))
+					for (const auto& [Mine, Other] : Store.RelRead(RelationTable, {Id}))
 					{
 						Linked.push_back(Other);
 					}
-					const std::vector<st_id> Seen = ShownOf(Env, Field.Co, Linked);
+					const std::vector<st_id> Seen = ShownOf(Env, Field.LinkedModel, Linked);
 					for (const st_id Other : Linked)
 					{
 						if (std::find(Seen.begin(), Seen.end(), Other) == Seen.end() && std::find(Ids.begin(), Ids.end(), Other) == Ids.end())
@@ -314,53 +239,49 @@ namespace Strata::Core
 						}
 					}
 				}
-				Store.RelRemove(Rel, {Id}, nullptr);
+				Store.RelRemove(RelationTable, {Id}, nullptr);
 			}
-			if (Op == ST_IDS || Op == ST_IDS_ADD)
+			if (OperatorCode == ST_IDS || OperatorCode == ST_IDS_ADD)
 			{
-				const bool bCertain = Env->IsThere(Cache->Cls, Id) && std::all_of(Ids.begin(), Ids.end(), [&](st_id Other)
-				{ return Env->IsThere(Field.Co, Other); });
-				Store.RelAdd(Rel, Id, Ids, bCertain);
+				const bool bCertain = Env->IsThere(Cache->ModelClass, Id) && std::all_of(Ids.begin(), Ids.end(), [&](st_id Other)
+				{ return Env->IsThere(Field.LinkedModel, Other); });
+				Store.RelAdd(RelationTable, Id, Ids, bCertain);
 				for (const st_id Other : Ids)
 				{
 					if (!Env->CreatedInBatch) // untested: noted or not, only the speed differs; in a batch it is not known yet
 					{
-						Env->NoteThere(Field.Co, Other); // untested: only faster, as NoteThere() says
+						Env->NoteThere(Field.LinkedModel, Other); // untested: only faster, as NoteThere() says
 					}
 				}
 			}
 			else
 			{
-				Store.RelRemove(Rel, {Id}, &Ids);
+				Store.RelRemove(RelationTable, {Id}, &Ids);
 			}
 			Cache->States[Field.Slot][Row] = 0;
 			Invalidate(Env, Field.Mirrors);
-			Touched(Env, Cache->Cls, {Field.Slot}, {Id}, EWhen::After);
+			MarkDependentsOutOfDate(Env, Cache->ModelClass, {Field.Slot}, {Id}, EWhen::After);
 			return;
 		}
 
 		// One2many: the links are the children's many2one, so they are changed by
 		// writing that field, through the children's own write chain.
 		std::vector<st_id> Add, Drop;
-		if (Op == ST_IDS_ADD)
+		if (OperatorCode == ST_IDS_ADD)
 		{
 			Add = Ids;
 		}
-		else if (Op == ST_IDS_REMOVE)
+		else if (OperatorCode == ST_IDS_REMOVE)
 		{
 			Drop = Ids;
 		}
 		else
 		{
-			st_value Now{};
-			if (!CellGet(Env, Cache, Row, Field.Slot, &Now))
-			{
-				Env->Rethrow();
-			}
+			const st_value Now = ReadCell(Env, Cache, Row, Field.Slot);
 			std::vector<st_id> Current(Now.u.ids, Now.u.ids + (Now.type == ST_IDS ? Now.len : 0));
-			if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
-			{                            // as for a many2many: the lines the writer is not shown are not dropped
-				Current = ShownOf(Env, Field.Co, Current);
+			if (RulesMayHideRecords(Env, Field.LinkedModel)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+			{                                                // as for a many2many: the lines the writer is not shown are not dropped
+				Current = ShownOf(Env, Field.LinkedModel, Current);
 			}
 			for (st_id Line : Current)
 			{
@@ -377,7 +298,7 @@ namespace Strata::Core
 				}
 			}
 		}
-		FRecordset Children = ModelOf(Env, Field.Co->Name);
+		FRecordset Children = ModelOf(Env, Field.LinkedModel->Name);
 		if (!Drop.empty())
 		{
 			Base::Write(Children.Browse(Drop.data(), static_cast<uint32_t>(Drop.size())), MakeVals(Env, {{Field.Inverse, st_value{}}}));
@@ -395,31 +316,31 @@ namespace Strata::Core
 		if (!Env->Who.bSystem && !Env->bPlanning)
 		{ // a user: a company the context names must be one of theirs, and without one it is their own
 			const FAccessPlan& Plan = PlanOf(Env);
-			if (!Env->bSu && Env->Ctx(Key))
+			if (!Env->bAsSystem && Env->ContextValue(Key))
 			{
 				return UserCompany(Env, Plan);
 			}
-			if (!Env->Ctx(Key) && (Plan.Company || !Env->Working.empty()))
+			if (!Env->ContextValue(Key) && (Plan.Company || !Env->Working.empty()))
 			{
 				return UserCompany(Env, Plan); // the first of those they are working in, or their own
 			}
 		}
-		if (const FVal* Set = Env->Ctx(Key))
+		if (const FVal* Set = Env->ContextValue(Key))
 		{
 			return Set->Type == ST_INT || Set->Type == ST_REF ? Set->IntValue : 0;
 		}
 		if (!Env->DefaultCompany)
 		{
 			WriteComputed(Env);
-			if (FModelClass* Companies = Env->Reg->Get(ModelName))
+			if (FModelClass* Companies = Env->ModelRegistry->Get(ModelName))
 			{
 				FStoreTerm Active;
 				Active.Column = "active";
-				Active.Op = ST_EQ;
+				Active.OperatorCode = ST_EQ;
 				Active.Value.Type = ST_BOOL;
 				Active.Value.IntValue = 1;
 				FStorePage Page;
-				Page.Order = {{"sequence", false}, {"id", false}};
+				Page.Order = {{"sequence", false, {}}, {"id", false, {}}};
 				Page.Limit = 1;
 				// access: none, the framework's own lookup of the first company, for the system
 				const std::vector<st_id> Found = Env->Store().Search(Companies->Table, {Active}, Page);
@@ -455,14 +376,14 @@ namespace Strata::Core
 	}
 
 	// A change the store refused: if it broke one of the model's rules, the rule's own message is given.
-	[[noreturn]] void Explain(const FModelClass* Model, const std::exception& Problem)
+	[[noreturn]] void ExplainRefusal(const FModelClass* Model, const std::exception& Problem)
 	{
 		const std::string What = Problem.what();
 		for (const FModelClass::FRule& Rule : Model->Rules)
 		{
 			if (What.find('"' + Rule.Store.Name + '"') != std::string::npos)
 			{
-				throw FError(Rule.Message);
+				throw FValidationError(DeclaredText(Model, Rule.TextKey, Rule.Message));
 			}
 		}
 		if (Detail::IsFault(&Problem))
@@ -472,564 +393,337 @@ namespace Strata::Core
 		throw FError(What);
 	}
 
-	st_rs STRATA_CALL BaseCreate(st_call* Call, st_vals* Rv) noexcept
+	namespace
 	{
-		const FEntry Env = Enter(Call->env);
-		try
+
+		// One write to some records of a model. The steps run in the order Run() has them.
+		struct FWriting
 		{
-			FCache* Cache = C(Call->self.cache);
-			FModelClass* Model = Cache->Cls;
-			if (Model->bAbstract)
-			{
-				throw FError("model '" + Model->NameS + "' is abstract and cannot hold records");
-			}
-			if (!Rv)
-			{
-				throw FError("create needs a set of values");
-			}
-			auto* Vals = reinterpret_cast<FValsObj*>(Rv);
-			RequireRight(Env, Model, ST_PERM_CREATE);
-			// Under record rules the new record is checked once it is stored (a rule may read
-			// anything of it), and taken back if it is not the user's to make. A form being
-			// filled in is not checked: nothing of it is kept.
-			// speed: under rules each single create costs a savepoint, its release and a query;
-			// CreateMany pays once for the whole batch. Rules that read only the new record's own
-			// columns could be judged from the values, with no query at all.
-			const bool bRuled = !Env->bDraft && Ruled(Env, Model, ST_PERM_CREATE);
-			FUndo Undo(Env, bRuled && !Env->CreatedInBatch);
+			FEnv* Env;
+			FCache* Cache;
+			st_rs Records;
+			const FValsObj* Vals;
+			FModelClass* Model = Cache->ModelClass;
+			std::vector<st_id> Ids = {}; // of the records
 
-			std::vector<const st_value*> Own(Model->Fields.size(), nullptr);
-			std::vector<std::pair<st_name, st_value>> Afterwards;
-			FPassed Passed; // values that belong to a parent model
-			for (const auto& Kv : Vals->Items)
+			FRow Stored = {};                                        // what goes to the store, by column
+			std::vector<std::pair<uint32_t, FVal>> Own = {};         // the values the records keep themselves
+			std::vector<std::pair<uint32_t, st_value>> Many = {};    // lists
+			std::vector<std::pair<uint32_t, FVal>> Inversed = {};    // computed fields that take a value through their inverse method
+			std::vector<std::pair<uint32_t, st_value>> Through = {}; // related fields whose value goes to the record it is read from
+			std::vector<uint32_t> Written = {};                      // every field named
+			FPassed Passed = {};                                     // values that belong to a parent model
+			FGiven GivenValues{Env};
+
+			void Run()
 			{
-				int Fi = Model->Find(Kv.first);
-				if (Fi < 0)
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
 				{
-					throw FError("model '" + Model->NameS + "' has no field '" + NameToText(Kv.first) + "'");
+					Ids.push_back(Cache->Ids[Records.rows[Index]]);
 				}
-				const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
-				if (Model->IsLogField(Fi))
+				CheckAccess();
+				// A change may move a record to a company where the user's roles let them change none.
+				const bool bByCompany = !Env->bDraft && HasCompanyRights(Env, Model, ST_PERM_WRITE);
+				FUndo Undo(Env, bByCompany);
+				SortValues();
+				RoundAmounts();
+				NoteWho();
+				WriteParents();
+				if (!Own.empty())
 				{
-					continue; // kept by the base model itself; what a caller gives is ignored, as in Odoo
+					WriteOwn();
 				}
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
+				{
+					for (const auto& [Slot, Value] : Many)
+					{
+						WriteMany(Env, Cache, Records.rows[Index], Model->Fields[Slot], Value);
+					}
+				}
+				for (const auto& [Slot, Value] : Through)
+				{
+					WriteThrough(Model->Fields[Slot], Value);
+				}
+				for (const auto& [Slot, Value] : Inversed)
+				{
+					WriteInversed(Model->Fields[Slot], Value);
+				}
+				Finish();
+				if (bByCompany)
+				{
+					RequireCompanyRights(Env, Model, ST_PERM_WRITE, Ids);
+				}
+				Undo.KeepChanges();
+			}
+
+			void CheckAccess()
+			{
+				RequireRight(Env, Model, ST_PERM_WRITE);
+				if (const FField* Link = Env->bAsSystem ? nullptr : Model->ThroughLink())
+				{ // what belongs to a record is moved to another one only by who may change that one too
+					for (const auto& [Name, Value] : Vals->Items)
+					{
+						if (Name == Link->Name && Value.type == ST_REF + 0u) // untested (without "Value.type == ST_REF + 0u"): a link to nothing is refused either way: the field is required
+						{
+							RequireRows(Env, Link->LinkedModel, ST_PERM_WRITE, {Value.u.i}); // the right to the model is the one asked for above
+						}
+					}
+				}
+				// Under record rules the records are checked before the change, as in Odoo, and not
+				// after it (the owner's decision, 2026-12-11): a user may change a record into one
+				// they could not have changed, and it is out of their reach from then on.
+				if (!Env->bDraft)
+				{
+					RequireRows(Env, Model, ST_PERM_WRITE, Ids);
+				}
+			}
+
+			void SortValues()
+			{
+				for (const auto& NameAndValue : Vals->Items)
+				{
+					const int FieldPosition = Model->Find(NameAndValue.first);
+					if (FieldPosition < 0)
+					{
+						throw FError("model '" + Model->NameText + "' has no field '" + NameToText(NameAndValue.first) + "'");
+					}
+					if (Model->IsLogField(FieldPosition))
+					{
+						continue;
+					}
+					Written.push_back(static_cast<uint32_t>(FieldPosition));
+					SortValue(Model->Fields[static_cast<size_t>(FieldPosition)], NameAndValue.second);
+				}
+			}
+			void SortValue(const FField& Field, const st_value& Given)
+			{
 				if (Field.bInherited)
 				{
-					Passed[Field.ParentModel].push_back(Kv);
+					Passed[Field.ParentModel].emplace_back(Field.Name, Given);
+					return;
 				}
-				else if (Field.Computed())
+				const bool bGoesElsewhere = Field.Computed() && !Field.bOverwritable;
+				if (bGoesElsewhere && !Field.bWriteThrough && !Field.InverseId)
 				{
-					if (!Field.bWriteThrough && !Field.InverseId)
-					{
-						throw FError(NotSettable(Model, Field));
-					}
-					Afterwards.push_back(Kv); // set once the record exists
+					throw FError(NotSettable(Model, Field));
 				}
-				else
+				if (IsMany(Field.Type))
 				{
-					Own[static_cast<size_t>(Fi)] = &Kv.second;
+					Many.emplace_back(Field.Slot, Given);
+					return;
 				}
-			}
-
-			std::vector<FVal> Row(Model->Fields.size());
-			std::vector<uint8_t> FromParent(Model->Fields.size(), 0);
-			for (const auto& [Parent, Link] : Model->Delegates)
-			{
-				const int Li = Model->Find(Link);
-				if (!Own[static_cast<size_t>(Li)] || Own[static_cast<size_t>(Li)]->type == ST_NULL)
-				{
-					FromParent[static_cast<size_t>(Li)] = 1; // filled in below, with a new parent record
-				}
-			}
-			// A model that overrides default_get decides the defaults itself.
-			const FValsObj* Decided = nullptr;
-			if (Base::DefaultGet.Id < Model->Chains.size() && Model->Chains[Base::DefaultGet.Id].len > 1)
-			{
-				Decided = reinterpret_cast<const FValsObj*>(Base::DefaultGet(FRecordset(Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0})).Raw());
-			}
-			// This record's own values are checked first, so a mistake in them stops the create before anything is stored.
-			for (const FField& Field : Model->Fields)
-			{
-				if (Field.bInherited || IsMany(Field.Type) || FromParent[Field.Slot] || Field.Computed())
-				{
-					continue;
-				}
-				FVal Value = StartValue(Env, Cache, Field, Own[Field.Slot], Decided);
+				FVal Value = Checked(Model, Field, Given);
 				RequireValue(Env, Model, Field, Value);
-				Row[Field.Slot] = std::move(Value);
-			}
-			for (const uint32_t Slot : Model->MonetarySlots)
-			{
-				const int Currency = Model->Find(Model->Fields[Slot].CurrencyName);
-				RoundMoney(Env, Row[static_cast<size_t>(Currency)].IntValue, Row[Slot]);
-			}
-			for (const auto& [Parent, Link] : Model->Delegates)
-			{
-				int Li = Model->Find(Link);
-				FRecordset Pmodel = ModelOf(Env, Parent);
-				const bool bGiven = !FromParent[static_cast<size_t>(Li)];
-				if (!bGiven)
-				{ // create the parent record through its own chain
-					FRecordset Created = Base::Create(Pmodel, MakeVals(Env, Passed[Parent]));
-					Row[static_cast<size_t>(Li)].Type = ST_REF;
-					Row[static_cast<size_t>(Li)].IntValue = Created.Id();
-				}
-				else if (!Passed[Parent].empty())
+				if (bGoesElsewhere && Field.bWriteThrough)
 				{
-					Base::Write(Pmodel.Browse({Own[static_cast<size_t>(Li)]->u.i}), MakeVals(Env, Passed[Parent]));
+					Through.emplace_back(Field.Slot, Given);
 				}
-			}
-
-			IStore& Store = Env->Store();
-			for (const int Slot : {Model->CreateDateSlot, Model->WriteDateSlot})
-			{
-				if (Slot >= 0)
+				else if (bGoesElsewhere)
 				{
-					Row[static_cast<size_t>(Slot)].Type = ST_DATETIME;
-					Row[static_cast<size_t>(Slot)].IntValue = Env->TxNow;
-				}
-			}
-			for (const int Slot : {Model->CreateUidSlot, Model->WriteUidSlot})
-			{
-				if (Slot >= 0)
-				{
-					Row[static_cast<size_t>(Slot)] = ActingUser(Env);
-				}
-			}
-			FRow Stored;
-			IStore::FInsertHint Hint;
-			Hint.bCertain = Model->Rules.empty(); // untested (left out): then every record goes out by itself, only slower
-			for (const FField& Field : Model->Fields)
-			{
-				if (!Field.bInherited && !IsMany(Field.Type) && Field.Stored())
-				{
-					const FVal& Value = Row[Field.Slot];
-					Stored.emplace_back(Field.Column, Value);
-					if (!Model->IsLogField(static_cast<int>(Field.Slot))) // untested (always so): the row then goes out by itself, only slower
-					{
-						Hint.bCertain = Hint.bCertain && IsCertain(Env, Field, Value); // untested (never so): the row then goes out by itself, only slower
-						if (Field.Type == ST_F_MANY2ONE && !Value.IsNull())            // untested (without "!Value.IsNull()"): a table too many to send first
-						{
-							Hint.Links.push_back(Field.Co->Table);
-						}
-					}
-				}
-			}
-
-			st_id Id = 0;
-			try
-			{
-				if (Env->bDraft)
-				{ // taken back when the form's question is answered: the table's numbering is not touched
-					Id = DraftId();
-					Store.InsertAt(Model->Table, Id, Stored);
+					Inversed.emplace_back(Field.Slot, std::move(Value));
 				}
 				else
 				{
-					Id = Store.Insert(Model->Table, Stored, Hint);
-					if (!Env->CreatedInBatch)      // untested: noted or not, only the speed differs; in a batch it is not known yet
-					{                              // the database took it, with every link it has; in a batch that is known at its end only
-						Env->NoteThere(Model, Id); // untested: only faster, as NoteThere() says
-						for (const FField& Field : Model->Fields)
-						{
-							if (!Hint.bCertain && Field.Type == ST_F_MANY2ONE && !Field.bInherited && Field.Stored() && !Row[Field.Slot].IsNull() && !Model->IsLogField(static_cast<int>(Field.Slot))) // untested: only faster, as NoteThere() says
-							{
-								Env->NoteThere(Field.Co, Row[Field.Slot].IntValue); // untested: as above
-							}
-						}
-					}
-				}
-			}
-			catch (const std::exception& Problem)
-			{
-				Explain(Model, Problem);
-			}
-			uint32_t RowIndex = Cache->AddRow(Id);
-			std::vector<uint32_t> Given; // the fields that now have a value
-			for (const FField& Field : Model->Fields)
-			{
-				if (Field.bInherited)
-				{
-					continue;
-				}
-				if (Field.Computed())
-				{ // worked out when it is first needed
 					if (Field.Stored())
 					{
-						Env->Todo[{Model->Abi.index, Field.Slot}].insert(Id);
-						Invalidate(Env, Field.Watchers);
+						Stored.emplace_back(Field.Column, Value);
 					}
-					continue;
-				}
-				Given.push_back(Field.Slot);
-				if (IsMany(Field.Type))
-				{
-					SetList(Cache, RowIndex, Field.Slot, {}); // a new record has no links yet
-				}
-				else
-				{
-					Cache->Set(RowIndex, Field.Slot, Row[Field.Slot]);
-				}
-				if (!Field.Watchers.empty())
-				{
-					Invalidate(Env, Field.Watchers); // it may now belong to a parent's list
+					Own.emplace_back(Field.Slot, std::move(Value));
 				}
 			}
-			for (const FField& Field : Model->Fields)
+
+			// The currency an amount is in: the one being written, or the one the first record has.
+			st_id CurrencyOf(const FField& Amount)
 			{
-				if (Field.bInherited || !IsMany(Field.Type) || Field.Computed())
+				const uint32_t Currency = static_cast<uint32_t>(Model->Find(Amount.CurrencyName));
+				for (const auto& [Slot, Value] : Own)
 				{
-					continue;
-				}
-				// What was given, or else what the model's own default_get says (a context holds no lists).
-				st_value Links{};
-				if (Own[Field.Slot])
-				{
-					Links = *Own[Field.Slot];
-				}
-				else if (Decided)
-				{
-					for (const auto& [Key, Value] : Decided->Items)
+					if (Slot == Currency)
 					{
-						if (Key == Field.Name)
+						return Value.Type == ST_REF ? Value.IntValue : 0;
+					}
+				}
+				const st_value Has = ReadCell(Env, Cache, Records.rows[0], Currency);
+				return Has.type == ST_REF ? Has.u.i : 0;
+			}
+			// Money is kept to the decimals of its currency.
+			void RoundAmounts()
+			{
+				for (auto& [Slot, Value] : Own)
+				{
+					const FField& Field = Model->Fields[Slot];
+					if (Field.Type != ST_F_MONETARY || Value.IsNull() || Model->Find(Field.CurrencyName) < 0)
+					{
+						continue;
+					}
+					RoundMoney(Env, CurrencyOf(Field), Value);
+					for (auto& [Column, Kept] : Stored)
+					{
+						if (Column == Field.Column)
 						{
-							Links = Value;
+							Kept = Value;
 						}
 					}
 				}
-				if (Links.type != ST_NULL)
-				{
-					WriteMany(Env, Cache, RowIndex, Field, Links, true);
-				}
-			}
-			Touched(Env, Model, Given, {Id}, EWhen::After);
-			if (!Afterwards.empty())
-			{
-				Base::Write(FRecordset(Env->Raw(), Env->Rows(Cache, {RowIndex})), MakeVals(Env, Afterwards));
-			}
-			if (!Model->Checks.empty())
-			{
-				RunChecks(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
-			}
-			CheckCompanies(Env, Cache, Env->Rows(Cache, {RowIndex}), nullptr);
-			if (bRuled)
-			{
-				if (Env->CreatedInBatch)
-				{ // a batch checks everything it made at its end, with one query
-					(*Env->CreatedInBatch)[Model].push_back(Id);
-				}
-				else
-				{
-					RequireRows(Env, Model, ST_PERM_CREATE, {Id});
-				}
-			}
-			Undo.Keep();
-			if (Model->bAccessTable)
-			{
-				Env->AccessWritten();
-			}
-			return Env->Rows(Cache, {RowIndex});
-		}
-		catch (const std::exception& Exception)
-		{
-			Env->Fail(Exception);
-		}
-		return st_rs{};
-	}
-
-	uint8_t STRATA_CALL BaseWrite(st_call* Call, st_vals* Rv) noexcept
-	{
-		const FEntry Env = Enter(Call->env);
-		try
-		{
-			FCache* Cache = C(Call->self.cache);
-			FModelClass* Model = Cache->Cls;
-			if (!Rv)
-			{
-				throw FError("write needs a set of values");
-			}
-			if (Call->self.n == 0)
-			{
-				return 1;
-			}
-			auto* Vals = reinterpret_cast<FValsObj*>(Rv);
-			RequireRight(Env, Model, ST_PERM_WRITE);
-			if (const FField* Link = Env->bSu ? nullptr : Model->ThroughLink())
-			{ // what belongs to a record is moved to another one only by who may change that one too
-				for (const auto& [Name, Value] : Vals->Items)
-				{
-					if (Name == Link->Name && Value.type == ST_REF + 0u) // untested (without "Value.type == ST_REF + 0u"): a link to nothing is refused either way: the field is required
-					{
-						RequireRows(Env, Link->Co, ST_PERM_WRITE, {Value.u.i}); // the right to the model is the one asked for above
-					}
-				}
-			}
-			// Under record rules the records are checked before the change, as in Odoo, and not
-			// after it (the owner's decision, 2026-12-11): a user may change a record into one
-			// they could not have changed, and it is out of their reach from then on.
-			if (!Env->bDraft && Ruled(Env, Model, ST_PERM_WRITE))
-			{
-				std::vector<st_id> Changing;
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
-				{
-					Changing.push_back(Cache->Ids[Call->self.rows[Index]]);
-				}
-				RequireRows(Env, Model, ST_PERM_WRITE, Changing);
 			}
 
-			FRow Stored;
-			std::vector<std::pair<uint32_t, FVal>> Own;
-			std::vector<std::pair<uint32_t, st_value>> Many;
-			std::vector<std::pair<uint32_t, FVal>> Inversed;    // computed fields that take a value through their inverse method
-			std::vector<std::pair<uint32_t, st_value>> Through; // related fields whose value goes to the record it is read from
-			std::vector<uint32_t> Written;                      // every field named
-			FPassed Passed;
-			for (const auto& Kv : Vals->Items)
+			// Who changes the records, and when, unless only fields kept aside are written.
+			void NoteWho()
 			{
-				int Fi = Model->Find(Kv.first);
-				if (Fi < 0)
+				static const st_name AsideMark = MakePermanentName("aside");
+				const bool bChanges = std::any_of(Written.begin(), Written.end(), [&](uint32_t Slot)
 				{
-					throw FError("model '" + Model->NameS + "' has no field '" + NameToText(Kv.first) + "'");
-				}
-				const FField& Field = Model->Fields[static_cast<size_t>(Fi)];
-				if (Model->IsLogField(Fi))
+					const std::vector<st_name>& Marks = Model->Fields[Slot].Marks;
+					return std::find(Marks.begin(), Marks.end(), AsideMark) == Marks.end();
+				});
+				if (Model->WriteDateSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
 				{
-					continue;
+					Env->Store();
+					FVal Now;
+					Now.Type = ST_DATETIME;
+					Now.IntValue = Env->TxNow;
+					Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteDateSlot)].Column, Now);
+					Own.emplace_back(static_cast<uint32_t>(Model->WriteDateSlot), std::move(Now));
 				}
-				Written.push_back(static_cast<uint32_t>(Fi));
-				if (Field.bInherited)
+				if (Model->WriteUidSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
 				{
-					Passed[Field.ParentModel].push_back(Kv);
-					continue;
+					Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteUidSlot)].Column, ActingUser(Env));
+					Own.emplace_back(static_cast<uint32_t>(Model->WriteUidSlot), ActingUser(Env));
 				}
-				if (Field.Computed())
-				{
-					if (!Field.bWriteThrough && !Field.InverseId)
-					{
-						throw FError(NotSettable(Model, Field));
-					}
-					FVal Value = Checked(Model, Field, Kv.second);
-					RequireValue(Env, Model, Field, Value);
-					if (Field.bWriteThrough)
-					{
-						Through.emplace_back(Field.Slot, Kv.second);
-					}
-					else
-					{
-						Inversed.emplace_back(Field.Slot, std::move(Value));
-					}
-					continue;
-				}
-				if (IsMany(Field.Type))
-				{
-					Many.emplace_back(Field.Slot, Kv.second);
-					continue;
-				}
-				FVal Value = Checked(Model, Field, Kv.second);
-				RequireValue(Env, Model, Field, Value);
-				if (Field.Stored())
-				{
-					Stored.emplace_back(Field.Column, Value);
-				}
-				Own.emplace_back(Field.Slot, std::move(Value));
 			}
 
-			for (auto& [Slot, Value] : Own)
-			{ // money is kept to the decimals of its currency: the one being written, or the one the record has
-				const FField& Field = Model->Fields[Slot];
-				if (Field.Type != ST_F_MONETARY || Value.IsNull())
-				{
-					continue;
-				}
-				const int Currency = Model->Find(Field.CurrencyName);
-				if (Currency < 0)
-				{
-					continue;
-				}
-				st_id Which = 0;
-				bool bGiven = false;
-				for (const auto& [OtherSlot, OtherValue] : Own)
-				{
-					if (static_cast<int>(OtherSlot) == Currency)
-					{
-						bGiven = true;
-						Which = OtherValue.Type == ST_REF ? OtherValue.IntValue : 0;
-					}
-				}
-				if (!bGiven)
-				{
-					st_value Has{};
-					if (!CellGet(Env, Cache, Call->self.rows[0], static_cast<uint32_t>(Currency), &Has))
-					{
-						return 0;
-					}
-					Which = Has.type == ST_REF ? Has.u.i : 0;
-				}
-				RoundMoney(Env, Which, Value);
-				for (auto& [Column, Kept] : Stored)
-				{
-					if (Column == Field.Column)
-					{
-						Kept = Value;
-					}
-				}
-			}
-			static const st_name AsideMark = MakePermanentName("aside");
-			const bool bChanges = std::any_of(Written.begin(), Written.end(), [&](uint32_t Slot)
+			// Passes on to the linked parent records what they keep.
+			void WriteParents()
 			{
-				const std::vector<st_name>& Marks = Model->Fields[Slot].Marks;
-				return std::find(Marks.begin(), Marks.end(), AsideMark) == Marks.end();
-			});
-			if (Model->WriteDateSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
-			{
-				Env->Store();
-				FVal Now;
-				Now.Type = ST_DATETIME;
-				Now.IntValue = Env->TxNow;
-				Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteDateSlot)].Column, Now);
-				Own.emplace_back(static_cast<uint32_t>(Model->WriteDateSlot), std::move(Now));
-			}
-			if (Model->WriteUidSlot >= 0 && bChanges) // untested (>= as >): a model's first field is never this one
-			{
-				Stored.emplace_back(Model->Fields[static_cast<size_t>(Model->WriteUidSlot)].Column, ActingUser(Env));
-				Own.emplace_back(static_cast<uint32_t>(Model->WriteUidSlot), ActingUser(Env));
+				for (const auto& [Parent, Items] : Passed)
+				{
+					const auto Delegate = std::find_if(Model->Delegates.begin(), Model->Delegates.end(), [Wanted = Parent](const auto& Each)
+					{ return Each.first == Wanted; });
+					const uint32_t Link = static_cast<uint32_t>(Model->Find(Delegate->second));
+					std::set<st_id> Found;
+					for (uint32_t Index = 0; Index < Records.n; ++Index)
+					{
+						Found.insert(ReadCell(Env, Cache, Records.rows[Index], Link).u.i); // every one has its parent: the link is required
+					}
+					const std::vector<st_id> Parents(Found.begin(), Found.end());
+					Base::Write(ModelOf(Env, Parent).Browse(Parents.data(), static_cast<uint32_t>(Parents.size())), MakeVals(Env, Items));
+				}
 			}
 
-			for (const auto& [Parent, Items] : Passed)
-			{ // forward to the linked parent records
-				st_name Link = 0;
-				for (const auto& Delegate : Model->Delegates)
-				{
-					if (Delegate.first == Parent)
-					{
-						Link = Delegate.second;
-					}
-				}
-				std::vector<st_id> Pids;
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
-				{
-					st_value Fk{};
-					if (!CellGet(Env, Cache, Call->self.rows[Index], static_cast<uint32_t>(Model->Find(Link)), &Fk))
-					{
-						return 0;
-					}
-					if (Fk.type != ST_NULL && std::find(Pids.begin(), Pids.end(), Fk.u.i) == Pids.end())
-					{
-						Pids.push_back(Fk.u.i);
-					}
-				}
-				FRecordset Precs = ModelOf(Env, Parent).Browse(Pids.data(), static_cast<uint32_t>(Pids.size()));
-				Base::Write(Precs, MakeVals(Env, Items));
-			}
-
-			if (!Own.empty())
+			// Whether a write to one record, of plain values that no rule of the database has to see at once, waits: a
+			// loop that changes a million records one by one then sends them a batch to a statement, as computed values go.
+			bool PutOff()
 			{
-				std::vector<st_id> Ids;
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+				std::vector<std::pair<uint32_t, const FVal*>> Later;
+				bool bLater = Ids.size() == 1 && Model->Rules.empty();
+				for (const auto& [Slot, Value] : Own)
 				{
-					Ids.push_back(Cache->Ids[Call->self.rows[Index]]);
+					const FField& Field = Model->Fields[Slot];
+					if (!Field.Stored())
+					{
+						continue;
+					}
+					// write_uid is a link, but always to the user doing the work, who exists: no rule can refuse it.
+					bLater = bLater && (static_cast<int>(Slot) == Model->WriteUidSlot || IsCertain(Env, Field, Value)); // untested (never so; without "static_cast<int>(Slot) == Model->WriteUidSlot"): the change then goes out by itself, only slower
+					Later.emplace_back(Slot, &Value);
 				}
+				if (!bLater)
+				{
+					return false;
+				}
+				Env->Store(); // the transaction is open from here
+				for (const auto& [Slot, Value] : Later)
+				{
+					Env->Computed.push_back(FEnv::FComputed{Model->Abi.index, Slot, Ids[0], *Value});
+				}
+				if (Env->Computed.size() >= 100000)
+				{
+					WriteComputed(Env);
+				}
+				return true;
+			}
+			void StoreOwn()
+			{
+				if (Stored.empty() || PutOff())
+				{
+					return;
+				}
+				try
+				{
+					WriteComputed(Env); // what waits goes first, so the order of changes holds
+					Env->StoreToChange().Update(Model->Table, Ids, Stored);
+				}
+				catch (const std::exception& Problem)
+				{
+					ExplainRefusal(Model, Problem);
+				}
+			}
+			// What the records hold in a field some method follows, before it is written.
+			void NoteFollowed(const FField& Field)
+			{
+				for (uint32_t Index = 0; Field.bFollowed && Index < Records.n; ++Index)
+				{
+					NoteChange(Env, Model, Field, Ids[Index], FVal::From(ReadCell(Env, Cache, Records.rows[Index], Field.Slot)));
+				}
+			}
+			void WriteOwn()
+			{
 				std::vector<uint32_t> Slots;
-				if (Model->bReacts)
+				for (const auto& [Slot, Value] : Own)
 				{
-					for (const auto& [Slot, Value] : Own)
+					if (Model->bReacts)
 					{
 						Slots.push_back(Slot);
 					}
-				}
-				Touched(Env, Model, Slots, Ids, EWhen::Before);
-				if (!Stored.empty())
-				{
-					// A write to one record, of plain values that no rule of the database has
-					// to see at once, waits: a loop that changes a million records one by one
-					// then sends them a batch to a statement, as computed values go.
-					std::vector<std::pair<uint32_t, const FVal*>> Later;
-					bool bLater = Ids.size() == 1 && Model->Rules.empty();
-					for (const auto& [Slot, Value] : Own)
+					if (Model->Fields[Slot].bOverwritable)
 					{
-						const FField& Field = Model->Fields[Slot];
-						if (!Field.Stored())
-						{
-							continue;
-						}
-						// write_uid is a link, but always to the user doing the work, who exists: no rule can refuse it.
-						bLater = bLater && (static_cast<int>(Slot) == Model->WriteUidSlot || IsCertain(Env, Field, Value)); // untested (never so; without "static_cast<int>(Slot) == Model->WriteUidSlot"): the change then goes out by itself, only slower
-						Later.emplace_back(Slot, &Value);
-					}
-					if (bLater)
-					{
-						Env->Store(); // the transaction is open from here
-						for (const auto& [Slot, Value] : Later)
-						{
-							Env->Computed.push_back(FEnv::FComputed{Model->Abi.index, Slot, Ids[0], *Value});
-						}
-						if (Env->Computed.size() >= 100000)
-						{
-							WriteComputed(Env);
-						}
-					}
-					else
-					{
-						try
-						{
-							WriteComputed(Env); // what waits goes first, so the order of changes holds
-							Env->Store().Update(Model->Table, Ids, Stored);
-						}
-						catch (const std::exception& Problem)
-						{
-							Explain(Model, Problem);
-						}
+						GivenValues.Protect(Model, Slot, Ids);
 					}
 				}
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+				MarkDependentsOutOfDate(Env, Model, Slots, Ids, EWhen::Before);
+				for (const auto& [Slot, Value] : Own)
 				{
-					for (const auto& [Slot, Value] : Own)
+					NoteFollowed(Model->Fields[Slot]);
+				}
+				StoreOwn();
+				for (const auto& [Slot, Value] : Own)
+				{
+					for (uint32_t Index = 0; Index < Records.n; ++Index)
 					{
-						Cache->Set(Call->self.rows[Index], Slot, Value);
+						Cache->Set(Records.rows[Index], Slot, Value);
 					}
 				}
 				for (const auto& [Slot, Value] : Own)
 				{
 					Invalidate(Env, Model->Fields[Slot].Watchers); // parents' lists may have changed
 				}
-				Touched(Env, Model, Slots, Ids, EWhen::After);
+				MarkDependentsOutOfDate(Env, Model, Slots, Ids, EWhen::After);
 			}
-			for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+			// Follows the path of a related field to the records its value is read from, and writes it there.
+			void WriteThrough(const FField& Field, const st_value& Given)
 			{
-				for (const auto& [Slot, Value] : Many)
-				{
-					WriteMany(Env, Cache, Call->self.rows[Index], Model->Fields[Slot], Value);
-				}
-			}
-			for (const auto& [Slot, Raw] : Through)
-			{ // follow the path to the records the value is read from, and write it there
-				const FField& Field = Model->Fields[Slot];
 				std::vector<st_id> Targets;
 				FModelClass* TargetModel = Model;
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
 				{
 					FCache* At = Cache;
-					uint32_t AtRow = Call->self.rows[Index];
+					uint32_t AtRow = Records.rows[Index];
 					bool bReached = true;
 					for (size_t Step = 0; Step + 1 < Field.Related.size(); ++Step)
 					{
-						const FField& Link = At->Cls->Fields[static_cast<size_t>(At->Cls->Find(Field.Related[Step]))];
-						st_value Value{};
-						if (!CellGet(Env, At, AtRow, Link.Slot, &Value))
-						{
-							return 0;
-						}
+						const FField& Link = At->ModelClass->Fields[static_cast<size_t>(At->ModelClass->Find(Field.Related[Step]))];
+						const st_value Value = ReadCell(Env, At, AtRow, Link.Slot);
 						if (Value.type == ST_NULL)
 						{
 							bReached = false; // nothing is linked: there is nowhere to write, as in Odoo
 							break;
 						}
-						At = Env->Cache(Env->Reg->Get(Link.Comodel));
+						At = Env->Cache(Env->ModelRegistry->Get(Link.Comodel));
 						AtRow = At->Row(Value.u.i);
 					}
 					if (bReached)
 					{
-						TargetModel = At->Cls;
+						TargetModel = At->ModelClass;
 						if (std::find(Targets.begin(), Targets.end(), At->Ids[AtRow]) == Targets.end())
 						{
 							Targets.push_back(At->Ids[AtRow]);
@@ -1038,53 +732,62 @@ namespace Strata::Core
 				}
 				if (!Targets.empty())
 				{
-					Base::Write(ModelOf(Env, TargetModel->Name).Browse(Targets.data(), static_cast<uint32_t>(Targets.size())), MakeVals(Env, {{Field.Related.back(), Raw}}));
+					Base::Write(ModelOf(Env, TargetModel->Name).Browse(Targets.data(), static_cast<uint32_t>(Targets.size())), MakeVals(Env, {{Field.Related.back(), Given}}));
 				}
 			}
-			for (auto& [Slot, Value] : Inversed)
-			{ // the records take the value, then the method carries it over to what it is worked out from
-				const FField& Field = Model->Fields[Slot];
-				std::vector<st_id> Ids;
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
+
+			// The records take the value, then the field's inverse method carries it over to what it is worked out from.
+			void WriteInversed(const FField& Field, const FVal& Value)
+			{
+				NoteFollowed(Field);
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
 				{
-					Cache->Set(Call->self.rows[Index], Slot, Value);
-					Ids.push_back(Cache->Ids[Call->self.rows[Index]]);
+					Cache->Set(Records.rows[Index], Field.Slot, Value);
 				}
 				if (Field.Stored())
 				{
-					Env->Store().Update(Model->Table, Ids, FRow{{Field.Column, Value}});
-					auto Waiting = Env->Todo.find({Model->Abi.index, Slot});
-					if (Waiting != Env->Todo.end())
+					Env->StoreToChange().Update(Model->Table, Ids, FRow{{Field.Column, Value}});
+					SettleComputed(Env, Model, Field.Slot, Ids);
+				}
+				RunMethod(Env, Model, Field.InverseId, Records);
+				MarkDependentsOutOfDate(Env, Model, {Field.Slot}, Ids, EWhen::After);
+			}
+
+			void Finish()
+			{
+				if (!Model->Checks.empty())
+				{
+					RunChecks(Env, Cache, Records, &Written);
+				}
+				CheckCompanies(Env, Cache, Records, &Written);
+				if (Cache->SeenEpoch == Env->SeenEpoch)
+				{ // whether the user may read these is asked again: the change may have moved them out of reach
+					for (uint32_t Index = 0; Index < Records.n; ++Index)
 					{
-						for (st_id Id : Ids)
-						{
-							Waiting->second.erase(Id);
-						}
+						Cache->Seen[Records.rows[Index]] = 0;
 					}
 				}
-				st_call Carry{Env->Raw(), Call->self, &Model->Chains[Field.InverseId], 0, Field.InverseId};
-				reinterpret_cast<Detail::TRawFn<void>>(Model->ChainFns[Field.InverseId][0])(&Carry);
-				if (Env->Abi.error)
+				if (Model->bAccessTable && (Model->AccessSlots.empty() || std::find_first_of(Written.begin(), Written.end(), Model->AccessSlots.begin(), Model->AccessSlots.end()) != Written.end()))
 				{
-					return 0;
-				}
-				Touched(Env, Model, {Slot}, Ids, EWhen::After);
-			}
-			if (!Model->Checks.empty())
-			{
-				RunChecks(Env, Cache, Call->self, &Written);
-			}
-			CheckCompanies(Env, Cache, Call->self, &Written);
-			if (Cache->SeenEpoch == Env->SeenEpoch)
-			{ // whether the user may read these is asked again: the change may have moved them out of reach
-				for (uint32_t Index = 0; Index < Call->self.n; ++Index)
-				{
-					Cache->Seen[Call->self.rows[Index]] = 0;
+					Env->AccessWritten();
 				}
 			}
-			if (Model->bAccessTable && (Model->AccessSlots.empty() || std::find_first_of(Written.begin(), Written.end(), Model->AccessSlots.begin(), Model->AccessSlots.end()) != Written.end()))
+		};
+
+	} // namespace
+
+	uint8_t STRATA_CALL BaseWrite(st_call* Call, st_vals* RawValues) noexcept
+	{
+		const FEntry Env = Enter(Call->env);
+		try
+		{
+			if (!RawValues)
 			{
-				Env->AccessWritten();
+				throw FError("write needs a set of values");
+			}
+			if (Call->self.n != 0)
+			{
+				FWriting{Env, CacheOf(Call->self.cache), Call->self, reinterpret_cast<const FValsObj*>(RawValues)}.Run();
 			}
 			return 1;
 		}
@@ -1095,12 +798,28 @@ namespace Strata::Core
 		return 0;
 	}
 
+	// Deleted records: nothing is left to work out for them, and nobody is told of what changed on them.
+	static void ForgetWork(FEnv* Env, const FModelClass* Model, const std::vector<st_id>& Ids)
+	{
+		for (const uint32_t Slot : Model->ComputedSlots)
+		{
+			SettleComputed(Env, Model, Slot, Ids);
+		}
+		for (auto Change = Env->Changes.lower_bound({Model->Abi.index, 0}); Change != Env->Changes.end() && Change->first.first == Model->Abi.index; ++Change)
+		{
+			for (const st_id Id : Ids)
+			{
+				Change->second.erase(Id);
+			}
+		}
+	}
+
 	uint8_t STRATA_CALL BaseUnlink(st_call* Call) noexcept
 	{
 		const FEntry Env = Enter(Call->env);
-		FCache* Cache = C(Call->self.cache);
-		FModelClass* Model = Cache->Cls;
-		const uint32_t Mi = Model->Abi.index;
+		FCache* Cache = CacheOf(Call->self.cache);
+		FModelClass* Model = Cache->ModelClass;
+		const uint32_t ModelNumber = Model->Abi.index;
 		const bool bOutermost = Env->Deleting.empty();
 		uint32_t Guard = 0;
 		// Records already being deleted further up (a cascade that loops back) are left to that call.
@@ -1109,7 +828,7 @@ namespace Strata::Core
 		for (uint32_t Index = 0; Index < Call->self.n; ++Index)
 		{
 			const uint32_t Row = Call->self.rows[Index];
-			if (!Cache->Gone[Row] && Env->Deleting.insert({Mi, Cache->Ids[Row]}).second)
+			if (!Cache->Gone[Row] && Env->Deleting.insert({ModelNumber, Cache->Ids[Row]}).second)
 			{
 				Ids.push_back(Cache->Ids[Row]);
 				Rows.push_back(Row);
@@ -1122,7 +841,7 @@ namespace Strata::Core
 			{
 				RequireRight(Env, Model, ST_PERM_UNLINK);
 				RequireRows(Env, Model, ST_PERM_UNLINK, Ids);
-				const bool bUser = !Env->bSu;
+				const bool bUser = !Env->bAsSystem;
 				// From here it is the framework's work: what goes with these records, or lets go of
 				// them, is not the user's to be refused (in Odoo the database does it).
 				const FAsSystem Framework(Env);
@@ -1130,13 +849,13 @@ namespace Strata::Core
 				{
 					Env->AccessWritten();
 				}
-				IStore& Store = Env->Store();
+				IStore& Store = Env->StoreToChange();
 				// Records elsewhere that point at these: refuse, delete them too, or clear their link.
 				struct FHit
 				{
 					FModelClass* Owner;
 					const FField* Field;
-					std::vector<st_id> Ids;
+					std::vector<st_id> Ids, Targets = {}; // beside each other: the record that points, and what at
 				};
 				std::vector<FHit> Hits;
 				for (const auto& [Owner, Slot] : Model->Referrers)
@@ -1148,6 +867,7 @@ namespace Strata::Core
 						if (!Env->Deleting.count({Owner->Abi.index, Pointing}))
 						{
 							Hit.Ids.push_back(Pointing);
+							Hit.Targets.push_back(Target);
 						}
 					}
 					if (Hit.Ids.empty())
@@ -1177,16 +897,20 @@ namespace Strata::Core
 						Base::Unlink(Hit.Owner->Through == Hit.Field->Name ? Theirs.Sudo() : Theirs);
 						continue;
 					}
-					Touched(Env, Hit.Owner, {Hit.Field->Slot}, Hit.Ids, EWhen::After); // while the links are still there to follow
+					MarkDependentsOutOfDate(Env, Hit.Owner, {Hit.Field->Slot}, Hit.Ids, EWhen::After); // while the links are still there to follow
+					for (size_t Index = 0; Hit.Field->bFollowed && Index < Hit.Ids.size(); ++Index)
+					{
+						NoteChange(Env, Hit.Owner, *Hit.Field, Hit.Ids[Index], FVal::From(FValue::Ref(Hit.Targets[Index]).Raw));
+					}
 					Store.Update(Hit.Owner->Table, Hit.Ids, FRow{{Hit.Field->Column, FVal{}}});
-					if (FCache* Oc = Env->Caches[Hit.Owner->Abi.index].get())
+					if (FCache* OwnerCache = Env->Caches[Hit.Owner->Abi.index].get())
 					{
 						for (st_id Id : Hit.Ids)
 						{
-							auto It = Oc->RowOf.find(Id);
-							if (It != Oc->RowOf.end())
+							auto FoundEntry = OwnerCache->RowOf.find(Id);
+							if (FoundEntry != OwnerCache->RowOf.end())
 							{
-								Oc->Set(It->second, Hit.Field->Slot, FVal{});
+								OwnerCache->Set(FoundEntry->second, Hit.Field->Slot, FVal{});
 							}
 						}
 					}
@@ -1203,27 +927,17 @@ namespace Strata::Core
 							Slots.push_back(Field.Slot);
 						}
 					}
-					Touched(Env, Model, Slots, Ids, EWhen::Gone);
+					MarkDependentsOutOfDate(Env, Model, Slots, Ids, EWhen::Gone);
 				}
 				Store.Remove(Model->Table, Ids);
-				if (Mi < Env->There.size()) // untested (< as <=): no model comes after the last
+				if (ModelNumber < Env->There.size()) // untested (< as <=): no model comes after the last
 				{
-					Env->There[Mi].clear();
+					Env->There[ModelNumber].clear();
 				}
-				for (uint32_t Slot : Model->ComputedSlots)
-				{ // nothing is left to work out for them
-					auto It = Env->Todo.find({Mi, Slot});
-					if (It != Env->Todo.end())
-					{
-						for (st_id Id : Ids)
-						{
-							It->second.erase(Id);
-						}
-					}
-				}
-				for (const FRelSpec& Rel : Model->RelCleanup)
+				ForgetWork(Env, Model, Ids);
+				for (const FRelSpec& RelationTable : Model->RelCleanup)
 				{
-					Store.RelRemove(Rel, Ids, nullptr);
+					Store.RelRemove(RelationTable, Ids, nullptr);
 				}
 				Invalidate(Env, Model->RelDependents);
 				for (const FField& Field : Model->Fields)
@@ -1260,7 +974,7 @@ namespace Strata::Core
 		}
 		for (st_id Id : Ids)
 		{
-			Env->Deleting.erase({Mi, Id});
+			Env->Deleting.erase({ModelNumber, Id});
 		}
 		return Ok;
 	}

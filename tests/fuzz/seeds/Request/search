@@ -1,0 +1,2 @@
+search
+{"domain": ["|", ["name", "ilike", "o%"], "&", ["partner_id.name", "=", "Ada"], ["day", ">=", "2026-01-01"]], "limit": 5, "offset": 0, "order": "name desc, id", "fields": ["name", "partner_id", "line_ids"], "context": {"lang": "fr", "active_test": false}}

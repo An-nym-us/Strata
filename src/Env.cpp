@@ -18,35 +18,35 @@ namespace Strata::Core
 		Count = (Count + 7) & ~static_cast<size_t>(7);
 		if (Count > Left)
 		{
-			size_t Sz = std::max<size_t>(Count, size_t(64) * 1024);
-			Total += Sz;
-			Blocks.emplace_back(new char[Sz]);
-			Cur = Blocks.back().get();
-			Left = Sz;
+			size_t BlockSize = std::max<size_t>(Count, size_t(64) * 1024);
+			Total += BlockSize;
+			Blocks.emplace_back(new char[BlockSize]);
+			NextByte = Blocks.back().get();
+			Left = BlockSize;
 		}
-		void* Ptr = Cur;
-		Cur += Count;
+		void* Pointer = NextByte;
+		NextByte += Count;
 		Left -= Count;
-		return Ptr;
+		return Pointer;
 	}
 
 	FCache::FCache(FEnv* RawEnv, FModelClass* Other)
-		: Env(RawEnv), Cls(Other)
+		: Env(RawEnv), ModelClass(Other)
 	{
 		Abi.model = &Other->Abi;
 		Cells.resize(Other->Fields.size());
 		States.resize(Other->Fields.size());
-		Cols.resize(Other->Fields.size());
+		ColumnList.resize(Other->Fields.size());
 		Sync();
 	}
 
 	void FCache::Sync()
 	{
-		for (size_t Index = 0; Index < Cols.size(); ++Index)
+		for (size_t Index = 0; Index < ColumnList.size(); ++Index)
 		{
-			Cols[Index] = st_column{Cells[Index].data(), States[Index].data()};
+			ColumnList[Index] = st_column{Cells[Index].data(), States[Index].data()};
 		}
-		Abi.cols = Cols.data();
+		Abi.cols = ColumnList.data();
 		Abi.ids = Ids.data();
 		Abi.nrows = static_cast<uint32_t>(Ids.size());
 	}
@@ -69,8 +69,8 @@ namespace Strata::Core
 
 	uint32_t FCache::Row(st_id Id)
 	{
-		auto It = RowOf.find(Id);
-		return It == RowOf.end() ? AddRow(Id) : It->second;
+		auto FoundEntry = RowOf.find(Id);
+		return FoundEntry == RowOf.end() ? AddRow(Id) : FoundEntry->second;
 	}
 
 	void FCache::Set(uint32_t Row, uint32_t Slot, const FVal& Value)
@@ -83,7 +83,7 @@ namespace Strata::Core
 		}
 		else
 		{
-			switch (Kind(Cls->Fields[Slot].Type))
+			switch (KindLetter(ModelClass->Fields[Slot].Type))
 			{
 				case 'f':
 					Cell.f = Value.Num();
@@ -109,19 +109,19 @@ namespace Strata::Core
 
 	void SetList(FCache* Cache, uint32_t Row, uint32_t Slot, const std::vector<st_id>& Ids)
 	{
-		auto* Ptr = static_cast<FIdList*>(Cache->Env->Arena.Alloc(sizeof(uint64_t) + sizeof(st_id) * (Ids.empty() ? 1 : Ids.size())));
-		Ptr->Count = Ids.size();
-		std::copy(Ids.begin(), Ids.end(), Ptr->Ids);
-		Cache->Cells[Slot][Row].p = reinterpret_cast<const st_blob*>(Ptr);
+		auto* Pointer = static_cast<FIdList*>(Cache->Env->Arena.Alloc(sizeof(uint64_t) + sizeof(st_id) * (Ids.empty() ? 1 : Ids.size())));
+		Pointer->Count = Ids.size();
+		std::copy(Ids.begin(), Ids.end(), Pointer->Ids);
+		Cache->Cells[Slot][Row].p = reinterpret_cast<const st_blob*>(Pointer);
 		Cache->States[Slot][Row] = 1;
 	}
 
 	// Marks cached to-many values as not loaded, so the next read asks the store again.
 	void Invalidate(FEnv* Env, const FField::FTargets& Targets)
 	{
-		for (const auto& [Cls, Slot] : Targets)
+		for (const auto& [ModelClass, Slot] : Targets)
 		{
-			FCache* Cache = Env->Caches[Cls->Abi.index].get();
+			FCache* Cache = Env->Caches[ModelClass->Abi.index].get();
 			if (Cache)
 			{
 				std::fill(Cache->States[Slot].begin(), Cache->States[Slot].end(), uint8_t(0));
@@ -182,20 +182,20 @@ namespace Strata::Core
 
 	FVal FCache::Get(uint32_t Row, uint32_t Slot) const
 	{
-		return FVal::From(CellValue(Cls->Fields[Slot], Cells[Slot][Row], States[Slot][Row]));
+		return FVal::From(CellValue(ModelClass->Fields[Slot], Cells[Slot][Row], States[Slot][Row]));
 	}
 
 	FEnv::FEnv(FDatabase* Database)
-		: FEnv(Database, Database->Reg)
+		: FEnv(Database, Database->ModelRegistry)
 	{
 	}
 
 	FEnv::FEnv(FDatabase* Database, std::shared_ptr<FRegistry> Classes)
-		: Db(Database), Reg(std::move(Classes))
+		: OwningDatabase(Database), ModelRegistry(std::move(Classes))
 	{
-		++Db->OpenEnvs;
-		Caches.resize(Reg->Models.size());
-		CachePtrs.assign(Reg->Models.size(), nullptr);
+		++OwningDatabase->OpenEnvs;
+		Caches.resize(ModelRegistry->Models.size());
+		CachePtrs.assign(ModelRegistry->Models.size(), nullptr);
 		for (st_env* Face : {&Abi, &SudoAbi})
 		{
 			Face->caches = CachePtrs.data();
@@ -208,7 +208,7 @@ namespace Strata::Core
 	void FEnv::SetWho(const FPrincipal& Principal)
 	{
 		Who = Principal;
-		bSu = Who.bSystem;
+		bAsSystem = Who.bSystem;
 		Abi.uid = SudoAbi.uid = Who.Uid;
 		Abi.flags = Who.bSystem ? ST_ENV_SU : 0;
 		SudoAbi.flags = ST_ENV_SU;
@@ -224,7 +224,7 @@ namespace Strata::Core
 				Service.second(Service.first);
 			}
 		}
-		--Db->OpenEnvs;
+		--OwningDatabase->OpenEnvs;
 	}
 
 	static size_t StartingLimit()
@@ -236,11 +236,11 @@ namespace Strata::Core
 
 	thread_local std::string GLang;
 
-	void IStore::SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& Cols,
+	void IStore::SearchRead(const std::string& Table, const std::vector<FStoreTerm>& Terms, const FStorePage& Page, const std::vector<std::string>& ColumnList,
 	                        std::vector<st_id>& Ids, std::vector<std::vector<FVal>>& Rows)
 	{
 		Ids = Search(Table, Terms, Page);
-		Rows = Cols.empty() ? std::vector<std::vector<FVal>>(Ids.size()) : Read(Table, Ids, Cols);
+		Rows = ColumnList.empty() ? std::vector<std::vector<FVal>>(Ids.size()) : Read(Table, Ids, ColumnList);
 	}
 
 	size_t FEnv::MemoryUsed() const
@@ -272,25 +272,27 @@ namespace Strata::Core
 		{
 			throw FError("these records belong to the work around a batch that is being processed; inside it, use the batch itself");
 		}
-		if (!Conn)
+		if (!OwnConnection)
 		{
-			Conn = Db->Lease();
+			OwnConnection = OwningDatabase->TakeConnection();
 		}
 		if (!bInTx)
 		{
-			Db->Begin(Conn);
+			OwningDatabase->Begin(OwnConnection);
 			bInTx = true;
+			Noted = OwnConnection->ChangesNoted();
 			TxNow = FDatetimeValue::Now().Micros;
 		}
-		return *Conn;
+		return *OwnConnection;
 	}
 
 	// Ends the transaction and hands the connection back for other environments to use.
 	static void Finish(FEnv* Env, bool bKeep)
 	{
-		std::unique_ptr<IStore> Connection = std::move(Env->Conn);
+		std::unique_ptr<IStore> Connection = std::move(Env->OwnConnection);
 		const bool bOpen = Env->bInTx;
 		Env->bInTx = false;
+		Env->MadeNow.clear();
 		Env->There.clear(); // from here others may delete them
 		Env->Savepoints.clear();
 		if (!Connection)
@@ -308,7 +310,7 @@ namespace Strata::Core
 				Connection->Rollback();
 			}
 		}
-		Env->Db->GiveBack(std::move(Connection));
+		Env->OwningDatabase->GiveBack(std::move(Connection));
 	}
 
 	void FEnv::Commit()
@@ -331,13 +333,14 @@ namespace Strata::Core
 		}
 		if (bAccess)
 		{ // every user's access is worked out again, from what is stored now
-			++Db->AccessGen;
+			++OwningDatabase->AccessGeneration;
 		}
 	}
 
 	void FEnv::Rollback()
 	{
 		Todo.clear();
+		Changes.clear();
 		Computed.clear();
 		const bool bChanged = bInTx;
 		const bool bAccess = bWroteAccess;
@@ -350,7 +353,7 @@ namespace Strata::Core
 		Finish(this, false);
 		if (bAccess)
 		{ // a store that lets others read what is not committed (the one in memory) may have shown it to them
-			++Db->AccessGen;
+			++OwningDatabase->AccessGeneration;
 		}
 		if (bChanged)
 		{
@@ -370,26 +373,27 @@ namespace Strata::Core
 
 	void FEnv::SavepointEnd(uint32_t Count, bool bKeep)
 	{
-		auto It = std::find(Savepoints.begin(), Savepoints.end(), Count);
-		if (!bInTx || It == Savepoints.end())
+		auto FoundEntry = std::find(Savepoints.begin(), Savepoints.end(), Count);
+		if (!bInTx || FoundEntry == Savepoints.end())
 		{
 			throw FError("that savepoint is not open any more");
 		}
 		const std::string Name = "sp" + std::to_string(Count);
-		Savepoints.erase(It, Savepoints.end()); // savepoints set after it end with it
+		Savepoints.erase(FoundEntry, Savepoints.end()); // savepoints set after it end with it
 		if (!bKeep)
 		{
-			Conn->RollbackTo(Name);
+			OwnConnection->RollbackTo(Name);
 			if (bWroteAccess)
 			{
 				ForgetPlan(); // it may have been worked out from what was just taken back
-				++Db->AccessGen;
+				++OwningDatabase->AccessGeneration;
 			}
 			Todo.clear();
+			Changes.clear();
 			Computed.clear();
 			Forget();
 		}
-		Conn->Release(Name);
+		OwnConnection->Release(Name);
 	}
 
 	bool FEnv::IsThere(const FModelClass* Model, st_id Id) const
@@ -429,30 +433,30 @@ namespace Strata::Core
 		}
 	}
 
-	FCache* FEnv::Cache(FModelClass* Cls)
+	FCache* FEnv::Cache(FModelClass* ModelClass)
 	{
-		auto& Slot = Caches[Cls->Abi.index];
+		auto& Slot = Caches[ModelClass->Abi.index];
 		if (!Slot)
 		{
-			Slot = std::make_unique<FCache>(this, Cls);
-			CachePtrs[Cls->Abi.index] = &Slot->Abi;
+			Slot = std::make_unique<FCache>(this, ModelClass);
+			CachePtrs[ModelClass->Abi.index] = &Slot->Abi;
 		}
 		return Slot.get();
 	}
 
 	const st_blob* FEnv::Blob(std::string_view Text)
 	{
-		auto* Ptr = static_cast<st_blob*>(Arena.Alloc(offsetof(st_blob, data) + Text.size() + 1));
-		Ptr->len = static_cast<uint32_t>(Text.size());
-		std::memcpy(Ptr->data, Text.data(), Text.size());
-		Ptr->data[Text.size()] = 0;
-		return Ptr;
+		auto* Pointer = static_cast<st_blob*>(Arena.Alloc(offsetof(st_blob, data) + Text.size() + 1));
+		Pointer->len = static_cast<uint32_t>(Text.size());
+		std::memcpy(Pointer->data, Text.data(), Text.size());
+		Pointer->data[Text.size()] = 0;
+		return Pointer;
 	}
 
-	void FEnv::SetError(std::string_view Msg, uint32_t Kind)
+	void FEnv::SetError(std::string_view MessageText, uint32_t KindLetter)
 	{
-		Error.assign(Msg);
-		Abi.error = Kind == ST_ERROR_ACCESS || Kind == ST_ERROR_FAULT ? Kind : ST_ERROR_REFUSAL;
+		Error.assign(MessageText);
+		Abi.error = KindLetter >= ST_ERROR_REFUSAL && KindLetter <= ST_ERROR_MISSING ? KindLetter : ST_ERROR_REFUSAL; // untested (always so): a kind this host does not know, from an app built for a later one, is thrown as a refusal all the same
 	}
 
 	void FEnv::Fail(const std::exception& Problem)
@@ -462,16 +466,16 @@ namespace Strata::Core
 
 	void FEnv::Rethrow()
 	{
-		const uint32_t Kind = Abi.error;
+		const uint32_t KindLetter = Abi.error;
 		Abi.error = 0;
-		Detail::Throw(Kind, Error);
+		Detail::Throw(KindLetter, Error);
 	}
 
 	st_rs FEnv::Rows(FCache* Cache, const std::vector<uint32_t>& Rows)
 	{
-		auto* Ptr = static_cast<uint32_t*>(Arena.Alloc(sizeof(uint32_t) * (Rows.size() ? Rows.size() : 1)));
-		std::copy(Rows.begin(), Rows.end(), Ptr);
-		return st_rs{&Cache->Abi, Ptr, static_cast<uint32_t>(Rows.size()), 0};
+		auto* Pointer = static_cast<uint32_t*>(Arena.Alloc(sizeof(uint32_t) * (Rows.size() ? Rows.size() : 1)));
+		std::copy(Rows.begin(), Rows.end(), Pointer);
+		return st_rs{&Cache->Abi, Pointer, static_cast<uint32_t>(Rows.size()), 0};
 	}
 
 	std::vector<FStoreTerm> StoreTerms(FModelClass* Model, const st_domain& Domain)
@@ -484,20 +488,24 @@ namespace Strata::Core
 		WriteComputed(Env);
 		while (!Env->Todo.empty())
 		{
-			auto It = Env->Todo.begin();
-			const std::pair<uint32_t, uint32_t> Key = It->first;
-			const std::vector<st_id> Ids(It->second.begin(), It->second.end());
-			Env->Todo.erase(It);
+			auto FoundEntry = Env->Todo.begin();
+			const std::pair<uint32_t, uint32_t> Key = FoundEntry->first;
+			const std::vector<st_id> Ids(FoundEntry->second.begin(), FoundEntry->second.end());
+			Env->Todo.erase(FoundEntry);
 			if (!Ids.empty())
 			{
-				Recompute(Env, Env->Reg->Models[Key.first].get(), Key.second, Ids);
+				Recompute(Env, Env->ModelRegistry->Models[Key.first].get(), Key.second, Ids);
 			}
+		}
+		if (!Env->Changes.empty())
+		{
+			TellOfChanges(Env);
 		}
 	}
 
 	st_rs DraftCreate(FEnv* Env, st_rs Model, st_vals* Values)
 	{
-		const FModelClass* Class = C(Model.cache)->Cls;
+		const FModelClass* Class = CacheOf(Model.cache)->ModelClass;
 		const st_chain& Chain = Class->Chains[Base::Create.Id];
 		st_call Call{Env->Raw(), Model, &Chain, Chain.len - 1, Base::Create.Id}; // the last of the chain is the framework's own
 		return BaseCreate(&Call, Values);
@@ -505,7 +513,7 @@ namespace Strata::Core
 
 	bool DraftWrite(FEnv* Env, st_rs Records, st_vals* Values)
 	{
-		const FModelClass* Class = C(Records.cache)->Cls;
+		const FModelClass* Class = CacheOf(Records.cache)->ModelClass;
 		const st_chain& Chain = Class->Chains[Base::Write.Id];
 		st_call Call{Env->Raw(), Records, &Chain, Chain.len - 1, Base::Write.Id};
 		return BaseWrite(&Call, Values) != 0;
@@ -515,7 +523,7 @@ namespace Strata::Core
 	{
 		App.Name = "base";
 		App.Version = "1.1"; // untested: shown, and compared with nothing
-		App.Summary = "Built-in base model";
+		App.Summary = "What every app builds on: users, roles, companies, contacts, menus and settings";
 		App.Models.emplace_back();
 		FModelDef& ModelDef = App.Models.back();
 		ModelDef.App = &App;
@@ -523,16 +531,16 @@ namespace Strata::Core
 		FVal Yes;
 		Yes.Type = ST_BOOL;
 		Yes.IntValue = 1;
-		ModelDef.Attrs.emplace_back(MakePermanentName("abstract"), Yes);
-		ModelDef.Methods.push_back({Base::Create.Id, reinterpret_cast<void*>(&BaseCreate), &Detail::TThunk<FRecordset, FVals>::Fn});
-		ModelDef.Methods.push_back({Base::Write.Id, reinterpret_cast<void*>(&BaseWrite), &Detail::TThunk<bool, FVals>::Fn});
-		ModelDef.Methods.push_back({Base::Unlink.Id, reinterpret_cast<void*>(&BaseUnlink), &Detail::TThunk<bool>::Fn});
-		ModelDef.Methods.push_back({Base::Search.Id, reinterpret_cast<void*>(&BaseSearch), &Detail::TThunk<FRecordset, FDomain>::Fn});
-		ModelDef.Methods.push_back({Base::SearchCount.Id, reinterpret_cast<void*>(&BaseSearchCount), &Detail::TThunk<int64_t, FDomain>::Fn});
-		ModelDef.Methods.push_back({Base::DisplayName.Id, reinterpret_cast<void*>(&BaseDisplayName), &Detail::TThunk<std::string_view>::Fn});
-		ModelDef.Methods.push_back({Base::DefaultToday.Id, reinterpret_cast<void*>(&BaseDefaultToday), &Detail::TThunk<FValue>::Fn});
-		ModelDef.Methods.push_back({Base::DefaultNow.Id, reinterpret_cast<void*>(&BaseDefaultNow), &Detail::TThunk<FValue>::Fn});
-		ModelDef.Methods.push_back({Base::DefaultCompany.Id, reinterpret_cast<void*>(&BaseDefaultCompany), &Detail::TThunk<FValue>::Fn});
+		ModelDef.Attributes.emplace_back(MakePermanentName("abstract"), Yes);
+		ModelDef.Methods.push_back({Base::Create.Id, reinterpret_cast<void*>(&BaseCreate), &Detail::TThunk<FRecordset, FVals>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::Write.Id, reinterpret_cast<void*>(&BaseWrite), &Detail::TThunk<bool, FVals>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::Unlink.Id, reinterpret_cast<void*>(&BaseUnlink), &Detail::TThunk<bool>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::Search.Id, reinterpret_cast<void*>(&BaseSearch), &Detail::TThunk<FRecordset, FDomain>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::SearchCount.Id, reinterpret_cast<void*>(&BaseSearchCount), &Detail::TThunk<int64_t, FDomain>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::DisplayName.Id, reinterpret_cast<void*>(&BaseDisplayName), &Detail::TThunk<std::string_view>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::DefaultToday.Id, reinterpret_cast<void*>(&BaseDefaultToday), &Detail::TThunk<FValue>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::DefaultNow.Id, reinterpret_cast<void*>(&BaseDefaultNow), &Detail::TThunk<FValue>::FunctionPointer});
+		ModelDef.Methods.push_back({Base::DefaultCompany.Id, reinterpret_cast<void*>(&BaseDefaultCompany), &Detail::TThunk<FValue>::FunctionPointer});
 	}
 
 } // namespace Strata::Core

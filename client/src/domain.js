@@ -64,7 +64,6 @@ export function textSearch(text, fieldNames) {
 }
 
 const UNIT = { d: 1, w: 7 }
-export const dayText = (date) => date.toISOString().slice(0, 10)
 
 // 'today', 'now', 'today +7d', 'now -2H': the moments Odoo 19 lets a condition name, worked out on
 // the person's clock. Anything else is null.

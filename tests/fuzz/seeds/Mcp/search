@@ -1,0 +1,2 @@
+search_records
+{"model": "fuzz.thing", "fields": ["name", "partner_id", "line_ids"], "domain": ["|", ["name", "ilike", "o"], ["count", ">", 3]], "order": "name desc, id", "limit": 5, "offset": 0}

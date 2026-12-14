@@ -3,6 +3,7 @@
 #include "Fuzz.h"
 
 #include <Core.h>
+#include <PythonText.h>
 #include <json.hpp>
 
 STRATA_FUZZ_TARGET(PyValue)

@@ -25,6 +25,7 @@ static void FuzzTests()
 	Run("fuzzing: every kept input is refused or taken, never more, in a few seconds", [&]
 	{
 		namespace fs = std::filesystem;
+		Fuzz::Storage = Storage("fuzz");
 		size_t Replayed = 0;
 		for (const Fuzz::FEntry& Target : Fuzz::Targets())
 		{

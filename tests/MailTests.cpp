@@ -20,6 +20,16 @@ struct FMailOrder : TModel<FMailOrder>
 
 	FFloat Margin = Float("t_margin").Groups("sale.group_sale_manager").Tracking();
 	FChar Hint = Char("t_hint").Tracking();
+	FChar First = Char("t_first").Compute("_t_compute_first").Depends({"line_ids.name"}).Store().Tracking(); // the line of an order that has one, when it is called "my ..."
+	STRATA_METHOD("_t_compute_first", ComputeFirst)
+	void ComputeFirst_Implementation()
+	{
+		for (FMailOrder& Order : *this)
+		{
+			const std::string Name(Order.Related("line_ids").Num() == 1 ? Order.Related("line_ids").Get("name").AsStr() : "");
+			Order.First = Name.starts_with("my ") ? Name : std::string();
+		}
+	}
 	FMany2one SecretId = Many2one("t_secret_id", "tmail.secret").Tracking();
 	FMany2one HelperId = Many2one("t_helper_id", "res.partner").Tracking();
 	FMany2many HelperIds = Many2many("t_helper_ids", "res.partner").Tracking();
@@ -100,7 +110,7 @@ static void MessageTests()
 {
 	Run("chatter: who follows a new record is who made it and who it is given to, and the system is nobody", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Followers = [](const FRecordset& Record)
 		{
 			const FRecordset All = Record.Sudo();
@@ -110,31 +120,31 @@ static void MessageTests()
 		AsSystem([&](FEnv& Env)
 		{
 			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "nobody's"}}))), std::vector<st_id>{});
-			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "sal's"}, {"second_id", FValue::Ref(W.Sal)}}))), std::vector<st_id>{W.Sal});
-			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "nia's"}, {"second_id", FValue::Ref(W.Nia)}}))), std::vector<st_id>{}); // who cannot open it follows nothing
+			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "sal's"}, {"second_id", FValue::Ref(World.Sal)}}))), std::vector<st_id>{World.Sal});
+			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "nia's"}, {"second_id", FValue::Ref(World.Nia)}}))), std::vector<st_id>{}); // who cannot open it follows nothing
 			// The first is said as a command, which only the record itself can tell; the second plainly.
-			const st_id Sam = W.Sam;
-			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"first_ids", FValue::Ids(&Sam, 1, ST_IDS_ADD)}, {"second_id", FValue::Ref(W.Sal)}}))), Sorted({W.Sal, W.Sam}));
+			const st_id Sam = World.Sam;
+			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"first_ids", FValue::Ids(&Sam, 1, ST_IDS_ADD)}, {"second_id", FValue::Ref(World.Sal)}}))), Sorted({World.Sal, World.Sam}));
 			const FRecordset Later = Base::Create(Env["tmail.duo"], Env.Vals({{"name", "given later"}}));
 			Base::Write(Later, Env.Vals({{"second_id", FValue::Ref(1)}})); // given to the system: it follows nothing
 			CHECK_EQ(Followers(Later), std::vector<st_id>{});
-			Base::Write(Later, Env.Vals({{"second_id", FValue::Ref(W.Eva)}}));
-			CHECK_EQ(Followers(Later), std::vector<st_id>{W.Eva});
+			Base::Write(Later, Env.Vals({{"second_id", FValue::Ref(World.Eva)}}));
+			CHECK_EQ(Followers(Later), std::vector<st_id>{World.Eva});
 		});
-		const Host::FEnvPtr Handle = Host::NewEnvAs(W.Sal);
+		const Host::FEnvPtr Handle = Host::NewEnvAs(World.Sal);
 		const FEnv Env = FEnv(Handle.get()).Sudo();
-		CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "mine"}}))), std::vector<st_id>{W.Sal});
-		CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "as said"}, {"message_follower_ids", FValue::Ids({W.Eva})}}))), std::vector<st_id>{W.Eva});
+		CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "mine"}}))), std::vector<st_id>{World.Sal});
+		CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "as said"}, {"message_follower_ids", FValue::Ids({World.Eva})}}))), std::vector<st_id>{World.Eva});
 	});
 
 	Run("chatter: at most a hundred unread are counted, those out of reach left out, and a name that is gone tells nobody", [&]
 	{
-		const FMailWorld W;
-		const FRemote Odd = W.Say(W.AsAdmin, W.Own, "@ nobody", {987654});
+		const FMailWorld World;
+		const FRemote Odd = World.Say(World.AsAdmin, World.Own, "@ nobody", {987654});
 		CHECK_EQ(Odd.Status, 200);
 		AsSystem([&](FEnv& Env)
 		{
-			const FRecordset Second = Base::Create(Env["sale.order"], Env.Vals({{"name", "O-second"}, {"partner_id", FValue::Ref(W.Partner)}, {"user_id", FValue::Ref(W.Sal)}}));
+			const FRecordset Second = Base::Create(Env["sale.order"], Env.Vals({{"name", "O-second"}, {"partner_id", FValue::Ref(World.Partner)}, {"user_id", FValue::Ref(World.Sal)}}));
 			const auto Post = [](const FRecordset& Order, int Times)
 			{
 				for (int At = 0; At < Times; ++At)
@@ -142,137 +152,181 @@ static void MessageTests()
 					Order.CallDynamic("message_post", {FValue("word"), FValue("comment"), FValue::Ids(std::vector<st_id>{})});
 				}
 			};
-			Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"message_follower_ids", FValue::Ids({W.Sal})}}));
-			Post(Env["sale.order"].Browse({W.Own}), 103);
+			Base::Write(Env["sale.order"].Browse({World.Own}), Env.Vals({{"message_follower_ids", FValue::Ids({World.Sal})}}));
+			Post(Env["sale.order"].Browse({World.Own}), 103);
 			Post(Second, 2);
-			Base::Write(Second, Env.Vals({{"user_id", FValue::Ref(W.Sam)}}));
+			Base::Write(Second, Env.Vals({{"user_id", FValue::Ref(World.Sam)}}));
 			Env.Commit();
 		});
-		CHECK_EQ(W.Tray(W.AsSal, "2026-12-12")["unread"], 100);
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 50u);
+		CHECK_EQ(World.Tray(World.AsSal, "2026-12-12")["unread"], 100);
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 50u);
 	});
 
 	Run("chatter: a message is read and written by whoever may open its record, and nobody else", [&]
 	{
-		const FMailWorld W;
-		const FRemote Said = W.Say(W.AsSal, W.Own, "  Ready to go  \n");
+		const FMailWorld World;
+		const FRemote Said = World.Say(World.AsSal, World.Own, "  Ready to go  \n");
 		CHECK(Said.Status == 200 && Said.Body["result"].is_number_integer());
-		const FJsonDoc Mine = W.Messages(W.AsSal, W.Own);
+		const FJsonDoc Mine = World.Messages(World.AsSal, World.Own);
 		CHECK_EQ(Mine.size(), 1u);
 		CHECK(Mine[0]["body"] == "Ready to go" && Mine[0]["kind"] == "comment" && Mine[0]["author_id"]["name"] == "sal" && Mine[0]["edited_on"].is_null());
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own).size(), 1u); // the manager sees every order
-		CHECK_EQ(W.Messages(W.AsSam, W.Own).size(), 0u);   // not sam's order: nothing is there
-		CHECK_EQ(W.Say(W.AsSam, W.Own, "hello").Status, 403);
-		CHECK_EQ(On(W.AsNia, "sale.order.message", "search", {{"domain", FJsonDoc::array()}}).Status, 404); // may read no order: there is no such model
-		CHECK_EQ(W.Say(W.AsNia, W.Own, "hello").Status, 404);
-		CHECK_EQ(W.Say(W.AsSal, W.Own, " \n ").Status, 422);
-		CHECK_EQ(W.Say(W.AsSal, W.Own, "x", {}, "change").Status, 422);
+		CHECK_EQ(World.Messages(World.AsAdmin, World.Own).size(), 1u); // the manager sees every order
+		CHECK_EQ(World.Messages(World.AsSam, World.Own).size(), 0u);   // not sam's order: nothing is there
+		CHECK_EQ(World.Say(World.AsSam, World.Own, "hello").Status, 403);
+		CHECK_EQ(On(World.AsNia, "sale.order.message", "search", {{"domain", FJsonDoc::array()}}).Status, 404); // may read no order: there is no such model
+		CHECK_EQ(World.Say(World.AsNia, World.Own, "hello").Status, 404);
+		CHECK_EQ(World.Say(World.AsSal, World.Own, " \n ").Status, 422);
+		CHECK_EQ(World.Say(World.AsSal, World.Own, "x", {}, "change").Status, 422);
 		// Not by the ordinary way, the administrator included: nobody writes in another's name.
-		for (const Server::FHeaders& Who : {W.AsSal, W.AsAdmin})
+		for (const Server::FHeaders& Who : {World.AsSal, World.AsAdmin})
 		{
-			CHECK_EQ(On(Who, "sale.order.message", "create", {{"values", {{"res_id", W.Own}, {"body", "forged"}, {"author_id", W.Sam}}}}).Status, 403);
+			CHECK_EQ(On(Who, "sale.order.message", "create", {{"values", {{"res_id", World.Own}, {"body", "forged"}, {"author_id", World.Sam}}}}).Status, 403);
 			CHECK_EQ(On(Who, "sale.order.message", "write", {{"ids", {Mine[0]["id"]}}, {"values", {{"body", "forged"}}}}).Status, 403);
 			CHECK_EQ(On(Who, "sale.order.message", "unlink", {{"ids", {Mine[0]["id"]}}}).Status, 403);
 		}
-		CHECK_EQ(W.Messages(W.AsSal, W.Own)[0]["body"], "Ready to go");
+		CHECK_EQ(World.Messages(World.AsSal, World.Own)[0]["body"], "Ready to go");
 	});
 
 	Run("chatter: one changes and takes back one's own words only", [&]
 	{
-		const FMailWorld W;
-		const int64_t Mine = W.Say(W.AsSal, W.Own, "Frist").Body["result"];
-		const int64_t Theirs = W.Say(W.AsAdmin, W.Own, "@sal A word", {W.Sal}, "note").Body["result"];
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_update", {Mine, "First", FJsonDoc::array()}).Status, 200);
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_update", {Theirs, "Mine now", FJsonDoc::array()}).Status, 403);
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_delete", {Theirs}).Status, 403);
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Other}, "message_delete", {Theirs}).Status, 403); // it is not on that order
-		FJsonDoc Now = W.Messages(W.AsSal, W.Own);
+		const FMailWorld World;
+		const int64_t Mine = World.Say(World.AsSal, World.Own, "Frist").Body["result"];
+		const int64_t Theirs = World.Say(World.AsAdmin, World.Own, "@sal A word", {World.Sal}, "note").Body["result"];
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_update", {Mine, "First", FJsonDoc::array()}).Status, 200);
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_update", {Theirs, "Mine now", FJsonDoc::array()}).Status, 403);
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_delete", {Theirs}).Status, 403);
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Other}, "message_delete", {Theirs}).Status, 403); // it is not on that order
+		FJsonDoc Now = World.Messages(World.AsSal, World.Own);
 		CHECK(Now[1]["body"] == "First" && !Now[1]["edited_on"].is_null() && Now[0]["body"] == "@sal A word");
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 2u);
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Own}, "message_delete", {Theirs}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsSal, W.Own).size(), 1u);
-		CHECK_EQ(W.Inbox(W.AsSal, false).size(), 1u); // nothing points at what is gone: only the order given to them is left
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 2u);
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Own}, "message_delete", {Theirs}).Status, 200);
+		CHECK_EQ(World.Messages(World.AsSal, World.Own).size(), 1u);
+		CHECK_EQ(World.Inbox(World.AsSal, false).size(), 1u); // nothing points at what is gone: only the order given to them is left
 	});
 
 	Run("chatter: a write tells each tracked field's old and new value, once, in a message of its own", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}, {"user_id", W.Sam}, {"amount", 5.0}}}}).Status, 200);
-		const FJsonDoc Told = W.Messages(W.AsAdmin, W.Own);
+		const FMailWorld World;
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"state", "sale"}, {"user_id", World.Sam}, {"amount", 5.0}}}}).Status, 200);
+		const FJsonDoc Told = World.Messages(World.AsAdmin, World.Own);
 		CHECK_EQ(Told.size(), 2u); // the amount is not tracked
 		std::map<std::string, FJsonDoc> Changes;
 		for (const FJsonDoc& Message : Told)
 		{
-			CHECK(Message["kind"] == "change" && Message["author_id"]["id"] != W.Sal && Message["tracking"].size() == 1);
+			CHECK(Message["kind"] == "change" && Message["author_id"]["id"] != World.Sal && Message["tracking"].size() == 1);
 			Changes[Message["tracking"][0]["field"]] = Message["tracking"][0];
 		}
 		CHECK_EQ(Changes.size(), 2u);
 		CHECK(Changes["state"]["old"] == "draft" && Changes["state"]["new"] == "sale");
-		CHECK(Changes["user_id"]["old"] == FJsonDoc({{"id", W.Sal}, {"name", "sal"}}) && Changes["user_id"]["new"]["name"] == "sam");
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}}}}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own).size(), 2u); // nothing is different: nothing is said
+		CHECK(Changes["user_id"]["old"] == FJsonDoc({{"id", World.Sal}, {"name", "sal"}}) && Changes["user_id"]["new"]["name"] == "sam");
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"state", "sale"}}}}).Status, 200);
+		CHECK_EQ(World.Messages(World.AsAdmin, World.Own).size(), 2u); // nothing is different: nothing is said
 		// A link emptied, and given again: either side of a change may be nothing.
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", nullptr}}}}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own)[0]["tracking"], FJsonDoc::array({{{"field", "user_id"}, {"old", {{"id", W.Sam}, {"name", "sam"}}}, {"new", nullptr}}}));
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", W.Sal}}}}).Status, 200);
-		CHECK_EQ(W.Messages(W.AsAdmin, W.Own)[0]["tracking"], FJsonDoc::array({{{"field", "user_id"}, {"old", nullptr}, {"new", {{"id", W.Sal}, {"name", "sal"}}}}}));
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"user_id", nullptr}}}}).Status, 200);
+		CHECK_EQ(World.Messages(World.AsAdmin, World.Own)[0]["tracking"], FJsonDoc::array({{{"field", "user_id"}, {"old", {{"id", World.Sam}, {"name", "sam"}}}, {"new", nullptr}}}));
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"user_id", World.Sal}}}}).Status, 200);
+		CHECK_EQ(World.Messages(World.AsAdmin, World.Own)[0]["tracking"], FJsonDoc::array({{{"field", "user_id"}, {"old", nullptr}, {"new", {{"id", World.Sal}, {"name", "sal"}}}}}));
 		AsSystem([&](FEnv& Env)
 		{
 			const auto Quiet = Env.WithContext({{"tracking_disable", true}});
-			Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"state", "draft"}}));
-			CHECK_EQ(Env["sale.order"].Browse({W.Own}).Related("message_ids").Num(), 4u);
+			Base::Write(Env["sale.order"].Browse({World.Own}), Env.Vals({{"state", "draft"}}));
+			CHECK_EQ(Env["sale.order"].Browse({World.Own}).Related("message_ids").Num(), 4u);
 		});
+	});
+
+	Run("chatter: a worked-out total is told of when a line changes it, whoever does, and not while the order is being made", [&]
+	{
+		const FMailWorld World;
+		const FRemote Made = On(World.AsSal, "sale.order", "create", {{"values", {{"name", "O-lines"}, {"partner_id", World.Partner}, {"line_ids", {{0, 0, {{"name", "pen"}, {"price", 5.0}}}}}}}});
+		const st_id Order = Made.Body["id"].get<int64_t>(), Line = On(World.AsSal, "sale.order.line", "search", {{"domain", {{"order_id", "=", Order}}}}).Body["ids"][0].get<int64_t>();
+		const auto Told = [&]
+		{ return World.Messages(World.AsSal, Order); };
+		const auto Total = [](const FJsonDoc& Old, const FJsonDoc& New)
+		{ return FJsonDoc::array({{{"field", "total_amount"}, {"old", Old}, {"new", New}}}); };
+		CHECK(Told().empty());
+		CHECK_EQ(On(World.AsSal, "sale.order.line", "write", {{"ids", {Line}}, {"values", {{"price", 50.0}}}}).Status, 200);
+		CHECK(Told().size() == 1 && Told()[0]["kind"] == "change" && Told()[0]["author_id"]["id"] == World.Sal && Told()[0]["tracking"] == Total(5.0, 50.0));
+		CHECK_EQ(On(World.AsSal, "sale.order.line", "write", {{"ids", {Line}}, {"values", {{"price", 50.0}}}}).Status, 200);
+		CHECK_EQ(Told().size(), 1u); // the total is what it was
+		// Changed through the order itself, beside another field: one message each, not two about the total.
+		CHECK_EQ(On(World.AsSal, "sale.order", "write", {{"ids", {Order}}, {"values", {{"state", "sale"}, {"line_ids", {{1, Line, {{"price", 60.0}}}}}}}}).Status, 200);
+		const FJsonDoc Three = Told();
+		CHECK_EQ(Three.size(), 3u);
+		CHECK_EQ(int(Three[0]["tracking"] == Total(50.0, 60.0)) + int(Three[1]["tracking"] == Total(50.0, 60.0)), 1);
+		AsSystem([&](FEnv& Env)
+		{
+			const auto Messages = [&](st_id Of)
+			{ return Base::SearchCount(Env["sale.order.message"], FDomain{{"res_id", ST_EQ, Of}}); };
+			{
+				const auto Quiet = Env.WithContext({{"tracking_disable", true}});
+				Base::Write(Env["sale.order.line"].Browse({Line}), Env.Vals({{"price", 70.0}}));
+				CHECK_EQ(Messages(Order), 3);
+			}
+			// Made, and given its line afterwards, in one go: it only now comes to its first total. Then in another.
+			const st_id New = Base::Create(Env["sale.order"], Env.Vals({{"name", "O-two"}, {"partner_id", FValue::Ref(World.Partner)}})).Id();
+			CHECK_EQ(Messages(New), 0); // and all that waited is worked out
+			const FRecordset Pen = Base::Create(Env["sale.order.line"], Env.Vals({{"name", "pen"}, {"price", 1.0}, {"order_id", FValue::Ref(New)}}));
+			CHECK_EQ(Messages(New), 0);
+			Env.Commit();
+			Base::Unlink(Pen);
+			CHECK_EQ(Messages(New), 1);
+		});
+		for (const char* Name : {"my pen", "no pen"})
+		{
+			CHECK_EQ(On(World.AsSal, "sale.order.line", "write", {{"ids", {Line}}, {"values", {{"name", Name}}}}).Status, 200);
+		}
+		CHECK_EQ(Told()[0]["tracking"], FJsonDoc::array({{{"field", "t_first"}, {"old", "my pen"}, {"new", nullptr}}})); // a text that came out empty is none
 	});
 
 	Run("chatter: many records changed at once each have their own message", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own, W.Other}}, {"values", {{"state", "sale"}}}}).Status, 200);
-		CHECK(W.Messages(W.AsAdmin, W.Own).size() == 1 && W.Messages(W.AsAdmin, W.Other).size() == 1);
+		const FMailWorld World;
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own, World.Other}}, {"values", {{"state", "sale"}}}}).Status, 200);
+		CHECK(World.Messages(World.AsAdmin, World.Own).size() == 1 && World.Messages(World.AsAdmin, World.Other).size() == 1);
 	});
 
 	Run("chatter: a change of a field kept for some roles is told to those roles only", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}, {"t_margin", 12.5}}}}).Status, 200);
+		const FMailWorld World;
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"state", "sale"}, {"t_margin", 12.5}}}}).Status, 200);
 		// One message for each field: the one about the margin is in no answer to who may not see the margin.
-		const FJsonDoc Alls = W.Messages(W.AsAdmin, W.Own), Sals = W.Messages(W.AsSal, W.Own);
+		const FJsonDoc Alls = World.Messages(World.AsAdmin, World.Own), Sals = World.Messages(World.AsSal, World.Own);
 		CHECK(Alls.size() == 2 && Sals.size() == 1 && Sals[0]["tracking"][0]["field"] == "state");
 		const FJsonDoc Kept = Alls[Alls[0]["tracking"][0]["field"] == "t_margin" ? 0 : 1];
 		CHECK_EQ(Kept["tracking"][0]["new"], 12.5);
 		const auto Counted = [&](const Server::FHeaders& Who)
-		{ return On(Who, "sale.order.message", "count", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", W.Own})})}}).Body["count"]; };
-		CHECK(Counted(W.AsAdmin) == 2 && Counted(W.AsSal) == 1);
+		{ return On(Who, "sale.order.message", "count", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", World.Own})})}}).Body["count"]; };
+		CHECK(Counted(World.AsAdmin) == 2 && Counted(World.AsSal) == 1);
 		const auto ById = [&](const Server::FHeaders& Who, st_id Id)
 		{ return On(Who, "sale.order.message", "read", {{"ids", {Id}}, {"fields", {"kind"}}}); };
-		const FRemote Hidden = ById(W.AsSal, Kept["id"].get<st_id>()), Missing = ById(W.AsSal, 999999);
-		CHECK(ById(W.AsAdmin, Kept["id"].get<st_id>()).Status == 200 && Hidden.Status != 200 && Hidden.Status == Missing.Status);
-		const FRemote Read = On(W.AsSal, "sale.order.message", "search_read", {{"domain", FJsonDoc::array()}}); // every field
+		const FRemote Hidden = ById(World.AsSal, Kept["id"].get<st_id>()), Missing = ById(World.AsSal, 999999);
+		CHECK(ById(World.AsAdmin, Kept["id"].get<st_id>()).Status == 200 && Hidden.Status != 200 && Hidden.Status == Missing.Status);
+		const FRemote Read = On(World.AsSal, "sale.order.message", "search_read", {{"domain", FJsonDoc::array()}}); // every field
 		CHECK(!Has(Read.Body.dump(), "t_margin") && Has(Read.Body.dump(), "draft"));
-		CHECK_EQ(On(W.AsSal, "sale.order.message", "search", {{"domain", FJsonDoc::array()}, {"fields", {"changes"}}}).Status, 400);
+		CHECK_EQ(On(World.AsSal, "sale.order.message", "search", {{"domain", FJsonDoc::array()}, {"fields", {"changes"}}}).Status, 400);
 	});
 
 	Run("chatter: on a model with no rules of its own, too, a change of a field kept for some roles is in no answer to the others", [&]
 	{
-		const FMailWorld W;
-		const FRemote Made = On(W.AsAdmin, "tmail.duo", "create", {{"values", {{"name", "plain"}}}});
+		const FMailWorld World;
+		const FRemote Made = On(World.AsAdmin, "tmail.duo", "create", {{"values", {{"name", "plain"}}}});
 		const st_id Duo = Made.Body["id"].get<st_id>();
-		CHECK_EQ(On(W.AsAdmin, "tmail.duo", "write", {{"ids", {Duo}}, {"values", {{"t_private", "for managers"}}}}).Status, 200);
+		CHECK_EQ(On(World.AsAdmin, "tmail.duo", "write", {{"ids", {Duo}}, {"values", {{"t_private", "for managers"}}}}).Status, 200);
 		const auto Told = [&](const Server::FHeaders& Who)
 		{ return On(Who, "tmail.duo.message", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", Duo})})}, {"fields", {"tracking"}}}).Body["records"]; };
-		CHECK(Told(W.AsAdmin).size() == 1 && Told(W.AsAdmin)[0]["tracking"][0]["new"] == "for managers");
-		CHECK_EQ(On(W.AsSal, "tmail.duo", "read", {{"ids", {Duo}}, {"fields", {"name"}}}).Status, 200);
-		CHECK(Told(W.AsSal).empty());
+		CHECK(Told(World.AsAdmin).size() == 1 && Told(World.AsAdmin)[0]["tracking"][0]["new"] == "for managers");
+		CHECK_EQ(On(World.AsSal, "tmail.duo", "read", {{"ids", {Duo}}, {"fields", {"name"}}}).Status, 200);
+		CHECK(Told(World.AsSal).empty());
 	});
 
 	Run("chatter: the messages go with the record, and its inbox entries with it", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(W.Say(W.AsAdmin, W.Own, "@sal look", {W.Sal}).Status, 200);
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 2u); // given to them when it was made, and named in it
+		const FMailWorld World;
+		CHECK_EQ(World.Say(World.AsAdmin, World.Own, "@sal look", {World.Sal}).Status, 200);
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 2u); // given to them when it was made, and named in it
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Unlink(Env["sale.order"].Browse({W.Own}));
+			Base::Unlink(Env["sale.order"].Browse({World.Own}));
 			Env.Commit();
 			CHECK_EQ(Base::SearchCount(Env["sale.order.message"], FDomain()), 0);
 			CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain()), 1); // sam's own order's
@@ -281,9 +335,9 @@ static void MessageTests()
 
 	Run("chatter: whoever may delete a record takes its messages along, though nobody may delete a message", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(W.Say(W.AsAdmin, W.Own, "a word").Status, 200);
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "unlink", {{"ids", {W.Own}}}).Status, 200);
+		const FMailWorld World;
+		CHECK_EQ(World.Say(World.AsAdmin, World.Own, "a word").Status, 200);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "unlink", {{"ids", {World.Own}}}).Status, 200);
 		AsSystem([&](FEnv& Env)
 		{ CHECK_EQ(Base::SearchCount(Env["sale.order.message"], FDomain()), 0); });
 	});
@@ -293,68 +347,68 @@ static void TellingTests()
 {
 	Run("chatter: the people named and the followers are told, each once, if they may open the record", [&]
 	{
-		const FMailWorld W;
-		CHECK(W.Follows(W.Own, W.Sal)); // it was given to sal when it was made
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 1u);
-		CHECK_EQ(W.Inbox(W.AsSal)[0]["reason"], "assigned");
-		CHECK_EQ(W.Call(W.AsSal, "mail.notification", {}, "mark_all_read").Status, 200);
-		CHECK(W.Inbox(W.AsSal).empty() && W.Inbox(W.AsSal, false).size() == 1);
+		const FMailWorld World;
+		CHECK(World.Follows(World.Own, World.Sal)); // it was given to sal when it was made
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 1u);
+		CHECK_EQ(World.Inbox(World.AsSal)[0]["reason"], "assigned");
+		CHECK_EQ(World.Call(World.AsSal, "mail.notification", {}, "mark_all_read").Status, 200);
+		CHECK(World.Inbox(World.AsSal).empty() && World.Inbox(World.AsSal, false).size() == 1);
 
-		CHECK_EQ(W.Say(W.AsAdmin, W.Own, "@sal and @sam, see here", {W.Sal, W.Sam}).Status, 200);
-		const FJsonDoc Sals = W.Inbox(W.AsSal);
+		CHECK_EQ(World.Say(World.AsAdmin, World.Own, "@sal and @sam, see here", {World.Sal, World.Sam}).Status, 200);
+		const FJsonDoc Sals = World.Inbox(World.AsSal);
 		CHECK_EQ(Sals.size(), 1u); // named and a follower: told once, as named
-		CHECK(Sals[0]["reason"] == "mention" && Sals[0]["body"] == "@sal and @sam, see here" && Sals[0]["record"] == "O-own" && Sals[0]["model"] == "sale.order" && Sals[0]["res_id"] == W.Own);
-		CHECK(Sals[0]["mentions"] == FJsonDoc::array({{{"id", W.Sal}, {"name", "sal"}}})); // sam may not open it, so was not named at all
-		CHECK_EQ(W.Inbox(W.AsSam, false).size(), 1u);                                      // only their own order
+		CHECK(Sals[0]["reason"] == "mention" && Sals[0]["body"] == "@sal and @sam, see here" && Sals[0]["record"] == "O-own" && Sals[0]["model"] == "sale.order" && Sals[0]["res_id"] == World.Own);
+		CHECK(Sals[0]["mentions"] == FJsonDoc::array({{{"id", World.Sal}, {"name", "sal"}}})); // sam may not open it, so was not named at all
+		CHECK_EQ(World.Inbox(World.AsSam, false).size(), 1u);                                  // only their own order
 
-		CHECK_EQ(W.Say(W.AsSal, W.Own, "done").Status, 200);
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 1u);                // not told of what one wrote oneself
-		CHECK_EQ(W.Inbox(W.AsAdmin)[0]["reason"], "comment"); // who comments follows from then on
-		CHECK_EQ(W.Say(W.AsSal, W.Own, "for us", {}, "note").Status, 200);
-		CHECK_EQ(W.Inbox(W.AsAdmin).size(), 1u); // a note tells only who is named in it
+		CHECK_EQ(World.Say(World.AsSal, World.Own, "done").Status, 200);
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 1u);                // not told of what one wrote oneself
+		CHECK_EQ(World.Inbox(World.AsAdmin)[0]["reason"], "comment"); // who comments follows from then on
+		CHECK_EQ(World.Say(World.AsSal, World.Own, "for us", {}, "note").Status, 200);
+		CHECK_EQ(World.Inbox(World.AsAdmin).size(), 1u); // a note tells only who is named in it
 
-		CHECK_EQ(W.Say(W.AsSal, W.Own, "nobody is named", {W.Sal, 2}, "note").Status, 200);
-		CHECK(W.Messages(W.AsSal, W.Own)[0]["mentions"].empty()); // a person the text does not name
-		CHECK_EQ(W.Inbox(W.AsAdmin).size(), 1u);
+		CHECK_EQ(World.Say(World.AsSal, World.Own, "nobody is named", {World.Sal, 2}, "note").Status, 200);
+		CHECK(World.Messages(World.AsSal, World.Own)[0]["mentions"].empty()); // a person the text does not name
+		CHECK_EQ(World.Inbox(World.AsAdmin).size(), 1u);
 	});
 
 	Run("chatter: following is one's own choice, and a record given to somebody is followed by them", [&]
 	{
-		const FMailWorld W;
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_unsubscribe").Status, 200);
-		CHECK(!W.Follows(W.Own, W.Sal));
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_subscribe").Status, 200);
-		CHECK(W.Follows(W.Own, W.Sal));
-		CHECK_EQ(W.Call(W.AsSam, "sale.order", {W.Own}, "message_subscribe").Status, 403);
-		CHECK_EQ(W.Call(W.AsSam, "sale.order", {W.Own}, "message_unsubscribe").Status, 403);
-		CHECK(!W.Follows(W.Own, W.Sam));
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", W.Sam}}}}).Status, 200);
-		CHECK(W.Follows(W.Own, W.Sam) && W.Follows(W.Own, W.Sal));
-		const FJsonDoc Sams = W.Inbox(W.AsSam);
-		CHECK(Sams.size() == 2 && Sams[0]["reason"] == "assigned" && Sams[0]["res_id"] == W.Own && Sams[0]["body"] == "");
+		const FMailWorld World;
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_unsubscribe").Status, 200);
+		CHECK(!World.Follows(World.Own, World.Sal));
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_subscribe").Status, 200);
+		CHECK(World.Follows(World.Own, World.Sal));
+		CHECK_EQ(World.Call(World.AsSam, "sale.order", {World.Own}, "message_subscribe").Status, 403);
+		CHECK_EQ(World.Call(World.AsSam, "sale.order", {World.Own}, "message_unsubscribe").Status, 403);
+		CHECK(!World.Follows(World.Own, World.Sam));
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"user_id", World.Sam}}}}).Status, 200);
+		CHECK(World.Follows(World.Own, World.Sam) && World.Follows(World.Own, World.Sal));
+		const FJsonDoc Sams = World.Inbox(World.AsSam);
+		CHECK(Sams.size() == 2 && Sams[0]["reason"] == "assigned" && Sams[0]["res_id"] == World.Own && Sams[0]["body"] == "");
 		// The order left sal's sight: what their inbox held of it is not there any more, nor counted.
-		CHECK(W.Inbox(W.AsSal).empty() && W.Tray(W.AsSal, "2026-12-12")["unread"] == 0);
+		CHECK(World.Inbox(World.AsSal).empty() && World.Tray(World.AsSal, "2026-12-12")["unread"] == 0);
 	});
 
 	Run("chatter: only people who may open the record are offered to be named", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Offered = [&](const Server::FHeaders& Who, const char* Text)
-		{ return W.Call(Who, "sale.order", {W.Own}, "mention_suggestions", {Text}); };
-		CHECK_EQ(Offered(W.AsSal, "sa").Body.dump(), FJsonDoc({{"result", FJsonDoc::array({{{"id", W.Sal}, {"name", "sal"}}}).dump()}}).dump());
-		CHECK_EQ(FJsonDoc::parse(Offered(W.AsSal, "").Body["result"].get<std::string>()).size(), 2u); // sal and the administrator, not the system
-		CHECK_EQ(Offered(W.AsSam, "").Status, 403);
+		{ return World.Call(Who, "sale.order", {World.Own}, "mention_suggestions", {Text}); };
+		CHECK_EQ(Offered(World.AsSal, "sa").Body.dump(), FJsonDoc({{"result", FJsonDoc::array({{{"id", World.Sal}, {"name", "sal"}}}).dump()}}).dump());
+		CHECK_EQ(FJsonDoc::parse(Offered(World.AsSal, "").Body["result"].get<std::string>()).size(), 2u); // sal and the administrator, not the system
+		CHECK_EQ(Offered(World.AsSam, "").Status, 403);
 		// Whoever may read orders through a role built on the salesperson's counts too; and when everybody may, everybody does.
 		AsSystem([&](FEnv& Env)
 		{
 			const st_id Manager = Env.Ref("sale.group_sale_manager").Id();
 			const st_id Chief = Base::Create(Env["res.groups"], Env.Vals({{"name", "Chief"}, {"implied_ids", FValue::Ids({Manager})}})).Id();
 			const st_id Head = Base::Create(Env["res.groups"], Env.Vals({{"name", "Head"}, {"implied_ids", FValue::Ids({Chief})}})).Id();
-			Base::Write(Env["res.users"].Browse({W.Nia}), Env.Vals({{"group_ids", FValue::Ids(&Head, 1, ST_IDS_ADD)}}));
+			Base::Write(Env["res.users"].Browse({World.Nia}), Env.Vals({{"group_ids", FValue::Ids(&Head, 1, ST_IDS_ADD)}}));
 			Env.Commit();
 		});
 		const auto Names = [&](const char* Text)
-		{ return Offered(W.AsSal, Text).Body["result"].get<std::string>(); };
+		{ return Offered(World.AsSal, Text).Body["result"].get<std::string>(); };
 		CHECK(Has(Names("nia"), "nia") && !Has(Names("eva"), "eva"));
 		AsSystem([&](FEnv& Env)
 		{
@@ -366,44 +420,44 @@ static void TellingTests()
 
 	Run("chatter: what a person may not see is not told by asking in another way", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		// A record that is not there and one out of reach are refused in the same words.
 		constexpr st_id Nowhere = 999999;
 		const auto Same = [&](const FRemote& Hidden, const FRemote& Absent) { // but for the number, which the asker gave
 			std::string Said = Absent.Body.dump();
 			if (const size_t At = Said.find(std::to_string(Nowhere)); At != std::string::npos)
 			{
-				Said.replace(At, 6, std::to_string(W.Own));
+				Said.replace(At, 6, std::to_string(World.Own));
 			}
 			return Hidden.Status == 403 && Absent.Status == 403 && Hidden.Body.dump() == Said;
 		};
-		CHECK(Same(On(W.AsSam, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"state", "sale"}}}}), On(W.AsSam, "sale.order", "write", {{"ids", {Nowhere}}, {"values", {{"state", "sale"}}}})));
-		const FJsonDoc Planned = On(W.AsSal, "sale.order.activity", "create", {{"values", {{"res_id", W.Own}, {"summary", "Call"}}}}).Body;
-		CHECK(Same(W.Call(W.AsSam, "sale.order.activity", {Planned["id"]}, "action_feedback", {""}), W.Call(W.AsSam, "sale.order.activity", {Nowhere}, "action_feedback", {""})));
+		CHECK(Same(On(World.AsSam, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"state", "sale"}}}}), On(World.AsSam, "sale.order", "write", {{"ids", {Nowhere}}, {"values", {{"state", "sale"}}}})));
+		const FJsonDoc Planned = On(World.AsSal, "sale.order.activity", "create", {{"values", {{"res_id", World.Own}, {"summary", "Call"}}}}).Body;
+		CHECK(Same(World.Call(World.AsSam, "sale.order.activity", {Planned["id"]}, "action_feedback", {""}), World.Call(World.AsSam, "sale.order.activity", {Nowhere}, "action_feedback", {""})));
 		// An activity is not moved to a record one may read but not change, as it is not made there.
 		st_id Sealed = 0;
 		AsSystem([&](FEnv& Env)
 		{
-			Sealed = Base::Copy(Env["sale.order"].Browse({W.Own}), Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"t_sealed", true}})).Id();
+			Sealed = Base::Copy(Env["sale.order"].Browse({World.Own}), Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"t_sealed", true}})).Id();
 			Env.Commit();
 		});
-		CHECK_EQ(On(W.AsSal, "sale.order.activity", "create", {{"values", {{"res_id", Sealed}, {"summary", "Call"}}}}).Status, 403);
-		CHECK_EQ(On(W.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"res_id", Sealed}}}}).Status, 403);
-		CHECK_EQ(On(W.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"res_id", W.Own}, {"summary", "Write"}}}}).Status, 200);
-		CHECK_EQ(On(W.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"user_id", W.Sal}}}}).Status, 200); // another link's number is no order
+		CHECK_EQ(On(World.AsSal, "sale.order.activity", "create", {{"values", {{"res_id", Sealed}, {"summary", "Call"}}}}).Status, 403);
+		CHECK_EQ(On(World.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"res_id", Sealed}}}}).Status, 403);
+		CHECK_EQ(On(World.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"res_id", World.Own}, {"summary", "Write"}}}}).Status, 200);
+		CHECK_EQ(On(World.AsSal, "sale.order.activity", "write", {{"ids", {Planned["id"]}}, {"values", {{"user_id", World.Sal}}}}).Status, 200); // another link's number is no order
 		// Nobody signs another up, or off, by writing the list of followers.
 		for (const char* How : {R"([[4, #]])", R"([[6, 0, [#]]])", R"([#])"})
 		{
-			CHECK_EQ(On(W.AsSal, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"message_follower_ids", JF(How, {W.Sam})}}}}).Status, 422);
+			CHECK_EQ(On(World.AsSal, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"message_follower_ids", ParseJsonWithIds(How, {World.Sam})}}}}).Status, 422);
 		}
-		CHECK(!W.Follows(W.Own, W.Sam));
+		CHECK(!World.Follows(World.Own, World.Sam));
 		{ // nor does code that runs as a person, where the server's own refusal of read-only fields is not asked
-			const auto Handle = Host::NewEnvAs(W.Sal);
+			const auto Handle = Host::NewEnvAs(World.Sal);
 			const FEnv Env(Handle.get());
 			bool bRefused = false;
 			try
 			{
-				Base::Write(Env["sale.order"].Browse({W.Own}), Env.Vals({{"message_follower_ids", FValue::Ids(&W.Sam, 1, ST_IDS_ADD)}}));
+				Base::Write(Env["sale.order"].Browse({World.Own}), Env.Vals({{"message_follower_ids", FValue::Ids(&World.Sam, 1, ST_IDS_ADD)}}));
 			}
 			catch (const FAccessError&)
 			{
@@ -415,48 +469,48 @@ static void TellingTests()
 
 	Run("chatter: following leaves the record as it was", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Last = [&]
 		{
 			std::pair<int64_t, int64_t> Out;
 			AsSystem([&](FEnv& Env)
 			{
-				const FRecordset Order = Env["sale.order"].Browse({W.Own});
+				const FRecordset Order = Env["sale.order"].Browse({World.Own});
 				Out = {Order.Get("write_uid").AsInt(), Order.Get("write_date").AsDatetime().Micros};
 			});
 			return Out;
 		};
 		const auto Before = Last();
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Own}, "message_subscribe").Status, 200);
-		CHECK(W.Follows(W.Own, 2));
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Own}, "message_subscribe").Status, 200);
+		CHECK(World.Follows(World.Own, 2));
 		CHECK(Last() == Before);
 	});
 
 	Run("chatter: a change of a link is told in full to whoever may see the field, though they may not open what it names", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		st_id Hidden = 0, Plain = 0;
 		AsSystem([&](FEnv& Env)
 		{
 			const st_id Other = Base::Create(Env["res.company"], Env.Vals({{"name", "Elsewhere"}, {"currency_id", Env.Ref("base.main_company").Get("currency_id")}})).Id();
 			Hidden = Base::Create(Env["res.partner"], Env.Vals({{"name", "Secret customer"}})).Id();
 			Plain = Base::Create(Env["res.partner"], Env.Vals({{"name", "Plain customer"}})).Id();
-			const FRecordset Order = Env["sale.order"].Browse({W.Own});
+			const FRecordset Order = Env["sale.order"].Browse({World.Own});
 			Base::Write(Order, Env.Vals({{"partner_id", FValue::Ref(Hidden)}}));
 			Base::Write(Order, Env.Vals({{"partner_id", FValue::Ref(Plain)}}));
 			Base::Write(Env["res.partner"].Browse({Hidden}), Env.Vals({{"company_ids", FValue::Ids({Other})}}));
 			Env.Commit();
 		});
 		const auto Told = [&](const Server::FHeaders& Who)
-		{ return W.Messages(Who, W.Own)[0]["tracking"]; };
-		const FJsonDoc Sals = Told(W.AsSal);
-		CHECK_EQ(On(W.AsSal, "res.partner", "read", {{"ids", {Hidden}}, {"fields", {"name"}}}).Status, 403);
+		{ return World.Messages(Who, World.Own)[0]["tracking"]; };
+		const FJsonDoc Sals = Told(World.AsSal);
+		CHECK_EQ(On(World.AsSal, "res.partner", "read", {{"ids", {Hidden}}, {"fields", {"name"}}}).Status, 403);
 		CHECK(Sals.size() == 1 && Sals[0]["old"]["name"] == "Secret customer" && Sals[0]["new"]["name"] == "Plain customer");
 	});
 
 	Run("chatter: a change is told the same to every reader of its field, a list as well as a single link", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		st_id Hidden = 0, Plain = 0, Open = 0;
 		AsSystem([&](FEnv& Env)
 		{
@@ -464,7 +518,7 @@ static void TellingTests()
 			Hidden = Base::Create(Env["res.partner"], Env.Vals({{"name", "Secret customer"}})).Id();
 			Plain = Base::Create(Env["res.partner"], Env.Vals({{"name", "Plain customer"}})).Id();
 			Open = Base::Create(Env["res.partner"], Env.Vals({{"name", "Open customer"}})).Id();
-			const FRecordset Order = Env["sale.order"].Browse({W.Own});
+			const FRecordset Order = Env["sale.order"].Browse({World.Own});
 			const st_id Secret = Base::Create(Env["tmail.secret"], Env.Vals({{"name", "The plan"}})).Id();
 			for (const FValue& Customer : {FValue::Ref(Hidden), FValue::Ref(0), FValue::Ref(Plain)})
 			{
@@ -489,14 +543,14 @@ static void TellingTests()
 		const auto Told = [&](const Server::FHeaders& Who)
 		{
 			FJsonDoc Out = FJsonDoc::array();
-			for (const FJsonDoc& Message : W.Messages(Who, W.Own))
+			for (const FJsonDoc& Message : World.Messages(Who, World.Own))
 			{
 				Out.push_back(Message["tracking"]);
 			}
 			return Out;
 		};
 		// The newest first. Sal may open neither the secret customer nor any plan, and reads what the administrator reads.
-		const FJsonDoc Sals = Told(W.AsSal), Alls = Told(W.AsAdmin);
+		const FJsonDoc Sals = Told(World.AsSal), Alls = Told(World.AsAdmin);
 		CHECK_EQ(Sals.size(), 7u);
 		CHECK_EQ(Sals, Alls);
 		CHECK_EQ(Sals[0][0]["old"]["name"], "The plan");
@@ -508,68 +562,68 @@ static void TellingTests()
 
 	Run("chatter: its methods are for one record, say that they did it, and tell who is named afterwards", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Did = [&](const Server::FHeaders& Who, const char* Method, const FJsonDoc& Args = FJsonDoc::array())
-		{ return W.Call(Who, "sale.order", {W.Own}, Method, Args).Body["result"] == true; };
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Own, W.Other}, "message_post", {"both", "comment", FJsonDoc::array()}).Status, 422);
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Own, W.Other}, "mention_suggestions", {""}).Status, 422);
-		const int64_t Note = W.Say(W.AsAdmin, W.Own, "Look at this", {}, "note").Body["result"];
-		const size_t Before = W.Inbox(W.AsSal).size();
-		CHECK(Did(W.AsAdmin, "message_update", {Note, "Look at this, @sal", {W.Sal}}));
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Before + 1);
-		CHECK_EQ(W.Inbox(W.AsSal)[0]["reason"], "mention");
-		CHECK(Did(W.AsAdmin, "message_update", {Note, "Look at that, @sal", {W.Sal}}));
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Before + 1); // named before: not told again
-		CHECK(Did(W.AsAdmin, "message_delete", {Note}));
-		CHECK(Did(W.AsSal, "message_subscribe") && Did(W.AsSal, "message_unsubscribe"));
+		{ return World.Call(Who, "sale.order", {World.Own}, Method, Args).Body["result"] == true; };
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Own, World.Other}, "message_post", {"both", "comment", FJsonDoc::array()}).Status, 422);
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Own, World.Other}, "mention_suggestions", {""}).Status, 422);
+		const int64_t Note = World.Say(World.AsAdmin, World.Own, "Look at this", {}, "note").Body["result"];
+		const size_t Before = World.Inbox(World.AsSal).size();
+		CHECK(Did(World.AsAdmin, "message_update", {Note, "Look at this, @sal", {World.Sal}}));
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Before + 1);
+		CHECK_EQ(World.Inbox(World.AsSal)[0]["reason"], "mention");
+		CHECK(Did(World.AsAdmin, "message_update", {Note, "Look at that, @sal", {World.Sal}}));
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Before + 1); // named before: not told again
+		CHECK(Did(World.AsAdmin, "message_delete", {Note}));
+		CHECK(Did(World.AsSal, "message_subscribe") && Did(World.AsSal, "message_unsubscribe"));
 		// Who makes a record follows it, though it is for somebody else.
-		const FRemote Made = On(W.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-made"}, {"partner_id", 1}, {"user_id", W.Sal}}}});
-		CHECK(W.Follows(Made.Body["id"], 2) && W.Follows(Made.Body["id"], W.Sal));
+		const FRemote Made = On(World.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-made"}, {"partner_id", 1}, {"user_id", World.Sal}}}});
+		CHECK(World.Follows(Made.Body["id"], 2) && World.Follows(Made.Body["id"], World.Sal));
 		// Nobody signs others up while making one; and code that says so in the context makes one that nobody follows.
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-for"}, {"partner_id", 1}, {"message_follower_ids", {W.Sam}}}}}).Status, 422);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "create", {{"values", {{"name", "O-for"}, {"partner_id", 1}, {"message_follower_ids", {World.Sam}}}}}).Status, 422);
 		AsSystem([&](FEnv& Env)
 		{
 			const auto Order = [&](const char* Name)
-			{ return Base::Create(Env["sale.order"], Env.Vals({{"name", Name}, {"partner_id", FValue::Ref(1)}, {"user_id", FValue::Ref(W.Sal)}})).Related("message_follower_ids").Ids(); };
-			CHECK(Order("O-system") == std::vector<st_id>{W.Sal}); // whom it was given to, and not the system
+			{ return Base::Create(Env["sale.order"], Env.Vals({{"name", Name}, {"partner_id", FValue::Ref(1)}, {"user_id", FValue::Ref(World.Sal)}})).Related("message_follower_ids").Ids(); };
+			CHECK(Order("O-system") == std::vector<st_id>{World.Sal}); // whom it was given to, and not the system
 			const auto Quiet = Env.WithContext({{"mail_create_nosubscribe", true}});
 			CHECK(Order("O-quiet").empty());
 		});
 		// Somebody who cannot open the record is not told that it is theirs now: no line is kept for them either.
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", W.Nia}}}}).Status, 200);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"user_id", World.Nia}}}}).Status, 200);
 		AsSystem([&](FEnv& Env)
-		{ CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain{{"user_id", ST_EQ, FValue::Ref(W.Nia)}}), 0); });
+		{ CHECK_EQ(Base::SearchCount(Env["mail.notification"], FDomain{{"user_id", ST_EQ, FValue::Ref(World.Nia)}}), 0); });
 		// Who may read no order at all is refused as for an order that is not there.
-		const auto Handle = Host::NewEnvAs(W.Nia);
+		const auto Handle = Host::NewEnvAs(World.Nia);
 		const FEnv Nias(Handle.get());
-		CHECK_ERROR("does not exist, or you may not read it", Nias["sale.order"].Browse({W.Own}).Call(Subscribe));
+		CHECK_ERROR("does not exist, or you may not read it", Nias["sale.order"].Browse({World.Own}).Call(Subscribe));
 	});
 
 	Run("chatter: an inbox is read past entries that cannot be shown", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		AsSystem([&](FEnv& Env)
 		{
 			std::vector<FVals> Rows;
 			for (int Count = 0; Count < 230; ++Count)
 			{
-				Rows.push_back(Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"res_model", (Count % 2) ? "sale.order" : "no.such.model"}, {"res_id", int64_t(999999)}, {"reason", "mention"}}));
+				Rows.push_back(Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"res_model", (Count % 2) ? "sale.order" : "no.such.model"}, {"res_id", int64_t(999999)}, {"reason", "mention"}}));
 			}
 			Env["mail.notification"].CreateMany(Rows);
 			Env.Commit();
 		});
-		CHECK_EQ(W.Inbox(W.AsSal).size(), 1u);
-		CHECK_EQ(W.Tray(W.AsSal, "2026-12-12")["unread"], 1);
+		CHECK_EQ(World.Inbox(World.AsSal).size(), 1u);
+		CHECK_EQ(World.Tray(World.AsSal, "2026-12-12")["unread"], 1);
 		for (int Count = 0; Count < 60; ++Count)
 		{
 			AsSystem([&](FEnv& Env)
 			{
-				Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"res_model", "sale.order"}, {"res_id", W.Own}, {"reason", "mention"}}));
+				Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"res_model", "sale.order"}, {"res_id", World.Own}, {"reason", "mention"}}));
 				Env.Commit();
 			});
 		}
 		const auto Page = [&](const FJsonDoc& Before)
-		{ return FJsonDoc::parse(W.Call(W.AsSal, "mail.notification", {}, "inbox", {true, Before}).Body["result"].get<std::string>()); };
+		{ return FJsonDoc::parse(World.Call(World.AsSal, "mail.notification", {}, "inbox", {true, Before}).Body["result"].get<std::string>()); };
 		const FJsonDoc First = Page(0);
 		CHECK(First["entries"].size() == 50 && First["more"] == true);
 		const FJsonDoc Rest = Page(First["entries"][49]["id"]);
@@ -578,16 +632,16 @@ static void TellingTests()
 
 	Run("chatter: an inbox is its owner's alone, and only looked at", [&]
 	{
-		const FMailWorld W;
-		const st_id Entry = W.Inbox(W.AsSal)[0]["id"];
-		CHECK_EQ(On(W.AsSam, "mail.notification", "read", {{"ids", {Entry}}}).Status, 403);
-		CHECK(On(W.AsSal, "mail.notification", "search", FJsonDoc::object()).Body["records"].empty()); // nor one's own: they would tell of records one has lost
-		CHECK_EQ(W.Call(W.AsSam, "mail.notification", {Entry}, "mark_read").Status, 403);
-		CHECK_EQ(On(W.AsSal, "mail.notification", "write", {{"ids", {Entry}}, {"values", {{"is_read", true}}}}).Status, 403);
-		CHECK_EQ(On(W.AsSal, "mail.notification", "create", {{"values", {{"user_id", W.Sam}, {"res_model", "sale.order"}, {"res_id", W.Own}, {"reason", "mention"}}}}).Status, 403);
-		CHECK_EQ(W.Call(W.AsSal, "mail.notification", {Entry}, "mark_read").Status, 200);
-		CHECK_EQ(W.Tray(W.AsSal, "2026-12-12")["unread"], 0);
-		CHECK_EQ(W.Tray(W.AsSam, "2026-12-12")["unread"], 1);
+		const FMailWorld World;
+		const st_id Entry = World.Inbox(World.AsSal)[0]["id"];
+		CHECK_EQ(On(World.AsSam, "mail.notification", "read", {{"ids", {Entry}}}).Status, 403);
+		CHECK(On(World.AsSal, "mail.notification", "search", FJsonDoc::object()).Body["records"].empty()); // nor one's own: they would tell of records one has lost
+		CHECK_EQ(World.Call(World.AsSam, "mail.notification", {Entry}, "mark_read").Status, 403);
+		CHECK_EQ(On(World.AsSal, "mail.notification", "write", {{"ids", {Entry}}, {"values", {{"is_read", true}}}}).Status, 403);
+		CHECK_EQ(On(World.AsSal, "mail.notification", "create", {{"values", {{"user_id", World.Sam}, {"res_model", "sale.order"}, {"res_id", World.Own}, {"reason", "mention"}}}}).Status, 403);
+		CHECK_EQ(World.Call(World.AsSal, "mail.notification", {Entry}, "mark_read").Status, 200);
+		CHECK_EQ(World.Tray(World.AsSal, "2026-12-12")["unread"], 0);
+		CHECK_EQ(World.Tray(World.AsSam, "2026-12-12")["unread"], 1);
 	});
 }
 
@@ -595,68 +649,68 @@ static void QuietTests()
 {
 	Run("chatter: one's own words are out of reach with the record they stand on, and are changed one record at a time", [&]
 	{
-		const FMailWorld W;
-		const int64_t Again = W.Say(W.AsSal, W.Own, "Before").Body["result"];
-		CHECK_EQ(W.Call(W.AsAdmin, "sale.order", {W.Own, W.Other}, "message_delete", {Again}).Status, 422);
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {W.Own}}, {"values", {{"user_id", W.Sam}}}}).Status, 200);
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_update", {Again, "After", FJsonDoc::array()}).Status, 403);
-		CHECK_EQ(W.Call(W.AsSal, "sale.order", {W.Own}, "message_delete", {Again}).Status, 403);
-		const FJsonDoc Left = W.Messages(W.AsAdmin, W.Own);
+		const FMailWorld World;
+		const int64_t Again = World.Say(World.AsSal, World.Own, "Before").Body["result"];
+		CHECK_EQ(World.Call(World.AsAdmin, "sale.order", {World.Own, World.Other}, "message_delete", {Again}).Status, 422);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {World.Own}}, {"values", {{"user_id", World.Sam}}}}).Status, 200);
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_update", {Again, "After", FJsonDoc::array()}).Status, 403);
+		CHECK_EQ(World.Call(World.AsSal, "sale.order", {World.Own}, "message_delete", {Again}).Status, 403);
+		const FJsonDoc Left = World.Messages(World.AsAdmin, World.Own);
 		CHECK(Left.size() == 2 && Left[1]["body"] == "Before"); // and the change of hands
 	});
 
 	Run("chatter: who follows a new record, and who is told of it, however it is made", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Make = [&](const FJsonDoc& More, const FJsonDoc& Context = FJsonDoc::object())
 		{
 			FJsonDoc Values{{"partner_id", nullptr}};
 			AsSystem([&](FEnv& Env)
-			{ Values["partner_id"] = Env["sale.order"].Browse({W.Own}).Get("partner_id").AsInt(); });
+			{ Values["partner_id"] = Env["sale.order"].Browse({World.Own}).Get("partner_id").AsInt(); });
 			Values.update(More);
-			return On(W.AsAdmin, "sale.order", "create", {{"values", Values}, {"context", Context}});
+			return On(World.AsAdmin, "sale.order", "create", {{"values", Values}, {"context", Context}});
 		};
 		constexpr st_id Admin = 2;
-		CHECK_EQ(Make({{"user_id", W.Sal}, {"message_follower_ids", FJsonDoc::array({W.Sam})}}).Status, 422); // nobody is signed up by another
-		const size_t Told = W.Inbox(W.AsSal).size();
-		const st_id Plain = Make({{"user_id", W.Sal}}).Body["id"];
-		CHECK(W.Follows(Plain, W.Sal) && W.Follows(Plain, Admin) && !W.Follows(Plain, W.Sam) && !W.Follows(Plain, 1));
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Told + 1);
-		const st_id ByDefault = Make(FJsonDoc::object(), {{"default_user_id", W.Sal}}).Body["id"]; // said by the context
-		CHECK(W.Follows(ByDefault, W.Sal) && W.Follows(ByDefault, Admin));
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Told + 2);
-		const size_t Own = W.Inbox(W.AsAdmin, false).size();
-		CHECK(W.Follows(Make({{"user_id", Admin}}).Body["id"], Admin));
-		CHECK_EQ(W.Inbox(W.AsAdmin, false).size(), Own); // not told of what one gave oneself
-		const st_id Silent = Make({{"user_id", W.Sal}}, {{"mail_create_nosubscribe", true}}).Body["id"];
-		CHECK(!W.Follows(Silent, W.Sal) && !W.Follows(Silent, Admin));
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Told + 2);
+		CHECK_EQ(Make({{"user_id", World.Sal}, {"message_follower_ids", FJsonDoc::array({World.Sam})}}).Status, 422); // nobody is signed up by another
+		const size_t Told = World.Inbox(World.AsSal).size();
+		const st_id Plain = Make({{"user_id", World.Sal}}).Body["id"];
+		CHECK(World.Follows(Plain, World.Sal) && World.Follows(Plain, Admin) && !World.Follows(Plain, World.Sam) && !World.Follows(Plain, 1));
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Told + 1);
+		const st_id ByDefault = Make(FJsonDoc::object(), {{"default_user_id", World.Sal}}).Body["id"]; // said by the context
+		CHECK(World.Follows(ByDefault, World.Sal) && World.Follows(ByDefault, Admin));
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Told + 2);
+		const size_t Own = World.Inbox(World.AsAdmin, false).size();
+		CHECK(World.Follows(Make({{"user_id", Admin}}).Body["id"], Admin));
+		CHECK_EQ(World.Inbox(World.AsAdmin, false).size(), Own); // not told of what one gave oneself
+		const st_id Silent = Make({{"user_id", World.Sal}}, {{"mail_create_nosubscribe", true}}).Body["id"];
+		CHECK(!World.Follows(Silent, World.Sal) && !World.Follows(Silent, Admin));
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Told + 2);
 		// Keeping a change out of the history is not a client's to ask for in a context. An import
 		// may leave it out, as in Odoo, and notes it when the person asks for that.
-		CHECK_EQ(Make({{"user_id", W.Sal}}, {{"tracking_disable", true}}).Status, 403);
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "write", {{"ids", {Silent}}, {"values", {{"user_id", W.Sam}}}, {"context", {{"tracking_disable", false}}}}).Status, 403);
+		CHECK_EQ(Make({{"user_id", World.Sal}}, {{"tracking_disable", true}}).Status, 403);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "write", {{"ids", {Silent}}, {"values", {{"user_id", World.Sam}}}, {"context", {{"tracking_disable", false}}}}).Status, 403);
 		const auto Import = [&](const FJsonDoc& Row, bool bTell)
 		{
-			return On(W.AsAdmin, "sale.order", "import", {{"fields", {".id", "partner_id/.id", "user_id/.id"}}, {"rows", FJsonDoc::array({Row})}, {"mode", "save"}, {"tracking", bTell}});
+			return On(World.AsAdmin, "sale.order", "import", {{"fields", {".id", "partner_id/.id", "user_id/.id"}}, {"rows", FJsonDoc::array({Row})}, {"mode", "save"}, {"tracking", bTell}});
 		};
-		const std::string Partner = std::to_string(On(W.AsAdmin, "sale.order", "read", {{"ids", {Silent}}, {"fields", {"partner_id"}}}).Body["records"][0]["partner_id"]["id"].get<st_id>());
-		const size_t Before = W.Messages(W.AsAdmin, Silent).size();
-		CHECK_EQ(Import({std::to_string(Silent), Partner, std::to_string(W.Sam)}, false).Body["updated"], 1);
-		CHECK_EQ(W.Messages(W.AsAdmin, Silent).size(), Before);
-		CHECK_EQ(Import({std::to_string(Silent), Partner, std::to_string(W.Sal)}, true).Body["updated"], 1);
-		const FJsonDoc Noted = W.Messages(W.AsAdmin, Silent);
-		CHECK(Noted.size() == Before + 1 && Noted[0]["tracking"][0]["field"] == "user_id" && Noted[0]["tracking"][0]["new"]["id"] == W.Sal);
-		const size_t Told2 = W.Inbox(W.AsSal).size();
-		const size_t Orders = On(W.AsAdmin, "sale.order", "search", FJsonDoc::object()).Body["ids"].size();
-		CHECK_EQ(Import({"", Partner, std::to_string(W.Sal)}, false).Body["created"], 1); // made by an import: nobody follows, nobody is told
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Told2);
-		CHECK_EQ(Import({"", Partner, std::to_string(W.Sal)}, true).Body["created"], 1); // unless the person asked for it
-		CHECK_EQ(W.Inbox(W.AsSal).size(), Told2 + 1);
-		CHECK_EQ(On(W.AsAdmin, "sale.order", "search", FJsonDoc::object()).Body["ids"].size(), Orders + 2);
+		const std::string Partner = std::to_string(On(World.AsAdmin, "sale.order", "read", {{"ids", {Silent}}, {"fields", {"partner_id"}}}).Body["records"][0]["partner_id"]["id"].get<st_id>());
+		const size_t Before = World.Messages(World.AsAdmin, Silent).size();
+		CHECK_EQ(Import({std::to_string(Silent), Partner, std::to_string(World.Sam)}, false).Body["updated"], 1);
+		CHECK_EQ(World.Messages(World.AsAdmin, Silent).size(), Before);
+		CHECK_EQ(Import({std::to_string(Silent), Partner, std::to_string(World.Sal)}, true).Body["updated"], 1);
+		const FJsonDoc Noted = World.Messages(World.AsAdmin, Silent);
+		CHECK(Noted.size() == Before + 1 && Noted[0]["tracking"][0]["field"] == "user_id" && Noted[0]["tracking"][0]["new"]["id"] == World.Sal);
+		const size_t Told2 = World.Inbox(World.AsSal).size();
+		const size_t Orders = On(World.AsAdmin, "sale.order", "search", FJsonDoc::object()).Body["ids"].size();
+		CHECK_EQ(Import({"", Partner, std::to_string(World.Sal)}, false).Body["created"], 1); // made by an import: nobody follows, nobody is told
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Told2);
+		CHECK_EQ(Import({"", Partner, std::to_string(World.Sal)}, true).Body["created"], 1); // unless the person asked for it
+		CHECK_EQ(World.Inbox(World.AsSal).size(), Told2 + 1);
+		CHECK_EQ(On(World.AsAdmin, "sale.order", "search", FJsonDoc::object()).Body["ids"].size(), Orders + 2);
 		// Made by the system, for nobody: nobody follows it.
 		AsSystem([&](FEnv& Env)
 		{
-			const FRecordset Made = Base::Create(Env["sale.order"], Env.Vals({{"partner_id", Env["sale.order"].Browse({W.Own}).Get("partner_id")}, {"user_id", FValue()}}));
+			const FRecordset Made = Base::Create(Env["sale.order"], Env.Vals({{"partner_id", Env["sale.order"].Browse({World.Own}).Get("partner_id")}, {"user_id", FValue()}}));
 			CHECK(Made.Related("message_follower_ids").IsEmpty());
 			Base::Write(Made, Env.Vals({{"user_id", FValue::Ref(1)}}));
 			CHECK(Made.Related("message_follower_ids").IsEmpty()); // given to the system, which follows nothing
@@ -665,14 +719,14 @@ static void QuietTests()
 
 	Run("chatter: the tray and the inbox of one who may read none of it are empty, and in the order of their days for the others", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		AsSystem([&](FEnv& Env) { // as they are left when a role was taken away
-			Base::Write(Env["res.users"].Browse({W.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}}));
-			Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(W.Nia)}, {"res_model", "sale.order"}, {"res_id", W.Own}, {"reason", "mention"}}));
-			const st_id Partner = Env["sale.order"].Browse({W.Own}).Get("partner_id").AsInt();
-			for (const auto& [Model, Id, Day] : std::vector<std::tuple<const char*, st_id, const char*>>{{"res.partner.activity", Partner, "2026-12-11"}, {"sale.order.activity", W.Own, "2026-12-10"}, {"res.partner.activity", Partner, "2026-12-09"}, {"sale.order.activity", W.Own, "2026-12-12"}})
+			Base::Write(Env["res.users"].Browse({World.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}}));
+			Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(World.Nia)}, {"res_model", "sale.order"}, {"res_id", World.Own}, {"reason", "mention"}}));
+			const st_id Partner = Env["sale.order"].Browse({World.Own}).Get("partner_id").AsInt();
+			for (const auto& [Model, Id, Day] : std::vector<std::tuple<const char*, st_id, const char*>>{{"res.partner.activity", Partner, "2026-12-11"}, {"sale.order.activity", World.Own, "2026-12-10"}, {"res.partner.activity", Partner, "2026-12-09"}, {"sale.order.activity", World.Own, "2026-12-12"}})
 			{
-				Base::Create(Env[Model], Env.Vals({{"res_id", FValue::Ref(Id)}, {"user_id", FValue::Ref(W.Sal)}, {"date_deadline", Day}, {"summary", Day}}));
+				Base::Create(Env[Model], Env.Vals({{"res_id", FValue::Ref(Id)}, {"user_id", FValue::Ref(World.Sal)}, {"date_deadline", Day}, {"summary", Day}}));
 			}
 			Env.Commit();
 		});
@@ -684,11 +738,11 @@ static void QuietTests()
 		});
 		const Server::FHeaders Exporter = LogIn("exporter", "exporter's own");
 		CHECK_EQ(AskAs(Exporter, "GET", "/api").Body["inbox"], false);
-		CHECK_EQ(AskAs(W.AsNia, "GET", "/api").Body["inbox"], true);
-		CHECK_EQ(W.Call(Exporter, "mail.notification", {}, "systray", {"2026-12-12"}).Status, 404);
-		CHECK(W.Inbox(W.AsNia).empty() && W.Tray(W.AsNia, "2026-12-12")["unread"] == 0 && W.Tray(W.AsNia, "2026-12-12")["activities"].empty());
+		CHECK_EQ(AskAs(World.AsNia, "GET", "/api").Body["inbox"], true);
+		CHECK_EQ(World.Call(Exporter, "mail.notification", {}, "systray", {"2026-12-12"}).Status, 404);
+		CHECK(World.Inbox(World.AsNia).empty() && World.Tray(World.AsNia, "2026-12-12")["unread"] == 0 && World.Tray(World.AsNia, "2026-12-12")["activities"].empty());
 		std::string Days;
-		const FJsonDoc Tray = W.Tray(W.AsSal, "2026-12-12");
+		const FJsonDoc Tray = World.Tray(World.AsSal, "2026-12-12");
 		for (const FJsonDoc& One : Tray["activities"])
 		{
 			Days += One["date"].get<std::string>().substr(8) + " ";
@@ -698,21 +752,21 @@ static void QuietTests()
 
 	Run("chatter: an inbox of exactly one page has no more", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		AsSystem([&](FEnv& Env)
 		{
-			Env["mail.notification"].CreateMany(std::vector<FVals>(49, Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"res_model", "sale.order"}, {"res_id", W.Own}, {"reason", "mention"}})));
+			Env["mail.notification"].CreateMany(std::vector<FVals>(49, Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"res_model", "sale.order"}, {"res_id", World.Own}, {"reason", "mention"}})));
 			Env.Commit();
 		});
 		const auto Page = [&]
-		{ return FJsonDoc::parse(W.Call(W.AsSal, "mail.notification", {}, "inbox", {true, 0}).Body["result"].get<std::string>()); };
+		{ return FJsonDoc::parse(World.Call(World.AsSal, "mail.notification", {}, "inbox", {true, 0}).Body["result"].get<std::string>()); };
 		CHECK(Page()["entries"].size() == 50 && Page()["more"] == false);
 		AsSystem([&](FEnv& Env)
 		{
-			Env["mail.notification"].CreateMany(std::vector<FVals>(70, Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"res_model", "sale.order"}, {"res_id", W.Own}, {"reason", "mention"}})));
+			Env["mail.notification"].CreateMany(std::vector<FVals>(70, Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"res_model", "sale.order"}, {"res_id", World.Own}, {"reason", "mention"}})));
 			Env.Commit();
 		});
-		CHECK_EQ(W.Tray(W.AsSal, "2026-12-12")["unread"], 100); // counted no further
+		CHECK_EQ(World.Tray(World.AsSal, "2026-12-12")["unread"], 100); // counted no further
 		CHECK(Page()["entries"].size() == 50 && Page()["more"] == true);
 	});
 }
@@ -723,7 +777,7 @@ struct FSouth
 {
 	st_id South = 0, Bob = 0, Duo = 0, Shared = 0;
 	Server::FHeaders AsBob, AsDuo;
-	explicit FSouth(const FMailWorld& W)
+	explicit FSouth(const FMailWorld& World)
 	{
 		AsSystem([&](FEnv& Env)
 		{
@@ -733,8 +787,8 @@ struct FSouth
 				return Base::Create(Env["res.users"], Env.Vals({{"name", Login}, {"login", Login}, {"password", SalPw}, {"group_ids", FValue::Ids({Env.Ref("sale.group_sale_salesman").Id()})}, {"company_id", FValue::Ref(South)}, {"company_ids", FValue::Ids(Companies)}})).Id();
 			};
 			Bob = User("bob", {South});
-			Duo = User("duo", {W.Company, South});
-			Shared = Base::Create(Env["tmail.duo"], Env.Vals({{"name", "shared"}, {"first_ids", FValue::Ids({W.Sal, Bob})}})).Id();
+			Duo = User("duo", {World.Company, South});
+			Shared = Base::Create(Env["tmail.duo"], Env.Vals({{"name", "shared"}, {"first_ids", FValue::Ids({World.Sal, Bob})}})).Id();
 			Env.Commit();
 		});
 		AsBob = LogIn("bob", SalPw);
@@ -747,9 +801,9 @@ static void CompanyUsersTests()
 {
 	Run("companies: the list of users, and a list of users on a record, hold those of the companies one is working in; the others stay where they are", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
+		const FSouth S(World);
 		const st_id South = S.South, Bob = S.Bob, Duo = S.Duo, Shared = S.Shared;
 		const Server::FHeaders AsBob = S.AsBob, AsDuo = S.AsDuo, AsEva = LogIn("eva", EvaPw);
 		const auto Users = [&](const Server::FHeaders& Who, const FJsonDoc& Context = FJsonDoc::object())
@@ -757,16 +811,16 @@ static void CompanyUsersTests()
 			const std::vector<st_id> Found = On(Who, "res.users", "search", {{"context", Context}}).Body["ids"];
 			return std::set<st_id>(Found.begin(), Found.end());
 		};
-		const std::set<st_id> Sals = Users(W.AsSal), Duos = Users(AsDuo, {{"allowed_company_ids", {W.Company, South}}}), Evas = Users(AsEva);
-		CHECK(Sals.count(W.Sal) && Sals.count(W.Sam) && Sals.count(Duo) && !Sals.count(Bob));
+		const std::set<st_id> Sals = Users(World.AsSal), Duos = Users(AsDuo, {{"allowed_company_ids", {World.Company, South}}}), Evas = Users(AsEva);
+		CHECK(Sals.count(World.Sal) && Sals.count(World.Sam) && Sals.count(Duo) && !Sals.count(Bob));
 		CHECK(Users(AsBob) == (std::set<st_id>{Bob, Duo}));
-		CHECK(Duos.count(W.Sal) && Duos.count(Bob));
+		CHECK(Duos.count(World.Sal) && Duos.count(Bob));
 		CHECK(Users(AsDuo, {{"allowed_company_ids", {South}}}) == (std::set<st_id>{Bob, Duo})); // where they are working now, not wherever they could
-		CHECK(Evas.count(Bob) && Evas.count(W.Sal));                                            // who manages users finds them all, though working in one company
+		CHECK(Evas.count(Bob) && Evas.count(World.Sal));                                        // who manages users finds them all, though working in one company
 		// By its id, by its name or in a count, a user out of reach is one that is not there.
-		CHECK_EQ(On(W.AsSal, "res.users", "read", {{"ids", {Bob}}, {"fields", {"login"}}}).Status, 403);
-		CHECK(On(W.AsSal, "res.users", "name_search", {{"name", "bob"}}).Body["result"].empty());
-		CHECK_EQ(On(W.AsSal, "res.users", "count", {{"domain", FJsonDoc::array({FJsonDoc::array({"login", "=", "bob"})})}}).Body["count"], 0);
+		CHECK_EQ(On(World.AsSal, "res.users", "read", {{"ids", {Bob}}, {"fields", {"login"}}}).Status, 403);
+		CHECK(On(World.AsSal, "res.users", "name_search", {{"name", "bob"}}).Body["result"].empty());
+		CHECK_EQ(On(World.AsSal, "res.users", "count", {{"domain", FJsonDoc::array({FJsonDoc::array({"login", "=", "bob"})})}}).Body["count"], 0);
 		// A list on a record: bob is not in it for sal, and is still on the record after sal saved it.
 		const auto First = [&](const Server::FHeaders& Who, const FJsonDoc& Context = FJsonDoc::object())
 		{
@@ -780,14 +834,14 @@ static void CompanyUsersTests()
 			{ Out = Sorted(Env["tmail.duo"].Browse({Shared}).Related("first_ids").Ids()); });
 			return Out;
 		};
-		CHECK(First(W.AsSal) == (std::set<st_id>{W.Sal}));
+		CHECK(First(World.AsSal) == (std::set<st_id>{World.Sal}));
 		CHECK(First(AsBob) == (std::set<st_id>{Bob}));
-		CHECK(First(AsDuo, {{"allowed_company_ids", {W.Company, South}}}) == (std::set<st_id>{W.Sal, Bob}));
-		CHECK_EQ(On(W.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({6, 0, FJsonDoc::array({W.Sal, W.Sam})})})}}}}).Status, 200);
-		CHECK_EQ(Kept(), Sorted({W.Sal, W.Sam, Bob}));
-		CHECK_EQ(On(W.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({5})})}}}}).Status, 200);
+		CHECK(First(AsDuo, {{"allowed_company_ids", {World.Company, South}}}) == (std::set<st_id>{World.Sal, Bob}));
+		CHECK_EQ(On(World.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({6, 0, FJsonDoc::array({World.Sal, World.Sam})})})}}}}).Status, 200);
+		CHECK_EQ(Kept(), Sorted({World.Sal, World.Sam, Bob}));
+		CHECK_EQ(On(World.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({5})})}}}}).Status, 200);
 		CHECK_EQ(Kept(), std::vector<st_id>{Bob});
-		CHECK_EQ(On(W.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({4, Bob})})}}}}).Status, 403); // and is not sal's to put there
+		CHECK_EQ(On(World.AsSal, "tmail.duo", "write", {{"ids", {Shared}}, {"values", {{"first_ids", FJsonDoc::array({FJsonDoc::array({4, Bob})})}}}}).Status, 403); // and is not sal's to put there
 	});
 }
 
@@ -809,9 +863,9 @@ static void CompanyKeepingTests()
 
 	Run("companies: a number sequence of another company is in no answer to who does not work there; the Settings role reads them all", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
+		const FSouth S(World);
 		AsSystem([&](FEnv& Env)
 		{
 			Base::Create(Env["ir.sequence"], Env.Vals({{"name", "South orders"}, {"code", "t.south"}, {"company_id", FValue::Ref(S.South)}}));
@@ -820,23 +874,23 @@ static void CompanyKeepingTests()
 		});
 		const auto Names = [&](const Server::FHeaders& Who)
 		{ return On(Who, "ir.sequence", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"code", "in", {"t.south", "t.any"}})})}, {"fields", {"name"}}}).Body["records"].dump(); };
-		CHECK(Has(Names(W.AsSal), "Shared numbers") && !Has(Names(W.AsSal), "South"));
+		CHECK(Has(Names(World.AsSal), "Shared numbers") && !Has(Names(World.AsSal), "South"));
 		CHECK(Has(Names(S.AsBob), "Shared numbers") && Has(Names(S.AsBob), "South orders"));
-		CHECK(Has(Names(W.AsAdmin), "South orders")); // working in the first company alone
+		CHECK(Has(Names(World.AsAdmin), "South orders")); // working in the first company alone
 		const auto Next = [&](const Server::FHeaders& Who)
 		{ return On(Who, "ir.sequence", "call/next_by_code", {{"args", {"t.south"}}}).Body["result"]; };
-		CHECK(Next(W.AsSal) == "" && Next(S.AsBob) == "1");
+		CHECK(Next(World.AsSal) == "" && Next(S.AsBob) == "1");
 	});
 
 	Run("companies: who is ticked for all of them works in each, also one made later, whatever is saved; only the Settings role ticks", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
+		const FSouth S(World);
 		const Server::FHeaders AsEva = LogIn("eva", EvaPw);
-		const FRemote ByEva = Write(AsEva, "res.users", W.Sal, {{"all_companies", true}});
-		CHECK(ByEva.Status == 403 && Has(ByEva.Body.dump(), "Only the Settings role") && CompaniesOf(W.Sal) == (std::set<st_id>{W.Company}));
-		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"all_companies", false}, {"name", "Sal"}}).Status, 200); // nothing of it changes
+		const FRemote ByEva = Write(AsEva, "res.users", World.Sal, {{"all_companies", true}});
+		CHECK(ByEva.Status == 403 && Has(ByEva.Body.dump(), "Only the Settings role") && CompaniesOf(World.Sal) == (std::set<st_id>{World.Company}));
+		CHECK_EQ(Write(AsEva, "res.users", World.Sal, {{"all_companies", false}, {"name", "Sal"}}).Status, 200); // nothing of it changes
 		CHECK_EQ(On(AsEva, "res.users", "create", {{"values", {{"name", "Zed"}, {"login", "zed"}, {"all_companies", false}}}}).Status, 200);
 		st_id Old = 0; // a company that is archived for now
 		AsSystem([&](FEnv& Env)
@@ -846,61 +900,61 @@ static void CompanyKeepingTests()
 			Old = Made.Id();
 			Env.Commit();
 		});
-		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"all_companies", true}}).Status, 200);
-		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company, S.South}));
+		CHECK_EQ(Write(World.AsAdmin, "res.users", World.Sal, {{"all_companies", true}}).Status, 200);
+		CHECK(CompaniesOf(World.Sal) == (std::set<st_id>{World.Company, S.South}));
 		// Ticked, the rest of them is still for who manages users to change; the tick is not, for any of several.
-		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"name", "Sal again"}, {"all_companies", true}}).Status, 200);
-		CHECK_EQ(Write(AsEva, "res.users", W.Sal, {{"name", "Sal"}}).Status, 200);
-		CHECK_EQ(On(AsEva, "res.users", "write", {{"ids", {W.Sal, W.Sam}}, {"values", {{"all_companies", false}}}}).Status, 403);
-		const st_id North = On(W.AsAdmin, "res.company", "create", {{"values", {{"name", "North"}, {"currency_id", 1}}}}).Body["id"].get<st_id>();
+		CHECK_EQ(Write(AsEva, "res.users", World.Sal, {{"name", "Sal again"}, {"all_companies", true}}).Status, 200);
+		CHECK_EQ(Write(AsEva, "res.users", World.Sal, {{"name", "Sal"}}).Status, 200);
+		CHECK_EQ(On(AsEva, "res.users", "write", {{"ids", {World.Sal, World.Sam}}, {"values", {{"all_companies", false}}}}).Status, 403);
+		const st_id North = On(World.AsAdmin, "res.company", "create", {{"values", {{"name", "North"}, {"currency_id", 1}}}}).Body["id"].get<st_id>();
 		st_id East = 0;
 		AsSystem([&](FEnv& Env)
 		{
 			East = Base::Create(Env["res.company"], Env.Vals({{"name", "East"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
 			Env.Commit();
 		});
-		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company, S.South, North, East}));
-		CHECK_EQ(Write(W.AsAdmin, "res.company", Old, {{"active", true}}).Status, 200); // and one that comes back
-		const std::set<st_id> All{W.Company, S.South, North, East, Old};
-		CHECK(CompaniesOf(W.Sal) == All && CompaniesOf(S.Bob) == (std::set<st_id>{S.South}));
+		CHECK(CompaniesOf(World.Sal) == (std::set<st_id>{World.Company, S.South, North, East}));
+		CHECK_EQ(Write(World.AsAdmin, "res.company", Old, {{"active", true}}).Status, 200); // and one that comes back
+		const std::set<st_id> All{World.Company, S.South, North, East, Old};
+		CHECK(CompaniesOf(World.Sal) == All && CompaniesOf(S.Bob) == (std::set<st_id>{S.South}));
 		// A list that leaves some out, from either side, changes nothing for them.
-		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"company_ids", {W.Company}}}).Status, 200);
-		CHECK_EQ(Write(W.AsAdmin, "res.company", East, {{"user_ids", FJsonDoc::array()}}).Status, 200);
-		CHECK(CompaniesOf(W.Sal) == All);
+		CHECK_EQ(Write(World.AsAdmin, "res.users", World.Sal, {{"company_ids", {World.Company}}}).Status, 200);
+		CHECK_EQ(Write(World.AsAdmin, "res.company", East, {{"user_ids", FJsonDoc::array()}}).Status, 200);
+		CHECK(CompaniesOf(World.Sal) == All);
 		// One made ticked has them all from the start, and one made so by somebody else is refused.
 		const FJsonDoc Ann{{"name", "Ann"}, {"login", "ann"}, {"all_companies", true}};
 		CHECK_EQ(On(AsEva, "res.users", "create", {{"values", Ann}}).Status, 403);
-		const FRemote Made = On(W.AsAdmin, "res.users", "create", {{"values", Ann}});
+		const FRemote Made = On(World.AsAdmin, "res.users", "create", {{"values", Ann}});
 		CHECK(Made.Status == 200 && CompaniesOf(Made.Body["id"].get<st_id>()) == All);
 		// Unticked, they keep what they have and the list is theirs to change again.
-		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"all_companies", false}}).Status, 200);
-		CHECK(CompaniesOf(W.Sal) == All);
-		CHECK_EQ(Write(W.AsAdmin, "res.users", W.Sal, {{"company_ids", {W.Company}}}).Status, 200);
-		CHECK(CompaniesOf(W.Sal) == (std::set<st_id>{W.Company}));
+		CHECK_EQ(Write(World.AsAdmin, "res.users", World.Sal, {{"all_companies", false}}).Status, 200);
+		CHECK(CompaniesOf(World.Sal) == All);
+		CHECK_EQ(Write(World.AsAdmin, "res.users", World.Sal, {{"company_ids", {World.Company}}}).Status, 200);
+		CHECK(CompaniesOf(World.Sal) == (std::set<st_id>{World.Company}));
 	});
 
 	Run("companies: nothing takes the last active user out of a company that had one", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
+		const FSouth S(World);
 		const auto Refused = [](const FRemote& Answer)
 		{ return Answer.Status != 200 && Has(Answer.Body.dump(), "This would leave South with nobody"); };
 		// Two work in South: one of them may go.
-		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Bob, {{"company_id", W.Company}, {"company_ids", {W.Company}}}).Status, 200);
-		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Duo, {{"company_id", W.Company}}).Status, 200); // still in both
+		CHECK_EQ(Write(World.AsAdmin, "res.users", S.Bob, {{"company_id", World.Company}, {"company_ids", {World.Company}}}).Status, 200);
+		CHECK_EQ(Write(World.AsAdmin, "res.users", S.Duo, {{"company_id", World.Company}}).Status, 200); // still in both
 		// Now duo is the last: taken off from either side, archived or deleted, South would be nobody's.
-		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Duo, {{"company_ids", {W.Company}}})));
-		CHECK(Refused(Write(W.AsAdmin, "res.company", S.South, {{"user_ids", FJsonDoc::array()}})));
-		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Duo, {{"active", false}})));
-		CHECK(Refused(On(W.AsAdmin, "res.users", "unlink", {{"ids", {S.Duo}}})));
-		CHECK(CompaniesOf(S.Duo) == (std::set<st_id>{W.Company, S.South}));
+		CHECK(Refused(Write(World.AsAdmin, "res.users", S.Duo, {{"company_ids", {World.Company}}})));
+		CHECK(Refused(Write(World.AsAdmin, "res.company", S.South, {{"user_ids", FJsonDoc::array()}})));
+		CHECK(Refused(Write(World.AsAdmin, "res.users", S.Duo, {{"active", false}})));
+		CHECK(Refused(On(World.AsAdmin, "res.users", "unlink", {{"ids", {S.Duo}}})));
+		CHECK(CompaniesOf(S.Duo) == (std::set<st_id>{World.Company, S.South}));
 		AsSystem([&](FEnv& Env)
 		{ CHECK(Env["res.users"].Browse({S.Duo}).Get("active").AsBool()); });
 		// With somebody else there, duo goes.
-		CHECK_EQ(Write(W.AsAdmin, "res.company", S.South, {{"user_ids", {S.Bob, S.Duo}}}).Status, 200);
-		CHECK_EQ(Write(W.AsAdmin, "res.users", S.Duo, {{"company_ids", {W.Company}}}).Status, 200);
-		CHECK(Refused(Write(W.AsAdmin, "res.users", S.Bob, {{"active", false}})));
+		CHECK_EQ(Write(World.AsAdmin, "res.company", S.South, {{"user_ids", {S.Bob, S.Duo}}}).Status, 200);
+		CHECK_EQ(Write(World.AsAdmin, "res.users", S.Duo, {{"company_ids", {World.Company}}}).Status, 200);
+		CHECK(Refused(Write(World.AsAdmin, "res.users", S.Bob, {{"active", false}})));
 		// The system is not held to it: an importer or an upgrade puts things right in its own order.
 		AsSystem([&](FEnv& Env)
 		{
@@ -916,10 +970,10 @@ static void CompanyChatterTests()
 {
 	Run("companies: the change log tells a change in full; the names in a message hold nobody of another company", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
-		const FJsonDoc Both = {{"allowed_company_ids", {W.Company, S.South}}};
+		const FSouth S(World);
+		const FJsonDoc Both = {{"allowed_company_ids", {World.Company, S.South}}};
 		const auto Notes = [&](const Server::FHeaders& Who, const FJsonDoc& Context = FJsonDoc::object())
 		{
 			return On(Who, "tmail.duo.message", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", S.Shared})})}, {"fields", {"body", "mentions", "tracking"}}, {"context", Context}}).Body["records"];
@@ -935,34 +989,34 @@ static void CompanyChatterTests()
 		};
 		// A list of users that changed: bob is on it, and the change is told as it was to all who read the record.
 		CHECK_EQ(On(S.AsDuo, "tmail.duo", "write", {{"ids", {S.Shared}}, {"values", {{"first_ids", {{"add", {S.Duo}}}}}}, {"context", Both}}).Status, 200);
-		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
-		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
-		CHECK(IdsIn(Notes(W.AsSal)[0]["tracking"][0]["old"]) == (std::set<st_id>{W.Sal, S.Bob}));
-		CHECK(IdsIn(Notes(S.AsBob)[0]["tracking"][0]["new"]) == (std::set<st_id>{W.Sal, S.Bob, S.Duo}));
+		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["tracking"][0]["new"]) == (std::set<st_id>{World.Sal, S.Bob, S.Duo}));
+		CHECK(IdsIn(Notes(World.AsSal)[0]["tracking"][0]["new"]) == (std::set<st_id>{World.Sal, S.Bob, S.Duo}));
+		CHECK(IdsIn(Notes(World.AsSal)[0]["tracking"][0]["old"]) == (std::set<st_id>{World.Sal, S.Bob}));
+		CHECK(IdsIn(Notes(S.AsBob)[0]["tracking"][0]["new"]) == (std::set<st_id>{World.Sal, S.Bob, S.Duo}));
 		// A message that names both: each reader gets those they may see, in the record and in the inbox.
-		CHECK_EQ(On(S.AsDuo, "tmail.duo", "call/message_post", {{"ids", {S.Shared}}, {"args", {"@bob and @sal, look", "comment", {S.Bob, W.Sal}}}, {"context", Both}}).Status, 200);
-		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["mentions"]) == (std::set<st_id>{W.Sal, S.Bob}));
-		CHECK(IdsIn(Notes(W.AsSal)[0]["mentions"]) == (std::set<st_id>{W.Sal}));
-		CHECK(IdsIn(W.Inbox(W.AsSal)[0]["mentions"]) == (std::set<st_id>{W.Sal}));
-		CHECK(IdsIn(W.Inbox(S.AsBob)[0]["mentions"]) == (std::set<st_id>{S.Bob}));
+		CHECK_EQ(On(S.AsDuo, "tmail.duo", "call/message_post", {{"ids", {S.Shared}}, {"args", {"@bob and @sal, look", "comment", {S.Bob, World.Sal}}}, {"context", Both}}).Status, 200);
+		CHECK(IdsIn(Notes(S.AsDuo, Both)[0]["mentions"]) == (std::set<st_id>{World.Sal, S.Bob}));
+		CHECK(IdsIn(Notes(World.AsSal)[0]["mentions"]) == (std::set<st_id>{World.Sal}));
+		CHECK(IdsIn(World.Inbox(World.AsSal)[0]["mentions"]) == (std::set<st_id>{World.Sal}));
+		CHECK(IdsIn(World.Inbox(S.AsBob)[0]["mentions"]) == (std::set<st_id>{S.Bob}));
 	});
 
 	Run("context: a default a request gives is held to what a value is, and says nothing in what the system writes for it", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		MultiCompany(true);
-		const FSouth S(W);
+		const FSouth S(World);
 		const auto Make = [&](const FJsonDoc& Values, const FJsonDoc& Context)
-		{ return On(W.AsSal, "tmail.duo", "create", {{"values", Values}, {"context", Context}}); };
+		{ return On(World.AsSal, "tmail.duo", "create", {{"values", Values}, {"context", Context}}); };
 		// A link to a user of another company: refused as the same link given as a value is.
 		const FRemote Given = Make({{"name", "x"}, {"second_id", S.Bob}}, FJsonDoc::object()), Slipped = Make({{"name", "x"}}, {{"default_second_id", S.Bob}});
 		CHECK(Given.Status != 200 && Slipped.Status == Given.Status && Slipped.Body == Given.Body);
-		const FRemote Fine = Make({{"name", "x"}}, {{"default_second_id", W.Sam}});
-		CHECK(Fine.Status == 200 && On(W.AsSal, "tmail.duo", "read", {{"ids", {Fine.Body["id"]}}, {"fields", {"second_id"}}}).Body["records"][0]["second_id"]["id"] == W.Sam);
+		const FRemote Fine = Make({{"name", "x"}}, {{"default_second_id", World.Sam}});
+		CHECK(Fine.Status == 200 && On(World.AsSal, "tmail.duo", "read", {{"ids", {Fine.Body["id"]}}, {"fields", {"second_id"}}}).Body["records"][0]["second_id"]["id"] == World.Sam);
 		// A field kept for another role takes no default from somebody it is not shown to.
-		const FJsonDoc Partner = On(W.AsSal, "sale.order", "read", {{"ids", {W.Own}}, {"fields", {"partner_id"}}}).Body["records"][0]["partner_id"]["id"];
-		const FRemote Order = On(W.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}}}, {"context", {{"default_t_margin", 5.0}, {"default_t_hint", "said"}}}});
-		const FJsonDoc Read = On(W.AsAdmin, "sale.order", "read", {{"ids", {Order.Body["id"]}}, {"fields", {"t_margin", "t_hint"}}}).Body["records"][0];
+		const FJsonDoc Partner = On(World.AsSal, "sale.order", "read", {{"ids", {World.Own}}, {"fields", {"partner_id"}}}).Body["records"][0]["partner_id"]["id"];
+		const FRemote Order = On(World.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}}}, {"context", {{"default_t_margin", 5.0}, {"default_t_hint", "said"}}}});
+		const FJsonDoc Read = On(World.AsAdmin, "sale.order", "read", {{"ids", {Order.Body["id"]}}, {"fields", {"t_margin", "t_hint"}}}).Body["records"][0];
 		CHECK(Order.Status == 200 && Read["t_margin"].is_null() && Read["t_hint"] == "said");
 		// A link to a model they may read nothing of is refused as the value is.
 		st_id Secret = 0;
@@ -971,32 +1025,32 @@ static void CompanyChatterTests()
 			Secret = Base::Create(Env["tmail.secret"], Env.Vals({{"name", "The plan"}})).Id();
 			Env.Commit();
 		});
-		const FRemote Plain = On(W.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}, {"t_secret_id", Secret}}}});
-		const FRemote Sly = On(W.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}}}, {"context", {{"default_t_secret_id", Secret}}}});
+		const FRemote Plain = On(World.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}, {"t_secret_id", Secret}}}});
+		const FRemote Sly = On(World.AsSal, "sale.order", "create", {{"values", {{"partner_id", Partner}}}, {"context", {{"default_t_secret_id", Secret}}}});
 		CHECK(Plain.Status != 200 && Sly.Status == Plain.Status && Sly.Body == Plain.Body);
 		// A record the system makes for them on the way, whatever its model, takes nothing from it.
-		const FRemote Sport = On(W.AsSal, "sale.order", "call/t_sport", {{"ids", {W.Own}}, {"context", {{"default_name", "forged"}}}});
+		const FRemote Sport = On(World.AsSal, "sale.order", "call/t_sport", {{"ids", {World.Own}}, {"context", {{"default_name", "forged"}}}});
 		AsSystem([&](FEnv& Env)
 		{ CHECK(Sport.Status == 200 && Env["tmail.sport"].Browse({Sport.Body["result"].get<st_id>()}).Get("name").IsNull()); });
 		// What the system writes on the way (the message, the inbox entries) takes nothing from it.
-		const size_t BobHad = W.Inbox(S.AsBob).size();
+		const size_t BobHad = World.Inbox(S.AsBob).size();
 		const FJsonDoc Forged = {{"default_changes", R"([{"field":"name","old":"a","new":"b"}])"}, {"default_is_read", true}, {"default_edited_on", "2020-01-01 00:00:00"}};
-		CHECK_EQ(On(W.AsSal, "tmail.duo", "call/message_post", {{"ids", {S.Shared}}, {"args", {"plain words", "comment", FJsonDoc::array()}}, {"context", Forged}}).Status, 200);
-		const FJsonDoc Said = On(W.AsSal, "tmail.duo.message", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", S.Shared})})}, {"fields", {"body", "tracking", "edited_on"}}}).Body["records"][0];
+		CHECK_EQ(On(World.AsSal, "tmail.duo", "call/message_post", {{"ids", {S.Shared}}, {"args", {"plain words", "comment", FJsonDoc::array()}}, {"context", Forged}}).Status, 200);
+		const FJsonDoc Said = On(World.AsSal, "tmail.duo.message", "search", {{"domain", FJsonDoc::array({FJsonDoc::array({"res_id", "=", S.Shared})})}, {"fields", {"body", "tracking", "edited_on"}}}).Body["records"][0];
 		CHECK(Said["body"] == "plain words" && Said["tracking"].empty() && !Said["edited_on"].is_string());
-		CHECK_EQ(W.Inbox(S.AsBob).size(), BobHad + 1); // unread, as any other
+		CHECK_EQ(World.Inbox(S.AsBob).size(), BobHad + 1); // unread, as any other
 	});
 
 	Run("chatter: an inbox entry about a record one can no longer open is not one's to mark, like one that is not there", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		st_id Lost = 0;
 		AsSystem([&](FEnv& Env)
 		{
-			Lost = Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(W.Sal)}, {"res_model", "sale.order"}, {"res_id", W.Other}, {"reason", "mention"}})).Id();
+			Lost = Base::Create(Env["mail.notification"], Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"res_model", "sale.order"}, {"res_id", World.Other}, {"reason", "mention"}})).Id();
 			Env.Commit();
 		});
-		const FRemote OnLost = W.Call(W.AsSal, "mail.notification", {Lost}, "mark_read"), OnNone = W.Call(W.AsSal, "mail.notification", {Lost + 1000}, "mark_read");
+		const FRemote OnLost = World.Call(World.AsSal, "mail.notification", {Lost}, "mark_read"), OnNone = World.Call(World.AsSal, "mail.notification", {Lost + 1000}, "mark_read");
 		CHECK(OnLost.Status == 403 && OnNone.Status == OnLost.Status && OnNone.Body == OnLost.Body);
 		AsSystem([&](FEnv& Env)
 		{ CHECK(!Env["mail.notification"].Browse({Lost}).Get("is_read").AsBool()); });
@@ -1007,35 +1061,35 @@ static void ActivityTests()
 {
 	Run("activities: planned by whoever may change the record, on what they may open, for who may open it", [&]
 	{
-		const FMailWorld W;
+		const FMailWorld World;
 		const auto Plan = [&](const Server::FHeaders& Who, st_id Order, st_id For, const char* Day)
 		{ return On(Who, "sale.order.activity", "create", {{"values", {{"res_id", Order}, {"user_id", For}, {"date_deadline", Day}, {"summary", "Ring them"}}}}); };
-		CHECK_EQ(Plan(W.AsSal, W.Own, W.Sal, "2026-12-10").Status, 200);
-		CHECK_EQ(Plan(W.AsSal, W.Other, W.Sal, "2026-12-10").Status, 403);
-		CHECK_EQ(Plan(W.AsNia, W.Own, W.Nia, "2026-12-10").Status, 404);
-		const FRemote Refused = Plan(W.AsAdmin, W.Own, W.Sam, "2026-12-10");
+		CHECK_EQ(Plan(World.AsSal, World.Own, World.Sal, "2026-12-10").Status, 200);
+		CHECK_EQ(Plan(World.AsSal, World.Other, World.Sal, "2026-12-10").Status, 403);
+		CHECK_EQ(Plan(World.AsNia, World.Own, World.Nia, "2026-12-10").Status, 404);
+		const FRemote Refused = Plan(World.AsAdmin, World.Own, World.Sam, "2026-12-10");
 		CHECK(Refused.Status == 422 && Has(Refused.Body.dump(), "sam cannot open this record"));
-		CHECK_EQ(Plan(W.AsAdmin, W.Own, W.Sal, "2026-12-12").Status, 200);
-		CHECK_EQ(Plan(W.AsAdmin, W.Own, W.Sal, "2026-12-13").Status, 200);
-		const FJsonDoc Order = On(W.AsSal, "sale.order", "read", {{"ids", {W.Own}}, {"fields", {"activity_ids", "activity_date_deadline"}}}).Body["records"][0];
+		CHECK_EQ(Plan(World.AsAdmin, World.Own, World.Sal, "2026-12-12").Status, 200);
+		CHECK_EQ(Plan(World.AsAdmin, World.Own, World.Sal, "2026-12-13").Status, 200);
+		const FJsonDoc Order = On(World.AsSal, "sale.order", "read", {{"ids", {World.Own}}, {"fields", {"activity_ids", "activity_date_deadline"}}}).Body["records"][0];
 		CHECK(Order["activity_ids"].size() == 3 && Order["activity_date_deadline"] == "2026-12-10");
 
-		const FJsonDoc Tray = W.Tray(W.AsSal, "2026-12-12");
+		const FJsonDoc Tray = World.Tray(World.AsSal, "2026-12-12");
 		CHECK(Tray["late"] == 1 && Tray["today"] == 1 && Tray["planned"] == 1 && Tray["activities"].size() == 3);
 		const FJsonDoc& First = Tray["activities"][0];
-		CHECK(First["date"] == "2026-12-10" && First["type"] == "Call" && First["icon"] == "call" && First["record"] == "O-own" && First["res_id"] == W.Own && First["model"] == "sale.order" && First["summary"] == "Ring them");
-		CHECK(W.Tray(W.AsSam, "2026-12-12")["activities"].empty());
-		CHECK_EQ(W.Call(W.AsSal, "mail.notification", {}, "systray", {"today"}).Status, 422);
+		CHECK(First["date"] == "2026-12-10" && First["type"] == "Call" && First["icon"] == "call" && First["record"] == "O-own" && First["res_id"] == World.Own && First["model"] == "sale.order" && First["summary"] == "Ring them");
+		CHECK(World.Tray(World.AsSam, "2026-12-12")["activities"].empty());
+		CHECK_EQ(World.Call(World.AsSal, "mail.notification", {}, "systray", {"today"}).Status, 422);
 	});
 
 	Run("activities: ticked off with a word about it, which the chatter keeps", [&]
 	{
-		const FMailWorld W;
-		const st_id Id = On(W.AsAdmin, "sale.order.activity", "create", {{"values", {{"res_id", W.Own}, {"user_id", W.Sal}, {"summary", "Ring them"}}}}).Body["id"];
-		CHECK_EQ(W.Call(W.AsSam, "sale.order.activity", {Id}, "action_feedback", {"hm"}).Status, 403);
-		CHECK_EQ(W.Call(W.AsSal, "sale.order.activity", {Id}, "action_feedback", {" They said yes "}).Status, 200);
-		CHECK_EQ(On(W.AsSal, "sale.order.activity", "count").Body["count"], 0);
-		const FJsonDoc Said = W.Messages(W.AsSal, W.Own);
+		const FMailWorld World;
+		const st_id Id = On(World.AsAdmin, "sale.order.activity", "create", {{"values", {{"res_id", World.Own}, {"user_id", World.Sal}, {"summary", "Ring them"}}}}).Body["id"];
+		CHECK_EQ(World.Call(World.AsSam, "sale.order.activity", {Id}, "action_feedback", {"hm"}).Status, 403);
+		CHECK_EQ(World.Call(World.AsSal, "sale.order.activity", {Id}, "action_feedback", {" They said yes "}).Status, 200);
+		CHECK_EQ(On(World.AsSal, "sale.order.activity", "count").Body["count"], 0);
+		const FJsonDoc Said = World.Messages(World.AsSal, World.Own);
 		CHECK(Said.size() == 1 && Said[0]["kind"] == "done" && Said[0]["body"] == "Call: Ring them\nThey said yes" && Said[0]["author_id"]["name"] == "sal");
 		CHECK(Said[0]["activity"] == FJsonDoc({{"type", "Call"}, {"icon", "call"}, {"summary", "Ring them"}, {"feedback", "They said yes"}}));
 	});

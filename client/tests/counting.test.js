@@ -14,7 +14,7 @@ test('a count stops at 10,000, goes on when asked, and stays whole for the same 
     limits.push(limit)
     return { count: Math.min(there[domain[0]], limit || Infinity) }
   }
-  const { counted, read, show, all } = useCount('m')
+  const { counted, read, show, after, all } = useCount('m')
   show(await read(['small']))
   assert.deepEqual({ ...counted }, { count: 12, more: false })
   show(await read(['big']))
@@ -27,4 +27,11 @@ test('a count stops at 10,000, goes on when asked, and stays whole for the same 
   assert.equal(counted.count, 12)
   assert.deepEqual(await useCount('m').read(['big'], 10080), { count: 1234567, more: false }) // a page past 10,000
   assert.deepEqual(limits, [10001, 10001, undefined, undefined, 10001, undefined])
+  limits.length = 0
+  assert.equal(await after(['small'], 10, { records: [1, 2], more: false }), true) // the last page says it by itself
+  assert.deepEqual([{ ...counted }, limits.length], [{ count: 12, more: false }, 0])
+  const first = after(['big', 2], 0, { records: [1, 2], more: true })
+  assert.deepEqual({ ...counted }, { count: 2, more: true }) // until it is known
+  const second = after(['small'], 0, { records: Array(12), more: false })
+  assert.deepEqual([await first, await second, { ...counted }], [false, true, { count: 12, more: false }]) // the first was overtaken
 })

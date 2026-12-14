@@ -121,7 +121,7 @@ export default {
       <button v-if="session.user.may_export" class="btn" type="button" :disabled="!data.count" @click="download">{{ t('Download') }}</button>
     </span>
   </div>
-  <div v-if="!data.read" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!data.read" class="empty">{{ t('Cooking...') }}</div>
   <div v-else class="chart-sheet">
     <div v-if="!data.count" class="empty">{{ t('No records match.') }}</div>
     <div v-else class="pivot-scroll">

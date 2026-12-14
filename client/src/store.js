@@ -17,6 +17,7 @@ export const state = reactive({
   names: {}, // model -> { id: display name }
   tints: {}, // model -> { id: number of its colour }
   pages: {}, // a form's address -> which page of each of its notebooks is open, to come back to
+  around: { list: '', ids: [] }, // the records the last list showed, in its order: a form opened from it goes to the next one
   drafts: {}, // what was typed in a record's chatter and not sent yet, by "model,id"
   inbox: false, // whether an app installed has messages and activities: the bar's bell and clock show then
   slide: 'same', // the way the next screen comes in: 'forward', 'back' or 'same' (motion.js)
@@ -94,6 +95,7 @@ function forget() {
   state.tints = {}
   state.pages = {}
   state.drafts = {}
+  state.around = { list: '', ids: [] }
   state.menus = []
   state.ready = false
 }
@@ -107,12 +109,12 @@ function know(user) {
   }
 }
 
-// Someone is logged in: the server says who, and unless it wants a new password first, the menu is read.
+// Someone is logged in: the server says who, and unless it wants a new password or two-factor login first, the menu is read.
 async function entered() {
   forget()
   know(await api.whoami())
   session.changing = false
-  if (!session.user.must_change_password) {
+  if (!session.user.must_change_password && !session.user.must_set_up_two_factor) {
     await start()
   }
 }
@@ -130,10 +132,18 @@ export async function begin() {
   }
 }
 
-export async function logIn(login, password) {
-  await api.login(login, password)
+export async function logIn(login, password, more) {
+  await api.login(login, password, more)
   await entered()
 }
+
+export async function logInByPasskey(answer) {
+  await api.passkeyLogin(answer)
+  await entered()
+}
+
+// What the server wanted before anything else is done: on to the screens.
+export const carryOn = () => attempt(entered)
 
 export async function changePassword(old, fresh) {
   await api.changePassword(old, fresh)

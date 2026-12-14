@@ -19,8 +19,8 @@ namespace Strata::Core
 			{
 				return false;
 			}
-			return std::all_of(Text.begin(), Text.end(), [](char Ch)
-			{ return (Ch >= 'a' && Ch <= 'z') || (Ch >= '0' && Ch <= '9') || Ch == '_'; });
+			return std::all_of(Text.begin(), Text.end(), [](char Character)
+			{ return (Character >= 'a' && Character <= 'z') || (Character >= '0' && Character <= '9') || Character == '_'; });
 		}
 
 		// "1", "1.2", "19.0.1.3": numbers joined by dots.
@@ -30,18 +30,18 @@ namespace Strata::Core
 			{
 				return false;
 			}
-			return std::all_of(Text.begin(), Text.end(), [](char Ch)
-			{ return (Ch >= '0' && Ch <= '9') || Ch == '.'; });
+			return std::all_of(Text.begin(), Text.end(), [](char Character)
+			{ return (Character >= '0' && Character <= '9') || Character == '.'; });
 		}
 
 		bool IsFingerprint(std::string_view Text)
 		{
-			return !Text.empty() && Text.size() <= 64 && std::all_of(Text.begin(), Text.end(), [](char Ch)
-			{ return (Ch >= '0' && Ch <= '9') || (Ch >= 'a' && Ch <= 'f'); });
+			return !Text.empty() && Text.size() <= 64 && std::all_of(Text.begin(), Text.end(), [](char Character)
+			{ return (Character >= '0' && Character <= '9') || (Character >= 'a' && Character <= 'f'); });
 		}
 
 		// The first number of a version: the one that changes when an app breaks what was built against it.
-		std::string Major(std::string_view Version)
+		std::string MajorVersion(std::string_view Version)
 		{
 			const std::string_view First = Version.substr(0, Version.find('.'));
 			const size_t Digit = First.find_first_not_of('0');
@@ -49,15 +49,15 @@ namespace Strata::Core
 		}
 
 		// Whether a version is one a dependency written with `Min` accepts: Min or newer, below the next major version.
-		bool Accepts(const std::string& Min, const std::string& Version)
+		bool DoesVersionFit(const std::string& Min, const std::string& Version)
 		{
-			return Min.empty() || (CompareVersions(Version, Min) >= 0 && Major(Version) == Major(Min));
+			return Min.empty() || (CompareVersions(Version, Min) >= 0 && MajorVersion(Version) == MajorVersion(Min));
 		}
 
 		// "1.2 or newer, below 2.0"
-		std::string Range(const std::string& Min)
+		std::string VersionRangeText(const std::string& Min)
 		{
-			return Min + " or newer, below " + std::to_string(std::stoll(Major(Min).substr(0, 15)) + 1) + ".0";
+			return Min + " or newer, below " + std::to_string(std::stoll(MajorVersion(Min).substr(0, 15)) + 1) + ".0";
 		}
 
 		Host::FAppProblem Problem(Host::FAppProblem::EKind Kind, const std::string& App, std::string Text)
@@ -70,7 +70,7 @@ namespace Strata::Core
 		}
 
 		// The apps one app is set up after: what it depends on, and what it names in "after" that is in `Want`.
-		std::vector<std::string> Earlier(const FAppDef& App, const std::set<std::string>& Want)
+		std::vector<std::string> AppsToSetUpBefore(const FAppDef& App, const std::set<std::string>& Want)
 		{
 			std::vector<std::string> Out = App.Depends;
 			for (const std::string& Other : App.After)
@@ -88,9 +88,9 @@ namespace Strata::Core
 		// Why an app that is wanted is not mounted: no library for it, or its library was refused.
 		std::string NotMounted(const std::string& Name)
 		{
-			const auto Refused = std::find_if(Rt().Unmounted.begin(), Rt().Unmounted.end(), [&](const auto& Each)
+			const auto Refused = std::find_if(TheRuntime().Unmounted.begin(), TheRuntime().Unmounted.end(), [&](const auto& Each)
 			{ return Each.second.App == Name; });
-			return "app '" + Name + "' is not mounted" + (Refused == Rt().Unmounted.end() ? std::string(": no library for it was found") : ": its library was refused: " + Refused->second.Path + ": " + Refused->second.Why);
+			return "app '" + Name + "' is not mounted" + (Refused == TheRuntime().Unmounted.end() ? std::string(": no library for it was found") : ": its library was refused: " + Refused->second.Path + ": " + Refused->second.Why);
 		}
 	} // namespace
 
@@ -207,22 +207,22 @@ namespace Strata::Core
 
 	std::vector<Host::FAppProblem> NeedsProblems(const std::set<std::string>& Want)
 	{
-		FRuntime& Runtime = Rt();
+		FRuntime& Runtime = TheRuntime();
 		std::vector<Host::FAppProblem> Out;
 		const auto Add = [&](const std::string& App, std::string Text)
 		{ Out.push_back(Problem(Host::FAppProblem::Error, App, std::move(Text))); };
 		for (const std::string& Name : Want)
 		{
-			const auto It = Runtime.ByName.find(Name);
-			if (It == Runtime.ByName.end())
+			const auto FoundEntry = Runtime.ByName.find(Name);
+			if (FoundEntry == Runtime.ByName.end())
 			{
 				Add(Name, NotMounted(Name) + ". Put it back, or open the database without the app: strata apps check --off " + Name);
 				continue;
 			}
-			for (const FAppDef::FNeed& Need : It->second->Needs)
+			for (const FAppDef::FNeed& Need : FoundEntry->second->Needs)
 			{
-				const auto Dep = Runtime.ByName.find(Need.App);
-				if (Dep == Runtime.ByName.end())
+				const auto NeededApp = Runtime.ByName.find(Need.App);
+				if (NeededApp == Runtime.ByName.end())
 				{
 					Add(Name, "app '" + Name + "' depends on '" + Need.App + "', which is not mounted");
 				}
@@ -230,9 +230,9 @@ namespace Strata::Core
 				{
 					Add(Name, "app '" + Name + "' needs app '" + Need.App + "'");
 				}
-				else if (!Accepts(Need.Min, Dep->second->Version))
+				else if (!DoesVersionFit(Need.Min, NeededApp->second->Version))
 				{
-					Add(Name, "app '" + Name + "' needs " + Need.App + " " + Range(Need.Min) + ", and " + Need.App + " " + Dep->second->Version + " is mounted");
+					Add(Name, "app '" + Name + "' needs " + Need.App + " " + VersionRangeText(Need.Min) + ", and " + Need.App + " " + NeededApp->second->Version + " is mounted");
 				}
 			}
 		}
@@ -243,8 +243,8 @@ namespace Strata::Core
 		{
 			State[Name] = 1;
 			Path.push_back(Name);
-			const auto It = Runtime.ByName.find(Name);
-			for (const std::string& Next : It == Runtime.ByName.end() ? std::vector<std::string>() : Earlier(*It->second, Want))
+			const auto FoundEntry = Runtime.ByName.find(Name);
+			for (const std::string& Next : FoundEntry == Runtime.ByName.end() ? std::vector<std::string>() : AppsToSetUpBefore(*FoundEntry->second, Want))
 			{
 				if (!Want.count(Next) || !Runtime.ByName.count(Next) || State[Next] == 2)
 				{
@@ -295,7 +295,7 @@ namespace Strata::Core
 			for (const std::string& Name : Want) // in the order of their names
 			{
 				FAppDef* App = ByName[Name];
-				const std::vector<std::string> Before = Earlier(*App, Want);
+				const std::vector<std::string> Before = AppsToSetUpBefore(*App, Want);
 				const bool bReady = !Placed.count(Name) && (Name == "base" || !Want.count("base") || Placed.count("base")) &&
 				                    std::all_of(Before.begin(), Before.end(), [&](const std::string& Other)
 				{ return Placed.count(Other) != 0; });
@@ -357,8 +357,8 @@ namespace Strata::Core
 	{
 		for (const auto& [App, Choice] : Stored.Choices)
 		{
-			const auto Weak = Rt().Weak.find(App);
-			if (Weak != Rt().Weak.end() && !Weak->second.bRuns && Choice == WeakChoice(Weak->second.Missing)) // untested (without "Weak != Rt().Weak.end()"): memory past the end is then read, and what that gives is chance
+			const auto Weak = TheRuntime().Weak.find(App);
+			if (Weak != TheRuntime().Weak.end() && !Weak->second.bRuns && Choice == WeakChoice(Weak->second.Missing)) // untested (without "Weak != TheRuntime().Weak.end()"): memory past the end is then read, and what that gives is chance
 			{
 				std::string Why; // kept in Unmounted too
 				MountLibrary(std::string(Weak->second.Path), Why, true);
@@ -368,19 +368,19 @@ namespace Strata::Core
 
 	std::string BuildProblems(const FAppDef& App, const std::map<std::string, std::string>& Choices, std::vector<Host::FAppProblem>& Out)
 	{
-		FRuntime& Runtime = Rt();
+		FRuntime& Runtime = TheRuntime();
 		std::string Key, Seen;
 		for (const FAppDef::FNeed& Need : App.Needs)
 		{
-			const auto Dep = Runtime.ByName.find(Need.App);
-			if (Need.Built.empty() || Dep == Runtime.ByName.end())
+			const auto NeededApp = Runtime.ByName.find(Need.App);
+			if (Need.Built.empty() || NeededApp == Runtime.ByName.end())
 			{
 				continue; // nothing recorded, or said by NeedsProblems
 			}
-			const FAppDef& Other = *Dep->second;
+			const FAppDef& Other = *NeededApp->second;
 			const std::string Saw = Need.App + " " + Need.Built + (Need.Interface.empty() ? "" : " (headers " + Need.Interface + ")");
 			const std::string Now = Need.App + " " + Other.Version + (Other.Interface.empty() ? "" : " (headers " + Other.Interface + ")");
-			if (Major(Need.Built) != Major(Other.Version))
+			if (MajorVersion(Need.Built) != MajorVersion(Other.Version))
 			{
 				Out.push_back(Problem(Host::FAppProblem::Error, App.Name,
 				                      "app '" + App.Name + "' was built against " + Saw + ", and " + Now + " is mounted: a new major version breaks what was built against an older one. Rebuild " + App.Name + ", or switch it off"));
@@ -410,7 +410,7 @@ namespace Strata::Core
 
 	std::vector<Host::FAppProblem> StartProblems(FStoredApps& Stored, std::set<std::string>& Off)
 	{
-		FRuntime& Runtime = Rt();
+		FRuntime& Runtime = TheRuntime();
 		std::vector<Host::FAppProblem> Out;
 		std::set<std::string> Want = Stored.Installed;
 		Want.insert("base");
@@ -428,18 +428,18 @@ namespace Strata::Core
 		for (size_t At = 0; At < Look.size(); ++At) // grows: what is installed along may need another in turn
 		{
 			const std::string Name = Look[At];
-			const auto It = Runtime.ByName.find(Name);
-			if (It == Runtime.ByName.end() || Off.count(Name))
+			const auto FoundEntry = Runtime.ByName.find(Name);
+			if (FoundEntry == Runtime.ByName.end() || Off.count(Name))
 			{
 				continue;
 			}
-			for (const std::string& Dep : It->second->Depends)
+			for (const std::string& NeededApp : FoundEntry->second->Depends)
 			{
-				if (Runtime.ByName.count(Dep) && Want.insert(Dep).second)
+				if (Runtime.ByName.count(NeededApp) && Want.insert(NeededApp).second)
 				{
-					Stored.Installed.insert(Dep);
-					Look.push_back(Dep);
-					Out.push_back(Problem(Host::FAppProblem::Note, Dep, "app '" + Dep + "' is installed along: '" + Name + "' needs it since its last version"));
+					Stored.Installed.insert(NeededApp);
+					Look.push_back(NeededApp);
+					Out.push_back(Problem(Host::FAppProblem::Note, NeededApp, "app '" + NeededApp + "' is installed along: '" + Name + "' needs it since its last version"));
 				}
 			}
 		}
@@ -448,17 +448,17 @@ namespace Strata::Core
 			bMore = false;
 			for (const std::string& Name : Want)
 			{
-				const auto It = Runtime.ByName.find(Name);
-				if (Off.count(Name) || It == Runtime.ByName.end())
+				const auto FoundEntry = Runtime.ByName.find(Name);
+				if (Off.count(Name) || FoundEntry == Runtime.ByName.end())
 				{
 					continue;
 				}
-				for (const std::string& Dep : It->second->Depends)
+				for (const std::string& NeededApp : FoundEntry->second->Depends)
 				{
-					if (Off.count(Dep))
+					if (Off.count(NeededApp))
 					{
 						Off.insert(Name);
-						Out.push_back(Problem(Host::FAppProblem::Note, Name, "app '" + Name + "' is switched off too: it needs '" + Dep + "', which is switched off"));
+						Out.push_back(Problem(Host::FAppProblem::Note, Name, "app '" + Name + "' is switched off too: it needs '" + NeededApp + "', which is switched off"));
 						bMore = true;
 						break;
 					}
@@ -481,8 +481,8 @@ namespace Strata::Core
 		// for good can be switched off, and the database opens without it (the owner, 2026-12-11).
 		for (const std::string& Name : Want)
 		{
-			const auto It = Runtime.ByName.find(Name);
-			if (It == Runtime.ByName.end())
+			const auto FoundEntry = Runtime.ByName.find(Name);
+			if (FoundEntry == Runtime.ByName.end())
 			{
 				if (Off.count(Name)) // one that would run is said above
 				{
@@ -490,7 +490,7 @@ namespace Strata::Core
 				}
 				continue;
 			}
-			const FAppDef& App = *It->second;
+			const FAppDef& App = *FoundEntry->second;
 			const auto Was = Stored.Versions.find(Name);
 			if (Was != Stored.Versions.end() && !Was->second.empty() && CompareVersions(App.Version, Was->second) < 0)
 			{
@@ -523,7 +523,7 @@ namespace Strata::Host
 		{
 			FStoreTerm Term;
 			Term.Column = "key";
-			Term.Op = ST_EQ;
+			Term.OperatorCode = ST_EQ;
 			Term.Value = FVal::OfStr(ChoicePrefix + App);
 			// access: none, the system keeps an administrator's choice about an app
 			const std::vector<st_id> Ids = Store.Search("ir_config_parameter", {Term}, {});
@@ -563,18 +563,18 @@ namespace Strata::Host
 		}
 	} // namespace
 
-	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& Err)
+	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
 			if (!Storage.empty() && Runtime.Database)
 			{
 				throw FError("a database is open: check that one with no storage named, or close it first");
 			}
 			// "": the database in use, which the first use opens empty in memory, as every other call does.
-			FStoredApps Stored = ReadStoredApps(Storage.empty() ? Runtime.Db().Awake() : *MakeStore(Storage));
+			FStoredApps Stored = ReadStoredApps(Storage.empty() ? Runtime.OwningDatabase().LiveSchemaStore() : *MakeStore(Storage));
 			MountAccepted(Stored);
 			std::set<std::string> Off;
 			Out = StartProblems(Stored, Off);
@@ -582,15 +582,15 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
 
 	std::vector<FAppProblem> CheckMountedApps()
 	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
+		FRuntime& Runtime = TheRuntime();
+		std::unique_lock Lock(Runtime.Mutex);
 		FStoredApps Stored;
 		for (const FAppDef& App : Runtime.Apps)
 		{
@@ -608,12 +608,12 @@ namespace Strata::Host
 		return Out;
 	}
 
-	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& Err)
+	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
 			if (Runtime.Database)
 			{
 				throw FError("close the database first: a choice is read when it is opened");
@@ -638,17 +638,17 @@ namespace Strata::Host
 					bMore = false;
 					for (const std::string& Other : Stored.Installed)
 					{
-						const auto It = Runtime.ByName.find(Other);
-						if (It == Runtime.ByName.end() || Other == "base")
+						const auto FoundEntry = Runtime.ByName.find(Other);
+						if (FoundEntry == Runtime.ByName.end() || Other == "base")
 						{
 							continue;
 						}
-						for (const std::string& Dep : It->second->Depends)
+						for (const std::string& NeededApp : FoundEntry->second->Depends)
 						{
-							const bool bLinked = bNeededBy ? Found.count(Dep) && !Found.count(Other) : Found.count(Other) && !Found.count(Dep) && Dep != "base";
+							const bool bLinked = bNeededBy ? Found.count(NeededApp) && !Found.count(Other) : Found.count(Other) && !Found.count(NeededApp) && NeededApp != "base";
 							if (bLinked)
 							{
-								Found.insert(bNeededBy ? Other : Dep);
+								Found.insert(bNeededBy ? Other : NeededApp);
 								bMore = true;
 							}
 						}
@@ -675,15 +675,15 @@ namespace Strata::Host
 			}
 			else if (Choice == "run anyway")
 			{
-				const auto It = Runtime.ByName.find(App);
+				const auto FoundEntry = Runtime.ByName.find(App);
 				const auto Weak = Runtime.Weak.find(App);
-				const bool bWeak = It == Runtime.ByName.end() && Weak != Runtime.Weak.end();
-				if (It == Runtime.ByName.end() && !bWeak)
+				const bool bWeak = FoundEntry == Runtime.ByName.end() && Weak != Runtime.Weak.end();
+				if (FoundEntry == Runtime.ByName.end() && !bWeak)
 				{
 					throw FError("app '" + App + "' is not mounted: there is nothing to run");
 				}
 				std::vector<FAppProblem> Found;
-				const std::string Key = bWeak ? "" : BuildProblems(*It->second, {}, Found);
+				const std::string Key = bWeak ? "" : BuildProblems(*FoundEntry->second, {}, Found);
 				for (const FAppProblem& Each : Found)
 				{
 					if (Each.Kind == FAppProblem::Error)
@@ -727,17 +727,17 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
 
-	bool RunWeak(const std::string& Name, std::string& Err)
+	bool RunWeak(const std::string& Name, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			std::unique_lock Lock(Runtime.Mu);
+			FRuntime& Runtime = TheRuntime();
+			std::unique_lock Lock(Runtime.Mutex);
 			const auto Weak = Runtime.Weak.find(Name);
 			if (Weak == Runtime.Weak.end() || Weak->second.bRuns)
 			{
@@ -746,40 +746,40 @@ namespace Strata::Host
 			// The choice is stored first: a library that runs without it would be gone at the next
 			// start, and with it whatever was installed from it meanwhile.
 			const std::string Path = Weak->second.Path, Choice = WeakChoice(Weak->second.Missing);
-			KeepChoices(Runtime.Db().Awake(), {{Name, Choice}});
-			if (!MountLibrary(Path, Err, true)) // untested: the library was read when it was refused; only a file that went away since fails here
+			KeepChoices(Runtime.OwningDatabase().LiveSchemaStore(), {{Name, Choice}});
+			if (!MountLibrary(Path, ErrorText, true)) // untested: the library was read when it was refused; only a file that went away since fails here
 			{
-				KeepChoices(Runtime.Db().Awake(), {{Name, std::string()}}); // untested: as above
-				return false;                                               // untested: as above
+				KeepChoices(Runtime.OwningDatabase().LiveSchemaStore(), {{Name, std::string()}}); // untested: as above
+				return false;                                                                     // untested: as above
 			}
 			return true;
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
 
 	std::vector<std::string> NameDecided()
 	{
-		FRuntime& Runtime = Rt();
-		std::unique_lock Lock(Runtime.Mu);
-		FDatabase& Database = Runtime.Db();
-		const FRegistry& Reg = *Database.Reg;
+		FRuntime& Runtime = TheRuntime();
+		std::unique_lock Lock(Runtime.Mutex);
+		FDatabase& Database = Runtime.OwningDatabase();
+		const FRegistry& ModelRegistry = *Database.ModelRegistry;
 		std::set<std::string> Installed;
 		std::map<std::string, size_t> Place;
-		for (const FAppDef* App : Reg.Apps)
+		for (const FAppDef* App : ModelRegistry.Apps)
 		{
 			Place[App->Name] = Place.size();
 			Installed.insert(App->Name);
 		}
 		// What comes before each app for a reason: what it depends on and what it names in "after", followed through.
 		std::map<std::string, std::set<std::string>> Before;
-		for (const FAppDef* App : Reg.Apps)
+		for (const FAppDef* App : ModelRegistry.Apps)
 		{
 			std::set<std::string>& Mine = Before[App->Name];
-			for (const std::string& Other : Earlier(*App, Installed))
+			for (const std::string& Other : AppsToSetUpBefore(*App, Installed))
 			{
 				Mine.insert(Other);
 				Mine.insert(Before[Other].begin(), Before[Other].end());
@@ -807,26 +807,26 @@ namespace Strata::Host
 			{ return Place[Left] < Place[Right]; });
 			return Apps;
 		};
-		for (const auto& Model : Reg.Models)
+		for (const auto& Model : ModelRegistry.Models)
 		{
 			for (size_t Method = 0; Method < Model->ChainOwner.size(); ++Method)
 			{
 				if (Model->ChainOwner[Method].size() > 1)
 				{
-					Look(Model->NameS + ", method " + NameToText(MethodName(static_cast<uint32_t>(Method))), InOrder(Model->ChainOwner[Method]));
+					Look(Model->NameText + ", method " + NameToText(MethodName(static_cast<uint32_t>(Method))), InOrder(Model->ChainOwner[Method]));
 				}
 			}
 			for (const Core::FField& Field : Model->Fields)
 			{
 				if (!Field.bInherited && Field.Apps.size() > 1)
 				{
-					Look(Model->NameS + ", field " + NameToText(Field.Name), InOrder(Field.Apps));
+					Look(Model->NameText + ", field " + NameToText(Field.Name), InOrder(Field.Apps));
 				}
 			}
 		}
 		// Subscribers to one event are called in the order of their apps.
 		std::map<std::string, std::vector<std::string>> Events, Writers;
-		for (const FAppDef* App : Reg.Apps)
+		for (const FAppDef* App : ModelRegistry.Apps)
 		{
 			for (const FSubDef& Sub : App->Subs)
 			{
@@ -848,9 +848,9 @@ namespace Strata::Host
 		}
 		// Changes to one view at the same priority are applied in the order their records were made.
 		Core::FEnv Env(&Database);
-		const Strata::FEnv Sdk(&Env.Abi);
+		const Strata::FEnv AppEnv(&Env.Abi);
 		std::map<st_id, std::string> Owner, Named; // a view: the app its record is from; its external id
-		const FRecordset Ids = Base::Search(Sdk["ir.model.data"], FDomain{{"model", ST_EQ, "ir.ui.view"}});
+		const FRecordset Ids = Base::Search(AppEnv["ir.model.data"], FDomain{{"model", ST_EQ, "ir.ui.view"}});
 		for (uint32_t Index = 0; Index < Ids.Num(); ++Index)
 		{
 			const FRecordset Row = Ids[Index];
@@ -858,7 +858,7 @@ namespace Strata::Host
 			Owner[View] = std::string(Row.Get("module").AsStr());
 			Named[View] = Owner[View] + "." + std::string(Row.Get("name").AsStr());
 		}
-		const FRecordset Changes = Base::Search(Sdk["ir.ui.view"], FDomain{{"inherit_id", ST_NE, FValue()}}.OrderBy("priority, id"));
+		const FRecordset Changes = Base::Search(AppEnv["ir.ui.view"], FDomain{{"inherit_id", ST_NE, FValue()}}.OrderBy("priority, id"));
 		std::map<std::pair<int64_t, int64_t>, std::vector<std::string>> Changers; // (view changed, priority): the apps, in order
 		for (uint32_t Index = 0; Index < Changes.Num(); ++Index)
 		{

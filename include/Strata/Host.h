@@ -67,19 +67,19 @@ namespace Strata::Host
 
 	// Mounting. A library is accepted only if it has the entry symbol and passes
 	// the version and layout handshake.
-	bool LoadApp(const std::string& Path, std::string& Err);
-	std::vector<std::string> MountDir(const std::string& Dir, std::vector<std::string>& Errors);
+	bool LoadApp(const std::string& Path, std::string& ErrorText);
+	std::vector<std::string> MountDir(const std::string& FolderPath, std::vector<std::string>& Errors);
 	// Looks through the folders given to MountDir() again, while the program runs: for new libraries,
 	// and for newer versions of the apps there are. A new version is a file of its own beside the old
 	// one ("sale-1.3.dll"), since a library that runs cannot be written over; of several versions the
 	// newest is mounted. That of an installed app waits until the app is upgraded. Gives what was found.
 	std::vector<std::string> LookAgain(std::vector<std::string>& Errors);
-	bool RegisterStatic(st_entry_fn Entry, std::string& Err);
+	bool RegisterStatic(st_entry_fn Entry, std::string& ErrorText);
 	std::vector<FAppInfo> Apps();
 	std::vector<FRefused> Refused();
 	// Mounts a library that was refused because it was built without protections, and keeps that
 	// choice in the open database, for this app and for what it lacks today.
-	bool RunWeak(const std::string& Name, std::string& Err);
+	bool RunWeak(const std::string& Name, std::string& ErrorText);
 
 	// The database. A running program has exactly one, with one set of installed
 	// apps. Open() says where its records are kept:
@@ -91,24 +91,24 @@ namespace Strata::Host
 	// Opening restores the apps that were installed last time, after the checks
 	// below (CheckApps); with an error among them it is refused. Without Open(),
 	// the first use starts an empty database in memory.
-	bool Open(const std::string& Storage, std::string& Err);
-	bool Close(std::string& Err); // refused while environments are open
-	bool Install(const std::vector<std::string>& Apps, std::string& Err);
+	bool Open(const std::string& Storage, std::string& ErrorText);
+	bool Close(std::string& ErrorText); // refused while environments are open
+	bool Install(const std::vector<std::string>& Apps, std::string& ErrorText);
 	// Takes an app away with all it keeps: its tables, the columns it added to other apps' tables, and the
 	// records its files brought. There is no way back but a backup. It is all done or, when something fails, nothing.
-	bool Uninstall(const std::string& App, std::string& Err);
+	bool Uninstall(const std::string& App, std::string& ErrorText);
 	// What Uninstall would delete: each of the app's own models and how many records it has. Changes nothing.
 	struct FDeletedRecords
 	{
 		std::string Model, Description;
 		int64_t Count = 0;
 	};
-	bool WhatUninstallDeletes(const std::string& App, std::vector<FDeletedRecords>& Deleted, std::string& Err);
+	bool WhatUninstallDeletes(const std::string& App, std::vector<FDeletedRecords>& Deleted, std::string& ErrorText);
 	// Loads the data files of installed apps again, and runs the migration steps
 	// of any whose stored version is older than the one mounted. A newer library
 	// that waits (LookAgain) takes over first; when that fails, the one before it
 	// goes on. Opening the database does this by itself for every app whose version changed.
-	bool Upgrade(const std::vector<std::string>& Apps, std::string& Err);
+	bool Upgrade(const std::vector<std::string>& Apps, std::string& ErrorText);
 	// App dependencies. Opening a database refuses, listing every problem, when an installed
 	// app's library is missing, could not be mounted (built for another interface), is older
 	// than the database, needs what is not there, or was built against another major version
@@ -120,7 +120,7 @@ namespace Strata::Host
 	// CheckApps lists those problems: for the database in use when Storage is "" (opened
 	// empty in memory on first use, as by every other call), else for the database in
 	// Storage, which must not be open. False only when the database could not be read.
-	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& Err);
+	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& ErrorText);
 	// The same problems for every mounted app, as if all were installed, and every library
 	// that was refused (an Error: installed, it would keep a database shut). No database is read.
 	std::vector<FAppProblem> CheckMountedApps();
@@ -129,7 +129,7 @@ namespace Strata::Host
 	//   "on"          back in, with the apps it needs
 	//   "run anyway"  its present mismatch is accepted; a different one later warns again. Refused for a real break.
 	// `Changed` gets the apps whose choice changed.
-	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& Err);
+	bool ChooseForApp(const std::string& Storage, const std::string& App, const std::string& Choice, std::vector<std::string>& Changed, std::string& ErrorText);
 	// Where the order of the open database's apps was decided only by their names, neither app
 	// depending on the other nor naming it in "after": two apps that override the same method or
 	// field, subscribe to the same event, give the same record in their data files, or change the
@@ -139,10 +139,13 @@ namespace Strata::Host
 	// Runs the scheduled jobs (ir.cron) that are due, each in a transaction of its
 	// own, and says how many ran. A job that fails is undone and noted on its
 	// record; what went wrong is added to Err. The server calls this every minute.
-	int RunDueJobs(std::string& Err);
+	int RunDueJobs(std::string& ErrorText);
 	// A text in a language: the translation the mounted apps give for (namespace,
 	// key) if its source is still `Source`, or else `Source`.
 	std::string Translate(const std::string& Lang, const std::string& Namespace, const std::string& Key, const std::string& Source);
+	// A picture a mounted app ships ("sale", "static/icon.svg"), as a data: address a page can show. Empty when
+	// it ships none of that name, or one that is neither .svg nor .png.
+	std::string Picture(const std::string& App, const std::string& Name);
 	std::vector<std::string> Languages(); // those the mounted apps have texts for
 	// The texts the models of an installed app show people, for a translator:
 	// field labels and help, selection choices, model descriptions.
@@ -160,7 +163,7 @@ namespace Strata::Host
 	FEnvPtr NewEnvAs(st_id Uid);
 
 	// Introspection.
-	std::vector<std::string> Mro(const std::string& Model);
+	std::vector<std::string> InheritanceOrder(const std::string& Model);
 	// Deletes the records of transient models (wizards) made more than this many
 	// seconds ago, as Odoo's vacuum does. Returns how many went.
 	int64_t Vacuum(int64_t OlderThanSeconds = 3600);

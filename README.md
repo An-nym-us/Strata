@@ -287,7 +287,7 @@ cmake -S apps/todo -B build-todo -DSTRATA_ROOT=<this folder>
 ```
 
 Drop the resulting library in the folder the host mounts. The host looks for
-one symbol, `strata_app_entry`, checks the interface version (now 14) and data
+one symbol, `strata_app_entry`, checks the interface version (now 15) and data
 layout, and lets the app register its models. A library built for another
 interface version is refused with a message saying so; rebuild it.
 
@@ -307,6 +307,7 @@ interface version is refused with a message saying so; rebuild it.
 | `fields.Selection([...])` | `FSelection State = Selection("state", {{"draft", "Draft"}});` | text | `text` |
 | `fields.Binary()` | `FBinary Picture = Binary("picture");` | bytes | `bytea` |
 | `fields.Json()` | `FJson Extra = Json("extra");` | JSON text | `jsonb` |
+| `fields.Reference([('res.partner', 'Contact'), ('sale.order', 'Order')])` | `FReference AboutId = Reference("about_id", {{"res.partner", "Contact"}, {"sale.order", "Order"}});` | a record of any of these models; none once it is gone. `AboutId.Get().Model()` says which | `text`, as `res.partner,5` |
 | `fields.Many2one('res.partner')` | `TMany2one<FResPartner> PartnerId = Many2one("partner_id", "res.partner");` | a record | `bigint` with a foreign key and an index |
 | `fields.One2many('sale.order.line', 'order_id')` | `TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");` | records | none |
 | `fields.Many2many('res.partner.tag')` | `TMany2many<FResPartnerTag> TagIds = Many2many("tag_ids", "res.partner.tag");` | records | a relation table |
@@ -470,6 +471,23 @@ through a link) is never sent, described, written, searched by, sorted by or gro
 from outside, for an administrator either; a user's own code may not search or sort by
 one unless it works under `Sudo()`.
 
+A role may be held in some companies only: **Roles that count in some companies only**, on the user's
+Roles page (Odoo has nothing like it; the model is `res.groups.limit`, shown with "Multiple companies"
+switched on). Somebody who is the sales manager in one company and may only look in another has both
+roles, and a line that limits the manager's. Then:
+
+| What | Is held to |
+| --- | --- |
+| a record of a company (its `company_id` or `company_ids`, or what the model's company rule looks at: an order line's `order_id.company_id`) | the roles that count in that company; of several companies, in each of them the person works for |
+| a record of no company, or of a model that knows none | the roles that count in every company worked in |
+| `HasGroup`, a field or a part of a screen kept for a role | the roles that count in every company worked in |
+| a menu | the roles that count in one of them; its records are then held each to its own |
+
+A role that has no line counts everywhere. A branch is a company of its own here: tick it too. A record
+cannot be moved into a company where its writer may change none. Roles that manage users, and those
+built on them, cannot be limited: they reach the whole database. A company that is deleted leaves its
+lines: a line left without one counts nowhere. How long a login lasts goes by all roles held.
+
 ### What is not there for a user
 
 A user is not to learn of what they cannot see. So what is kept from someone is not
@@ -546,6 +564,12 @@ A user's access is worked out once from the tables and shared by their requests.
 committed change to a user's roles or companies, a role, an access row or a rule makes
 everyone's be worked out again, so it reaches requests already open; a change not yet
 committed counts for the transaction that made it only.
+
+The database is the truth, and what is kept in memory is a copy of it. PostgreSQL itself notes
+every committed change of users, roles, rights, rules, companies and settings (table `strata_change`,
+written by triggers), whoever makes it: this server, another one on the same database, or
+somebody with a database program. Each transaction is told of them as it begins, in the same
+message, and works a copy out again when it is no longer what the database says.
 
 A list of roles on a field or on part of a screen is read as Odoo reads it. Names are
 separated by commas; someone passes who holds one of them. A name with `!` before it
@@ -735,6 +759,47 @@ it is made. The last line leaves out one of Strata's three runs, which took 180,
 record while the database was busy with something else; the other two took 24,500 and 26,100.
 With 100,000 records the figures are the same but for filtered and sorted, which are quicker
 on the smaller set (28 and 100 ns).
+
+### Long lists
+
+A list shows as many records as there are: scroll, and the rows in sight are there. The table draws some thirty rows
+however long it is. The first 80 records are asked for with the screen; how many there are, and the totals under the
+columns, come when they are known and nothing waits for them. Scrolling further asks once for the ids of the first
+100,000 in order, and then for 80 records at a time where one looks, by their ids; so the order stands still while one
+scrolls, and is worked out once ([client/src/longlist.js](client/src/longlist.js),
+[client/src/scrolling.js](client/src/scrolling.js)). The arrows go on to the next 100,000.
+
+```mermaid
+flowchart LR
+    Open["open the list"] -->|"search, 80 records"| Rows["30 rows drawn"]
+    Open -.->|"count to 10,000, totals: not waited for"| Foot["the figures"]
+    Rows -->|"scroll, the first time"| Ids["100,000 ids, 0.2 s"]
+    Ids -->|"stop anywhere"| Near["80 records by id, 7 ms"]
+```
+
+Measured on 10,000,000 records (`big_entry` as above, 1.6 GB, with an index for any part of the name and of the
+journal), PostgreSQL 19 with its default settings, on a desktop busy with other work, the two taking turns, 2026-12-13.
+Strata's times are whole requests over HTTP as a logged-in administrator ([bench/lists](bench/lists/lists.mjs)); Odoo's
+are its own methods for the list screen called in its shell, without HTTP ([bench_lists.py](bench/odoo/bench_lists.py)).
+
+| What | Odoo 19 | Strata |
+| --- | --- | --- |
+| open the list: the first 80, and the count to 10,000 | 4 ms | 7 ms and 5 ms |
+| the ids of the first 100,000, in order | | 215 ms |
+| 80 records in the middle, while scrolling | 3,300 to 5,200 ms (page at 5,000,000) | 7 ms |
+| the page at 5,000,000, with the arrows | 3,300 to 5,200 ms | 1,220 ms |
+| sort by a column with an index | 5 ms | 17 ms (ties in a fixed order, which Odoo leaves open) |
+| sort by a column without one | 1,470 ms | 1,060 ms |
+| a word many records have, and the count | 87 ms | 6 ms and 82 ms |
+| a word few records have, and the count | 111 ms | 98 ms (11,000 ms without the index) |
+| group by journal, with totals | 1,450 ms | 1,470 ms |
+| group by month, with totals | 1,970 ms | 1,910 ms |
+
+A field people type in the search box of a long table is declared with `TextIndex()` (Odoo: `index='trigram'`): the
+database then finds any part of its text without going through the table. It uses PostgreSQL's own `pg_trgm`, which
+comes with the server (on Linux in the package `postgresql-contrib`); without it everything works, only slower. Names
+of contacts, orders, projects and tasks have it, and contacts' email. The search looks in all the fields it is asked
+for, so one of them without an index makes the index of the others of no use.
 
 ## Data files, upgrades and translations
 
@@ -1171,7 +1236,7 @@ flowchart LR
     Home["Home: the apps"] -->|/api/menus| Menu["an app's menu"]
     Menu -->|/api/actions/id| Action["window action"]
     Action -->|get_views| Screens["list, form and search views + fields"]
-    Screens --> List["List: search, filters, group by,<br>sort, one page at a time"]
+    Screens --> List["List: search, filters, group by,<br>sort, scroll through all"]
     Screens --> Form["Form: fields by type, lines,<br>buttons, onchange"]
     List -->|search, count, read_group| Server[(Strata)]
     Form -->|read, create, write, call, onchange| Server
@@ -1183,18 +1248,18 @@ flowchart LR
 | New password | shown before anything else when the server asks for it (the first login, a password someone else gave), and from the user menu in the bar, which also logs out |
 | Home | every app the user has a menu of, as a grid of icons; type to narrow, Enter opens the first |
 | Board (kanban) | the kanban view's cards in columns by any field or day. Cards load as a column is scrolled; a card dragged to another column or place is saved at once, with Undo in the message; a column whose records are stages can be renamed, folded, moved, added and deleted by whoever may change stages. Coming back to a board finds it where it was left |
-| List | the list view's columns; text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows to delete |
+| List | the list view's columns, and as many records as there are to scroll through (see "Long lists"); text search, filters and group-by from the search view; click a heading to sort; sums where the view says `sum=`; tick rows, or all of them with the box in the heading (to 100,000), to delete |
 | Form | the form view: header buttons and status bar, groups, notebook pages; `invisible=`, `readonly=` and `required=` conditions are worked out as you type; Save and Discard appear once something changed |
-| Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
+| Fields | text, numbers, yes/no, choices, dates; a many2one looks records up as you type; a reference asks which kind of record first; a many2many shows as tags; a one2many shows as lines, typed in place when its list is `editable` |
 | Breadcrumbs | above a record: the screens the person came through (the list, then each record a link was followed from), each a way back |
 | Company picker | in the bar, for someone with more than one company: tick the companies to work in, click a name to work in that one alone |
 | Settings | for whoever manages users (Access Rights): Users, Roles and Companies, below |
-| My account | from the user menu, for everyone: a new password, and the person's own API keys (made with the password given again, shown once, taken away) |
+| My account | from the user menu, for everyone: a new password, where they are logged in (each login can be ended), and the person's own API keys (made with the password given again, shown once, taken away) |
 
 **Settings** is base's own app, drawn from base's views like any other. A user's form
 has their name and login, the companies they work in and the one they start in, their roles, and a page to give them a password
 (typed, or made up by the server and shown once; they choose their own at the next
-login) and to see and take away their API keys. Roles are chosen one line per app, as
+login), to see and take away their API keys, and to see and end their logins. Roles are chosen one line per app, as
 in Odoo: "Sales: None / User: Own Documents Only / User: All Documents / Administrator",
 so two levels of one app are never held together; a role under no heading is a tick
 box, and a role that comes with a held one shows as held and says which role brings
@@ -1443,7 +1508,9 @@ Base::SearchCount(Orders, Mine);                        // counted by the databa
 
 Without `OrderBy` a model's own `_order` applies, and without that records
 come by id. Records that tie always come by id, so pages never overlap.
-Records can be ordered by any stored field of the model except links.
+Records can be ordered by any stored field of the model, and by those of the record it
+delegates to. Ordering by a link puts records in the order of what they link to, as its
+model sorts itself (orders by customer: by the customers' names); those without one come last.
 
 Fields kept on a delegated parent are searched like the model's own. On
 PostgreSQL the whole search, with its order and page, is one statement, and
@@ -1483,10 +1550,49 @@ with `.Readonly(false)` writes the value to the record it reads it from.
 Only a computed field that can be set may be `.Required()` (as `res.company.name`, its
 contact's name): an empty value given to it is refused; what it works out is not checked.
 
+**A worked-out value a person may overwrite**: `.Stored().Readonly(false)` without an inverse. The form fills it in
+while one types, the person may change it, and what was given stays until something it depends on changes. This is
+what Odoo uses in place of most `onchange` methods.
+
+```cpp
+FFloat Price = Float("price").Compute("_compute_price").Depends({"product_id"}).Store().Readonly(false);
+```
+
+**`Depends` is checked.** A compute method that reads a field its `Depends` does not name stops with an error that
+says which one, the first time it does so, in every build: its value would be wrong once that field changes. Its own
+fields, who created or changed the record and when, and models no path of `Depends` touches are not asked about.
+
+**A field's old name** still reads and writes it: `.RenamedFrom("old_name")`. The column is renamed when the app is
+upgraded, and nothing in it is lost.
+
+### When something changes
+
+A method can be told when fields of its model changed, with what they held before. It runs once for all the records
+that changed, at the latest before the next search or the commit, however the change was made: a write, an import, a
+value worked out again. A field set and set back is not told of, and neither is a deleted record. For a new record
+every value counts as a change from empty.
+
+```cpp
+STRATA_AFTER_CHANGE("_after_state", AfterState, "state")
+void AfterState_Implementation()
+{
+	for (FSaleOrder& Order : *this)
+	{
+		if (Order.State == "sale" && Order.Before("state").AsStr() != "sale")
+		{
+			Order.ReserveStock();
+		}
+	}
+}
+```
+
+What it changes itself is told of in turn; methods that keep setting each other off are stopped after 50 rounds.
+Only values stored with the record can be followed, not lists.
+
 ## Remote calls
 
 ```
-build/strata serve build/apps --install sale --db "postgres:dbname=mydb"
+build/strata serve build/apps --install sale --db "postgres:dbname=mydb"   # one server for each database
 ```
 
 starts a server on `http://127.0.0.1:8700/api`. Every request runs in its own
@@ -1514,10 +1620,13 @@ memory.
 | `POST /api/sheets/read` | `{"data": "<base64>"}`, an Excel workbook or a CSV file | `{"sheets", "sheet", "separator", "rows"}` |
 | `POST /api/sheets/write` | `{"name", "rows": [[...]], "format"}` | `{"name", "data"}`, rows a client has, as a file |
 
-A request that cannot be carried out answers `{"error": {"message": "..."}}`
+A request that cannot be carried out answers `{"error": {"message": "...", "name": "UserError"}}`
 with status 400 (the request is wrong), 404 (no such model or method), 422 (a
 model refused: a missing value, a delete rule, an app's own check) or 409
-(the changes could not be saved).
+(the changes could not be saved). `name` is there when a model refused, and is the kind
+an app's code throws and catches, by Odoo's names: `FUserError` (any refusal),
+`FValidationError` (the values break a rule of the model), `FMissingError` (the record is
+gone, status 404) and `FAccessError` (the user may not, status 403).
 
 - Searches return at most 100 records unless `limit` says otherwise (`0`: no
   limit), and `"more"` says whether there are more: ask for the next page with
@@ -1559,7 +1668,7 @@ ones a user logs in and out through.
 
 | Route | What it does |
 | --- | --- |
-| `POST /api/session/login` `{"login", "password"}` | opens a session and sets its cookie. Anything wrong (no such login, wrong password, an archived user, a user with no password, the system user) is answered 401 "Wrong login or password", after the same work |
+| `POST /api/session/login` `{"login", "password", "code"?, "trust"?}` | opens a session and sets its cookie. `"code"` and `"trust"` are for two-factor login (below). Anything wrong (no such login, wrong password, an archived user, a user with no password, the system user) is answered 401 "Wrong login or password", after the same work |
 | `POST /api/session/logout` | ends the session |
 | `GET /api/session` | who the request is for: uid, login, name, their companies by name (`companies`) and the ones being worked in (`allowed_company_ids`, the current one first), roles, `is_admin`, `must_change_password` |
 | `POST /api/session/companies` `{"ids": [...]}` | the companies to work in from now on, the current one first; kept with the session. One that is not the user's is refused in the same words as one that does not exist |
@@ -1567,6 +1676,28 @@ ones a user logs in and out through.
 | `POST /api/session/password/give` `{"id", "new"?, "password"}` | someone who manages users (Access Rights) gives a user a password, giving their own again. The user must choose a new one at their next login. With no `"new"` the server makes the password up (8 random bytes as 16 characters) and answers it this once as `"password"` |
 | `GET /api/session/apikeys` | the user's own API keys, without the keys |
 | `POST /api/session/apikeys` `{"name", "password", "expiration"?}` | makes a key and shows it this once |
+| `GET /api/session/twofactor` | two-factor login: whether it is on (`on`), asked of the user by the settings (`required`), how many codes written down are left (`codes_left`), and what was lately done to the way they log in (`lately`): codes, passwords, passkeys, API keys and agents, and who did it |
+| `POST /api/session/twofactor/begin` `{"password"}` | makes a secret for the user's phone and shows it this once |
+| `POST /api/session/twofactor/confirm` `{"code"}` | switches it on with the first code the phone shows, and answers ten codes to write down. The user's other logins end |
+| `POST /api/session/twofactor/codes` `{"password"}` | ten new codes; those from before no longer work |
+| `POST /api/session/twofactor/off` `{"password", "id"?}` | switches it off: one's own, or for someone who manages users that of user `id`, giving their own password |
+| `POST /api/session/twofactor/of` `{"id"}` | for someone who manages users: how it stands for user `id` |
+| `GET /api/session/passkeys` | the user's passkeys: name, the server name each was made for, when made and last used |
+| `POST /api/session/passkeys/begin` `{"password"}` | what the browser makes a passkey with: `challenge`, `host`, `user`, and the ids of those there are (`known`) |
+| `POST /api/session/passkeys` `{"name", "client_data", "authenticator_data", "public_key"}` | keeps the one it made |
+| `POST /api/session/passkeys/remove` `{"id", "password"}` | takes one away: one's own, or anyone's for someone who manages users |
+| `POST /api/session/passkeys/of` `{"id"}` | for someone who manages users: the passkeys of user `id` |
+| `POST /api/session/passkeys/question` | without being logged in: `challenge` and `host`, for `navigator.credentials.get` |
+| `POST /api/session/passkeys/login` `{"id", "client_data", "authenticator_data", "signature"}` | logs in with the answer (bytes as URL-safe base64) |
+| `GET /api/session/logins` | where the user is logged in: browser, system, address, when last used, which one this is, and until when its browser is asked for no code (`trusted`); then the browsers they logged out in that are still trusted (`ended`) |
+| `POST /api/session/logins/end` `{"id"}` or `{"others": true}` | ends a login, or the trust in a browser: one's own, or anyone's for someone who manages users; or every other one of one's own. Not with an API key |
+| `POST /api/session/logins/of` `{"id"}` | for someone who manages users: where user `id` is logged in |
+| `GET /api/session/agents` | the user's AI agents (`agents`: name, what each may touch, until when, last used, when stopped) and the apps there are to tick (`apps`, each with what it `holds`) |
+| `POST /api/session/agents` `{"name", "password", "apps": [{"app", "look", "change", "delete"}], "expiration"?}` | makes an agent and shows its key this once; at most 20 run at a time |
+| `POST /api/session/agents/change` `{"id", "password", "apps"}` | gives one other ticks, which count from its next step on |
+| `POST /api/session/agents/stop` `{"id"}` | stops one for good: one's own, or anyone's for someone who manages users. No password is asked |
+| `POST /api/session/agents/did` `{"id", "before"?}` | what one of one's own agents did: its last 200 changes, and the last 200 lines of what it looked at or was refused. With `"before"`, the id of a change, the 200 changes before that one |
+| `POST /api/session/agents/of` `{"id"}` | for someone who manages users: the agents of user `id`, without what they did |
 | `POST /api/session/apikeys/revoke` `{"id"}` | takes a key away: one's own, or anyone's for someone who manages users |
 | `POST /api/session/apikeys/of` `{"id"}` | for someone who manages users: the API keys of user `id`, without the keys |
 
@@ -1582,7 +1713,59 @@ so on PostgreSQL they outlive a restart.
 changed the session reaches nothing but `/api/session` (403,
 `"code": "password_change_required"`). A password has 8 characters or more and is not
 the login, `admin`, or the one before. An administrator who is locked out gets a new
-one from the console: `strata passwd <apps-folder> <login> --db <storage>`.
+one from the console: `strata passwd <apps-folder> <login> --db <storage>`. While it is the one every new
+database begins with, it works only on the server's own computer (403, `"code": "first_password"`
+elsewhere): everybody knows it. Behind a proxy on that same computer every visitor looks local, so change it
+before the proxy lets anybody in.
+
+**Two-factor login** is each person's to switch on, in "My account": they scan a picture with an authenticator
+app (any that reads `otpauth://`, RFC 6238) and type the code it shows. From then on the right password alone
+is answered 401 `"code": "code_required"`, and the login is sent again with `"code"`. A code is
+good for its half minute and the ones beside it, and once. Ten codes to write down take the phone's place, each once;
+the database keeps only their SHA-256. With `"trust": true` this browser is asked no code for 90 days. After five
+wrong codes in a row the next has to wait a minute, then two, four, up to an hour (429, `"code_locked"`), except in a
+browser the person logged in with before; whoever gets that far knows the password, so it is shown to the person
+under "lately". A lost phone: a code written down, or whoever manages users switches it off, which is written
+down with their name; for an administrator with nobody to ask, `strata passwd ... --two-factor-off` on the
+console. The settings can require it of nobody, administrators (Access Rights and up, and whoever has a role that may change who may do what) or everyone: who has not set it
+up then reaches nothing else (403, `"two_factor_required"`). API keys need no code: they were made by somebody
+who had logged in. The secret the phone holds too has to be kept readable (as in Odoo): no screen or request ever
+shows it again, but who can read the database can read it. Setting it up lapses after 10 minutes or five wrong codes.
+Ending a login also ends the trust in the browser it was made in. Logging out does not (as in Odoo): the browser then stays in the
+list "Where you are logged in", with its date and a button that ends the trust.
+
+**Passkeys** (WebAuthn) stand beside the password; a person uses either. The private half of the key stays on their phone,
+computer or security key, which signs a question of the server's after it knew the person by finger, face or PIN. So a
+passkey asks for no code, and passes where the settings require two-factor login. The server keeps the public half alone, a
+question is good once and for five minutes, and a passkey works only on the server name it was made for, which is what
+makes a look-alike site useless. Browsers offer them on `http://localhost`, or over an encrypted connection whose certificate
+they trust, reached by a name and not by a number such as `192.168.1.5`, and on the server's own port alone. While a user
+has been given a password to change, their passkeys wait too. A new password does not take passkeys, API keys or AI agents away (as in
+Odoo): whoever resets a password because somebody else had it looks through all three on the user's page. Those of an archived
+user rest, and work again when the user is made active again. Taking a passkey away
+ends the logins it opened.
+
+**AI agents** connect over the Model Context Protocol at `POST /api/mcp`, each with a key of its own that its person makes in
+"My account". `claude mcp add --transport http strata <address>/api/mcp --header "Authorization: Bearer <key>"` connects
+Claude Code; where the server uses the certificate it made itself, the program has to be told to trust it (for Claude Code,
+`NODE_EXTRA_CA_CERTS=<the certificate file>`).
+
+| What | How it is held |
+| --- | --- |
+| what it may do | what its person may, and of that only what they ticked: for each app whether it may look at its records, change them (make them and press their buttons with it), delete them. Asked where every right is asked, so whatever an app's own code does for the agent as its person is held to it too; what that code does under `Sudo()` is the app's, as for a person |
+| the database's own records | "Contacts, companies and currencies" is all there is to tick, and companies can only be looked at. Users, roles, keys, settings, apps and agents are never there for one, the administrator's either |
+| the contact of a company or of a user | it may look at it (with "Contacts, companies and currencies") and never change or delete it: a company's name is its contact's |
+| a link to a record that was not ticked | its name is shown, as on the person's own screen, and nothing more; the agent cannot make such a link, and fields that only repeat something of that record (a customer's email on an order) are not there for it. A number an app works out and keeps on a ticked record is part of that record, whatever it was worked out from |
+| its key | opens `/api/mcp` and nothing else, and no other key or cookie opens that. The database keeps its SHA-256. It works until the date given, until it is stopped, and not while its person is archived or has a password to choose |
+| stopping it | counts at once: a step that was under way is either saved by then, and on the list, or is not kept. An app's method cannot commit halfway for an agent |
+| two-factor login | asked for its person's login and not of the agent, as with API keys: it was made by somebody who had logged in |
+| what it did | each change is a line of its own, written down in the transaction that makes it: which tool, model, records and fields, never the values. What it looked at and what it was refused is one line a day for each tool and model, with how often, so that it cannot fill the list; nothing it sends but the names there are and record ids gets into it. Only its person reads the list on their page; whoever administers the database can read the table |
+
+Its tools are `list_models`, `describe_model`, `search_records` (20 records unless it asks for up to 200), `read_records`,
+`total_records`, `create_record`, `change_records`, `delete_records` and `call_method`; it is shown only those some tick
+allows. A tool works in all the person's companies unless `companies` says which. One message a request, no streams: a `GET`
+is answered 405. What a record says is told to the agent as data; no server can promise that a program does not take a text in
+a record for an order, so tick what the work needs and no more.
 
 **Wrong passwords** slow the next attempt on that login down: 1 second, then 2, 4, 8,
 16, and 30 from there on. The right password is never refused, only answered after the
@@ -1590,17 +1773,20 @@ wait already running; a wait is fixed when its attempt arrives, so more wrong gu
 cannot keep the real user out, and there is no lock-out. A browser that logged in as the
 user before (it holds a second cookie, `strata_device`, sent to the session routes only)
 has a count of its own, so guesses from elsewhere do not delay the user at their own
-desk. At most 4 attempts wait at once for known browsers and 4 for all others; one more
+desk. At most 4 attempts wait at once for known browsers and 4 for all others, two of one
+person at the most; one more
 is answered 503 with `Retry-After: 1`. A count is forgotten after 15 minutes without a
 wrong guess. A password a logged-in user gives again (to change it, to make a key) is
-slowed the same way under a count of that user's own.
+slowed the same way under a count of that user's own. If the login it was asked from was ended while
+it waited, or the person manages users no longer, nothing is done.
 
 **API keys** are for scripts: `Authorization: Bearer <key>`. A key is 20 random bytes
 written as 40 characters, kept as its SHA-256 and found by its first 8 characters. It
 works as its user, with that user's roles and rules. It stops working when it is
 revoked, past its date, its user is archived, or its user must choose a new password.
-A key cannot change the password or make or revoke keys, so a key that leaked cannot
-make itself permanent.
+A key cannot change the password or make or revoke keys through these routes. One of
+somebody who manages users can still do all they may to users and roles, and so lead to
+more than itself: such a person does best with none, or with one that ends soon.
 
 **What the server adds to the core's checks**, because it is where the outside comes in:
 
@@ -1621,8 +1807,25 @@ make itself permanent.
 
 ### Who may ask
 
-The server only listens on this computer, because its connections are not encrypted
-(there is no HTTPS yet), and it refuses anything a web page of another site could make a
+Unless told otherwise the server only listens on this computer. `--address 0.0.0.0` lets other computers connect, and
+their connections are always encrypted (HTTPS): there is no way to have them without.
+
+```
+strata serve apps --address 0.0.0.0                                      Strata's own certificate
+strata serve apps --address 0.0.0.0 --name erp.example.com               the same, also for a name people use
+strata serve apps --address 0.0.0.0 --certificate erp.crt --key erp.key  one that was bought or given out
+strata serve apps --https                                                this computer only, encrypted as well
+```
+
+Strata makes its own certificate at the first start, for this computer's name and addresses, and keeps it in the data
+folder of the user it runs as (`%LOCALAPPDATA%\Strata`, `~/.local/share/strata`); a new one is made 30 days before it
+ends (after 397 days), or when a name is added. Nobody has vouched for it, so a browser asks once whether to trust it:
+compare what it shows with the fingerprint `strata serve` prints. TLS 1.2 and 1.3 are spoken, older versions are refused.
+The login's cookie is then marked `Secure`, and with a certificate of somebody else's the browser is told to ask for
+this name encrypted only (`Strict-Transport-Security`).
+
+An encrypted server answers under the names its certificate is for and no other, and to its own pages only. A body larger than 64 KB is
+read from nobody who is not logged in. In every case the server refuses anything a web page of another site could make a
 browser send (requests addressed to another name, from another origin, or not sent as
 JSON). A request body is 32 MB at most and nested 64 deep at most. Pages served from this computer, such as a web client under
 development, may call it.
@@ -1683,19 +1886,17 @@ names that are data rather than code: model, field and method names
 `Abi.h` that every compiler has to agree on. `begin()`/`end()` stay lowercase
 because the language looks for them by that name.
 
-`clang-tidy` checks the names and `clang-format -i <files>` applies the layout,
-both from the rule files in this folder.
+`node tools/check.mjs` refuses names that say nothing (the check "names"), and
+`clang-format -i <files>` applies the layout, from the rule file in this folder.
 
 ## Not built yet
 
 - Reports; actions other than "open these records"
 - Translated field values (a product name per language); number and date formats per language
-- In the web client: lists edited in place; app icons; ready-made export templates
-- Encrypted connections (HTTPS), without which the server answers this computer only
+- In the web client: ready-made export templates
 - In the web client: making a role of one's own on screen (roles are looked at and assigned; what they may do comes from the apps)
 - Files on records (the file store); email
 - Measurements at 10 and 100 million rows
-- Ordering a search by a link (by the linked record's own order, as Odoo does)
 - `any` and `not any` with conditions of their own; warnings from onchange methods
 - A limit on the number of pooled connections
 - The Linux build (the code is written for it, but untested)

@@ -10,9 +10,22 @@ static void CryptoTests()
 	using namespace Strata::Core;
 	Run("passwords: Argon2id gives RFC 9106's published value", []
 	{
-		std::string Err;
-		CHECK(Crypto::SelfTest(Err) && Err.empty());
+		std::string ErrorText;
+		CHECK(Crypto::SelfTest(ErrorText) && ErrorText.empty());
 		CHECK_EQ(Crypto::Sha256Hex("strata"), std::string("82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263"));
+	});
+	Run("startup: an OpenSSL of more than a year ago is warned about", []
+	{
+		const auto Warned = [](const char* Version, const char* Today)
+		{
+			FDateValue Day;
+			CHECK(FDateValue::Parse(Today, Day));
+			return !Crypto::OldLibraryWarning(Version, Day).empty();
+		};
+		CHECK(!Warned("OpenSSL 3.5.4 30 Sep 2025", "2026-09-30"));
+		CHECK(Warned("OpenSSL 3.5.4 30 Sep 2025", "2026-10-01"));
+		CHECK(!Warned("OpenSSL 3.5.4", "2030-01-01")); // no date, nothing to say
+		CHECK(Crypto::LibraryVersion().rfind("OpenSSL 3", 0) == 0);
 	});
 	Run("startup: the server refuses to start when Argon2id fails its self-test (X5)", []
 	{
@@ -21,16 +34,16 @@ static void CryptoTests()
 		for (const auto& [Fault, Why] : Faults)
 		{
 			Crypto::InjectFault(Fault);
-			std::string Err;
+			std::string ErrorText;
 			Server::FServer Server;
-			const bool bStarted = Server.Start("127.0.0.1", 0, Err);
+			const bool bStarted = Server.Start("127.0.0.1", 0, ErrorText);
 			Crypto::InjectFault(Crypto::EFault::None); // before any CHECK, so a failure here cannot reach later tests
 			CHECK(!bStarted && Server.Port() == 0);
-			CHECK(Has(Err, "the server does not start: ") && Has(Err, Why));
+			CHECK(Has(ErrorText, "the server does not start: ") && Has(ErrorText, Why));
 		}
-		std::string Err;
+		std::string ErrorText;
 		Server::FServer Server;
-		CHECK(Server.Start("127.0.0.1", 0, Err) && Server.Port() > 0);
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText) && Server.Port() > 0);
 		Server.Stop();
 	});
 	Run("passwords: at most four Argon2id runs go at once, the others wait (ROADMAP problem 1)", []
@@ -72,6 +85,11 @@ static void CryptoTests()
 		CHECK(Crypto::CheckPassword("correct horse", Kept(64 * 1024), bReplace) && bReplace);
 		CHECK(!Crypto::CheckPassword("correct horse", Kept(64 * 1024 + 8), bReplace));
 		CHECK(!Crypto::CheckPassword("correct horse", Kept(64 * 1024, ",x=1"), bReplace)); // nor one whose costs are named otherwise
+		// Many passes over little memory are fine; all in all no more than four times what a new password costs.
+		const auto Costing = [&Salt](uint32_t MemoryKiB, uint32_t Passes)
+		{ return "$argon2id$v=19$m=" + std::to_string(MemoryKiB) + ",t=" + std::to_string(Passes) + ",p=1$" + Crypto::ToBase64(Salt, Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Crypto::Argon2id("correct horse", Salt, Passes, MemoryKiB, 1, {}, {}, 32), Crypto::EBase64::Plain); };
+		CHECK(Crypto::CheckPassword("correct horse", Costing(8 * 1024, 64), bReplace));
+		CHECK(!Crypto::CheckPassword("correct horse", Costing(8 * 1024 + 8, 64), bReplace));
 	});
 	Run("passwords: a kept password checks, a wrong one does not, and no two are kept alike", []
 	{
@@ -107,6 +125,10 @@ static void CryptoTests()
 		CHECK_EQ(Crypto::ToBase64(Bytes, Crypto::EBase64::Passlib), std::string("./8AAf4"));
 		CHECK(!Crypto::FromBase64("./8AAf4", Crypto::EBase64::Standard, Back));
 		CHECK(!Crypto::FromBase64("+/8AAf4", Crypto::EBase64::Passlib, Back));
+		for (const char* One : {"-/8AAf4=", "+_8AAf4="}) // the signs of both at once are neither
+		{
+			CHECK(!Crypto::FromBase64(One, Crypto::EBase64::Standard, Back) && !Crypto::FromBase64(One, Crypto::EBase64::Url, Back));
+		}
 		CHECK(!Crypto::FromBase64("+/8AAf4=", Crypto::EBase64::Passlib, Back));
 		CHECK(!Crypto::FromBase64("AA=A", Crypto::EBase64::Standard, Back));
 		// Read through OpenSSL, which would let some other characters pass as line ends: none does here.
@@ -136,6 +158,24 @@ static void CryptoTests()
 		{
 			CHECK(!Crypto::CheckPassword("anything", Bad, bReplace));
 		}
+		// Nor when the password is the right one: only the shape is wrong, or the salt or the result too short or too long.
+		const auto Kept = [](size_t SaltBytes, size_t HashBytes, const std::string& More = "")
+		{
+			const std::string Salt(SaltBytes, 's');
+			return "$argon2id$v=19$m=64,t=1,p=1" + More + "$" + Crypto::ToBase64(Salt, Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Crypto::Argon2id("right", SaltBytes < 8 ? std::string(8, 's') : Salt, 1, 64, 1, {}, {}, HashBytes), Crypto::EBase64::Plain);
+		};
+		CHECK(Crypto::CheckPassword("right", Kept(8, 16), bReplace) && bReplace);
+		CHECK(Crypto::CheckPassword("right", Kept(16, 64), bReplace));
+		for (const std::string& Bad : {Kept(8, 15), Kept(8, 65), Kept(7, 32), Kept(8, 32, ",x=4")})
+		{
+			CHECK(!Crypto::CheckPassword("right", Bad, bReplace));
+		}
+		const std::string Rest = "$" + Crypto::ToBase64("saltsalt", Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(std::string(32, 'h'), Crypto::EBase64::Plain);
+		CHECK(!Crypto::CheckPassword("right", "$argon2id$v=19$m=15,t=1,p=2" + Rest, bReplace)); // less memory than its lanes take
+		const std::string Least = Crypto::Argon2id("right", "saltsalt", 1, 16, 2, {}, {}, 32);  // and the least they can do with
+		CHECK(Crypto::CheckPassword("right", "$argon2id$v=19$m=16,t=1,p=2$" + Crypto::ToBase64("saltsalt", Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Least, Crypto::EBase64::Plain), bReplace));
+		const std::string Most = Crypto::Argon2id("right", "saltsalt", 8, 65536, 1, {}, {}, 32); // as much work as is done at all
+		CHECK(Crypto::CheckPassword("right", "$argon2id$v=19$m=65536,t=8,p=1$" + Crypto::ToBase64("saltsalt", Crypto::EBase64::Plain) + "$" + Crypto::ToBase64(Most, Crypto::EBase64::Plain), bReplace));
 	});
 }
 

@@ -98,11 +98,11 @@ test('a place on the clock and back, also over the night a clock is set', () => 
 })
 
 const FIELDS = {
-  name: { name: 'name', type: 'char', searchable: true },
+  name: { name: 'name', type: 'char', searchable: true, sortable: true },
   stage_id: { name: 'stage_id', type: 'many2one', model: 'stage' },
   state: { name: 'state', type: 'selection', selection: [{ value: 'a', label: 'In Progress' }, { value: 'z', label: 'Done' }] },
   color: { name: 'color', type: 'integer' },
-  day: { name: 'day', type: 'date', searchable: true },
+  day: { name: 'day', type: 'date', searchable: true, sortable: true },
 }
 
 test('a board takes its parts from the view', () => {

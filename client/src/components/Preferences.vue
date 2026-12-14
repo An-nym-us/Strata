@@ -29,6 +29,6 @@ export default {
 
 <template>
 <div v-if="problem" class="empty"><p class="empty-title">{{ problem }}</p></div>
-<div v-else-if="!screens" class="empty">{{ t('Loading...') }}</div>
+<div v-else-if="!screens" class="empty">{{ t('Cooking...') }}</div>
 <settings-view v-else :key="session.lang" model="res.users.settings" :screens="screens" :title="t('Preferences')"></settings-view>
 </template>

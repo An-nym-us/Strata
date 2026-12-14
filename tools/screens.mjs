@@ -8,8 +8,8 @@
 // shown is tried (list, board, calendar, Gantt, chart, pivot) with each scale or shape it offers; in the
 // list every filter and grouping is tried, the first record and a new one open, every tab is shown. A script
 // error, an answer of the server that is a refusal, or a screen that says something went wrong, fails it.
-// Besides that, what a person does most is done once by hand, as it were: log in, choose a password,
-// make a contact, save it, change it, find it again after a reload.
+// Besides that, what a person does most is done once by hand, as it were: log in and choose a password
+// here, the other ways to log in in tools/login-journeys.mjs, the rest in tools/journeys.mjs.
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -17,6 +17,9 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { actionsOf, journeys, ordinaryJourneys, turnOnCompanies } from './journeys.mjs'
+import { loginJourney } from './login-journeys.mjs'
 
 const root = join(fileURLToPath(import.meta.url), '..', '..')
 const built = process.argv[2]
@@ -60,7 +63,7 @@ const freePort = () =>
 
 // ---- the server, and the users who walk ----
 const port = await freePort()
-const site = `http://127.0.0.1:${port}`
+const site = `http://localhost:${port}` // by name: passkeys are made for names only
 const secret = () => randomBytes(12).toString('hex') // made for this run, kept nowhere
 const server = spawn(join(built, process.platform === 'win32' ? 'strata.exe' : 'strata'), ['serve', join(built, 'apps'), '--install', 'contacts,sale,loyalty,project_demo', '--client', join(root, 'client', 'dist'), '--port', String(port)], { cwd: built, stdio: 'ignore' })
 running.push(server)
@@ -147,12 +150,20 @@ async function newPage(chrome, name) {
   }
   // Until the screen is drawn and no answer is awaited, twice in a row: one answer can ask for the next.
   const settle = async () => {
-    const still = () => run(`!!document.querySelector('#app')?.children.length && !document.querySelector('.bar-progress') && ![...document.querySelectorAll('.empty')].some((one) => /^Loading/.test(one.textContent.trim()))`)
+    const still = () => run(`!!document.querySelector('#app')?.children.length && !document.querySelector('.bar-progress') && ![...document.querySelectorAll('.empty')].some((one) => /^Cooking/.test(one.textContent.trim()))`)
     await until(`${page.where} to be drawn`, async () => (await still()) && (await wait(40), await still()))
   }
   const count = (selector) => run(`document.querySelectorAll(${JSON.stringify(selector)}).length`)
   const click = async (selector, at = 0) => {
     await run(`document.querySelectorAll(${JSON.stringify(selector)})[${at}].click()`)
+    await settle()
+  }
+  // A key pressed where the cursor is, as the keyboard does it.
+  const press = async (key) => {
+    const code = { Enter: 13, Tab: 9, Escape: 27 }[key]
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, ...(key === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) })
+    }
     await settle()
   }
   const type = (selector, text) =>
@@ -182,7 +193,7 @@ async function newPage(chrome, name) {
     await wait(200)
     await settle()
   }
-  return Object.assign(page, { send, run, settle, count, click, type, look, go, reload, wrong })
+  return Object.assign(page, { send, run, settle, count, click, press, type, look, go, reload, wrong })
 }
 
 // Logs in on the screen itself.
@@ -195,10 +206,6 @@ async function logIn(page, login, password) {
   await page.type('input[name=password]', password)
   await page.click('.entry-go')
 }
-
-// Every action the user's menus open, with the names on the way there.
-const actionsOf = (menus, way = []) =>
-  menus.flatMap((menu) => [...(menu.action ? [{ id: menu.action.id ?? menu.action, way: [...way, menu.name].join(' / ') }] : []), ...actionsOf(menu.children, [...way, menu.name])])
 
 // A settings screen: each app's page of it.
 async function settingsPage(page) {
@@ -281,6 +288,11 @@ async function walk(page, menus) {
       }
       page.where = `${action.way}, ${what}`
       await page.click(button)
+      if (await page.count('.row-editing')) { // a list that is typed in where it stands
+        await page.look()
+        await page.click('.row-acts .btn:not(.primary)')
+        continue
+      }
       await page.look('.form-body')
       for (let at = 0; at < (await page.count('.tabs .tab')); at += 1) {
         page.where = `${action.way}, ${what}, tab ${at + 1}`
@@ -288,67 +300,6 @@ async function walk(page, menus) {
         await page.look('.tab-page')
       }
     }
-  }
-}
-
-// What a person does most, and what must not be lost: a contact is made, changed and found again.
-async function makeContact(page, menus) {
-  const action = actionsOf(menus).find((one) => /contacts/i.test(one.way))
-  page.where = 'making a contact'
-  const named = `Screen walk ${page.name}`
-  const name = '.form-body input[type=text].f-input'
-  await page.go(`/a/${action.id}`)
-  await page.click('.list-page .cp-left .btn.primary')
-  await page.type(name, named)
-  await until('Save', () => page.count('.form-page .cp-left .btn.primary'))
-  await page.click('.form-page .cp-left .btn.primary')
-  await page.look('.saved-tick')
-  await page.type(name, `${named}, changed`)
-  await until('Save', () => page.run(`[...document.querySelectorAll('.unsaved')].length`))
-  await page.click('.form-page .cp-left .btn.primary')
-  await page.reload()
-  const kept = await page.run(`document.querySelector(${JSON.stringify(name)}).value`)
-  if (kept !== `${named}, changed`) {
-    page.wrong(`"${named}, changed" was saved, and after a reload the form says "${kept}"`)
-  }
-  await page.go(`/a/${action.id}`)
-  if (!(await page.run(`document.querySelector('.sheet-table').textContent.includes(${JSON.stringify(`${named}, changed`)})`))) {
-    page.wrong('the contact is not in the list')
-  }
-}
-
-// Several companies and branches are switched on by hand, on the Settings screen; a company with a
-// branch is made, and the picker in the bar is used. Whoever walks after this sees what that shows.
-async function turnOnCompanies(page, menus, boss) {
-  page.where = 'the switches for companies'
-  await page.go(`/a/${actionsOf(menus).find((one) => /General Settings/.test(one.way)).id}`)
-  for (const named of ['Multi-company', 'Branches']) {
-    const at = await page.run(`[...document.querySelectorAll('.setting')].filter((one) => one.offsetParent).findIndex((one) => one.querySelector('.setting-label')?.textContent.trim().startsWith('${named}'))`)
-    if (at < 0) {
-      page.wrong(`there is no switch "${named}"`)
-      return
-    }
-    await page.run(`[...document.querySelectorAll('.setting')].filter((one) => one.offsetParent)[${at}].querySelector('input[type=checkbox]').click()`)
-    await page.settle()
-  }
-  await page.click('.settings-page .cp-left .btn.primary')
-  await page.look('.saved-tick')
-  const own = (await ask(boss, '/session')).company_id
-  const { records } = await ask(boss, '/models/res.company/search', { fields: ['currency_id'] })
-  const parent = (await ask(boss, '/models/res.company/create', { values: { name: 'Walked', currency_id: records[0].currency_id[0] ?? records[0].currency_id } })).id
-  const branch = (await ask(boss, '/models/res.company/create', { values: { name: 'Walked North', parent_id: parent } })).id
-  await page.reload()
-  page.where = 'the company picker'
-  await page.look('.company-row')
-  const ticks = `[...document.querySelectorAll('.company-row input')].filter((one) => one.checked).length`
-  const before = await page.run(ticks)
-  const row = await page.run(`[...document.querySelectorAll('.company-row')].findIndex((one) => one.textContent.includes('Walked'))`)
-  await page.run(`document.querySelectorAll('.company-row')[${row}].querySelector('input').click()`)
-  await until('the picker', async () => (await page.run(ticks)) !== before)
-  await page.settle()
-  const working = (await page.run(`fetch('/api/session').then((answer) => answer.json())`)).allowed_company_ids
-  if (![own, parent, branch].every((id) => working.includes(id))) {
-    page.wrong(`ticking a company did not take its branch along: ${working}`)
   }
 }
 
@@ -395,21 +346,28 @@ try {
     await ask(who, '/session/password', { new: chosen })
     const page = await newPage(chrome, role.full_name)
     await logIn(page, login, chosen)
-    people.push({ name: role.full_name, page, who })
+    people.push({ name: role.full_name, page, who, login, chosen })
   }
   for (const { page, who } of people) {
     const { menus } = { menus: await ask(who, '/menus') }
     if (page === admin) {
-      await makeContact(page, menus)
+      for (const journey of journeys) {
+        await journey({ page, menus, boss: who, ask, until, wait })
+      }
     } else {
       await page.reload() // what was switched on since they logged in
+      for (const journey of /^Project . User/.test(page.name) ? ordinaryJourneys : []) {
+        await journey({ page, menus, boss: who, ask, until, wait })
+      }
     }
     await walk(page, menus)
     if (page === admin) {
-      await turnOnCompanies(page, menus, boss)
+      await turnOnCompanies({ page, menus, boss: who, ask, until, wait })
       await walk(page, menus) // again, with all that the switches show
     }
   }
+  const last = people.at(-1)
+  await loginJourney({ page: last.page, login: last.login, password: last.chosen, until })
   if (visited < 40) {
     problems.push(`only ${visited} screens were seen: the walk does not get around`)
   }

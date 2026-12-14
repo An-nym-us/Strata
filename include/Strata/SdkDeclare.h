@@ -10,11 +10,22 @@ namespace Strata
 
 	// ---- declaring fields ------------------------------------------------------
 
+	// Names as one text with commas between them, the way the host takes a list of names.
+	inline std::string InOneText(std::initializer_list<std::string_view> Names)
+	{
+		std::string All;
+		for (const std::string_view Name : Names)
+		{
+			All.append(All.empty() ? "" : ",").append(Name);
+		}
+		return All;
+	}
+
 	class FFieldSpec
 	{
 	public:
 		uint32_t Type;
-		std::vector<std::pair<std::string, FValue>> Attrs;
+		std::vector<std::pair<std::string, FValue>> Attributes;
 		std::deque<std::string> Owned;
 
 		explicit FFieldSpec(uint32_t Kind)
@@ -31,7 +42,7 @@ namespace Strata
 				Owned.emplace_back(Value.Raw.u.s, Value.Raw.len);
 				Value = FValue(std::string_view(Owned.back()));
 			}
-			Attrs.emplace_back(std::string(Key), Value);
+			Attributes.emplace_back(std::string(Key), Value);
 			return *this;
 		}
 		FFieldSpec& Required(bool bOn = true)
@@ -82,6 +93,12 @@ namespace Strata
 		{
 			return Attr("index", FValue(bOn));
 		}
+		// Asks the database for an index that finds any part of the text ("ada" in "Canada"), for a field people type
+		// in the search box of tables that grow long. Odoo: index='trigram'.
+		FFieldSpec& TextIndex(bool bOn = true)
+		{
+			return Attr("text_index", FValue(bOn));
+		}
 		// Whether duplicating a record carries the field over (it does unless told otherwise).
 		FFieldSpec& Copy(bool bOn = true)
 		{
@@ -117,25 +134,28 @@ namespace Strata
 		{
 			return Attr("inverse_method", FValue(Method));
 		}
+		// For a computed field that is not stored: the method that says what to look for when someone
+		// searches on it (Odoo's search=). It gets the comparison (an st_op) and the value asked for, as
+		// (int64_t, FValue), and gives conditions on other fields: return Self.Env().Hold(FDomain{...}).
+		FFieldSpec& Search(std::string_view Method)
+		{
+			return Attr("search_method", FValue(Method));
+		}
 		// For a computed field that is not stored: context values it is worked out
 		// from, so it is worked out again when one of them changes.
 		FFieldSpec& DependsContext(std::initializer_list<std::string_view> Keys)
 		{
-			std::string All;
-			for (std::string_view Key : Keys)
-			{
-				All.append(All.empty() ? "" : ",").append(Key);
-			}
-			return Attr("depends_context", FValue(All));
+			return Attr("depends_context", FValue(InOneText(Keys)));
+		}
+		// What the field was called in older versions of its app, the latest name first: an upgrade moves the
+		// values kept under that name to this one. The field has to be of the same type as it was then.
+		FFieldSpec& RenamedFrom(std::initializer_list<std::string_view> Names)
+		{
+			return Attr("renamed_from", FValue(InOneText(Names)));
 		}
 		FFieldSpec& Depends(std::initializer_list<std::string_view> Paths)
 		{
-			std::string All;
-			for (std::string_view Path : Paths)
-			{
-				All.append(All.empty() ? "" : ",").append(Path);
-			}
-			return Attr("depends", FValue(All));
+			return Attr("depends", FValue(InOneText(Paths)));
 		}
 		// A password, a key or a token's hash: never sent to a client, searched, ordered, grouped
 		// or written from outside, an administrator's request included. Code still reads and writes it.
@@ -240,13 +260,13 @@ namespace Strata
 		static std::string Encode(std::initializer_list<std::pair<std::string_view, std::string_view>> Items)
 		{
 			std::string Text;
-			for (const auto& Kv : Items)
+			for (const auto& NameAndValue : Items)
 			{
 				if (!Text.empty())
 				{
 					Text += '\n';
 				}
-				Text.append(Kv.first).append("=").append(Kv.second);
+				Text.append(NameAndValue.first).append("=").append(NameAndValue.second);
 			}
 			return Text;
 		}
@@ -311,6 +331,15 @@ namespace Strata
 		Spec.Selection(Items);
 		return Spec;
 	}
+	// A link to one record of any of these models, each with the words a screen shows for it:
+	// Reference({{"res.partner", "Contact"}, {"sale.order", "Order"}}). Kept as "res.partner,5".
+	inline FFieldSpec Reference(std::initializer_list<std::pair<std::string_view, std::string_view>> Models)
+	{
+		FFieldSpec Spec(ST_F_REFERENCE);
+		Spec.Selection(Models);
+		Spec.Attr("reference", FValue(true)); // FieldsWith("reference") names them
+		return Spec;
+	}
 	// The records of `Comodel` whose many2one field `Inverse` points at this record.
 	inline FFieldSpec One2many(std::string_view Comodel, std::string_view Inverse = {})
 	{
@@ -350,29 +379,41 @@ namespace Strata
 
 	class FModelBuilder
 	{
-		st_modeldef* Def;
+		st_modeldef* Definition;
+
+		// Has `Method` run for one of the reasons of st_constraint when `Fields` change.
+		FModelBuilder& Watch(st_constraint Reason, std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			std::vector<st_name> Names;
+			for (std::string_view Field : Fields)
+			{
+				Names.push_back(Detail::MakePermanentName(Field));
+			}
+			GApi->def_constraint(Definition, Reason, Detail::MakePermanentName(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
+			return *this;
+		}
 
 	public:
 		explicit FModelBuilder(st_modeldef* ModelDef)
-			: Def(ModelDef)
+			: Definition(ModelDef)
 		{
 		}
 
 		// Take another model's fields and methods (a mixin, or a copy under a new name).
 		FModelBuilder& Inherit(std::string_view Parent)
 		{
-			GApi->def_inherit(Def, Detail::MakePermanentName(Parent));
+			GApi->def_inherit(Definition, Detail::MakePermanentName(Parent));
 			return *this;
 		}
 		// Store part of each record in a parent model, reached through a link field.
 		FModelBuilder& Delegate(std::string_view Parent, std::string_view LinkField)
 		{
-			GApi->def_delegate(Def, Detail::MakePermanentName(Parent), Detail::MakePermanentName(LinkField));
+			GApi->def_delegate(Definition, Detail::MakePermanentName(Parent), Detail::MakePermanentName(LinkField));
 			return *this;
 		}
 		FModelBuilder& Attr(std::string_view Key, const FValue& Value)
 		{
-			GApi->def_attr(Def, Detail::MakePermanentName(Key), Value.Raw);
+			GApi->def_attr(Definition, Detail::MakePermanentName(Key), Value.Raw);
 			return *this;
 		}
 		FModelBuilder& Description(std::string_view Text)
@@ -410,7 +451,7 @@ namespace Strata
 			{
 				Names.push_back(Detail::MakePermanentName(Field));
 			}
-			GApi->def_constraint(Def, ST_C_UNIQUE, Detail::MakePermanentName(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
+			GApi->def_constraint(Definition, ST_C_UNIQUE, Detail::MakePermanentName(Name), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, Message.data(), Message.size());
 			return *this;
 		}
 		// Every record must meet these conditions (on its own fields). The database keeps the rule.
@@ -419,25 +460,22 @@ namespace Strata
 		// `Fields` is written; it throws to refuse the change.
 		FModelBuilder& Constrains(std::string_view Method, std::initializer_list<std::string_view> Fields)
 		{
-			std::vector<st_name> Names;
-			for (std::string_view Field : Fields)
-			{
-				Names.push_back(Detail::MakePermanentName(Field));
-			}
-			GApi->def_constraint(Def, ST_C_METHOD, Detail::MakePermanentName(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
-			return *this;
+			return Watch(ST_C_METHOD, Method, Fields);
 		}
 		// Runs `Method` (it takes and returns nothing) on the record a form is
 		// showing when the user changes one of `Fields`, before anything is saved.
 		FModelBuilder& Onchange(std::string_view Method, std::initializer_list<std::string_view> Fields)
 		{
-			std::vector<st_name> Names;
-			for (std::string_view Field : Fields)
-			{
-				Names.push_back(Detail::MakePermanentName(Field));
-			}
-			GApi->def_constraint(Def, ST_C_ONCHANGE, Detail::MakePermanentName(Method), Names.data(), static_cast<uint32_t>(Names.size()), nullptr, "", 0);
-			return *this;
+			return Watch(ST_C_ONCHANGE, Method, Fields);
+		}
+		// Tells `Method` (it takes and returns nothing) of every record on which one of `Fields` has changed,
+		// whoever changed it and however: by a write, a create (the values were empty before) or a compute
+		// method. It runs once for all of them, at the latest before the next search or commit, and can
+		// read what a field was with Before("field"). A value that ends up as it was is no change.
+		// "@tracking" among the fields stands for every worked-out, stored field declared with that attribute.
+		FModelBuilder& AfterChange(std::string_view Method, std::initializer_list<std::string_view> Fields)
+		{
+			return Watch(ST_C_CHANGED, Method, Fields);
 		}
 		// A record rule of this model (Odoo's ir.rule), kept as "<app>.<Key>": the records of the
 		// model that meet `Domain` are the ones it lets through, for the operations in `Perms`.
@@ -449,7 +487,7 @@ namespace Strata
 		// them and from every role built on it.
 		FModelBuilder& RuleOn(std::string_view Key, std::string_view Role, st_rule_mode Mode = ST_RULE_ALLOW)
 		{
-			GApi->def_rule_on(Def, Detail::MakePermanentName(Key), Detail::MakePermanentName(Role), Mode);
+			GApi->def_rule_on(Definition, Detail::MakePermanentName(Key), Detail::MakePermanentName(Role), Mode);
 			return *this;
 		}
 		// Each of its records is about one field of the record it belongs to, named in `Field` (a
@@ -472,72 +510,72 @@ namespace Strata
 		FModelBuilder& Field(std::string_view Name, const FFieldSpec& Spec)
 		{
 			st_name NameId = Detail::MakePermanentName(Name);
-			GApi->def_field(Def, NameId, Spec.Type);
-			for (const auto& Kv : Spec.Attrs)
+			GApi->def_field(Definition, NameId, Spec.Type);
+			for (const auto& NameAndValue : Spec.Attributes)
 			{
-				GApi->def_field_attr(Def, NameId, Detail::MakePermanentName(Kv.first), Kv.second.Raw);
+				GApi->def_field_attr(Definition, NameId, Detail::MakePermanentName(NameAndValue.first), NameAndValue.second.Raw);
 			}
 			return *this;
 		}
 
 		// Implement or override a method. `Field` must be a stateless callable taking
 		// (TCall<R(A...)>& Self, A...); Self.Super(...) runs the next implementation.
-		template <class R, class... A, class F>
-		FModelBuilder& Method(const TMethod<R(A...)>& Key, F)
+		template <class ResultType, class... ArgumentTypes, class F>
+		FModelBuilder& Method(const TMethod<ResultType(ArgumentTypes...)>& Key, F)
 		{
 			static_assert(std::is_default_constructible_v<F>, "method implementations must be stateless (no captures)");
 			if (!Key.Id)
 			{
 				throw FError(std::string("method key '") + Key.Text + "' is not bound");
 			}
-			GApi->def_method(Def, Key.Id, reinterpret_cast<void*>(&Detail::TTramp<F, R, A...>::Fn), &Detail::TThunk<R, A...>::Fn);
+			GApi->def_method(Definition, Key.Id, reinterpret_cast<void*>(&Detail::TTramp<F, ResultType, ArgumentTypes...>::FunctionPointer), &Detail::TThunk<ResultType, ArgumentTypes...>::FunctionPointer);
 			return *this;
 		}
 	};
 
 	class FApp
 	{
-		st_appdef* Def;
+		st_appdef* Definition;
 
 	public:
 		explicit FApp(st_appdef* AppDef)
-			: Def(AppDef)
+			: Definition(AppDef)
 		{
 		}
 
 		FModelBuilder Model(std::string_view Name)
 		{
-			return FModelBuilder(GApi->def_model(Def, Detail::MakePermanentName(Name), 0));
+			return FModelBuilder(GApi->def_model(Definition, Detail::MakePermanentName(Name), 0));
 		}
 		FModelBuilder Extend(std::string_view Name)
 		{
-			return FModelBuilder(GApi->def_model(Def, Detail::MakePermanentName(Name), 1));
+			return FModelBuilder(GApi->def_model(Definition, Detail::MakePermanentName(Name), 1));
 		}
 
 		// A service object the host creates on demand, one per scope.
-		template <class S>
+		template <class ServiceType>
 		FApp& Service(std::string_view Name, st_scope Scope = ST_SCOPE_DATABASE)
 		{
-			GApi->def_service(Def, Detail::MakePermanentName(Name), Scope, &Detail::TServiceTramp<S>::Make, &Detail::TServiceTramp<S>::Free);
+			GApi->def_service(Definition, Detail::MakePermanentName(Name), Scope, &Detail::TServiceTramp<ServiceType>::Make, &Detail::TServiceTramp<ServiceType>::Free);
 			return *this;
 		}
 		template <class F>
 		FApp& OnInstall(F)
 		{
-			GApi->def_hook(Def, ST_HOOK_INSTALL, &Detail::THookTramp<F>::Fn);
+			GApi->def_hook(Definition, ST_HOOK_INSTALL, &Detail::THookTramp<F>::FunctionPointer);
 			return *this;
 		}
 		template <class F>
 		FApp& OnUninstall(F)
 		{
-			GApi->def_hook(Def, ST_HOOK_UNINSTALL, &Detail::THookTramp<F>::Fn);
+			GApi->def_hook(Definition, ST_HOOK_UNINSTALL, &Detail::THookTramp<F>::FunctionPointer);
 			return *this;
 		}
 		// Handler(FEnv Env, const FValue* Args, uint32_t ArgCount), called while this app is installed.
 		template <class F>
 		FApp& Subscribe(std::string_view Event, F)
 		{
-			GApi->def_subscribe(Def, Detail::MakePermanentName(Event), &Detail::TEventTramp<F>::Fn, nullptr);
+			GApi->def_subscribe(Definition, Detail::MakePermanentName(Event), &Detail::TEventTramp<F>::FunctionPointer, nullptr);
 			return *this;
 		}
 		// A step that runs once when a database that has this app at an older version
@@ -546,7 +584,7 @@ namespace Strata
 		template <class F>
 		FApp& Migrate(std::string_view Version, F)
 		{
-			GApi->def_migration(Def, Version.data(), Version.size(), &Detail::THookTramp<F>::Fn);
+			GApi->def_migration(Definition, Version.data(), Version.size(), &Detail::THookTramp<F>::FunctionPointer);
 			return *this;
 		}
 		// A file of records to load when the app is installed or upgraded. The build
@@ -554,17 +592,17 @@ namespace Strata
 		// the host gives the text itself. `Bytes` must outlive the app.
 		FApp& Data(std::string_view Name, std::string_view Bytes)
 		{
-			GApi->def_data(Def, Name.data(), Name.size(), Bytes.data(), Bytes.size());
+			GApi->def_data(Definition, Name.data(), Name.size(), Bytes.data(), Bytes.size());
 			return *this;
 		}
 		// One language's texts, as a .po file. The build does this for i18n/*.po.
 		FApp& Texts(std::string_view Lang, std::string_view Bytes)
 		{
-			GApi->def_texts(Def, Lang.data(), Lang.size(), Bytes.data(), Bytes.size());
+			GApi->def_texts(Definition, Lang.data(), Lang.size(), Bytes.data(), Bytes.size());
 			return *this;
 		}
 		// Model classes (see Model.h): App.Register<FSaleOrder, FSaleOrderLine>();
-		template <class... M>
+		template <class... ModelType>
 		FApp& Register();
 	};
 
@@ -574,7 +612,7 @@ namespace Strata
 		template <auto DefineFn>
 		struct TDefineTramp
 		{
-			static int STRATA_CALL Fn(const st_host_api* Api, st_appdef* AppDef) noexcept
+			static int STRATA_CALL FunctionPointer(const st_host_api* Api, st_appdef* AppDef) noexcept
 			{
 				GApi = Api;
 				try
@@ -615,29 +653,29 @@ namespace Strata
 	inline FModelBuilder& FModelBuilder::Check(std::string_view Name, const FDomain& MustHold, std::string_view Message)
 	{
 		const st_domain Raw = MustHold.Raw();
-		GApi->def_constraint(Def, ST_C_CHECK, Detail::MakePermanentName(Name), nullptr, 0, &Raw, Message.data(), Message.size());
+		GApi->def_constraint(Definition, ST_C_CHECK, Detail::MakePermanentName(Name), nullptr, 0, &Raw, Message.data(), Message.size());
 		return *this;
 	}
 	inline FModelBuilder& FModelBuilder::Rule(std::string_view Key, const FLocText& Sentence, const FDomain& Domain, EPerm Perms, bool bGlobal)
 	{
 		const st_domain Raw = Domain.Raw();
 		const std::string TextKey = std::string(Sentence.GetNamespace()) + "," + Sentence.GetKey();
-		GApi->def_rule(Def, Detail::MakePermanentName(Key), Detail::MakePermanentName(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
-		               bGlobal ? ST_RULE_GLOBAL : 0);
+		GApi->def_rule(Definition, Detail::MakePermanentName(Key), Detail::MakePermanentName(TextKey), Sentence.GetSource(), std::strlen(Sentence.GetSource()), &Raw, static_cast<uint32_t>(Perms),
+		               bGlobal ? uint32_t{ST_RULE_GLOBAL} : 0u);
 		return *this;
 	}
 
 } // namespace Strata
 
 // An app compiled into the host executable. `Ident` becomes its entry function.
-#define STRATA_STATIC_APP(Ident, Name, Version, Depends)                                      \
-	static void Ident##Define(::Strata::FApp& App);                                           \
-	static const st_app_info* STRATA_CALL Ident()                                             \
-	{                                                                                         \
-		static const st_app_info Info = ::Strata::Detail::MakeInfo(                           \
-			Name, Version, Depends, "", &::Strata::Detail::TDefineTramp<&Ident##Define>::Fn); \
-		return &Info;                                                                         \
-	}                                                                                         \
+#define STRATA_STATIC_APP(Ident, Name, Version, Depends)                                                   \
+	static void Ident##Define(::Strata::FApp& App);                                                        \
+	static const st_app_info* STRATA_CALL Ident()                                                          \
+	{                                                                                                      \
+		static const st_app_info Info = ::Strata::Detail::MakeInfo(                                        \
+			Name, Version, Depends, "", &::Strata::Detail::TDefineTramp<&Ident##Define>::FunctionPointer); \
+		return &Info;                                                                                      \
+	}                                                                                                      \
 	static void Ident##Define([[maybe_unused]] ::Strata::FApp& App)
 
 // An app built as its own library. Name, version and dependencies come from
@@ -655,7 +693,7 @@ namespace Strata
 	{                                                                                    \
 		static const st_app_info Info = ::Strata::Detail::MakeInfo(                      \
 			STRATA_APP_NAME, STRATA_APP_VERSION, STRATA_APP_DEPENDS, STRATA_APP_SUMMARY, \
-			&::Strata::Detail::TDefineTramp<&StrataDefineAll>::Fn);                      \
+			&::Strata::Detail::TDefineTramp<&StrataDefineAll>::FunctionPointer);         \
 		return &Info;                                                                    \
 	}                                                                                    \
 	static void StrataDefineApp([[maybe_unused]] ::Strata::FApp& App)

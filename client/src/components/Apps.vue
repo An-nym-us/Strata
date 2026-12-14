@@ -85,11 +85,11 @@ export default {
     <div class="cp-search"><input v-model="typed" v-focus class="f-input" type="search" :placeholder="t('Search...')" :aria-label="t('Search...')"></div>
     <div class="cp-right"><span class="kinds" role="radiogroup" :aria-label="t('Show')"><button v-for="one in parts" :key="one.key" class="kind word" :class="{ on: part === one.key }" type="button" role="radio" :aria-checked="part === one.key" @click="part = one.key">{{ one.label }} <span class="muted">{{ one.count }}</span></button></span></div>
   </div>
-  <div v-if="!apps" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!apps" class="empty">{{ t('Cooking...') }}</div>
   <transition-group v-else tag="div" name="sorted" class="apps-grid" appear>
     <article v-for="(app, at) in shown" :key="`${app.name} ${app.state}`" class="app-card" :class="{ busy: busy.name === app.name, done: done === app.name, refused: app.state === 'refused' }" :style="{ '--i': staggerOf(at), '--own': colorOf(titleOf(app.name)) }" :aria-busy="busy.name === app.name">
       <header>
-        <span class="app-icon" aria-hidden="true">{{ titleOf(app.name).slice(0, 1) }}</span>
+        <app-icon class="app-icon" :icon="app.icon" :name="titleOf(app.name)"></app-icon>
         <div class="app-names"><h2>{{ titleOf(app.name) }}</h2><span class="muted">{{ app.name }} {{ app.version }}</span></div>
         <span class="app-state" :class="app.state">{{ t(STATES[app.state]) }}</span>
       </header>

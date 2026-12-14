@@ -154,27 +154,31 @@ namespace Strata
 	class FRecordset
 	{
 		st_env* EnvPtr = nullptr;
-		st_rs Rs{};
+		st_rs RawRecords{};
 
 		void NeedOne() const
 		{
-			if (!Rs.cache || Rs.n == 0)
+			if (!RawRecords.cache || RawRecords.n == 0)
 			{
 				throw FError("expected a record, got an empty recordset");
+			}
+			if (RawRecords.n != 1)
+			{
+				throw FError("expected one record of '" + Model() + "', got " + std::to_string(RawRecords.n)); // Odoo's "Expected singleton"
 			}
 		}
 		const st_field_slot* Slot(st_name Name, const char* Text) const
 		{
-			const st_field_slot* Fs = st_find_slot(Rs.cache->model, Name);
-			if (!Fs)
+			const st_field_slot* FieldSlot = st_find_slot(RawRecords.cache->model, Name);
+			if (!FieldSlot)
 			{
-				throw FError("model '" + Detail::NameStr(Rs.cache->model->name) + "' has no field '" + Text + "'");
+				throw FError("model '" + Detail::NameStr(RawRecords.cache->model->name) + "' has no field '" + Text + "'");
 			}
-			return Fs;
+			return FieldSlot;
 		}
-		FRecordset Related(const st_field_slot* Fs) const
+		FRecordset Related(const st_field_slot* FieldSlot) const
 		{
-			st_rs Result = GApi->rel_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot);
+			st_rs Result = GApi->rel_get(EnvPtr, RawRecords.cache, RawRecords.rows[0], FieldSlot->slot);
 			if (Detail::Failed(EnvPtr))
 			{
 				Detail::Raise(EnvPtr);
@@ -185,26 +189,26 @@ namespace Strata
 	public:
 		FRecordset() = default;
 		FRecordset(st_env* InEnv, st_rs InRs)
-			: EnvPtr(InEnv), Rs(InRs)
+			: EnvPtr(InEnv), RawRecords(InRs)
 		{
 		}
 
 		uint32_t Num() const
 		{
-			return Rs.n;
+			return RawRecords.n;
 		}
 		bool IsEmpty() const
 		{
-			return Rs.n == 0;
+			return RawRecords.n == 0;
 		}
 		st_id Id(uint32_t Index = 0) const
 		{
-			return Index < Rs.n ? Rs.cache->ids[Rs.rows[Index]] : 0;
+			return Index < RawRecords.n ? RawRecords.cache->ids[RawRecords.rows[Index]] : 0;
 		}
 		std::vector<st_id> Ids() const
 		{
-			std::vector<st_id> Out(Rs.n);
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			std::vector<st_id> Out(RawRecords.n);
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				Out[Index] = Id(Index);
 			}
@@ -212,11 +216,11 @@ namespace Strata
 		}
 		FRecordset operator[](uint32_t Index) const
 		{
-			return FRecordset(EnvPtr, st_rs{Rs.cache, Rs.rows + Index, 1, 0});
+			return FRecordset(EnvPtr, st_rs{RawRecords.cache, RawRecords.rows + Index, 1, 0});
 		}
 		std::string Model() const
 		{
-			return Detail::NameStr(Rs.cache->model->name);
+			return Detail::NameStr(RawRecords.cache->model->name);
 		}
 
 		struct FIterator
@@ -243,27 +247,28 @@ namespace Strata
 		}
 		FIterator end() const
 		{
-			return FIterator{this, Rs.n};
+			return FIterator{this, RawRecords.n};
 		}
 
-		// Typed read of the first record: a direct memory read when the value is loaded.
+		// Typed read of one record (an error for several, as in Odoo): a direct memory read when the value is loaded.
 		template <class T>
 		T Get(const TField<T>& Field) const
 		{
 			NeedOne();
-			const st_field_slot* Fs = Slot(Field.Name, Field.Text);
-			if (!Detail::TCellCodec<T>::Ok(Fs->type))
+			const st_field_slot* FieldSlot = Slot(Field.Name, Field.Text);
+			if (!Detail::TCellCodec<T>::Ok(FieldSlot->type))
 			{
 				throw FError(std::string("field '") + Field.Text + "' is read with the wrong type");
 			}
-			uint32_t Row = Rs.rows[0];
-			if (!(Fs->flags & ST_FF_INDIRECT))
+			uint32_t Row = RawRecords.rows[0];
+			const uint8_t* Undeclared = RawRecords.cache->undeclared;                                 // set while a compute method runs
+			if (!(FieldSlot->flags & ST_FF_INDIRECT) && !(Undeclared && Undeclared[FieldSlot->slot])) // untested (without "Undeclared[FieldSlot->slot]"): the long way round gives the same
 			{
-				const st_column& Col = Rs.cache->cols[Fs->slot];
-				uint8_t State = Col.state[Row];
+				const st_column& CachedColumn = RawRecords.cache->cols[FieldSlot->slot];
+				uint8_t State = CachedColumn.state[Row];
 				if (State == 1)
 				{
-					return Detail::TCellCodec<T>::Get(Col.cells[Row]);
+					return Detail::TCellCodec<T>::Get(CachedColumn.cells[Row]);
 				}
 				if (State == 2)
 				{
@@ -271,21 +276,28 @@ namespace Strata
 				}
 			}
 			st_value Value{};
-			if (!GApi->cell_get(EnvPtr, Rs.cache, Row, Fs->slot, &Value))
+			if (!GApi->cell_get(EnvPtr, RawRecords.cache, Row, FieldSlot->slot, &Value))
 			{
 				Detail::Raise(EnvPtr);
 			}
 			return Detail::TCellCodec<T>::Val(Value);
 		}
 
-		// The records a relational field of the first record refers to.
+		// The records a relational field refers to: for several records, all that any of them refers to, each once.
 		FRecordset Get(const TField<FRecordset>& Field) const
 		{
-			NeedOne();
-			return Related(Slot(Field.Name, Field.Text));
+			if (RawRecords.n == 1) // untested (never so): the long way round gives the same
+			{
+				return Related(Slot(Field.Name, Field.Text));
+			}
+			return Related(std::string_view(Field.Text));
 		}
 		FRecordset Related(std::string_view Field) const
 		{
+			if (RawRecords.n > 1)
+			{
+				return Mapped(Field);
+			}
 			NeedOne();
 			std::string Text(Field);
 			return Related(Slot(Detail::MakePermanentName(Field), Text.c_str()));
@@ -295,9 +307,30 @@ namespace Strata
 		{
 			NeedOne();
 			std::string Text(Field);
-			const st_field_slot* Fs = Slot(Detail::MakePermanentName(Field), Text.c_str());
+			const st_field_slot* FieldSlot = Slot(Detail::MakePermanentName(Field), Text.c_str());
 			st_value Value{};
-			if (!GApi->cell_get(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, &Value))
+			if (!GApi->cell_get(EnvPtr, RawRecords.cache, RawRecords.rows[0], FieldSlot->slot, &Value))
+			{
+				Detail::Raise(EnvPtr);
+			}
+			return FValue(Value);
+		}
+
+		// In a method told of changes (AfterChange): whether the record was made in this same transaction, also when it
+		// was told of before.
+		bool IsMadeNow() const
+		{
+			NeedOne();
+			return GApi->made_now(EnvPtr, RawRecords.cache, RawRecords.rows[0]) != 0;
+		}
+		// In a method told of changes (AfterChange): the value this record had before the change. A new record had none.
+		//   if (Order.Before("state").AsStr() == "draft") ...
+		FValue Before(std::string_view Field) const
+		{
+			NeedOne();
+			std::string Text(Field);
+			st_value Value{};
+			if (!GApi->value_before(EnvPtr, RawRecords.cache, RawRecords.rows[0], Slot(Detail::MakePermanentName(Field), Text.c_str())->slot, &Value))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -310,8 +343,8 @@ namespace Strata
 		{
 			NeedOne();
 			std::string Text(Field);
-			const st_field_slot* Fs = Slot(Detail::MakePermanentName(Field), Text.c_str());
-			if (!GApi->cell_set(EnvPtr, Rs.cache, Rs.rows[0], Fs->slot, Value.Raw))
+			const st_field_slot* FieldSlot = Slot(Detail::MakePermanentName(Field), Text.c_str());
+			if (!GApi->cell_set(EnvPtr, RawRecords.cache, RawRecords.rows[0], FieldSlot->slot, Value.Raw))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -320,7 +353,7 @@ namespace Strata
 		void Set(const TField<T>& Field, std::type_identity_t<T> Value) const
 		{
 			NeedOne();
-			if (!GApi->cell_set(EnvPtr, Rs.cache, Rs.rows[0], Slot(Field.Name, Field.Text)->slot, FValue(Value).Raw))
+			if (!GApi->cell_set(EnvPtr, RawRecords.cache, RawRecords.rows[0], Slot(Field.Name, Field.Text)->slot, FValue(Value).Raw))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -329,12 +362,12 @@ namespace Strata
 		// Sum of a float field over every record: a tight loop over one column.
 		double Sum(const TField<double>& Field) const
 		{
-			if (!Rs.cache || Rs.n == 0)
+			if (!RawRecords.cache || RawRecords.n == 0)
 			{
 				return 0;
 			}
-			const st_field_slot* Fs = Slot(Field.Name, Field.Text);
-			if (Fs->flags & ST_FF_INDIRECT)
+			const st_field_slot* FieldSlot = Slot(Field.Name, Field.Text);
+			if (FieldSlot->flags & ST_FF_INDIRECT)
 			{
 				double Acc = 0;
 				for (FRecordset Record : *this)
@@ -343,24 +376,24 @@ namespace Strata
 				}
 				return Acc;
 			}
-			if (!GApi->ensure_loaded(EnvPtr, Rs.cache, Fs->slot))
+			if (!GApi->ensure_loaded(EnvPtr, RawRecords.cache, FieldSlot->slot))
 			{
 				Detail::Raise(EnvPtr);
 			}
-			const st_column& Col = Rs.cache->cols[Fs->slot];
+			const st_column& CachedColumn = RawRecords.cache->cols[FieldSlot->slot];
 			double Acc = 0;
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
-				const uint32_t Row = Rs.rows[Index];
-				if (Col.state[Row] == 0)
+				const uint32_t Row = RawRecords.rows[Index];
+				if (CachedColumn.state[Row] == 0)
 				{ // not loaded: a record the user may not read, which reading one value says (or it is gone)
 					st_value Value{};
-					if (!GApi->cell_get(EnvPtr, Rs.cache, Row, Fs->slot, &Value))
+					if (!GApi->cell_get(EnvPtr, RawRecords.cache, Row, FieldSlot->slot, &Value))
 					{
 						Detail::Raise(EnvPtr);
 					}
 				}
-				Acc += Col.cells[Row].f;
+				Acc += CachedColumn.cells[Row].f;
 			}
 			return Acc;
 		}
@@ -375,7 +408,7 @@ namespace Strata
 		int64_t Increment(std::string_view Field, int64_t By = 1) const
 		{
 			int64_t Before = 0;
-			if (!GApi->increment(EnvPtr, Rs, Detail::MakePermanentName(Field), By, &Before))
+			if (!GApi->increment(EnvPtr, RawRecords, Detail::MakePermanentName(Field), By, &Before))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -397,15 +430,15 @@ namespace Strata
 		// Exactly one record, or an error: ensure_one().
 		const FRecordset& EnsureOne() const
 		{
-			if (Rs.n != 1)
+			if (RawRecords.n != 1)
 			{
-				throw FError("expected one record" + (Rs.cache ? " of '" + Model() + "'" : std::string()) + ", got " + std::to_string(Rs.n));
+				throw FError("expected one record" + (RawRecords.cache ? " of '" + Model() + "'" : std::string()) + ", got " + std::to_string(RawRecords.n));
 			}
 			return *this;
 		}
 		bool Contains(st_id Wanted) const
 		{
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				if (Id(Index) == Wanted)
 				{
@@ -421,14 +454,14 @@ namespace Strata
 		FRecordset Filtered(F&& Keep) const
 		{
 			std::vector<st_id> Kept;
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				if (Keep((*this)[Index]))
 				{
 					Kept.push_back(Id(Index));
 				}
 			}
-			return Rs.cache ? Browse(Kept.data(), static_cast<uint32_t>(Kept.size())) : *this;
+			return RawRecords.cache ? Browse(Kept.data(), static_cast<uint32_t>(Kept.size())) : *this;
 		}
 		// In the order of what the function gives for each record: sorted(key=...).
 		template <class F>
@@ -437,8 +470,8 @@ namespace Strata
 		{
 			using FKeyType = std::decay_t<std::invoke_result_t<F&, FRecordset>>;
 			std::vector<std::pair<FKeyType, st_id>> Keyed;
-			Keyed.reserve(Rs.n);
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			Keyed.reserve(RawRecords.n);
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				Keyed.emplace_back(Key((*this)[Index]), Id(Index));
 			}
@@ -450,14 +483,14 @@ namespace Strata
 			{
 				Ordered.push_back(Entry.second);
 			}
-			return Rs.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
+			return RawRecords.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
 		}
 		// In the order of one field: sorted("name").
 		FRecordset Sorted(std::string_view Field, bool bDescending = false) const
 		{
 			std::vector<std::pair<st_value, st_id>> Keyed;
-			Keyed.reserve(Rs.n);
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			Keyed.reserve(RawRecords.n);
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				Keyed.emplace_back((*this)[Index].Get(Field).Raw, Id(Index));
 			}
@@ -469,7 +502,7 @@ namespace Strata
 			{
 				Ordered.push_back(Entry.second);
 			}
-			return Rs.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
+			return RawRecords.cache ? Browse(Ordered.data(), static_cast<uint32_t>(Ordered.size())) : *this;
 		}
 		// The records a link leads to, from all of these, each once: mapped("order_id.partner_id").
 		FRecordset Mapped(std::string_view Path) const
@@ -480,21 +513,29 @@ namespace Strata
 				const size_t Dot = Path.find('.');
 				const std::string_view Step = Path.substr(0, Dot);
 				Path = Dot == std::string_view::npos ? std::string_view() : Path.substr(Dot + 1);
-				FRecordset Other;
+				FRecordset Linked;
 				std::vector<st_id> Found;
 				std::unordered_set<st_id> Seen;
 				for (uint32_t Index = 0; Index < Current.Num(); ++Index)
 				{
-					Other = Current[Index].Related(Step);
-					for (uint32_t Linked = 0; Linked < Other.Num(); ++Linked)
+					const FRecordset Other = Current[Index].Related(Step);
+					if (!Linked.RawRecords.cache)
 					{
-						if (Seen.insert(Other.Id(Linked)).second)
+						Linked = Other;
+					}
+					else if (Other.RawRecords.cache)
+					{
+						Linked.SameModel(Other); // a Reference may name records of several models: those are followed one by one
+					}
+					for (const st_id Id : Other.Ids())
+					{
+						if (Seen.insert(Id).second)
 						{
-							Found.push_back(Other.Id(Linked));
+							Found.push_back(Id);
 						}
 					}
 				}
-				Current = Other.Browse(Found.data(), static_cast<uint32_t>(Found.size()));
+				Current = Linked.RawRecords.cache ? Linked.Browse(Found.data(), static_cast<uint32_t>(Found.size())) : Linked;
 			}
 			return Path.empty() ? Current : FRecordset();
 		}
@@ -502,8 +543,8 @@ namespace Strata
 		std::vector<FValue> Values(std::string_view Field) const
 		{
 			std::vector<FValue> Out;
-			Out.reserve(Rs.n);
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			Out.reserve(RawRecords.n);
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				Out.push_back((*this)[Index].Get(Field));
 			}
@@ -512,14 +553,14 @@ namespace Strata
 		// Both sets together, each record once: a | b.
 		FRecordset operator|(const FRecordset& Other) const
 		{
-			if (!Rs.cache || !Other.Rs.cache)
+			if (!RawRecords.cache || !Other.RawRecords.cache)
 			{
-				return Rs.cache ? *this : Other;
+				return RawRecords.cache ? *this : Other;
 			}
 			SameModel(Other);
 			std::vector<st_id> All = Ids();
 			std::unordered_set<st_id> Seen(All.begin(), All.end());
-			for (uint32_t Index = 0; Index < Other.Rs.n; ++Index)
+			for (uint32_t Index = 0; Index < Other.RawRecords.n; ++Index)
 			{
 				if (Seen.insert(Other.Id(Index)).second)
 				{
@@ -541,7 +582,7 @@ namespace Strata
 		// The same records, in any order.
 		bool SameAs(const FRecordset& Other) const
 		{
-			if (Rs.n != Other.Rs.n || (Rs.n && Rs.cache != Other.Rs.cache))
+			if (RawRecords.n != Other.RawRecords.n || (RawRecords.n && RawRecords.cache != Other.RawRecords.cache))
 			{
 				return false;
 			}
@@ -554,28 +595,28 @@ namespace Strata
 	private:
 		void SameModel(const FRecordset& Other) const
 		{
-			if (Rs.cache != Other.Rs.cache)
+			if (RawRecords.cache != Other.RawRecords.cache)
 			{
 				throw FError("records of '" + Model() + "' and of '" + Other.Model() + "' cannot be put together");
 			}
 		}
 		FRecordset Common(const FRecordset& Other, bool bWanted) const
 		{
-			if (!Rs.cache)
+			if (!RawRecords.cache)
 			{
 				return *this;
 			}
 			std::unordered_set<st_id> Theirs;
-			if (Other.Rs.cache)
+			if (Other.RawRecords.cache)
 			{
 				SameModel(Other);
-				for (uint32_t Index = 0; Index < Other.Rs.n; ++Index)
+				for (uint32_t Index = 0; Index < Other.RawRecords.n; ++Index)
 				{
 					Theirs.insert(Other.Id(Index));
 				}
 			}
 			std::vector<st_id> Kept;
-			for (uint32_t Index = 0; Index < Rs.n; ++Index)
+			for (uint32_t Index = 0; Index < RawRecords.n; ++Index)
 			{
 				if ((Theirs.count(Id(Index)) > 0) == bWanted)
 				{
@@ -586,12 +627,13 @@ namespace Strata
 		}
 
 	public:
-		// The fields declared with this attribute switched on ("tracking"), of those the user may see.
+		// The fields declared with this attribute switched on ("tracking"), of those the user may see. "@tracking": only
+		// the worked-out ones that are stored, one value with each record.
 		std::vector<std::string> FieldsWith(std::string_view Attr) const
 		{
 			const st_name* Names = nullptr;
 			uint32_t Count = 0;
-			if (!GApi->fields_with(EnvPtr, Rs, Detail::MakePermanentName(Attr), &Names, &Count)) // untested (never so): only a failure of the host itself
+			if (!GApi->fields_with(EnvPtr, RawRecords, Detail::MakePermanentName(Attr), &Names, &Count)) // untested (never so): only a failure of the host itself
 			{
 				Detail::Raise(EnvPtr); // untested: only after a failure of the host itself
 			}
@@ -608,7 +650,7 @@ namespace Strata
 		{
 			const st_id* Found = nullptr;
 			uint32_t Count = 0;
-			if (!GApi->user_may(EnvPtr, Uid, Rs, static_cast<uint32_t>(Perm), &Found, &Count)) // untested (never so): only a failure of the database
+			if (!GApi->user_may(EnvPtr, Uid, RawRecords, static_cast<uint32_t>(Perm), &Found, &Count)) // untested (never so): only a failure of the database
 			{
 				Detail::Raise(EnvPtr); // untested: only after a failure of the database
 			}
@@ -624,7 +666,7 @@ namespace Strata
 		}
 		FRecordset Browse(const st_id* Ids, uint32_t Count) const
 		{
-			st_rs Result = GApi->browse(EnvPtr, Rs.cache, Ids, Count);
+			st_rs Result = GApi->browse(EnvPtr, RawRecords.cache, Ids, Count);
 			if (Detail::Failed(EnvPtr))
 			{
 				Detail::Raise(EnvPtr);
@@ -635,17 +677,17 @@ namespace Strata
 		// Name-based call with dynamic arguments (the slow path, for RPC-style use).
 		FValue CallDynamic(std::string_view Method, std::initializer_list<FValue> Args = {}) const
 		{
-			st_value Ret{};
+			st_value Returned{};
 			const st_value* Left = Args.size() ? &Args.begin()->Raw : nullptr;
-			if (!GApi->call_dynamic(EnvPtr, Rs, Detail::MakePermanentName(Method), Left, static_cast<uint32_t>(Args.size()), &Ret))
+			if (!GApi->call_dynamic(EnvPtr, RawRecords, Detail::MakePermanentName(Method), Left, static_cast<uint32_t>(Args.size()), &Returned))
 			{
 				Detail::Raise(EnvPtr);
 			}
-			return FValue(Ret);
+			return FValue(Returned);
 		}
 
-		template <class R, class... A>
-		R Call(const TMethod<R(A...)>& Method, std::type_identity_t<A>... Args) const
+		template <class ResultType, class... ArgumentTypes>
+		ResultType Call(const TMethod<ResultType(ArgumentTypes...)>& Method, std::type_identity_t<ArgumentTypes>... Args) const
 		{
 			return Method(*this, Args...);
 		}
@@ -655,7 +697,7 @@ namespace Strata
 		// calls) carry the same choice; nothing carries into the next request.
 		FRecordset Sudo(bool bOn = true) const
 		{
-			return FRecordset(GApi->env_sudo(EnvPtr, bOn ? 1 : 0), Rs);
+			return FRecordset(GApi->env_sudo(EnvPtr, bOn ? 1 : 0), RawRecords);
 		}
 		// Whether these records skip the checks: reached through Sudo(), or the system's own.
 		bool IsSudo() const
@@ -666,7 +708,7 @@ namespace Strata
 		// Odoo's check_access. Under sudo it always passes.
 		void CheckAccess(EPerm Perm) const
 		{
-			if (!GApi->check_access(EnvPtr, Rs, static_cast<uint32_t>(Perm)))
+			if (!GApi->check_access(EnvPtr, RawRecords, static_cast<uint32_t>(Perm)))
 			{
 				Detail::Raise(EnvPtr);
 			}
@@ -679,7 +721,7 @@ namespace Strata
 		}
 		st_rs Raw() const
 		{
-			return Rs;
+			return RawRecords;
 		}
 	};
 

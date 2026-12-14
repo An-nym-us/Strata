@@ -1,0 +1,352 @@
+/* Sheets over the screen: the gear, export and import. */
+
+/* ---- sheets over the screen, the gear, export and import ---- */
+.dialog-ground {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(5, 8, 12, 0.55);
+  animation: fade-in var(--dur-base);
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100%);
+  max-height: min(860px, 100%);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  outline: 0;
+  animation: rise var(--dur-slow) var(--ease-out);
+}
+
+.dialog.wide {
+  width: min(980px, 100%);
+}
+
+.dialog-head,
+.dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.dialog-head {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+.dialog-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.dialog-head .tag-x {
+  font-size: 20px;
+}
+
+.dialog-foot {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+
+.dialog-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+
+.dialog-lead {
+  margin: 0 0 12px;
+  color: var(--ink-soft);
+}
+
+.grow {
+  flex: 1;
+}
+
+.gear svg {
+  width: 18px;
+  height: 18px;
+  fill: currentcolor;
+  vertical-align: middle;
+  transition: transform var(--dur-slow) var(--ease-out);
+}
+
+.gear .btn.on svg,
+.gear .btn:hover svg {
+  transform: rotate(60deg);
+}
+
+.gear-list {
+  right: 0;
+  left: auto;
+  width: 230px;
+  gap: 2px;
+}
+
+.gear-list .sp-item {
+  padding-left: 12px;
+}
+
+.kind.word {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-height: 30px;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.export-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.export-side {
+  min-width: 0;
+}
+
+.export-scroll {
+  height: 380px;
+  margin-top: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.export-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px calc(8px + var(--deep) * 18px);
+  animation: fade-in var(--dur-base);
+}
+
+.export-line:hover {
+  background: var(--hover);
+}
+
+.export-line label {
+  flex: 1;
+  cursor: pointer;
+}
+
+.pivot-open.none {
+  visibility: hidden;
+}
+
+.export-chosen {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+  cursor: grab;
+}
+
+.export-chosen.held {
+  background: var(--accent-soft);
+}
+
+.export-grip {
+  color: var(--ink-soft);
+}
+
+.export-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sorted-move,
+.sorted-enter-active {
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    opacity var(--dur-base);
+}
+
+.sorted-enter-from {
+  opacity: 0;
+  transform: translateX(-24px);
+}
+
+.drop-place {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 56px 16px;
+  border: 2px dashed var(--line-strong);
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-base),
+    background-color var(--dur-base);
+}
+
+.drop-place:hover,
+.drop-place.over,
+.drop-place:focus-within {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.drop-place svg {
+  width: 56px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-base) var(--ease-pop);
+}
+
+.drop-place.over svg {
+  transform: translateY(8px);
+}
+
+.drop-place input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.import-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.import-bar select {
+  display: inline-block;
+  width: auto;
+}
+
+.import-scroll {
+  min-height: 240px;
+}
+
+.import-row {
+  cursor: default;
+}
+
+.import-row.out td:first-child {
+  color: var(--ink-soft);
+}
+
+.import-row.bad td:first-child {
+  color: var(--danger);
+}
+
+.import-says {
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-arrow {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.import-said {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  background: var(--hover);
+  animation: rise var(--dur-base) var(--ease-out);
+}
+
+.import-said.fine {
+  border-left-color: #22a55b;
+}
+
+.import-said ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.import-said li {
+  padding: 2px 0;
+}
+
+.import-said li.warned {
+  color: var(--ink-soft);
+}
+
+.import-line {
+  display: inline-block;
+  min-width: 70px;
+  color: var(--ink-soft);
+}
+
+.import-done {
+  padding: 24px 0;
+  text-align: center;
+}
+
+.import-done svg {
+  width: 72px;
+  fill: none;
+  stroke: #22a55b;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.import-done circle,
+.import-done path {
+  stroke-dasharray: 160;
+  animation: draw-line 700ms var(--ease-out) backwards;
+}
+
+.import-done path {
+  animation-delay: 300ms;
+}
+
+@keyframes draw-line {
+  from {
+    stroke-dashoffset: 160;
+  }
+}
+
+.change-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 330px;
+}
+
+.change-value {
+  flex: 1;
+  animation: rise var(--dur-base) var(--ease-out);
+}
+
+@media (max-width: 700px) {
+  .export-sides {
+    grid-template-columns: 1fr;
+  }
+
+  .export-scroll {
+    height: 220px;
+  }
+}

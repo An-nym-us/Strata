@@ -1,7 +1,7 @@
 // An app at several versions (FIXTURE_STEP). Each step has what the one before has, and:
 //   1 (1.0)  a typed-in note, a service, a rule on names, a rule on another app's table
-//   2 (1.1)  a field filled by a step, a stored field worked out from the name, another rule on names
-//   3 (1.2)  the note is worked out from now on; a step that fails
+//   2 (1.1)  the word under another name, a field filled by a step, stored fields worked out from the name, a field with a default, another rule on names
+//   3 (1.2)  the note is worked out from now on, the title from the size as well; a step that fails
 //   4 (1.3)  the same with a step that keeps the old notes, and none that fails
 //   5 (1.4)  a method that gives something else than it did
 // From step 3 on a text is worded differently, and translated as such. Every step counts how
@@ -15,9 +15,12 @@ using FAnswer = bool;
 #else
 using FAnswer = int64_t;
 #endif
-static TMethod<FAnswer()> Step{"t_step"};     // which version answers
+static TMethod<FAnswer()> Step{"t_step"}; // which version answers
+#if FIXTURE_STEP >= 5
+static TMethod<int64_t()> Fresh{"t_fresh"}; // new in the version that is refused
+#endif
 static TMethod<int64_t()> Served{"t_served"}; // which version's service answers
-static TMethod<void()> ComputeLoud{"_compute_loud"}, ComputeNote{"_compute_note"};
+static TMethod<void()> ComputeLoud{"_compute_loud"}, ComputeNote{"_compute_note"}, ComputeTitle{"_compute_title"};
 
 // The name this version's check refuses.
 #if FIXTURE_STEP == 1
@@ -44,6 +47,15 @@ STRATA_APP()
 #else
 	App.Texts("fr", "msgctxt \"Grown,Thing\"\nmsgid \"A thing that grew\"\nmsgstr \"Une chose qui a grandi\"\n");
 #endif
+#if FIXTURE_STEP == 1
+	App.Model("grown.first").Field("first", Char()).Field("rest", Integer());
+#else // its first field under another name, and one that was never called what it says
+	App.Model("grown.first").Field("one", Char().Default("nothing").RenamedFrom({"first"})).Field("rest", Integer());
+#endif
+#if FIXTURE_STEP >= 5
+	App.Extend("grown.first").Method(Fresh, [](TCall<int64_t()>&)
+	{ return int64_t(1); });
+#endif
 	App.Model("grown.thing")
 		.Field("name", Char())
 		.Check("named", FDomain{{"name", ST_NE, Refused}}, "That name is not allowed in this version")
@@ -51,6 +63,7 @@ STRATA_APP()
 	{ return static_cast<FAnswer>(FIXTURE_STEP); })
 		.Method(Served, [](TCall<int64_t()>& Self)
 	{ return Self.Env().Service<FGrownService>("grown.service").MadeBy; });
+	App.Model("grown.heir").Delegate("grown.thing", "thing_id").Field("thing_id", Many2one("grown.thing").Required().OnDelete(Cascade));
 	App.OnInstall([](FEnv Env)
 	{
 		const FRecordset Kept = Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "grown.installed"}});
@@ -82,8 +95,30 @@ STRATA_APP()
 			One.Set("loud", std::string(One.Get("name").AsStr()) + "!");
 		}
 	});
+	App.Extend("grown.thing").Field("pieces", Integer().Default(5)).Field("mood", Char().Default("calm").RenamedFrom({"temper"}));
+#	if FIXTURE_STEP == 2
+	App.Extend("grown.thing").Field("title", Char().Compute(ComputeTitle).Depends({"name"}).Stored());
+#	else
+	App.Extend("grown.thing").Field("title", Char().Compute(ComputeTitle).Depends({"name", "size"}).Stored());
+#	endif
+	App.Extend("grown.thing").Method(ComputeTitle, [](TCall<void()>& Self)
+	{
+		for (const FRecordset One : Self)
+		{
+			std::string Title(One.Get("name").AsStr());
+#	if FIXTURE_STEP != 2
+			Title += " of " + std::to_string(One.Get("size").AsInt());
+#	endif
+			One.Set("title", Title);
+		}
+	});
 	App.Migrate("1.1", [](FEnv Env)
 	{ Base::Write(Base::Search(Env["grown.thing"], FDomain()), Env.Vals({{"size", 7}})); });
+#endif
+#if FIXTURE_STEP == 1
+	App.Extend("grown.thing").Field("word", Char());
+#else // called "phrase" in between, in a version nobody here had
+	App.Extend("grown.thing").Field("saying", Char().Default("nothing").RenamedFrom({"phrase", "word"}));
 #endif
 #if FIXTURE_STEP < 3
 	App.Extend("grown.thing").Field("note", Char());

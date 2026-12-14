@@ -120,7 +120,7 @@ export default {
       <button class="btn" :class="{ on: look.table }" type="button" :aria-pressed="look.table" @click="look.table = !look.table">{{ t('Numbers') }}</button>
     </span>
   </div>
-  <div v-if="!shown" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!shown" class="empty">{{ t('Cooking...') }}</div>
   <div v-else class="chart-sheet">
     <div v-if="isEmpty" class="empty">{{ t('No records match.') }}</div>
     <div v-else-if="look.table" class="pivot-scroll">

@@ -1,0 +1,2 @@
+import
+{"fields": ["name", "count", "line_ids/name", "day"], "rows": [["Four", "4", "a", "2026-12-13"], ["", "", "b", ""]], "mode": "test", "decimal": "."}

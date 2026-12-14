@@ -25,7 +25,7 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 14u
+#define STRATA_ABI_VERSION 15u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -148,7 +148,8 @@ extern "C"
 		ST_F_MONETARY = 13, /* an amount of money, in the currency another field of the record names */
 		ST_F_HTML = 14,
 		ST_F_BINARY = 15,
-		ST_F_JSON = 16 /* a JSON document, held as its text */
+		ST_F_JSON = 16,     /* a JSON document, held as its text */
+		ST_F_REFERENCE = 17 /* a link to one record of any of the models it names, held as "model,id" */
 	};
 
 	enum st_fflags
@@ -263,6 +264,9 @@ extern "C"
 		st_id* ids;      /* by row */
 		uint32_t nrows;
 		uint32_t reserved;
+		/* While a compute method runs: by field slot, 1 for a field that it has not declared to depend on.
+		 * Such a value is read with cell_get, which says so as an error. Null: nothing is kept back. */
+		const uint8_t* undeclared;
 	} st_cache;
 
 	/* The kind of an error pending on an environment (st_env.error). */
@@ -270,7 +274,9 @@ extern "C"
 	{
 		ST_ERROR_REFUSAL = 1, /* the input refused (an FError): a missing value, a delete rule, an app's own check */
 		ST_ERROR_ACCESS = 2,  /* Odoo's AccessError (an FAccessError): the user may not do this (rights of their roles) */
-		ST_ERROR_FAULT = 3    /* a bug (an FFault): any exception that is not an FError */
+		ST_ERROR_FAULT = 3,   /* a bug (an FFault): any exception that is not an FError */
+		ST_ERROR_INVALID = 4, /* Odoo's ValidationError (an FValidationError): a refusal, of values that break a rule of the model */
+		ST_ERROR_MISSING = 5  /* Odoo's MissingError (an FMissingError): a refusal, as the record is no longer there */
 	};
 
 	enum st_env_flags
@@ -390,10 +396,11 @@ extern "C"
 	/* Rules a model's records must keep. */
 	enum st_constraint
 	{
-		ST_C_UNIQUE = 1,  /* no two records have the same values in `fields`; kept by the database */
-		ST_C_CHECK = 2,   /* every record meets the conditions in `check`; kept by the database */
-		ST_C_METHOD = 3,  /* the method called `name` is run when one of `fields` is written; it raises an error to refuse */
-		ST_C_ONCHANGE = 4 /* the method called `name` is run when a form changes one of `fields` */
+		ST_C_UNIQUE = 1,   /* no two records have the same values in `fields`; kept by the database */
+		ST_C_CHECK = 2,    /* every record meets the conditions in `check`; kept by the database */
+		ST_C_METHOD = 3,   /* the method called `name` is run when one of `fields` is written; it raises an error to refuse */
+		ST_C_ONCHANGE = 4, /* the method called `name` is run when a form changes one of `fields` */
+		ST_C_CHANGED = 5   /* the method called `name` is told, after the change, of the records on which one of `fields` changed */
 	};
 
 	/* ---- callbacks an app can register ---- */
@@ -450,6 +457,10 @@ extern "C"
 		st_rs(STRATA_CALL* browse)(st_env* env, st_cache* cache, const st_id* ids, uint32_t n);
 		int(STRATA_CALL* cell_get)(st_env* env, st_cache* cache, uint32_t row, uint32_t slot, st_value* out);
 		int(STRATA_CALL* ensure_loaded)(st_env* env, st_cache* cache, uint32_t slot);
+		/* Inside a method told of changes (ST_C_CHANGED): the value the field had before. */
+		int(STRATA_CALL* value_before)(st_env* env, st_cache* cache, uint32_t row, uint32_t slot, st_value* out);
+		/* Whether the transaction going on made the record; known only of models whose changes some method is told of. */
+		int(STRATA_CALL* made_now)(st_env* env, st_cache* cache, uint32_t row);
 		void*(STRATA_CALL* alloc)(st_env* env, uint64_t bytes); /* freed with the environment */
 
 		/* vals */

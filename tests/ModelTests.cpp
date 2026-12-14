@@ -230,6 +230,14 @@ struct FTDoc : TModel<FTDoc>
 			{
 				Doc.Note = "bulk";
 			}
+			if (Doc.Qty == 7)
+			{
+				Doc.FriendIds = FRecordset(Doc.ParentId);
+			}
+			if (Doc.Qty < 0)
+			{
+				throw FError("fewer than none");
+			}
 		}
 	}
 	STRATA_ONCHANGE("_onchange_ref", OnchangeRef, "ref")
@@ -417,6 +425,19 @@ static void ModelTests()
 			FTDoc Said = Docs.Create({{"name", "Said"}, {"qty", 2}});
 			CHECK(Said.Qty == 2); // a value given wins over a default
 		}
+		{ // a list of links can be a default as well, and lives on when what it was made from is gone
+			std::vector<st_id> Friends{Plain.Id(), Docs.Create({{"name", "Other"}}).Id()};
+			const std::vector<st_id> Wanted = Friends;
+			const FContextScope Scope = Env.WithContext({{"default_friend_ids", FValue::Ids(Friends)}});
+			std::fill(Friends.begin(), Friends.end(), st_id(0));
+			const FTDoc Befriended = Docs.Create({{"name", "Befriended"}});
+			CHECK(Befriended.Related("friend_ids").Ids() == Wanted);
+			const FRecordset Two = Docs.Browse({Plain.Id(), Befriended.Id()});
+			CHECK(Two.Related("friend_ids").Ids() == Wanted); // of several records: what any of them leads to
+			CHECK_ERROR("expected one record of 't.doc', got 2", Two.Get("name"));
+		}
+		CHECK_ERROR("of a kind this host cannot keep", Core::FVal::From([]
+		{ st_value Value{}; Value.type = 99; return Value; }()));
 		FTLine Lines = Cast<FTLine>(Env["t.line"]);
 		{
 			const FContextScope Scope = Env.WithContext({{"default_doc_id", static_cast<int64_t>(Plain.Id())}});
@@ -494,20 +515,32 @@ static void ModelTests()
 		FVals Shown = Base::Onchange(Docs, Env.Vals({{"name", "Draft"}, {"line_ids", FCommand::List({FCommand::Create(Env.Vals({{"amount", 4.0}})), FCommand::Create(Env.Vals({{"amount", 6.0}}))})}}), "line_ids");
 		CHECK_EQ(Shown.Get("line_total").AsFloat(), 10.0);
 		CHECK_EQ(Lines.SearchCount(FDomain()), Before);
+		// A list of records a method fills in comes back as their ids; a method that fails says so, and nothing of it stays.
+		const FVals Befriended = Base::Onchange(Two, Env.Vals({{"qty", 7}, {"parent_id", FValue::Ref(One.Id())}}), "qty");
+		CHECK(Befriended.Has("friend_ids") && Befriended.Get("friend_ids").Raw.len == 1 && Befriended.Get("friend_ids").Raw.u.ids[0] == One.Id());
+		CHECK_ERROR("fewer than none", Base::Onchange(Two, Env.Vals({{"qty", -1}}), "qty"));
+		CHECK_EQ(Two.Get("qty").AsInt(), int64_t(1));
 		Env.Commit();
+		// What several records link to, asked by the field itself, each once.
+		static const TField<FRecordset> Parent{"parent_id"};
+		Base::Write(Two, Env.Vals({{"parent_id", FValue::Ref(One.Id())}}));
+		Base::Write(Doc, Env.Vals({{"parent_id", FValue::Ref(Two.Id())}}));
+		CHECK_EQ(Sorted(Docs.Browse({Two.Id(), Doc.Id()}).Get(Parent).Ids()), Sorted({One.Id(), Two.Id()}));
+		CHECK_ERROR("expects a record id", Two.Set("parent_id", 1.5));
+		Env.Rollback(); // what follows comes in from outside, and would wait for these
 
 		// From outside, in Odoo's own notation.
 		const int64_t Id = Doc.Id();
-		const FRemote Wrote = Post("/api/models/t.doc/write", {{"ids", {Id}}, {"values", {{"line_ids", J((R"([[0, 0, {"name": "d", "amount": 100}], [1, )" + std::to_string(First) + R"(, {"amount": 20}]])").c_str())}}}});
+		const FRemote Wrote = Post("/api/models/t.doc/write", {{"ids", {Id}}, {"values", {{"line_ids", ParseJson((R"([[0, 0, {"name": "d", "amount": 100}], [1, )" + std::to_string(First) + R"(, {"amount": 20}]])").c_str())}}}});
 		CHECK_EQ(Wrote.Status, 200);
 		const FRemote Read = Post("/api/models/t.doc/read", {{"ids", {Id}}, {"fields", {"line_total", "line_ids"}}});
 		CHECK(Read.Status == 200 && Read.Body["records"][0]["line_total"] == 121.0 && Read.Body["records"][0]["line_ids"].size() == 3);
-		const FRemote Made = Post("/api/models/t.doc/create", {{"values", {{"name", "Remote"}, {"line_ids", J(R"([[0, 0, {"amount": 7}]])")}, {"friend_ids", J(("[[6, 0, [" + std::to_string(Id) + "]]]").c_str())}}}});
+		const FRemote Made = Post("/api/models/t.doc/create", {{"values", {{"name", "Remote"}, {"line_ids", ParseJson(R"([[0, 0, {"amount": 7}]])")}, {"friend_ids", ParseJson(("[[6, 0, [" + std::to_string(Id) + "]]]").c_str())}}}});
 		CHECK_EQ(Made.Status, 200);
 		const FRemote Back = Post("/api/models/t.doc/read", {{"ids", {Made.Body["id"]}}, {"fields", {"line_total", "friend_ids"}}});
 		CHECK(Back.Status == 200 && Back.Body["records"][0]["line_total"] == 7.0 && Back.Body["records"][0]["friend_ids"] == FJsonDoc::array({Id}));
 		REFUSED("/api/models/t.doc/write", ("{\"ids\": [" + std::to_string(Id) + "], \"values\": {\"line_ids\": [[7, 1]]}}").c_str(), 400, "[5] empties");
-		const FRemote Form = Post("/api/models/t.doc/onchange", {{"values", {{"line_ids", J(R"([[0, 0, {"amount": 1.5}], [0, 0, {"amount": 2.5}]])")}}}});
+		const FRemote Form = Post("/api/models/t.doc/onchange", {{"values", {{"line_ids", ParseJson(R"([[0, 0, {"amount": 1.5}], [0, 0, {"amount": 2.5}]])")}}}});
 		CHECK(Form.Status == 200 && Form.Body["value"]["line_total"] == 4.0);
 		CHECK(Post("/api/models/t.doc/unlink", {{"ids", {Id, Made.Body["id"]}}}).Status == 200);
 	});
@@ -552,7 +585,7 @@ static void ModelTests()
 
 		const auto Remote = [&](const char* Conditions)
 		{
-			const FRemote Found = Post("/api/models/t.doc/search", {{"domain", J(Conditions)}, {"fields", {"name"}}, {"order", "name"}});
+			const FRemote Found = Post("/api/models/t.doc/search", {{"domain", ParseJson(Conditions)}, {"fields", {"name"}}, {"order", "name"}});
 			FStrings Names;
 			for (const FJsonDoc& Record : Found.Body["records"])
 			{
@@ -578,7 +611,7 @@ static void ModelTests()
 		Begin({"tdoc"});
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK_EQ(Host::Mro("t.mixed"), (FStrings{"t.mixed", "tdoc:t.mixed", "t.stamped", "tdoc:t.stamped", "t.tagged", "tdoc:t.tagged", "base", "base:base"}));
+		CHECK_EQ(Host::InheritanceOrder("t.mixed"), (FStrings{"t.mixed", "tdoc:t.mixed", "t.stamped", "tdoc:t.stamped", "t.tagged", "tdoc:t.tagged", "base", "base:base"}));
 		FTMixed Mixed = Cast<FTMixed>(Env["t.mixed"]).Create({{"name", "Both"}, {"tag", "blue"}});
 		CHECK(Mixed.Get("stamp").AsStr() == "fresh" && Mixed.Get("tag").AsStr() == "blue");
 		CHECK(Mixed.CallDynamic("t_stamp_text").AsStr() == "stamp: fresh");
@@ -600,7 +633,7 @@ static void ModelTests()
 	Run("remote: copy, default_get, name_search, onchange, search_read, fields_get, exists", [&]
 	{
 		Begin({"tdoc"});
-		Post("/api/models/t.doc/create", J(R"({"values": {"name": "Green apple", "qty": 2}})"));
+		Post("/api/models/t.doc/create", ParseJson(R"({"values": {"name": "Green apple", "qty": 2}})"));
 		const FRemote Defaults = Post("/api/models/t.doc/default_get");
 		CHECK(Defaults.Status == 200 && Defaults.Body["values"]["qty"] == 1 && Defaults.Body["values"]["note"] == "new");
 		const FRemote Found = Post("/api/models/t.doc/name_search", {{"name", "APPLE"}, {"limit", 1}});
@@ -709,13 +742,13 @@ static void ModelTests()
 		Env.Commit();
 
 		const std::string First = std::to_string(Made[0].Id());
-		const FRemote Bulk = Post("/api/models/t.line/create", {{"values", J((R"([{"name": "p", "doc_id": )" + First + R"(, "amount": 1}, {"name": "q", "doc_id": )" + First + R"(, "amount": 2}])").c_str())}});
+		const FRemote Bulk = Post("/api/models/t.line/create", {{"values", ParseJson((R"([{"name": "p", "doc_id": )" + First + R"(, "amount": 1}, {"name": "q", "doc_id": )" + First + R"(, "amount": 2}])").c_str())}});
 		CHECK(Bulk.Status == 200 && Bulk.Body["ids"].size() == 2);
 		const FRemote Grouped = Post("/api/models/t.line/read_group", {{"groupby", {"doc_id"}}, {"aggregates", FJsonDoc::array({"amount:sum", "__count"})}, {"limit", 1}});
 		CHECK(Grouped.Status == 200 && Grouped.Body["groups"].size() == 1);
 		CHECK(Grouped.Body["groups"][0][0] == FJsonDoc::array({Made[0].Id(), "Doc 0"}) && Grouped.Body["groups"][0][1] == 7.0 && Grouped.Body["groups"][0][2] == 4);
-		const FRemote Counts = Post("/api/models/t.doc/read_group", {{"domain", J(R"([["ref", "=", "odd"]])")}});
-		CHECK(Counts.Status == 200 && Counts.Body["groups"] == J("[[1250]]"));
+		const FRemote Counts = Post("/api/models/t.doc/read_group", {{"domain", ParseJson(R"([["ref", "=", "odd"]])")}});
+		CHECK(Counts.Status == 200 && Counts.Body["groups"] == ParseJson("[[1250]]"));
 		REFUSED("/api/models/t.doc/read_group", R"({"aggregates": ["name:sum"]})", 422, "only numbers");
 		// What a request names is looked up, never added to the names the server keeps for good: requests that
 		// each group by something new would otherwise take memory without end.
@@ -757,6 +790,9 @@ static void FieldTests()
 		const FDatetimeValue Late = FDatetimeValue::Of(2026, 12, 31, 23, 59, 59);
 		CHECK_EQ(Late.ToString(), std::string("2026-12-31 23:59:59"));
 		CHECK_EQ(Late.AddSeconds(1.5).ToString(), std::string("2027-01-01 00:00:00.500000"));
+		CHECK_EQ(Late.AddDays(1.5).ToString(), Late.AddSeconds(129600).ToString());
+		CHECK(Late.AddDays(1e300).Micros == INT64_MAX && Late.AddDays(-1e300).Micros == INT64_MIN); // the furthest there is
+		CHECK(FDatetimeValue{INT64_MAX}.AddSeconds(1).Micros == INT64_MAX && FDatetimeValue{INT64_MIN}.AddSeconds(-1).Micros == INT64_MIN);
 		CHECK(Late.Date() == FDateValue::Of(2026, 12, 31));
 		CHECK_EQ(FDatetimeValue{-1}.ToString(), std::string("1969-12-31 23:59:59.999999"));
 
@@ -788,11 +824,15 @@ static void FieldTests()
 			CHECK_EQ(static_cast<double>(Seen.Fee), 7.5);
 			CHECK(Seen.Body == "<p>Hi</p>");
 			CHECK(std::string(Seen.Picture) == AllBytes);
-			CHECK(FJsonDoc::parse(std::string(Seen.Extra)) == J(R"({"a": null, "b": [1, 2]})"));
+			CHECK(FJsonDoc::parse(std::string(Seen.Extra)) == ParseJson(R"({"a": null, "b": [1, 2]})"));
 			CHECK_EQ(std::string(Seen.Get("day").AsDate().ToString()), std::string("2026-07-04")); // by name, too
 		};
 		Check(Fair);
 		Env.Commit();
+		CHECK_ERROR("expects bytes", Fair.Set("picture", 5));
+		const FRecordset Texted = Events.Create({{"name", "Text"}, {"picture", "plain words"}}); // a text given is kept as the bytes it is
+		CHECK(Texted.Get("picture").Raw.type == ST_BYTES && Texted.Get("picture").AsStr() == "plain words");
+		Env.Rollback();
 		{ // and the same once read back from storage
 			auto Second = Host::NewEnv();
 			FEnv Other(Second.get());
@@ -880,10 +920,10 @@ static void FieldTests()
 		CHECK_EQ(NamesOf(Tasks.Search(FDomain{{"active", ST_EQ, true}} || FDomain{{"priority", ST_EQ, 9}})), (FStrings{"Open", "Done"}));
 		Env.Commit();
 		const std::string Path = "/api/models/t.task";
-		CHECK_EQ(Post(Path + "/search", J(R"({})")).Body["ids"].size(), size_t(1));
-		CHECK_EQ(Post(Path + "/search", J(R"({"active_test": false})")).Body["ids"].size(), size_t(2));
-		CHECK(Post(Path + "/count", J(R"({"active_test": false, "domain": [["priority", "=", 9]]})")).Body["count"] == 1);
-		CHECK(Post(Path + "/count", J(R"({"domain": [["priority", "=", 9]]})")).Body["count"] == 0);
+		CHECK_EQ(Post(Path + "/search", ParseJson(R"({})")).Body["ids"].size(), size_t(1));
+		CHECK_EQ(Post(Path + "/search", ParseJson(R"({"active_test": false})")).Body["ids"].size(), size_t(2));
+		CHECK(Post(Path + "/count", ParseJson(R"({"active_test": false, "domain": [["priority", "=", 9]]})")).Body["count"] == 1);
+		CHECK(Post(Path + "/count", ParseJson(R"({"domain": [["priority", "=", 9]]})")).Body["count"] == 0);
 		std::string Why;
 		CHECK(!Install({"tbaddefault"}, &Why) && Has(Why, "takes its default from method '_default_nowhere', which model 't.baddefault' does not have"));
 	});
@@ -1151,7 +1191,7 @@ static void FieldTests()
 	{
 		Begin({"ttypes"});
 		const std::string Path = "/api/models/t.event";
-		const st_id Id = Post(Path + "/create", J(R"({"values": {"name": "Gala", "day": "2026-03-01", "starts_at": "2026-03-01T20:00:00", "price": 1.005,
+		const st_id Id = Post(Path + "/create", ParseJson(R"({"values": {"name": "Gala", "day": "2026-03-01", "starts_at": "2026-03-01T20:00:00", "price": 1.005,
 			"fee": 3, "picture": "AAEC/w==", "extra": {"k": [1, {"z": true}]}}})"))
 		                     .Body["id"]
 		                     .get<st_id>();
@@ -1161,8 +1201,8 @@ static void FieldTests()
 		CHECK(Record["price"] == 1.01);
 		CHECK(Record["fee"] == 3.0);
 		CHECK(Record["picture"] == "AAEC/w==");
-		CHECK(Record["extra"] == J(R"({"k": [1, {"z": true}]})"));
-		CHECK(Post(Path + "/search", J(R"({"domain": [["day", ">=", "2026-03-01"], ["day", "<", "2026-03-02"]]})")).Body["ids"] == IdList({Id}));
+		CHECK(Record["extra"] == ParseJson(R"({"k": [1, {"z": true}]})"));
+		CHECK(Post(Path + "/search", ParseJson(R"({"domain": [["day", ">=", "2026-03-01"], ["day", "<", "2026-03-02"]]})")).Body["ids"] == IdList({Id}));
 		REFUSED(Path + "/create", R"({"values": {"name": "x", "day": 5}})", 400, "expects a date, like \"2026-12-31\"");
 		REFUSED(Path + "/create", R"({"values": {"name": "x", "day": "soon"}})", 422, "expects a date");
 		REFUSED(Path + "/create", R"({"values": {"name": "x", "picture": "not base64!"}})", 400, "expects its bytes as base64 text");
@@ -1200,7 +1240,7 @@ static void FieldTests()
 		std::string Kept;
 		for (const auto& [Action, Body, Text] : Doors)
 		{
-			const FRemote Got = Post((std::string("/api/models/project.task/") + Action).c_str(), J(Body));
+			const FRemote Got = Post((std::string("/api/models/project.task/") + Action).c_str(), ParseJson(Body));
 			if (Core::FindPermanentName(Text) != 0)
 			{
 				Kept += std::string(Action) + " keeps " + Text + " (" + std::to_string(Got.Status) + "); ";

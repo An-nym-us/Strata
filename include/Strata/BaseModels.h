@@ -22,6 +22,7 @@ namespace Strata
 	struct FResCurrencyRate;
 	struct FResCompany;
 	struct FResPartner;
+	struct FResUsersPasskey;
 	struct FIrModel;
 
 	namespace Detail
@@ -178,11 +179,11 @@ namespace Strata
 		static constexpr auto _name = "res.partner";
 		static constexpr auto _description = "Contact";
 
-		FChar Name = Char("name").Index();
+		FChar Name = Char("name").Index().TextIndex();
 		FSelection Type = Selection("type", {{"contact", "Contact"}, {"invoice", "Invoice Address"}, {"delivery", "Delivery Address"}, {"other", "Other Address"}})
 		                      .String("Address Type")
 		                      .Default("contact");
-		FChar Email = Char("email");
+		FChar Email = Char("email").TextIndex();
 		FChar Phone = Char("phone");
 		// A language code such as fr_FR. Odoo picks it from the installed languages; Strata has no res.lang yet.
 		FChar Lang = Char("lang").String("Language").Help("All the emails and documents sent to this contact will be translated in this language.");
@@ -293,7 +294,7 @@ namespace Strata
 						throw FError(FLocText("Base", "CompanyTreeFixed", "The company hierarchy cannot be changed."));
 					}
 				}
-				const std::vector<st_id> Before = Vals.Has("user_ids") && !Env().IsSudo() ? Staffed(Env().Sudo(), Ids()) : std::vector<st_id>();
+				const std::vector<st_id> Before = Vals.Has("user_ids") && !Env().IsSudo() ? CompaniesWithPeople(Env().Sudo(), Ids()) : std::vector<st_id>();
 				bDone = Super(Vals);
 				if (Vals.Has("user_ids") || Vals.Has("active")) // untested (always so): asking after the ticked at every change of a company would only take longer
 				{
@@ -334,12 +335,12 @@ namespace Strata
 		}
 
 		// Those of `Companies` that an active user works in.
-		static std::vector<st_id> Staffed(const FEnv& Su, const std::vector<st_id>& Companies)
+		static std::vector<st_id> CompaniesWithPeople(const FEnv& SystemEnv, const std::vector<st_id>& Companies)
 		{
 			std::vector<st_id> Out;
 			for (const st_id Company : Companies)
 			{ // speed: one count for each company; they could be counted together.
-				if (Base::SearchCount(Su["res.users"], FDomain{{"company_ids", ST_IN, FValue::Ids({Company})}}) > 0)
+				if (Base::SearchCount(SystemEnv["res.users"], FDomain{{"company_ids", ST_IN, FValue::Ids({Company})}}) > 0)
 				{
 					Out.push_back(Company);
 				}
@@ -348,14 +349,14 @@ namespace Strata
 		}
 		// Refuses what took the last active user out of a company that had one before, `Before`
 		// (the owner, 2026-12-12): nobody could work in it any more.
-		static void RequireStaffed(const FEnv& Su, const std::vector<st_id>& Before)
+		static void RequireStaffed(const FEnv& SystemEnv, const std::vector<st_id>& Before)
 		{
-			const std::vector<st_id> Still = Staffed(Su, Before);
+			const std::vector<st_id> Still = CompaniesWithPeople(SystemEnv, Before);
 			for (const st_id Company : Before)
 			{
 				if (std::find(Still.begin(), Still.end(), Company) == Still.end())
 				{
-					throw FError(FLocText::Format(FLocText("Base", "CompanyKeepsSomebody", "This would leave {0} with nobody. At least one active user must work in each company."), std::string(Base::DisplayName(Su["res.company"].Browse({Company})))));
+					throw FError(FLocText::Format(FLocText("Base", "CompanyKeepsSomebody", "This would leave {0} with nobody. At least one active user must work in each company."), std::string(Base::DisplayName(SystemEnv["res.company"].Browse({Company})))));
 				}
 			}
 		}
@@ -420,7 +421,7 @@ namespace Strata
 		static constexpr auto _name = "res.users";
 		static constexpr auto _description = "User";
 		// Odoo orders by "name, login"; name is kept on the contact, and a search cannot yet be ordered by a linked record's field.
-		static constexpr auto _order = "login";
+		static constexpr auto _order = "name, login";
 		static constexpr auto _rec_name = "name";
 		static constexpr std::pair _inherits{"res.partner", "partner_id"};
 
@@ -429,16 +430,19 @@ namespace Strata
 		// The kept text (Argon2id, or an imported Odoo hash), never the password itself.
 		FChar Password = Char("password").Copy(false).Secret().Help("Keep empty if you don't want the user to be able to connect on the system.");
 		FBoolean Active = Boolean("active").Default(true);
-		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company").Help("The default company for this user.");
+		// Only who manages users is told it: a colleague in two companies may start in one the reader knows nothing of.
+		TMany2one<FResCompany> CompanyId = Many2one("company_id", "res.company").String("Company").Required().DefaultFrom("_default_company").Groups("base.group_erp_manager").Help("The default company for this user.");
 		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_company_users_rel", "user_id", "cid").String("Companies");
 		// Strata's own (the owner, 2026-12-12): the user works in every company, also those made
 		// later, so that no list kept by hand locks a person out of one. Only the Settings role sets it.
 		FBoolean AllCompanies = Boolean("all_companies").String("All Companies").Default(false).Help("The user works in every company, also those created later. Only the Settings role can change it.");
 		// The roles the user holds, as stored: roles they are built on count as held too.
 		FMany2many GroupIds = Many2many("group_ids", "res.groups").Relation("res_groups_users_rel", "uid", "gid").String("Groups");
+		// Those that count in chosen companies only. A copy of the user is held to them too.
+		FOne2many RoleLimitIds = One2many("role_limit_ids", "res.groups.limit", "user_id").String("Roles that count in some companies only").Copy(true);
 		FBoolean Share = Boolean("share").String("Share User").Default(false).Help("External user with limited access, created only for the purpose of sharing data.");
 		// Strata's own: set on base.user_admin, whose first password everyone knows.
-		FBoolean MustChangePassword = Boolean("must_change_password").Default(false).Help("The user is asked for a new password at the next login and can do nothing else until then.");
+		FBoolean MustChangePassword = Boolean("must_change_password").Default(false).Readonly().Help("The user is asked for a new password at the next login and can do nothing else until then.");
 
 		FConstraint LoginKey = Unique("login_key", {"login"}, "You can not have two users with the same login!");
 
@@ -518,7 +522,7 @@ namespace Strata
 			bool bDone = false;
 			Env().Atomic([&]
 			{
-				const std::vector<st_id> Before = Env().IsSudo() ? std::vector<st_id>() : FResCompany::Staffed(Env().Sudo(), CompaniesOf(*this));
+				const std::vector<st_id> Before = Env().IsSudo() ? std::vector<st_id>() : FResCompany::CompaniesWithPeople(Env().Sudo(), CompaniesOf(*this));
 				bDone = Super(Vals);
 				GiveAllCompanies(*this);
 				FResCompany::RequireStaffed(Env().Sudo(), Before);
@@ -601,6 +605,8 @@ namespace Strata
 		Strata::FText Comment = Text("comment");
 		FBoolean Share = Boolean("share").String("Share Group").Default(false).Help("Group created to set access rights for sharing data with some users.");
 		FInteger Sequence = Integer("sequence");
+		FInteger SessionDays = Integer("session_days").String("Days a login lasts").Groups("base.group_system").Help("People with this role are logged out after this many days without use. 0: as in the settings. Where roles differ, the fewest days count.").Default(0);
+		FConstraint SessionDaysInBounds = Check("session_days_in_bounds", FDomain{{"session_days", ST_GE, 0}, {"session_days", ST_LE, 3650}}, "The days a login lasts are from 1 to 3650, or 0 for what the settings say.");
 		TMany2one<FResGroupsPrivilege> PrivilegeId = Many2one("privilege_id", "res.groups.privilege").String("Privilege").Index();
 		FMany2many UserIds = Many2many("user_ids", "res.users").Relation("res_groups_users_rel", "gid", "uid").String("Users");
 		FOne2many ModelAccess = One2many("model_access", "ir.model.access", "group_id").String("Access Controls");
@@ -611,11 +617,12 @@ namespace Strata
 		FMany2many RuleGroups = Many2many("rule_groups", "ir.rule").Relation("rule_group_rel", "group_id", "rule_group_id").String("Rules");
 		FMany2many ForbidRuleIds = Many2many("forbid_rule_ids", "ir.rule").Relation("rule_group_forbid_rel", "group_id", "rule_group_id").String("Forbidding Rules");
 		FMany2many RemoveRuleIds = Many2many("remove_rule_ids", "ir.rule").Relation("rule_group_remove_rel", "group_id", "rule_group_id").String("Removed Rules");
+		FOne2many LimitIds = One2many("limit_ids", "res.groups.limit", "group_id").String("People for whom it counts in some companies only").Copy(true); // a copy has the same people
 		// What the role may do, counted with the roles it is built on, for the Settings screen: a
 		// JSON document {"models": [{"model", "name", "read", "write", "create", "unlink", "never": [...]}],
 		// "rules": [{"model", "text", "forbid"}], "rest": whether it also has every model no role is
 		// given}. Worked out when read, never stored (src/Access.cpp, RoleSummary).
-		FJson AccessSummary = Json("access_summary").String("What it may do").Compute("_compute_access_summary");
+		FJson AccessSummary = Json("access_summary").String("What it may do").Compute("_compute_access_summary").Depends({"implied_ids", "rule_groups", "forbid_rule_ids", "remove_rule_ids", "model_access.model_id", "model_access.mode", "model_access.perm_read", "model_access.perm_write", "model_access.perm_create", "model_access.perm_unlink", "model_access.active"});
 
 		STRATA_METHOD("_compute_full_name", ComputeFullName)
 		void ComputeFullName_Implementation()
@@ -626,6 +633,23 @@ namespace Strata
 				Role.FullName = Heading.IsEmpty() ? std::string(Role.Name) : std::string(Heading.Get("name").AsStr()) + " / " + std::string(Role.Name);
 			}
 		}
+	};
+
+	// A role a person holds in chosen companies only (Strata's own; the owner, 2026-12-12). Without such a row a role
+	// counts in every company. Every record is held to the roles that count in its own company; what belongs to no
+	// company, to those that count in all the companies the person is working in. When the last of its companies is
+	// deleted the row stays, and the role counts nowhere.
+	struct FResGroupsLimit : TModel<FResGroupsLimit>
+	{
+		static constexpr auto _name = "res.groups.limit";
+		static constexpr auto _description = "Role in Some Companies";
+		static constexpr auto _order = "id";
+
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").String("User").Required().Index().OnDelete(Cascade);
+		TMany2one<FResGroups> GroupId = Many2one("group_id", "res.groups").String("Role").Required().Index().OnDelete(Cascade);
+		FMany2many CompanyIds = Many2many("company_ids", "res.company").Relation("res_groups_limit_company_rel", "limit_id", "company_id").String("Counts in");
+
+		FConstraint Once = Unique("user_group_uniq", {"user_id", "group_id"}, "This role has a line for this person already: add the company to it.");
 	};
 
 	// class IrModelAccess(models.Model):
@@ -639,8 +663,7 @@ namespace Strata
 	{
 		static constexpr auto _name = "ir.model.access";
 		static constexpr auto _description = "Model Access";
-		// Odoo orders by model_id and group_id; ordering by a link is not supported yet, so by name.
-		static constexpr auto _order = "name, id";
+		static constexpr auto _order = "model_id, group_id, name, id";
 
 		FChar Name = Char("name").Required().Index();
 		FBoolean Active = Boolean("active").Default(true).Help("If you uncheck the active field, it will disable the ACL without deleting it (if you delete a native ACL, it will be re-created when you reload the module).");
@@ -672,8 +695,7 @@ namespace Strata
 	{
 		static constexpr auto _name = "ir.rule";
 		static constexpr auto _description = "Record Rule";
-		// Odoo orders by model_id first; ordering by a link is not supported yet.
-		static constexpr auto _order = "id";
+		static constexpr auto _order = "model_id desc, id";
 
 		FChar Name = Char("name").Index();
 		FBoolean Active = Boolean("active").Default(true).Help("If you uncheck the active field, it will disable the record rule without deleting it (if you delete a native record rule, it may be re-created when you reload the module).");
@@ -719,15 +741,142 @@ namespace Strata
 		static constexpr auto _order = "id";
 
 		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		// A login: the row of the browser it was made in, which is a stranger again when somebody ends the login.
+		TMany2one<FResUsersSession> DeviceId = Many2one("device_id", "res.users.session").Index().OnDelete(SetNull);
 		FChar TokenHash = Char("token_hash").Required().Copy(false).Secret();
 		FSelection Kind = Selection("kind", {{"session", "Session"}, {"device", "Device"}}).Default("session").Required();
 		FDatetime LastSeen = Datetime("last_seen");
 		FDatetime Expires = Datetime("expires").Index();
+		// Where it was logged in from, for the person to know it by: "Edge", "Windows" and the network address.
+		FChar Browser = Char("browser");
+		FChar System = Char("system");
+		FChar Address = Char("address");
+		// A device row: until when a login there is not asked for a second code.
+		FDatetime TrustedUntil = Datetime("trusted_until");
+		// The passkey that opened it, if one did: it is then held to have passed the second step, whatever the settings
+		// ask, and ends when the passkey is taken away.
+		TMany2one<FResUsersPasskey> PasskeyId = Many2one("passkey_id", "res.users.passkey").Index().OnDelete(SetNull);
 		// The companies the user ticked to work in, the current one first: a list of ids. Kept
 		// here, on the server, so that what a browser works in is not the browser's to say.
 		FJson Companies = Json("companies");
 
 		FConstraint TokenHashUnique = Unique("token_hash_uniq", {"token_hash"}, "A session token is given once.");
+	};
+
+	// A user's second step at login (Odoo's totp_secret and its wizard): the secret their phone makes
+	// codes from, and the codes to write down. No role changes it; src/TwoFactor.cpp alone works with it.
+	struct FResUsersTwofactor : TModel<FResUsersTwofactor>
+	{
+		static constexpr auto _name = "res.users.twofactor";
+		static constexpr auto _description = "Two-Factor Login";
+		static constexpr auto _order = "id";
+
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		// In base32, as the phone is given it. Empty: not switched on.
+		FChar Secret = Char("secret").Copy(false).Secret();
+		// Being set up: it becomes the secret once a code made from it was typed.
+		FChar WaitingSecret = Char("waiting_secret").Copy(false).Secret();
+		// When that began, and the wrong codes typed since: it lapses, so that nobody else finishes what was left lying.
+		FDatetime WaitingSince = Datetime("waiting_since");
+		FInteger WaitingWrong = Integer("waiting_wrong").Default(0);
+		// The half minute the last code taken was made for: none is taken twice.
+		FInteger LastStep = Integer("last_step").Default(0);
+		// Wrong codes since the last right one, and when the last of them came.
+		FInteger WrongCodes = Integer("wrong_codes").Default(0);
+		FDatetime WrongAt = Datetime("wrong_at");
+		// SHA-256 of each code written down that was not used yet.
+		FJson BackupCodes = Json("backup_codes").Secret();
+
+		FConstraint UserUnique = Unique("user_uniq", {"user_id"}, "Two-factor login was just changed somewhere else. Try again.");
+	};
+
+	// A passkey of a user (Odoo's auth.passkey.key): the public half of a key their device keeps. No role changes it;
+	// src/Passkeys.cpp alone works with it.
+	struct FResUsersPasskey : TModel<FResUsersPasskey>
+	{
+		static constexpr auto _name = "res.users.passkey";
+		static constexpr auto _description = "Passkey";
+		static constexpr auto _order = "id";
+
+		FChar Name = Char("name").Required();
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		// Both in base64 as URLs take it. The id is the device's name for the key.
+		FChar CredentialId = Char("credential_id").Required().Copy(false).Secret();
+		FChar PublicKey = Char("public_key").Required().Copy(false).Secret();
+		// The server name it was made for: it works under no other.
+		FChar Host = Char("host").String("Server name").Required();
+		// How often the device says it was used; 0 for one that does not count.
+		FInteger SignCount = Integer("sign_count").Default(0);
+		FDatetime LastUsed = Datetime("last_used");
+
+		FConstraint CredentialUnique = Unique("credential_uniq", {"credential_id"}, "This passkey is already known.");
+	};
+
+	struct FResUsersAgentApp;
+
+	// An AI agent that works for a user, and the key it connects with. No role changes it; src/Agents.cpp alone works
+	// with it, and with the two below.
+	struct FResUsersAgent : TModel<FResUsersAgent>
+	{
+		static constexpr auto _name = "res.users.agent";
+		static constexpr auto _description = "AI Agent";
+		static constexpr auto _order = "id desc";
+
+		FChar Name = Char("name").Required();
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		// Eight characters of the key to find the row by, and the SHA-256 of all of it.
+		FChar Index = Char("index").Size(8).Required().Index();
+		FChar KeyHash = Char("key_hash").Required().Copy(false).Secret();
+		FDatetime ExpirationDate = Datetime("expiration_date");
+		// When somebody stopped it. It never works again.
+		FDatetime Stopped = Datetime("stopped");
+		TOne2many<FResUsersAgentApp> AppIds = One2many("app_ids", "res.users.agent.app", "agent_id");
+	};
+
+	// What an agent may do with the records of one app.
+	struct FResUsersAgentApp : TModel<FResUsersAgentApp>
+	{
+		static constexpr auto _name = "res.users.agent.app";
+		static constexpr auto _description = "What an AI Agent May Touch";
+		static constexpr auto _order = "app, id";
+
+		TMany2one<FResUsersAgent> AgentId = Many2one("agent_id", "res.users.agent").Required().Index().OnDelete(Cascade);
+		FChar App = Char("app").Required();
+		FBoolean MayLook = Boolean("may_look").Default(false);
+		FBoolean MayChange = Boolean("may_change").Default(false);
+		FBoolean MayDelete = Boolean("may_delete").Default(false);
+
+		FConstraint Once = Unique("agent_app_uniq", {"agent_id", "app"}, "Each app is ticked once.");
+	};
+
+	// What an agent did, or was refused, for its person to read. No values are kept, only what was touched.
+	struct FResUsersAgentDeed : TModel<FResUsersAgentDeed>
+	{
+		static constexpr auto _name = "res.users.agent.deed";
+		static constexpr auto _description = "What an AI Agent Did";
+		static constexpr auto _order = "id desc";
+
+		TMany2one<FResUsersAgent> AgentId = Many2one("agent_id", "res.users.agent").Required().Index().OnDelete(Cascade);
+		FChar Tool = Char("tool").Required(); // as ServerMcp.cpp names it
+		FChar Model = Char("model");
+		FChar RecordIds = Char("record_ids"); // "5, 7", of what was changed
+		FChar Fields = Char("fields");        // the fields that were given values, or the method called
+		FInteger Records = Integer("records").Default(0);
+		FInteger Times = Integer("times").Default(1);         // a day's looks and refusals of one kind are one line
+		FBoolean Changed = Boolean("changed").Default(false); // something was changed by it: never joined with another
+		FBoolean Refused = Boolean("refused").Default(false);
+	};
+
+	// What was done to the way a user logs in, for them and whoever manages users to see.
+	struct FResUsersHistory : TModel<FResUsersHistory>
+	{
+		static constexpr auto _name = "res.users.history";
+		static constexpr auto _description = "User Login History";
+		static constexpr auto _order = "id desc";
+
+		TMany2one<FResUsers> UserId = Many2one("user_id", "res.users").Required().Index().OnDelete(Cascade);
+		TMany2one<FResUsers> ById = Many2one("by_id", "res.users").String("Done by");
+		FSelection What = Selection("what", {{"two_factor_on", "Two-factor login switched on"}, {"two_factor_off", "Two-factor login switched off"}, {"codes_made", "New backup codes made"}, {"code_used", "A backup code was used"}, {"codes_wrong", "Wrong codes were typed again and again"}, {"passkey_made", "Passkey made"}, {"passkey_removed", "Passkey taken away"}, {"agent_made", "AI agent made"}, {"agent_changed", "What an AI agent may touch changed"}, {"agent_stopped", "AI agent stopped"}, {"password_changed", "Password changed"}, {"password_given", "Password given by somebody else"}, {"password_set", "Password set on the server itself"}, {"key_made", "API key made"}, {"key_revoked", "API key taken away"}}).Required();
 	};
 
 	// class IrModel(models.Model):
@@ -987,6 +1136,7 @@ namespace Strata
 		// Odoo's auth_password_policy.minlength. Never under 8, whatever is kept (Auth::MinPassword).
 		FInteger PasswordMinlength = Integer("password_minlength").String("Shortest password").Help("How many characters a password has at the least. 8 or more.").Default(8).Required().ForDatabase().Replaces("auth_password_policy.minlength");
 		FInteger SessionDays = Integer("session_days").String("Days a login lasts").Help("A login that is not used for this many days ends. Any use starts the count again.").Default(7).Required().ForDatabase();
+		FSelection TwoFactorFor = Selection("two_factor_for", {{"nobody", "Nobody"}, {"administrators", "Administrators"}, {"everyone", "Everyone"}}).String("Two-factor login is required of").Help("They set it up at their next login and reach nothing else before. Anybody may switch it on for themselves.").Default("nobody").Required().ForDatabase();
 		// How dates, times and numbers read for the company's people; each of them may choose their own.
 		FSelection DateFormat = Selection("date_format", {{"mdy", "12/31/2026"}, {"dmy", "31/12/2026"}, {"dmy_dot", "31.12.2026"}, {"iso", "2026-12-31"}}).String("Dates").Default("mdy").Required();
 		FSelection TimeFormat = Selection("time_format", {{"12", "02:05:37 PM"}, {"24", "14:05:37"}}).String("Times").Default("12").Required();
@@ -1260,10 +1410,10 @@ namespace Strata
 	inline double FResCurrency::RateOn(FDateValue Day, st_id Company) const
 	{
 		// As the system: the amount must come out right, also for a company the user does not work in.
-		const FEnv Su = Sudo().Env();
-		const FRecordset Rates = Su["res.currency.rate"];
+		const FEnv SystemEnv = Sudo().Env();
+		const FRecordset Rates = SystemEnv["res.currency.rate"];
 		const FValue Mine = FValue::Ref(Id());
-		const st_id Root = Company ? Cast<FResCompany>(Su["res.company"].Browse({Company})).Root().Id() : 0;
+		const st_id Root = Company ? Cast<FResCompany>(SystemEnv["res.company"].Browse({Company})).Root().Id() : 0;
 		const FDomain Own{{"company_id", ST_EQ, FValue::Ref(Root)}}, Shared{{"company_id", ST_EQ, FValue()}};
 		const auto First = [&](const FDomain& Whose, st_op When, const char* Order)
 		{

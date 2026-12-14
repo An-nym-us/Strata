@@ -40,12 +40,7 @@ export default {
       matches.state.typed = ''
       matches.show()
     }
-    const enter = () => {
-      if (matches.state.open && matches.state.found[matches.state.at]) {
-        pick(matches.state.found[matches.state.at])
-      }
-    }
-    return { name, opens, open, matches: matches.state, hide: matches.hide, move: matches.move, pick, clear, typing, focus, enter }
+    return { name, opens, open, matches: matches.state, hide: matches.hide, move: matches.move, pick, clear, typing, focus, enter: (event) => matches.enter(event, pick), escape: matches.escape }
   },
 }
 </script>
@@ -54,7 +49,7 @@ export default {
 <span v-if="readonly" class="f-read">{{ name }}<button v-if="opens" class="rel-open inline" type="button" :title="t('Open')" :aria-label="t('Open')" @click="open">→</button></span>
 <div v-else class="rel" :class="{ opens }">
   <input type="text" class="f-input" :value="matches.open ? matches.typed : name" :placeholder="matches.open && name ? name : placeholder"
-    @focus="focus" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="enter" @keydown.esc="matches.open = false">
+    @focus="focus" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter="enter" @keydown.esc="escape">
   <button v-if="opens" class="rel-open" :class="{ alone: required }" type="button" :title="t('Open')" :aria-label="t('Open')" @click="open">→</button>
   <button v-if="modelValue && !required" class="rel-clear" type="button" aria-label="Clear" @click="clear">×</button>
   <div v-if="matches.open && matches.found.length" class="rel-list">

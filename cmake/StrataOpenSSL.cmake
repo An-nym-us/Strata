@@ -1,4 +1,4 @@
-# Finds the OpenSSL the host links (3.2 or newer for Argon2id; only its libcrypto) and records which one it used.
+# Finds the OpenSSL the host links (3.2 or newer for Argon2id; its libcrypto, and libssl for encrypted connections) and records which one it used.
 #
 # Included by CMakeLists.txt. It is looked for in the first place of these that is given (an
 # environment variable that is set but empty is not given):
@@ -9,7 +9,7 @@
 # None found stops the configure step: there is no build without it, so no password test is
 # ever skipped. The search runs again at every configure, so a build folder never keeps an
 # OpenSSL found earlier once another is named (a security update, ROADMAP problem 9).
-# Afterwards: OpenSSL::Crypto, STRATA_OPENSSL (the one used, which tools/test.ps1 prints) and
+# Afterwards: OpenSSL::Crypto, strata_openssl_ssl (libssl), STRATA_OPENSSL (the one used, which tools/test.ps1 prints) and
 # STRATA_OPENSSL_DLLS (its library files, copied beside a program with strata_copy_beside). tests/cmake/OpenSslLookup.cmake holds it to this order.
 set(strata_openssl_ways "Name one in one of these ways (the first given is used):\n  1. -DOPENSSL_ROOT_DIR=<folder>, or the environment variable OPENSSL_ROOT_DIR\n  2. -DPostgreSQL_ROOT=<folder> (the PostgreSQL package for Windows carries one)\n  3. the environment variable STRATA_PG_ROOT\n  4. the system's OpenSSL (Linux only)")
 if(OPENSSL_ROOT_DIR)
@@ -51,6 +51,28 @@ message(STATUS "Strata: ${STRATA_OPENSSL}")
 # Programs find OpenSSL's library next to them on Windows: it is copied there.
 set(STRATA_OPENSSL_DLLS "")
 if(WIN32)
-  file(GLOB STRATA_OPENSSL_DLLS "${openssl_root}/bin/libcrypto-3*.dll")
+  file(GLOB STRATA_OPENSSL_DLLS "${openssl_root}/bin/libcrypto-3*.dll" "${openssl_root}/bin/libssl-3*.dll")
 endif()
+
+# libssl, for encrypted connections. The PostgreSQL package for Windows has the library itself but not the small
+# file a linker needs to find it (libssl.lib): that file is then made here, from the names the library gives out.
+add_library(strata_openssl_ssl INTERFACE)
+find_library(strata_openssl_ssl_library NAMES libssl ssl HINTS "${openssl_root}/lib" "${openssl_root}/lib64" "${openssl_root}/lib/VC/x64/MD" NO_CACHE)
+if(NOT strata_openssl_ssl_library AND WIN32)
+  file(GLOB openssl_ssl_dll "${openssl_root}/bin/libssl-3*.dll")
+  find_program(strata_dumpbin dumpbin REQUIRED)
+  execute_process(COMMAND "${strata_dumpbin}" /nologo /exports "${openssl_ssl_dll}" OUTPUT_VARIABLE exports COMMAND_ERROR_IS_FATAL ANY)
+  string(REGEX MATCHALL "\n +[0-9]+ +[0-9A-F]+ [0-9A-F]+ [A-Za-z0-9_]+" exports "${exports}")
+  list(TRANSFORM exports REPLACE "^.* " "  ")
+  list(JOIN exports "\n" exports)
+  get_filename_component(openssl_ssl_name "${openssl_ssl_dll}" NAME)
+  file(WRITE "${CMAKE_BINARY_DIR}/openssl/libssl.def" "LIBRARY ${openssl_ssl_name}\nEXPORTS\n${exports}\n")
+  set(strata_openssl_ssl_library "${CMAKE_BINARY_DIR}/openssl/libssl.lib")
+  find_program(strata_lib NAMES lib llvm-lib REQUIRED)
+  execute_process(COMMAND "${strata_lib}" /nologo /machine:x64 "/def:${CMAKE_BINARY_DIR}/openssl/libssl.def" "/out:${strata_openssl_ssl_library}" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
+endif()
+if(NOT strata_openssl_ssl_library)
+  message(FATAL_ERROR "Strata: ${openssl_root} has libcrypto but no libssl, which encrypted connections need.\n${strata_openssl_ways}")
+endif()
+target_link_libraries(strata_openssl_ssl INTERFACE "${strata_openssl_ssl_library}" OpenSSL::Crypto)
 

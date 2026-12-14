@@ -14,7 +14,7 @@ export const inbox = reactive({ ...NOTHING, round: 0 })
 
 // Looks again. `round` goes up with every look: an open chatter reads its messages again then.
 export async function look() {
-  if (!state.inbox || !session.user || session.user.must_change_password) {
+  if (!state.inbox || !session.user || session.user.must_change_password || session.user.must_set_up_two_factor) {
     return
   }
   const asking = session.user

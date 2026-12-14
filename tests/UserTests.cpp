@@ -57,7 +57,7 @@ static void UserTests()
 		CHECK_EQ(Env.Ref("base.group_erp_manager").Related("implied_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_user").Id(), Env.Ref("base.group_partner_manager").Id()}));
 		CHECK_EQ(Env.Ref("base.group_user").Related("implied_by_ids").Ids(), (std::vector<st_id>{Env.Ref("base.group_partner_manager").Id(), Env.Ref("base.group_erp_manager").Id()}));
 		const FRecordset Rows = Base::Search(Env["ir.model.access"], FDomain{});
-		CHECK_EQ(Rows.Num(), 26u);
+		CHECK_EQ(Rows.Num(), 33u);
 		CHECK_EQ(Base::Search(Env["ir.model.access"], FDomain{{"mode", ST_NE, "allow"}}).Num(), 0u);
 		const FRecordset Managers = Env.Ref("base.access_res_users_group_erp_manager");
 		CHECK(Managers.Get("perm_unlink").AsBool() && Managers.Get("group_id").AsInt() == static_cast<int64_t>(Env.Ref("base.group_erp_manager").Id()));
@@ -115,8 +115,8 @@ static void UserTests()
 			Base::Write(Env.Ref("base.group_user"), Env.Vals({{"name", "Renamed"}}));
 			Env.Commit();
 		}
-		std::string Err;
-		CHECK(Host::Upgrade({"base"}, Err));
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"base"}, ErrorText));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK_EQ(std::string(Env.Ref("base.user_admin").Get("password").AsStr()), Changed); // made in code: an upgrade leaves it alone
@@ -145,8 +145,8 @@ static void UserTests()
 			return Out;
 		};
 		CHECK_EQ(Held(), FStrings{}); // an install gives what its files say, and these say nothing
-		std::string Err;
-		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"tnewrole"}, ErrorText));
 		CHECK_EQ(Held(), FStrings{}); // roles that were there before the upgrade are not news
 		{                             // as if the version before had none of them
 			auto Handle = Host::NewEnv();
@@ -161,9 +161,9 @@ static void UserTests()
 			Base::Unlink(Env["res.groups"].Browse(Theirs));
 			Env.Commit();
 		}
-		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		CHECK(Host::Upgrade({"tnewrole"}, ErrorText));
 		CHECK_EQ(Held(), FStrings{"role_plain"});
-		CHECK(Host::Upgrade({"tnewrole"}, Err));
+		CHECK(Host::Upgrade({"tnewrole"}, ErrorText));
 		CHECK_EQ(Held(), FStrings{"role_plain"}); // and the others are not news the next time
 	});
 
@@ -562,9 +562,9 @@ static void UserTests()
 	Run("outside the system no external id is made under a name an app has or may have later", [&]
 	{
 		CHECK(Start(Storage("appidslater")));
-		std::string Err;
-		CHECK(!Host::RegisterStatic(&AppTunder, Err)); // so no app can own the ids made outside apps
-		CHECK(Has(Err, "app names starting with '__' are kept for external ids made outside apps"));
+		std::string ErrorText;
+		CHECK(!Host::RegisterStatic(&AppTunder, ErrorText)); // so no app can own the ids made outside apps
+		CHECK(Has(ErrorText, "app names starting with '__' are kept for external ids made outside apps"));
 		st_id Victim = 0;
 		{
 			auto Handle = Host::NewEnvAs(2);
@@ -583,7 +583,7 @@ static void UserTests()
 		}
 		// What the guard keeps from happening: ta1 installed and upgraded leaves the role alone.
 		CHECK(Install({"ta1"}));
-		CHECK(Host::Upgrade({"ta1"}, Err));
+		CHECK(Host::Upgrade({"ta1"}, ErrorText));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK_EQ(std::string(Env["res.groups"].Browse({Victim}).Get("name").AsStr()), std::string("Victim"));
@@ -702,13 +702,68 @@ static void UserTests()
 			CHECK(Base::Unlink(Base::Search(Env["ir.model.data"], FDomain{{"module", ST_EQ, "base"}, {"name", ST_EQ, "user_root"}})));
 			Env.Commit();
 		}
-		std::string Err;
-		CHECK(Host::Upgrade({"base"}, Err));
-		CHECK_EQ(Err, std::string());
+		std::string ErrorText;
+		CHECK(Host::Upgrade({"base"}, ErrorText));
+		CHECK_EQ(ErrorText, std::string());
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2}));
 		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User"));
+	});
+
+	Run("a database that has users but not the system user stays shut", [&]
+	{
+		const std::string Where = GPostgres.empty() ? std::string("memory:rootgone") : FreshSchema("rootgone");
+		CHECK(Start(Where));
+		std::string ErrorText;
+		CHECK(Host::Close(ErrorText));
+		Core::MakeStore(Where)->Remove("res_users", {1});
+		CHECK(!Host::Open(Where, ErrorText));
+		CHECK(Has(ErrorText, "the database has users but not the system user"));
+	});
+
+	Run("a company needs a contact with a name, and the contact keeps it", [&]
+	{
+		CHECK(Start(Storage("nameless")));
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FValue Currency = FValue::Ref(Env.Ref("base.USD").Id());
+		const FRecordset Nameless = Base::Create(Env["res.partner"], Env.Vals({{"type", "invoice"}})), Named = Base::Create(Env["res.partner"], Env.Vals({{"name", "Northwind"}}));
+		CHECK_ERROR("is required on", Env.Atomic([&]
+		{
+			Base::Create(Env["res.company"], Env.Vals({{"partner_id", FValue::Ref(Nameless.Id())}, {"currency_id", Currency}})).Get("name");
+		}));
+		const FRecordset Company = Base::Create(Env["res.company"], Env.Vals({{"partner_id", FValue::Ref(Named.Id())}, {"currency_id", Currency}}));
+		CHECK_EQ(std::string(Company.Get("name").AsStr()), std::string("Northwind"));
+		CHECK_ERROR("is required on", Env.Atomic([&]
+		{
+			Base::Write(Named, Env.Vals({{"type", "invoice"}, {"name", FValue()}}));
+			Company.Get("name");
+		}));
+	});
+
+	Run("what a role says is checked whole, also what whoever saves it may not see", [&]
+	{
+		CHECK(Start(Storage("rolehidden")));
+		st_id Manager = 0, Narrow = 0;
+		{
+			auto Handle = Host::NewEnv();
+			FEnv Env(Handle.get());
+			const FRecordset Access = Env["ir.model.access"];
+			const auto ModelRef = [&](const char* Name)
+			{ return FValue::Ref(Env.Ref(Name).Id()); };
+			const FRecordset Role = Base::Create(Env["res.groups"], Env.Vals({{"name", "Sees no models"}, {"implied_ids", FValue::Ids({Env.Ref("base.group_system").Id()})}}));
+			Base::Create(Access, Env.Vals({{"name", "no models"}, {"model_id", ModelRef("base.model_ir_model")}, {"group_id", FValue::Ref(Role.Id())}, {"perm_read", true}, {"mode", "forbid"}}));
+			Narrow = Base::Create(Env["res.groups"], Env.Vals({{"name", "Narrow"}})).Id();
+			Base::Create(Access, Env.Vals({{"name", "no contacts"}, {"model_id", ModelRef("base.model_res_partner")}, {"group_id", FValue::Ref(Narrow)}, {"perm_create", true}, {"mode", "remove"}}));
+			Manager = Base::Create(Env["res.users"], Env.Vals({{"name", "Mia"}, {"login", "mia"}, {"group_ids", FValue::Ids({Role.Id()})}})).Id();
+			Env.Commit();
+		}
+		auto Handle = Host::NewEnvAs(Manager);
+		FEnv Env(Handle.get());
+		const st_id Partners = Env.Sudo().Ref("base.model_res_partner").Id();
+		CHECK_ERROR("role 'Narrow' both allows and removes create on res.partner", Env.Atomic([&]
+		{ Base::Create(Env["ir.model.access"], Env.Vals({{"name", "contacts"}, {"model_id", FValue::Ref(Partners)}, {"group_id", FValue::Ref(Narrow)}, {"perm_create", true}})); }));
 	});
 
 	Run("a password written to several users is hashed for each of them", [&]

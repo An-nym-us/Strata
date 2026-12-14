@@ -26,10 +26,14 @@ endif()
 file(GLOB STRATA_FUZZ_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/fuzz/Fuzz*.cpp")
 
 # Data files are Odoo's XML, read with pugixml (third_party/pugixml, MIT licence).
-add_library(strata_core STATIC src/Registry.cpp src/Names.cpp src/Val.cpp src/Env.cpp src/EnvRead.cpp src/EnvCompute.cpp src/EnvWrite.cpp src/EnvSearch.cpp src/EnvApi.cpp
-  src/Runtime.cpp src/Uninstall.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/Json.cpp src/BaseModels.cpp
-  src/Data.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/Settings.cpp src/Auth.cpp src/Sheets.cpp third_party/pugixml/pugixml.cpp
+add_library(strata_core STATIC src/Registry.cpp src/RegistryFields.cpp src/RegistryComputed.cpp src/Names.cpp src/Val.cpp src/Env.cpp src/EnvRead.cpp src/EnvCompute.cpp src/EnvCreate.cpp src/EnvWrite.cpp src/EnvSearch.cpp src/EnvApi.cpp
+  src/Runtime.cpp src/Tables.cpp src/Uninstall.cpp src/Apps.cpp src/StoreMemory.cpp src/StorePostgres.cpp src/PostgresSearch.cpp src/Json.cpp src/BaseModels.cpp
+  src/Data.cpp src/Texts.cpp src/PythonText.cpp src/Views.cpp src/Crypto.cpp src/Access.cpp src/AccessPlan.cpp src/AccessCompanies.cpp src/Settings.cpp src/Auth.cpp src/TwoFactor.cpp src/Passkeys.cpp src/Agents.cpp src/Sheets.cpp third_party/pugixml/pugixml.cpp
   third_party/miniz/miniz.c)
+# The base app's words in other languages travel inside the host, as an app's do inside its library.
+file(GLOB STRATA_BASE_TEXTS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/i18n/*.po")
+strata_pack_files("${CMAKE_BINARY_DIR}/base_files.cpp" "${CMAKE_SOURCE_DIR}/src" "" "${STRATA_BASE_TEXTS}" StrataBaseFiles)
+target_sources(strata_core PRIVATE "${CMAKE_BINARY_DIR}/base_files.cpp")
 target_include_directories(strata_core SYSTEM PRIVATE third_party/nlohmann third_party/pugixml third_party/miniz)
 # Excel workbooks are zip files, opened with miniz (third_party/miniz, MIT licence), built as C++ like the rest (two words changed for it).
 set_source_files_properties(third_party/miniz/miniz.c PROPERTIES LANGUAGE CXX)
@@ -65,11 +69,12 @@ endif()
 # in third_party/: cpp-httplib and nlohmann/json.
 find_package(Threads REQUIRED)
 add_library(strata_server STATIC src/Server.cpp src/ServerRequest.cpp src/ServerInput.cpp src/ServerOutput.cpp src/ServerDescribe.cpp src/ServerActions.cpp src/ServerMenus.cpp
-  src/ServerRpc.cpp src/Session.cpp src/Exchange.cpp)
+  src/ServerRpc.cpp src/ServerMcp.cpp src/Session.cpp src/Exchange.cpp src/Certificate.cpp)
 target_include_directories(strata_server SYSTEM PRIVATE third_party/httplib third_party/nlohmann)
-target_link_libraries(strata_server PUBLIC strata_core Threads::Threads)
+target_link_libraries(strata_server PUBLIC strata_core strata_openssl_ssl Threads::Threads)
+target_compile_definitions(strata_server PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
 if(WIN32)
-  target_link_libraries(strata_server PUBLIC ws2_32)
+  target_link_libraries(strata_server PUBLIC ws2_32 crypt32)
 endif()
 if(MSVC)
   target_compile_options(strata_server PRIVATE /bigobj)

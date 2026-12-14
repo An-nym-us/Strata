@@ -1,0 +1,365 @@
+/* The line over a view (its buttons, search and pager), and the buttons everywhere. */
+
+/* ---- the control panel: buttons, search, pager ---- */
+.cp {
+  display: grid;
+  grid-template-columns: minmax(170px, 1fr) minmax(150px, 520px) minmax(min-content, 1fr); /* the right part is never cut */
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  margin-bottom: 12px;
+}
+
+.form-page .cp {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.cp-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cp-left .title {
+  min-width: 0;
+  margin: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-right {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-search {
+  position: relative;
+}
+
+.searchbox {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 34px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+
+.searchbox:focus-within {
+  border-color: var(--accent);
+}
+
+.searchbox .search {
+  flex: 1;
+  min-width: 90px;
+  width: auto;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  outline: none;
+}
+
+.facet {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.facet.group {
+  background: var(--hover);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.search-toggle {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.search-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+}
+
+.search-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 25;
+  display: flex;
+  gap: 8px;
+  padding: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+}
+
+.sp-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.sp-col + .sp-col {
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.sp-title {
+  padding: 2px 8px 6px;
+  font-weight: 600;
+}
+
+.sp-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px 6px 26px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sp-item:hover {
+  background: var(--hover);
+}
+
+.sp-item.on {
+  font-weight: 600;
+  background: no-repeat 8px center / 12px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 6.5l3 3 6-7' fill='none' stroke='%232dd4bf' stroke-width='2'/%3E%3C/svg%3E");
+}
+
+.form-body {
+  max-width: 1140px;
+  margin: 0 auto;
+}
+
+.empty {
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--ink-soft);
+}
+
+.empty.in-table {
+  padding: 36px 16px;
+}
+
+.empty-title {
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.empty pre {
+  display: inline-block;
+  padding: 8px 12px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+/* ---- buttons ---- */
+.title {
+  margin: 0 8px 0 0;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.crumb {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.crumb:hover {
+  text-decoration: underline;
+}
+
+.crumb-sep {
+  margin: 0 6px;
+  color: var(--ink-soft);
+  font-weight: 400;
+}
+
+/* The trail of screens above a record: it wraps when it is long, and the record's own name is the last of it. */
+.crumbs {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+}
+
+/* The buttons before the trail keep their size and place, however long the trail is: the
+   trail wraps inside its own space, and nothing else of the row moves to another line. */
+.cp-left > .btn,
+.cp-left > .unsaved,
+.cp-left > .saved-tick {
+  flex: none;
+  white-space: nowrap;
+}
+
+.crumbs .crumb {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unsaved {
+  font-size: 13px;
+}
+
+.btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.btn.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn.danger.quiet {
+  border-color: var(--line);
+}
+
+.btn.icon {
+  width: 32px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.btn.link {
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+}
+
+.search {
+  width: 260px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+}
+
+.pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pager-text {
+  white-space: nowrap;
+  margin-right: 4px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* "10,000+": there are more; a press counts them all. */
+.count-more {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dashed currentColor;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chip.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.groupby {
+  margin-left: 10px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.groupby select {
+  height: 26px;
+  margin-left: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: inherit;
+  font-size: 13px;
+}

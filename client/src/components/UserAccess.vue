@@ -1,6 +1,7 @@
 <script>
 // On a user's form (`<widget name="user_access"/>`), for whoever manages users: change the user's
-// password (typed, or made up by the server and shown once) and see or take away their API keys.
+// password (typed, or made up by the server and shown once), see or take away their API keys,
+// switch their two-factor login off, take away their passkeys, stop their AI agents, and end their logins.
 // On their own form the person gets the screen everyone changes their own password on.
 // The server asks for the giver's own password and decides who may do any of it.
 import { computed, inject, onMounted, reactive } from 'vue'
@@ -8,22 +9,34 @@ import { computed, inject, onMounted, reactive } from 'vue'
 import { api, session } from '../api.js'
 import { attempt, notify, sure } from '../store.js'
 import { problemText, t } from '../texts.js'
+import AgentList from './AgentList.vue'
 import KeyList from './KeyList.vue'
+import LoginList from './LoginList.vue'
+import PasskeyList from './PasskeyList.vue'
 import ShownOnce from './ShownOnce.vue'
+import TwoFactor from './TwoFactor.vue'
 
 export default {
   name: 'UserAccess',
-  components: { KeyList, ShownOnce },
+  components: { AgentList, KeyList, LoginList, PasskeyList, ShownOnce, TwoFactor },
   setup() {
     const form = inject('form')
     const self = computed(() => Boolean(session.user) && session.user.uid === form.id)
     const changeOwn = () => (session.changing = true)
     const give = reactive({ make: true, fresh: '', own: '', busy: false, problem: '', made: '', done: false })
-    const data = reactive({ keys: [] })
+    const data = reactive({ keys: [], logins: [] })
     const loadKeys = () =>
       attempt(async () => {
         data.keys = await api.keysOf(form.id)
+        data.logins = await api.loginsOf(form.id)
       })
+    const endLogin = async (login) => {
+      await attempt(async () => {
+        await api.endLogin(login.id)
+        notify(login.ended ? t('Trusted no longer') : t('Logged out there'), 'ok')
+      })
+      await loadKeys()
+    }
     const submit = async () => {
       give.problem = ''
       give.made = ''
@@ -56,7 +69,7 @@ export default {
       await loadKeys()
     }
     onMounted(() => (form.id ? loadKeys() : null))
-    return { form, self, changeOwn, give, data, submit, revoke }
+    return { form, self, changeOwn, give, data, submit, revoke, endLogin }
   },
 }
 </script>
@@ -87,8 +100,24 @@ export default {
     <shown-once v-if="give.made" :text="give.made" :hint="t('Pass this on now. It is shown this once.')"></shown-once>
   </form>
   <div class="access-part">
+    <div class="f-separator">{{ t('Two-factor login') }}</div>
+    <two-factor :user="self ? 0 : form.id"></two-factor>
+  </div>
+  <div class="access-part">
+    <div class="f-separator">{{ t('Passkeys') }}</div>
+    <passkey-list :user="self ? 0 : form.id"></passkey-list>
+  </div>
+  <div class="access-part">
+    <div class="f-separator">{{ t('AI agents') }}</div>
+    <agent-list :user="self ? 0 : form.id"></agent-list>
+  </div>
+  <div class="access-part">
     <div class="f-separator">{{ t('API keys of this user') }}</div>
     <key-list :keys="data.keys" @revoke="revoke"></key-list>
+  </div>
+  <div class="access-part">
+    <div class="f-separator">{{ t('Where this user is logged in') }}</div>
+    <login-list :logins="data.logins" @end="endLogin"></login-list>
   </div>
 </div>
 </template>

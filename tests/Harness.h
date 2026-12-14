@@ -167,15 +167,15 @@ inline std::string Show(const std::vector<std::vector<std::string>>& Rows)
 using FStrings = std::vector<std::string>;
 inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
 {
-	std::string Err;
-	bool bOk = Strata::Host::Install(Apps, Err);
+	std::string ErrorText;
+	bool bOk = Strata::Host::Install(Apps, ErrorText);
 	if (Why)
 	{
-		*Why = Err;
+		*Why = ErrorText;
 	}
 	else if (!bOk)
 	{
-		std::cout << "    install: " << Err << "\n";
+		std::cout << "    install: " << ErrorText << "\n";
 	}
 	return bOk;
 }
@@ -183,12 +183,12 @@ inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
 // Starts the database over on the given storage, with nothing installed.
 inline bool Start(const std::string& Storage)
 {
-	std::string Err;
-	Strata::Host::Close(Err); // it may not be open yet
-	Err.clear();
-	if (!Strata::Host::Open(Storage, Err))
+	std::string ErrorText;
+	Strata::Host::Close(ErrorText); // it may not be open yet
+	ErrorText.clear();
+	if (!Strata::Host::Open(Storage, ErrorText))
 	{
-		std::cout << "    open: " << Err << "\n";
+		std::cout << "    open: " << ErrorText << "\n";
 		return false;
 	}
 	return true;
@@ -205,6 +205,11 @@ std::string FreshSchema(const char* Name);
 // Ends every connection the program has to storage written the way FreshSchema writes it, as a
 // PostgreSQL that restarts does; nothing for any other storage.
 void DropConnections(const std::string& Storage);
+// A path under the system's temporary folder that no other run of the tests uses at the same time.
+inline std::filesystem::path OwnTempPath(const std::string& Name)
+{
+	return std::filesystem::temp_directory_path() / ("strata_" + Name + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+}
 // Where a test keeps its records: in memory, or on PostgreSQL in a schema of its own.
 inline std::string Storage(const char* Name)
 {
@@ -228,6 +233,7 @@ inline void Begin(const FStrings& Apps)
 	}
 }
 FStrings StoredColumns(const std::string& Storage, const std::string& Table);
+FStrings StoredIndexes(const std::string& Storage, const std::string& Table);
 
 inline FStrings NamesOf(Strata::FRecordset Records)
 {
@@ -263,7 +269,7 @@ struct FRemote
 		return Body.is_object() && Body.contains("error") ? Body["error"].value("message", std::string()) : std::string();
 	}
 };
-inline FJsonDoc J(const char* Text)
+inline FJsonDoc ParseJson(const char* Text)
 {
 	return FJsonDoc::parse(Text);
 }
@@ -292,6 +298,10 @@ inline std::string CookieSet(const Strata::Server::FReply& Reply, const std::str
 inline Strata::Server::FHeaders LogIn(const std::string& Login, const std::string& Password)
 {
 	const Strata::Server::FReply Reply = Strata::Server::Handle("POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump());
+	if (Reply.Status >= 500)
+	{ // no test expects that: the server could not answer, as when the computer has no memory left for a password's hash
+		std::cout << "  FAIL a login was answered " << Reply.Status << ": " << Reply.Body << "\n";
+	}
 	const std::string Token = CookieSet(Reply, "session_id");
 	return Token.empty() ? Strata::Server::FHeaders{} : Strata::Server::FHeaders{{"Cookie", "session_id=" + Token}};
 }
@@ -337,7 +347,7 @@ inline FRemote Get(const std::string& Path)
 {
 	return Remote("GET", Path);
 }
-inline bool Has(const std::string& Text, const char* Part)
+inline bool Has(const std::string& Text, std::string_view Part)
 {
 	return Text.find(Part) != std::string::npos;
 }
@@ -366,7 +376,7 @@ inline std::string CodeOf(const FRemote& Answer)
 	return Answer.Body.is_object() && Answer.Body.contains("error") ? Answer.Body["error"].value("code", std::string()) : std::string();
 }
 // JSON with each '#' replaced by the next id.
-inline FJsonDoc JF(const char* Text, std::initializer_list<st_id> Ids)
+inline FJsonDoc ParseJsonWithIds(const char* Text, std::initializer_list<st_id> Ids)
 {
 	std::string Out;
 	auto Next = Ids.begin();
@@ -401,7 +411,7 @@ inline int SameAnswer(const Strata::Server::FHeaders& Who, const char* Method, c
 			}
 			return Text;
 		};
-		const FRemote Got = AskAs(Who, Method, With(Path), Body.empty() ? FJsonDoc(nullptr) : JF(With(Body).c_str(), Ids));
+		const FRemote Got = AskAs(Who, Method, With(Path), Body.empty() ? FJsonDoc(nullptr) : ParseJsonWithIds(With(Body).c_str(), Ids));
 		std::string Said = Got.Body.dump();
 		const auto InWord = [&](size_t At)
 		{ return At < Said.size() && (std::isalnum(static_cast<unsigned char>(Said[At])) || Said[At] == '_'); };

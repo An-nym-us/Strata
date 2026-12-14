@@ -2,6 +2,7 @@
 // any other app's screen with a view that inherits from it. What a client gets
 // is the view with every such change applied, as in Odoo.
 #include "Core.h"
+#include "PythonText.h"
 
 #include <Strata/BaseModels.h>
 #include <pugixml.hpp>
@@ -54,9 +55,9 @@ namespace Strata::Core
 
 		// A view as it is written, and again with each change made to it (`What` says which), stays
 		// inside the bounds XmlShape gives.
-		void CheckShape(const FRecordset& View, const pugi::xml_document& Doc, const std::string& What)
+		void CheckShape(const FRecordset& View, const pugi::xml_document& Document, const std::string& What)
 		{
-			const FXmlShape Shape = XmlShape(Doc);
+			const FXmlShape Shape = XmlShape(Document);
 			if (!Shape.Repeated.empty())
 			{
 				ViewFail(View, "its XML is not well-formed: " + Shape.Repeated);
@@ -71,19 +72,19 @@ namespace Strata::Core
 			}
 		}
 
-		void Parse(const FRecordset& View, pugi::xml_document& Doc)
+		void Parse(const FRecordset& View, pugi::xml_document& Document)
 		{
 			const std::string Xml(View.Get("arch_db").AsStr());
-			const pugi::xml_parse_result Parsed = Doc.load_buffer(Xml.data(), Xml.size());
+			const pugi::xml_parse_result Parsed = Document.load_buffer(Xml.data(), Xml.size());
 			if (!Parsed)
 			{
 				ViewFail(View, std::string("its XML is not well-formed: ") + Parsed.description());
 			}
-			if (!Doc.document_element())
+			if (!Document.document_element())
 			{
 				ViewFail(View, "it has no XML");
 			}
-			CheckShape(View, Doc, "its elements are");
+			CheckShape(View, Document, "its elements are");
 		}
 
 		bool IsExtension(const FRecordset& View)
@@ -111,10 +112,10 @@ namespace Strata::Core
 		// then those, digits, - and . (XML allows more; no view needs them).
 		bool IsXmlName(std::string_view Name)
 		{
-			const auto Starts = [](char Ch)
-			{ return std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_' || Ch == ':'; };
-			return !Name.empty() && Starts(Name[0]) && std::all_of(Name.begin() + 1, Name.end(), [&](char Ch)
-			{ return Starts(Ch) || std::isdigit(static_cast<unsigned char>(Ch)) || Ch == '-' || Ch == '.'; });
+			const auto Starts = [](char Character)
+			{ return std::isalpha(static_cast<unsigned char>(Character)) || Character == '_' || Character == ':'; };
+			return !Name.empty() && Starts(Name[0]) && std::all_of(Name.begin() + 1, Name.end(), [&](char Character)
+			{ return Starts(Character) || std::isdigit(static_cast<unsigned char>(Character)) || Character == '-' || Character == '.'; });
 		}
 
 		// Odoo's hasclass('a') is not XPath; this is what it stands for.
@@ -181,13 +182,13 @@ namespace Strata::Core
 			};
 			for (size_t At = 0; At < Expression.size(); ++At)
 			{
-				const char Ch = Expression[At];
-				if (Ch == '\'' || Ch == '"')
+				const char Character = Expression[At];
+				if (Character == '\'' || Character == '"')
 				{ // a text in quotes is only text
-					const size_t End = Expression.find(Ch, At + 1);
+					const size_t End = Expression.find(Character, At + 1);
 					At = End == std::string_view::npos ? Expression.size() : End;
 				}
-				else if (Ch == '[')
+				else if (Character == '[')
 				{
 					if (++Conditions > 2 || ++AllConditions > 8)
 					{
@@ -196,32 +197,32 @@ namespace Strata::Core
 					bOnlyAttributes = bOnlyAttributes || bManyReach;
 					Reads[Conditions] = 0;
 				}
-				else if (Ch == ']')
+				else if (Character == ']')
 				{
 					Conditions = std::max(0, Conditions - 1);
 					bOnlyAttributes = bOnlyAttributes && Conditions > 0;
 				}
-				else if (Ch == '/' && Conditions > 0)
+				else if (Character == '/' && Conditions > 0)
 				{
 					Refuse("a condition in [ ] holds a path; write it with [ ] (//page[field[@name='x']])");
 				}
-				else if (Ch == '/' || Ch == '|' || Ch == '(' || Ch == ')')
+				else if (Character == '/' || Character == '|' || Character == '(' || Character == ')')
 				{
 					bManyReach = false;
-					if (Ch == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' && ++Down > 3)
+					if (Character == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' && ++Down > 3)
 					{
 						Refuse("it goes down (//) more than 3 times");
 					}
 				}
-				else if (Ch == '.' && Conditions > 0 && !(At > 0 && std::isdigit(static_cast<unsigned char>(Expression[At - 1]))) && !(At + 1 < Expression.size() && std::isdigit(static_cast<unsigned char>(Expression[At + 1]))))
+				else if (Character == '.' && Conditions > 0 && !(At > 0 && std::isdigit(static_cast<unsigned char>(Expression[At - 1]))) && !(At + 1 < Expression.size() && std::isdigit(static_cast<unsigned char>(Expression[At + 1]))))
 				{ // . and .. stand for all the text of an element, which every element of the view would copy
 					Refuse("a condition in [ ] holds . or ..; name what to compare (@name, text())");
 				}
-				else if (Ch == '@')
+				else if (Character == '@')
 				{
 					bAttribute = true;
 				}
-				else if (Ch == '*')
+				else if (Character == '*')
 				{
 					if (Conditions > 0 && !bAttribute)
 					{
@@ -229,7 +230,7 @@ namespace Strata::Core
 					}
 					bAttribute = false;
 				}
-				else if (std::isalpha(static_cast<unsigned char>(Ch)) || Ch == '_')
+				else if (std::isalpha(static_cast<unsigned char>(Character)) || Character == '_')
 				{
 					size_t End = At;
 					while (End < Expression.size() && (std::isalnum(static_cast<unsigned char>(Expression[End])) || Expression[End] == '_' || Expression[End] == '-' || Expression[End] == '.'))
@@ -294,7 +295,7 @@ namespace Strata::Core
 		struct FViewWork
 		{
 			size_t Spent = 0;
-			void Spend(size_t Cost)
+			void CountWork(size_t Cost)
 			{
 				Spent += Cost;
 				if (Spent > MostViewWork)
@@ -312,29 +313,29 @@ namespace Strata::Core
 		// views write starts from one named element (//field[@name='x']//...), so it does.
 		constexpr size_t FewStarts = 8;
 		// `Work` is charged `Cost` for each path it runs.
-		void CheckReach(const pugi::xml_document& Doc, std::string_view Expression, FViewWork& Work, size_t Cost)
+		void CheckReach(const pugi::xml_document& Document, std::string_view Expression, FViewWork& Work, size_t Cost)
 		{
 			int Depth = 0;
 			size_t Branch = 0; // where the path that a | began starts
 			for (size_t At = 0; At < Expression.size(); ++At)
 			{
-				const char Ch = Expression[At];
-				if (Ch == '\'' || Ch == '"')
+				const char Character = Expression[At];
+				if (Character == '\'' || Character == '"')
 				{
-					const size_t End = Expression.find(Ch, At + 1);
+					const size_t End = Expression.find(Character, At + 1);
 					At = End == std::string_view::npos ? Expression.size() : End;
 					continue;
 				}
-				Depth += Ch == '[' || Ch == '(' ? 1 : Ch == ']' || Ch == ')' ? -1
-				                                                             : 0;
-				if (Depth != 0 || (Ch != '/' && Ch != '|'))
+				Depth += Character == '[' || Character == '(' ? 1 : Character == ']' || Character == ')' ? -1
+				                                                                                         : 0;
+				if (Depth != 0 || (Character != '/' && Character != '|'))
 				{
 					continue;
 				}
-				if (Ch == '|' || std::string_view(Expression.substr(Branch, At - Branch)).find_first_not_of(" \t\r\n") == std::string_view::npos)
+				if (Character == '|' || std::string_view(Expression.substr(Branch, At - Branch)).find_first_not_of(" \t\r\n") == std::string_view::npos)
 				{ // a new path, or the / that begins one
-					Branch = Ch == '|' ? At + 1 : Branch;
-					At += Ch == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' ? 1 : 0;
+					Branch = Character == '|' ? At + 1 : Branch;
+					At += Character == '/' && At + 1 < Expression.size() && Expression[At + 1] == '/' ? 1 : 0;
 					continue;
 				}
 				const bool bDown = At + 1 < Expression.size() && Expression[At + 1] == '/';
@@ -344,8 +345,8 @@ namespace Strata::Core
 				if (bDown || Starts("parent") || Starts("ancestor") || Starts("following-sibling") || Starts("preceding-sibling"))
 				{
 					const std::string Before(Expression.substr(Branch, At - Branch));
-					Work.Spend(Cost);
-					const size_t Reached = Doc.select_nodes(PlainXPath(Before).c_str()).size();
+					Work.CountWork(Cost);
+					const size_t Reached = Document.select_nodes(PlainXPath(Before).c_str()).size();
 					if (Reached > FewStarts)
 					{
 						throw FError("'" + std::string(Expression) + "' is an XPath expression this host does not run: '" + Before + "' reaches " + std::to_string(Reached) + " elements, and what comes after it would go through what each of them reaches; name the element it starts from (//field[@name='x'])");
@@ -358,20 +359,20 @@ namespace Strata::Core
 		// The element of the view that a change names: by XPath, or by writing the
 		// element itself (<field name="email" position="after">: the first <field>
 		// whose name is "email").
-		pugi::xml_node Locate(const pugi::xml_document& Doc, const pugi::xml_node& Spec, FViewWork& Work)
+		pugi::xml_node FindElement(const pugi::xml_document& Document, const pugi::xml_node& Spec, FViewWork& Work)
 		{
-			const FXmlShape Shape = XmlShape(Doc);
+			const FXmlShape Shape = XmlShape(Document);
 			const size_t Look = NodeCost * static_cast<size_t>(Shape.Nodes) + Shape.Characters;
-			Work.Spend(Look);
+			Work.CountWork(Look);
 			if (std::string_view(Spec.name()) == "xpath")
 			{
 				const FXPathReads Reads = CheckXPath(Spec.attribute("expr").value());
 				const size_t Cost = static_cast<size_t>(1 + Reads.Conditions) * (Look + (Reads.bText ? Shape.DeepText : 0));
 				try
 				{
-					CheckReach(Doc, Spec.attribute("expr").value(), Work, Cost);
-					Work.Spend(Cost);
-					return Doc.select_node(PlainXPath(Spec.attribute("expr").value()).c_str()).node();
+					CheckReach(Document, Spec.attribute("expr").value(), Work, Cost);
+					Work.CountWork(Cost);
+					return Document.select_node(PlainXPath(Spec.attribute("expr").value()).c_str()).node();
 				}
 				catch (const pugi::xpath_exception& Problem)
 				{
@@ -401,7 +402,7 @@ namespace Strata::Core
 				}
 			} Finder;
 			Finder.Spec = &Spec;
-			pugi::xml_node(Doc).traverse(Finder);
+			pugi::xml_node(Document).traverse(Finder);
 			return Finder.Found;
 		}
 
@@ -415,7 +416,7 @@ namespace Strata::Core
 		// Puts what a change holds at a place in the view. A child written
 		// <xpath expr="..." position="move"/> is not copied: the element it names
 		// is taken from where it is and put there.
-		void Place(pugi::xml_document& Doc, pugi::xml_node Target, const pugi::xml_node& Spec, EWhere Where, FViewWork& Work)
+		void Place(pugi::xml_document& Document, pugi::xml_node Target, const pugi::xml_node& Spec, EWhere Where, FViewWork& Work)
 		{
 			pugi::xml_node Last = Target;
 			for (const pugi::xml_node& Child : Spec.children())
@@ -423,7 +424,7 @@ namespace Strata::Core
 				pugi::xml_node Moved;
 				if (Child.type() == pugi::node_element && std::string_view(Child.attribute("position").value()) == "move")
 				{
-					Moved = Locate(Doc, Child, Work);
+					Moved = FindElement(Document, Child, Work);
 					if (!Moved)
 					{
 						throw FError("the element to move, " + Describe(Child) + ", was not found");
@@ -446,7 +447,7 @@ namespace Strata::Core
 
 		// The words of a list like class="a b", parted by `Separator`, without the spaces around them.
 		// An empty separator parts nothing (Odoo's Python refuses it too), and would never move on.
-		std::vector<std::string> Pieces(std::string_view Text, std::string_view Separator)
+		std::vector<std::string> WordsOfList(std::string_view Text, std::string_view Separator)
 		{
 			if (Separator.empty())
 			{
@@ -474,9 +475,9 @@ namespace Strata::Core
 			return Out;
 		}
 
-		void ApplySpec(pugi::xml_document& Doc, const pugi::xml_node& Spec, FViewWork& Work)
+		void ApplySpec(pugi::xml_document& Document, const pugi::xml_node& Spec, FViewWork& Work)
 		{
-			pugi::xml_node Target = Locate(Doc, Spec, Work);
+			pugi::xml_node Target = FindElement(Document, Spec, Work);
 			if (!Target)
 			{
 				throw FError("the element " + Describe(Spec) + " was not found in the view it changes");
@@ -484,19 +485,19 @@ namespace Strata::Core
 			const std::string_view Position = Spec.attribute("position").as_string("inside");
 			if (Position == "inside")
 			{
-				Place(Doc, Target, Spec, EWhere::Inside, Work);
+				Place(Document, Target, Spec, EWhere::Inside, Work);
 			}
 			else if (Position == "after")
 			{
-				Place(Doc, Target, Spec, EWhere::After, Work);
+				Place(Document, Target, Spec, EWhere::After, Work);
 			}
 			else if (Position == "before")
 			{
-				Place(Doc, Target, Spec, EWhere::Before, Work);
+				Place(Document, Target, Spec, EWhere::Before, Work);
 			}
 			else if (Position == "replace")
 			{
-				Place(Doc, Target, Spec, EWhere::Before, Work);
+				Place(Document, Target, Spec, EWhere::Before, Work);
 				Target.parent().remove_child(Target);
 			}
 			else if (Position == "attributes")
@@ -513,12 +514,12 @@ namespace Strata::Core
 					if (Change.attribute("add") || Change.attribute("remove"))
 					{ // a list of words, like class="a b": some go, some come
 						const std::string Separator = Change.attribute("separator").as_string(",");
-						std::vector<std::string> Items = Pieces(Had.value(), Separator);
-						for (const std::string& Gone : Pieces(Change.attribute("remove").value(), Separator))
+						std::vector<std::string> Items = WordsOfList(Had.value(), Separator);
+						for (const std::string& Gone : WordsOfList(Change.attribute("remove").value(), Separator))
 						{
 							Items.erase(std::remove(Items.begin(), Items.end(), Gone), Items.end());
 						}
-						for (const std::string& Added : Pieces(Change.attribute("add").value(), Separator))
+						for (const std::string& Added : WordsOfList(Change.attribute("add").value(), Separator))
 						{
 							if (std::find(Items.begin(), Items.end(), Added) == Items.end())
 							{
@@ -548,7 +549,7 @@ namespace Strata::Core
 		}
 
 		// Applies the changes one inheriting view holds.
-		void ApplySpecs(pugi::xml_document& Doc, const FRecordset& View, FViewWork& Work)
+		void ApplySpecs(pugi::xml_document& Document, const FRecordset& View, FViewWork& Work)
 		{
 			pugi::xml_document Specs;
 			Parse(View, Specs);
@@ -557,7 +558,7 @@ namespace Strata::Core
 			{
 				if (std::string_view(Root.name()) != "data")
 				{
-					ApplySpec(Doc, Root, Work);
+					ApplySpec(Document, Root, Work);
 				}
 				else
 				{
@@ -565,7 +566,7 @@ namespace Strata::Core
 					{
 						if (Spec.type() == pugi::node_element)
 						{
-							ApplySpec(Doc, Spec, Work);
+							ApplySpec(Document, Spec, Work);
 						}
 					}
 				}
@@ -574,11 +575,11 @@ namespace Strata::Core
 			{
 				ViewFail(View, Problem.what());
 			}
-			CheckShape(View, Doc, "with its changes, the elements of the view it changes are");
+			CheckShape(View, Document, "with its changes, the elements of the view it changes are");
 		}
 
 		// The views that change `View`, lowest priority number first, each followed by those that change it.
-		void Extend(const Strata::FEnv& Env, const FRecordset& View, pugi::xml_document& Doc, int Depth, FViewWork& Work)
+		void ViewsThatChange(const Strata::FEnv& Env, const FRecordset& View, pugi::xml_document& Document, int Depth, FViewWork& Work)
 		{
 			if (Depth > 50)
 			{
@@ -590,19 +591,19 @@ namespace Strata::Core
 				const FRecordset Child = Children[Index];
 				if (IsExtension(Child) && !Child.Get("arch_db").IsNull() && !Child.Get("arch_db").AsStr().empty())
 				{
-					ApplySpecs(Doc, Child, Work);
-					Extend(Env, Child, Doc, Depth + 1, Work);
+					ApplySpecs(Document, Child, Work);
+					ViewsThatChange(Env, Child, Document, Depth + 1, Work);
 				}
 			}
 		}
 
 		// The whole of a view that stands on its own; `Work` is what the changes made to it cost so far.
-		void Combine(const Strata::FEnv& Env, const FRecordset& Primary, pugi::xml_document& Doc, int Depth, FViewWork& Work)
+		void CombineView(const Strata::FEnv& Env, const FRecordset& Primary, pugi::xml_document& Document, int Depth, FViewWork& Work)
 		{
 			const FRecordset Parent = Primary.Related("inherit_id");
 			if (Parent.IsEmpty())
 			{
-				Parse(Primary, Doc);
+				Parse(Primary, Document);
 			}
 			else
 			{ // a view of its own made out of another: that one in full, then this one's changes
@@ -610,10 +611,10 @@ namespace Strata::Core
 				{
 					ViewFail(Primary, "views inherit from each other in a circle");
 				}
-				Combine(Env, RootOf(Parent), Doc, Depth + 1, Work);
-				ApplySpecs(Doc, Primary, Work);
+				CombineView(Env, RootOf(Parent), Document, Depth + 1, Work);
+				ApplySpecs(Document, Primary, Work);
 			}
-			Extend(Env, Primary, Doc, Depth, Work);
+			ViewsThatChange(Env, Primary, Document, Depth, Work);
 		}
 
 		bool IsSubview(std::string_view Tag)
@@ -641,7 +642,7 @@ namespace Strata::Core
 				{
 					if (std::string_view(Child.name()) == "chatter" && !HasChatter(Model))
 					{
-						ViewFail(View, "model '" + Model->NameS + "' has no chatter: it does not inherit mail.thread or mail.activity.mixin");
+						ViewFail(View, "model '" + Model->NameText + "' has no chatter: it does not inherit mail.thread or mail.activity.mixin");
 					}
 					CheckFields(View, Child, Model);
 					continue;
@@ -650,9 +651,9 @@ namespace Strata::Core
 				const int Slot = Model->Find(FindPermanentName(Name)); // looked up, not added: a name nobody has is no field
 				if (Slot < 0)
 				{
-					ViewFail(View, "model '" + Model->NameS + "' has no field '" + Name + "'");
+					ViewFail(View, "model '" + Model->NameText + "' has no field '" + Name + "'");
 				}
-				const FModelClass* Other = Model->Fields[static_cast<size_t>(Slot)].Co;
+				const FModelClass* Other = Model->Fields[static_cast<size_t>(Slot)].LinkedModel;
 				for (const pugi::xml_node& Inner : Child.children())
 				{
 					if (Other && Inner.type() == pugi::node_element && IsSubview(Inner.name()))
@@ -708,7 +709,7 @@ namespace Strata::Core
 				const int Slot = Model->Find(FindPermanentName(Name));
 				if (Slot < 0)
 				{
-					ViewFail(View, std::string(Attribute) + "=\"" + Name + "\" names no field of '" + Model->NameS + "'");
+					ViewFail(View, std::string(Attribute) + "=\"" + Name + "\" names no field of '" + Model->NameText + "'");
 				}
 				return &Model->Fields[static_cast<size_t>(Slot)];
 			};
@@ -735,7 +736,7 @@ namespace Strata::Core
 			Check("progress", false, "a number", [](const FField& Field)
 			{ return Field.Type == ST_F_INT || Field.Type == ST_F_FLOAT; });
 			const auto Waits = [Model](const FField& Field)
-			{ return Field.Type == ST_F_MANY2MANY && Field.Co == Model; };
+			{ return Field.Type == ST_F_MANY2MANY && Field.LinkedModel == Model; };
 			Check("dependency_field", false, "a list of records of the same model", Waits);
 			Check("dependency_inverted_field", false, "a list of records of the same model", Waits);
 			const FField* First = Named("date_start", true);
@@ -803,12 +804,12 @@ namespace Strata::Core
 					continue; // nothing to draw yet
 				}
 				const FRecordset Root = RootOf(View);
-				pugi::xml_document Doc;
+				pugi::xml_document Document;
 				FViewWork Work;
-				Combine(Env, Root, Doc, 0, Work);
+				CombineView(Env, Root, Document, 0, Work);
 				const std::string ModelName = Root.Get("model").IsNull() ? std::string() : std::string(Root.Get("model").AsStr());
 				const std::string Type = Root.Get("type").IsNull() ? std::string() : std::string(Root.Get("type").AsStr());
-				const std::string_view Tag = Doc.document_element().name();
+				const std::string_view Tag = Document.document_element().name();
 				if (!Type.empty() && Tag != Type && !(Type == "list" && Tag == "tree"))
 				{
 					ViewFail(View, "it is a <" + std::string(Tag) + ">, but its type says '" + Type + "'");
@@ -817,24 +818,24 @@ namespace Strata::Core
 				{
 					continue;
 				}
-				RefuseTemplateTags(View, Doc.document_element());
-				const FModelClass* Model = CoreEnv(Self)->Reg->Get(FindPermanentName(ModelName));
+				RefuseTemplateTags(View, Document.document_element());
+				const FModelClass* Model = CoreEnv(Self)->ModelRegistry->Get(FindPermanentName(ModelName));
 				if (!Model)
 				{
 					ViewFail(View, "there is no model '" + ModelName + "' (is the app that has it in \"depends\"?)");
 				}
-				CheckFields(View, Doc.document_element(), Model);
+				CheckFields(View, Document.document_element(), Model);
 				if (Tag == "graph" || Tag == "pivot")
 				{
-					CheckTotals(View, Doc.document_element(), Model);
+					CheckTotals(View, Document.document_element(), Model);
 				}
 				if (Tag == "activity" && Model->Find(FindPermanentName("activity_ids")) < 0)
 				{
-					ViewFail(View, "model '" + Model->NameS + "' has no activities: it does not inherit mail.activity.mixin");
+					ViewFail(View, "model '" + Model->NameText + "' has no activities: it does not inherit mail.activity.mixin");
 				}
 				if (Tag == "calendar" || Tag == "gantt")
 				{
-					CheckTimes(View, Doc.document_element(), Model);
+					CheckTimes(View, Document.document_element(), Model);
 				}
 			}
 		}
@@ -884,7 +885,7 @@ namespace Strata::Core
 				Out += "</group>";
 				for (const FField& Field : Model->Fields)
 				{
-					if (IsMany(Field.Type) && !(Field.Co && Field.Co->Through))
+					if (IsMany(Field.Type) && !(Field.LinkedModel && Field.LinkedModel->Through))
 					{ // what belongs to the record alone, its messages and activities, is the chatter's to show
 						Out += "<group><field name=\"" + NameToText(Field.Name) + "\"/></group>";
 					}
@@ -926,18 +927,18 @@ namespace Strata::Core
 					return "<" + Type + " date_start=\"" + NameToText(Start->Name) + "\"" + Until + "/>";
 				}
 			}
-			throw FError("model '" + Model->NameS + "' has no " + Type + " view");
+			throw FError("model '" + Model->NameText + "' has no " + Type + " view");
 		}
 
 		// What only the host can do for a client: conditions and contexts written
 		// as Python lists are also given as JSON (domain-json, context-json), and
 		// the texts people read come in the language of the request. Those twins are
 		// the host's alone: one a view's author wrote is dropped, not passed on.
-		void Finish(pugi::xml_node Node, const FModelClass* Model)
+		void FinishForClient(pugi::xml_node Node, const FModelClass* Model)
 		{
 			if (const std::string Words(WordsOf(Node)); !Words.empty() && !GLang.empty())
 			{
-				if (const std::string* Text = TextFor(GLang, Model->NameS, "view." + Words, Words))
+				if (const std::string* Text = TextFor(GLang, Model->NameText, "view." + Words, Words))
 				{ // the space around them stays: it keeps them apart from what stands beside them
 					std::string Whole = Node.value();
 					Whole.replace(Whole.find(Words), Words.size(), *Text);
@@ -970,7 +971,7 @@ namespace Strata::Core
 				for (const char* Name : ShownTexts)
 				{
 					pugi::xml_attribute Shown = Node.attribute(Name);
-					const std::string* Text = Shown ? TextFor(GLang, Model->NameS, std::string("view.") + Shown.value(), Shown.value()) : nullptr;
+					const std::string* Text = Shown ? TextFor(GLang, Model->NameText, std::string("view.") + Shown.value(), Shown.value()) : nullptr;
 					if (Text)
 					{
 						Shown.set_value(Text->c_str());
@@ -979,15 +980,74 @@ namespace Strata::Core
 			}
 			for (pugi::xml_node Child : Node.children())
 			{
-				Finish(Child, Model);
+				FinishForClient(Child, Model);
 			}
+		}
+
+		// Whether a word of a condition ("revenue", "partner_id.name") is a field of the model that is not there for the user.
+		bool IsHiddenField(FEnv* Env, const FModelClass* Model, std::string_view Word)
+		{
+			const int Slot = Model ? Model->Find(FindPermanentName(Word.substr(0, Word.find_first_of(".:")))) : -1;
+			return Slot >= 0 && !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)]); // untested (>= as >): the first field of every model is its id, which everybody sees
+		}
+
+		// A condition, domain or context as a user gets it: fields that are not there for them read as None, which is what a
+		// name nobody knows counts as. `Parent`: the model of the record a list inside a field belongs to, or null.
+		// `bNames`: set when a text in it names such a field to search or group by.
+		std::string WithoutHiddenNames(FEnv* Env, const FModelClass* Model, const FModelClass* Parent, std::string_view Text, bool& bNames)
+		{
+			constexpr std::string_view OfParent = "parent.";
+			const auto IsOfWord = [](char Letter)
+			{ return std::isalnum(static_cast<unsigned char>(Letter)) || Letter == '_' || Letter == '.'; };
+			std::string Out;
+			char Before = 0; // what stands before, spaces left out
+			for (size_t At = 0; At < Text.size();)
+			{
+				size_t End = At + 1;
+				if (Text[At] == '\'' || Text[At] == '"')
+				{
+					End = std::min(Text.find(Text[At], End), Text.size() - 1) + 1;
+					const std::string_view Quoted = Text.substr(At + 1, End - At - 2);
+					bNames = bNames || ((Before == '(' || Before == '[' || Before == ':') && IsHiddenField(Env, Model, Quoted));
+				}
+				else if (IsOfWord(Text[At]))
+				{
+					End = static_cast<size_t>(std::find_if_not(Text.begin() + static_cast<std::ptrdiff_t>(At), Text.end(), IsOfWord) - Text.begin());
+					const std::string_view Word = Text.substr(At, End - At);
+					if (Word.starts_with(OfParent) ? IsHiddenField(Env, Parent, Word.substr(OfParent.size())) : IsHiddenField(Env, Model, Word))
+					{
+						Out += "None";
+						At = End;
+					}
+				}
+				Before = Text[End - 1] == ' ' ? Before : Text[End - 1];
+				Out += Text.substr(At, End - At);
+				At = End;
+			}
+			return Out;
+		}
+
+		// The same for every condition an element has. True when it is a filter by a field that is not there for the user.
+		bool HideNames(FEnv* Env, pugi::xml_node Node, const FModelClass* Model, const FModelClass* Parent)
+		{
+			bool bNames = false;
+			for (pugi::xml_attribute Written : Node.attributes())
+			{
+				static const std::set<std::string_view> Conditions{"invisible", "column_invisible", "readonly", "required", "domain", "context", "filter_domain"};
+				const std::string_view Name = Written.name();
+				if (Conditions.contains(Name) || Name.starts_with("decoration-"))
+				{
+					Written.set_value(WithoutHiddenNames(Env, Model, Parent, Written.value(), bNames).c_str());
+				}
+			}
+			return bNames && std::string_view(Node.name()) == "filter";
 		}
 
 		// Takes out of a view what is not there for the user: every element whose roles they do not
 		// pass (Odoo's groups="sale.group_sale_manager,!base.group_system"), and every <field> and <label for> of
 		// a field that is not there for them (Core::FieldShown). The groups attribute itself never
 		// leaves the server: which roles exist is not a user's to read off a screen.
-		void Prune(FEnv* Env, pugi::xml_node Node, const FModelClass* Model)
+		void RemoveHiddenParts(FEnv* Env, pugi::xml_node Node, const FModelClass* Model, const FModelClass* Parent = nullptr)
 		{
 			for (pugi::xml_node Child = Node.first_child(); Child;)
 			{
@@ -998,25 +1058,26 @@ namespace Strata::Core
 					const pugi::xml_attribute Groups = Child.attribute("groups");
 					const char* Named = Tag == "field" ? Child.attribute("name").value() : (Tag == "label" ? Child.attribute("for").value() : "");
 					const int Slot = *Named ? Model->Find(FindPermanentName(Named)) : -1;
-					if ((Groups && !HoldsNamed(Env, Split(Groups.value(), ','))) || (Slot >= 0 && !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)])))
+					if ((Groups && !HoldsNamed(Env, Split(Groups.value(), ','))) || (Slot >= 0 && !FieldShown(Env, Model, Model->Fields[static_cast<size_t>(Slot)])) || HideNames(Env, Child, Model, Parent))
 					{
 						Node.remove_child(Child);
 					}
 					else
 					{
 						Child.remove_attribute("groups");
-						const FModelClass* Other = Tag == "field" && Slot >= 0 ? Model->Fields[static_cast<size_t>(Slot)].Co : nullptr;
+						const FModelClass* Other = Tag == "field" && Slot >= 0 ? Model->Fields[static_cast<size_t>(Slot)].LinkedModel : nullptr;
 						for (pugi::xml_node Inner : Child.children())
 						{ // a list or form written inside a field is of the other model
 							if (Other && Inner.type() == pugi::node_element && IsSubview(Inner.name()))
 							{
-								Prune(Env, Inner, Other);
+								HideNames(Env, Inner, Other, Model);
+								RemoveHiddenParts(Env, Inner, Other, Model);
 							}
 						}
 						if (!Other)
 						{
 							const bool bHeld = !Child.first_child().empty();
-							Prune(Env, Child, Model);
+							RemoveHiddenParts(Env, Child, Model, Parent);
 							if (bHeld && Child.first_child().empty() && (Tag == "page" || Tag == "group" || Tag == "notebook" || Tag == "app" || Tag == "block" || Tag == "setting"))
 							{
 								Node.remove_child(Child); // a page, group or part of the Settings screen everything was taken out of
@@ -1030,7 +1091,7 @@ namespace Strata::Core
 
 		FVals ViewOf(TCall<FVals(int64_t, std::string_view)>& Self, int64_t ViewId, std::string_view AskedType)
 		{
-			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
+			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->ModelClass;
 			// Whoever may read a model may have its screens; the views themselves are the
 			// administrators' to change, so they are read as the system (as Odoo reads them).
 			Self.CheckAccess(EPerm::Read);
@@ -1046,9 +1107,9 @@ namespace Strata::Core
 					throw FError("there is no view with id " + std::to_string(ViewId));
 				}
 				View = RootOf(View);
-				if (View.Get("model").IsNull() || View.Get("model").AsStr() != Model->NameS)
+				if (View.Get("model").IsNull() || View.Get("model").AsStr() != Model->NameText)
 				{
-					ViewFail(View, "it is not a view of " + Model->NameS);
+					ViewFail(View, "it is not a view of " + Model->NameText);
 				}
 				Type = std::string(View.Get("type").AsStr());
 			}
@@ -1058,7 +1119,7 @@ namespace Strata::Core
 				{
 					Type = "form";
 				}
-				const FRecordset Found = Base::Search(Views, FDomain{{"model", ST_EQ, Model->NameS}, {"type", ST_EQ, Type}}.OrderBy("priority, id"));
+				const FRecordset Found = Base::Search(Views, FDomain{{"model", ST_EQ, Model->NameText}, {"type", ST_EQ, Type}}.OrderBy("priority, id"));
 				for (uint32_t Index = 0; Index < Found.Num() && View.IsEmpty(); ++Index)
 				{
 					if (!IsExtension(Found[Index]))
@@ -1067,30 +1128,31 @@ namespace Strata::Core
 					}
 				}
 			}
-			pugi::xml_document Doc;
+			pugi::xml_document Document;
 			if (View.IsEmpty())
 			{
 				const std::string Made = DefaultArch(Model, Type);
-				Doc.load_buffer(Made.data(), Made.size());
+				Document.load_buffer(Made.data(), Made.size());
 			}
 			else
 			{
 				FViewWork Work;
-				Combine(Env, View, Doc, 0, Work);
+				CombineView(Env, View, Document, 0, Work);
 			}
-			Doc.document_element().remove_attribute("groups");
-			Prune(CoreEnv(Self), Doc.document_element(), Model);
-			Finish(Doc.document_element(), Model);
-			return Env.Vals({{"arch", Print(Doc.document_element())}, {"id", static_cast<int64_t>(View.IsEmpty() ? 0 : View.Id())}, {"type", Type}, {"model", Model->NameS}});
+			Document.document_element().remove_attribute("groups");
+			HideNames(CoreEnv(Self), Document.document_element(), Model, nullptr);
+			RemoveHiddenParts(CoreEnv(Self), Document.document_element(), Model);
+			FinishForClient(Document.document_element(), Model);
+			return Env.Vals({{"arch", Print(Document.document_element())}, {"id", static_cast<int64_t>(View.IsEmpty() ? 0 : View.Id())}, {"type", Type}, {"model", Model->NameText}});
 		}
 
 	} // namespace
 
-	FXmlShape XmlShape(const pugi::xml_document& Doc)
+	FXmlShape XmlShape(const pugi::xml_document& Document)
 	{
 		FXmlShape Shape;
 		int Now = 0;
-		pugi::xml_node At = Doc.document_element();
+		pugi::xml_node At = Document.document_element();
 		while (At)
 		{
 			Shape.Depth = std::max(Shape.Depth, Now + 1);
@@ -1179,12 +1241,12 @@ namespace Strata::Core
 				Out.push_back({Model, Key, std::string(Record.Get("name").AsStr())});
 				continue;
 			}
-			pugi::xml_document Doc;
+			pugi::xml_document Document;
 			const std::string Xml = Record.Get("arch_db").IsNull() ? std::string() : std::string(Record.Get("arch_db").AsStr());
 			const FRecordset Root = RootOf(Record);
-			if (Doc.load_buffer(Xml.data(), Xml.size()) && XmlShape(Doc).Depth <= DeepestXml && !Root.Get("model").IsNull())
+			if (Document.load_buffer(Xml.data(), Xml.size()) && XmlShape(Document).Depth <= DeepestXml && !Root.Get("model").IsNull())
 			{
-				Walk(Doc.document_element(), std::string(Root.Get("model").AsStr()));
+				Walk(Document.document_element(), std::string(Root.Get("model").AsStr()));
 			}
 		}
 	}

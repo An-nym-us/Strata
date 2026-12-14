@@ -1,6 +1,9 @@
 // The `strata` command: scaffold an app, list mounted apps, check how they fit together, describe the models, serve them.
 #include "Auth.h"
+#include "Certificate.h"
 #include "Core.h"
+#include "Crypto.h"
+#include "TwoFactor.h"
 #include "Strata/Host.h"
 #include "Strata/Server.h"
 
@@ -18,7 +21,16 @@
 #include <string>
 #include <vector>
 
-namespace Fs = std::filesystem;
+#ifdef _WIN32
+#	define WIN32_LEAN_AND_MEAN
+#	define NOMINMAX
+#	include <windows.h>
+#else
+#	include <termios.h>
+#	include <unistd.h>
+#endif
+
+namespace FileSystem = std::filesystem;
 using namespace Strata;
 
 namespace
@@ -40,16 +52,21 @@ namespace
 					 "      --off <app>[,<app>...]             switch them off, and the apps that need them; records stay\n"
 					 "      --on <app>[,<app>...]              switch them back on, and the apps they need\n"
 					 "  strata describe <apps-folder> <app>... install apps on a scratch database and show the result\n"
-					 "  strata gather <app-source-folder> [apps-folder]\n"
+					 "  strata gather <app-source-folder> <apps-folder>\n"
 					 "                                         collect the texts to translate into i18n/<app>.pot, and bring\n"
 					 "                                         every i18n/<language>.po in line with it\n"
-					 "  strata passwd <apps-folder> <login> [--db <storage>]\n"
+					 "  strata passwd <apps-folder> <login> [--db <storage>] [--two-factor-off]\n"
 					 "                                         give a user a new password, read from the next line typed:\n"
 					 "                                         for an administrator who forgot theirs\n"
 					 "  strata serve <apps-folder> [options]   answer JSON requests from this computer (http://127.0.0.1:8700/api)\n"
 					 "      --install <app>[,<app>...]         install these apps first\n"
 					 "      --upgrade <app>[,<app>...]         load these apps' data files again\n"
 					 "      --port <number>                    listen on another port\n"
+					 "      --address <address>                let other computers connect too: 0.0.0.0, or one address of this\n"
+					 "                                         computer. Connections are then always encrypted (https)\n"
+					 "      --https                            encrypt connections from this computer as well\n"
+					 "      --certificate <file> --key <file>  the certificate to encrypt them with, instead of Strata's own\n"
+					 "      --name <name>[,<name>...]          other names people reach the server under, for its own certificate\n"
 					 "      --client <folder>                  also serve the web client built in that folder (client/dist)\n"
 					 "      --db <storage>                     where records are kept, for example postgres:dbname=mydb\n"
 					 "                                         (or set STRATA_DATABASE, which keeps it off the command line)\n";
@@ -58,14 +75,14 @@ namespace
 
 	std::string ReplaceAll(std::string Text, const std::string& From, const std::string& To)
 	{
-		for (size_t Pos = 0; (Pos = Text.find(From, Pos)) != std::string::npos; Pos += To.size())
+		for (size_t FoundAt = 0; (FoundAt = Text.find(From, FoundAt)) != std::string::npos; FoundAt += To.size())
 		{
-			Text.replace(Pos, From.size(), To);
+			Text.replace(FoundAt, From.size(), To);
 		}
 		return Text;
 	}
 
-	bool WriteFile(const Fs::path& Path, const std::string& Text)
+	bool WriteFile(const FileSystem::path& Path, const std::string& Text)
 	{
 		std::ofstream Out(Path, std::ios::binary);
 		Out << Text;
@@ -133,48 +150,48 @@ STRATA_APP()
 		}
 		const std::string& Name = Args[0];
 		bool bOk = !Name.empty() && std::islower(static_cast<unsigned char>(Name[0]));
-		for (char Ch : Name)
+		for (char Character : Name)
 		{
-			bOk = bOk && (std::islower(static_cast<unsigned char>(Ch)) || std::isdigit(static_cast<unsigned char>(Ch)) || Ch == '_');
+			bOk = bOk && (std::islower(static_cast<unsigned char>(Character)) || std::isdigit(static_cast<unsigned char>(Character)) || Character == '_');
 		}
 		if (!bOk)
 		{
 			std::cerr << "app names use lowercase letters, digits and '_', and start with a letter\n";
 			return 1;
 		}
-		Fs::path Dir = Args.size() > 1 ? Fs::path(Args[1]) : Fs::path("apps") / Name;
-		std::error_code Ec;
-		if (Fs::exists(Dir, Ec) && !Fs::is_empty(Dir, Ec))
+		FileSystem::path FolderPath = Args.size() > 1 ? FileSystem::path(Args[1]) : FileSystem::path("apps") / Name;
+		std::error_code FileError;
+		if (FileSystem::exists(FolderPath, FileError) && !FileSystem::is_empty(FolderPath, FileError))
 		{
-			std::cerr << Dir.string() << " already exists and is not empty\n";
+			std::cerr << FolderPath.string() << " already exists and is not empty\n";
 			return 1;
 		}
 		// The app is "stock_levels"; its namespace and source file are "StockLevels".
 		std::string Pascal;
 		bool bStartOfWord = true;
-		for (char Ch : Name)
+		for (char Character : Name)
 		{
-			if (Ch == '_')
+			if (Character == '_')
 			{
 				bStartOfWord = true;
 				continue;
 			}
-			Pascal += bStartOfWord ? static_cast<char>(std::toupper(static_cast<unsigned char>(Ch))) : Ch;
+			Pascal += bStartOfWord ? static_cast<char>(std::toupper(static_cast<unsigned char>(Character))) : Character;
 			bStartOfWord = false;
 		}
-		Fs::create_directories(Dir, Ec);
+		FileSystem::create_directories(FolderPath, FileError);
 		const std::string Source = ReplaceAll(ReplaceAll(SourceTemplate, "@NAME@", Name), "@PASCAL@", Pascal);
-		if (Ec || !WriteFile(Dir / "app.json", ReplaceAll(AppJsonTemplate, "@NAME@", Name)) || !WriteFile(Dir / "CMakeLists.txt", CMakeTemplate) ||
-		    !WriteFile(Dir / (Pascal + ".cpp"), Source))
+		if (FileError || !WriteFile(FolderPath / "app.json", ReplaceAll(AppJsonTemplate, "@NAME@", Name)) || !WriteFile(FolderPath / "CMakeLists.txt", CMakeTemplate) ||
+		    !WriteFile(FolderPath / (Pascal + ".cpp"), Source))
 		{
-			std::cerr << "could not write to " << Dir.string() << "\n";
+			std::cerr << "could not write to " << FolderPath.string() << "\n";
 			return 1;
 		}
-		std::cout << "created app '" << Name << "' in " << Dir.string() << "\n"
+		std::cout << "created app '" << Name << "' in " << FolderPath.string() << "\n"
 				  << "  app.json        name, version, the apps it depends on, and its data files\n"
 				  << "  " << Pascal << ".cpp   models, fields and methods\n"
 				  << "Inside the Strata tree it is built with everything else. To build it on its own, with any compiler:\n"
-				  << "  cmake -S " << Dir.string() << " -B <build folder> -DSTRATA_ROOT=<strata folder>\n";
+				  << "  cmake -S " << FolderPath.string() << " -B <build folder> -DSTRATA_ROOT=<strata folder>\n";
 		return 0;
 	}
 
@@ -196,10 +213,10 @@ STRATA_APP()
 		}
 	}
 
-	bool Mount(const std::string& Dir)
+	bool Mount(const std::string& FolderPath)
 	{
 		std::vector<std::string> Errors;
-		Host::MountDir(Dir, Errors);
+		Host::MountDir(FolderPath, Errors);
 		for (const std::string& Problem : Errors)
 		{
 			std::cerr << "not mounted: " << Problem << "\n";
@@ -246,10 +263,10 @@ STRATA_APP()
 			return Usage();
 		}
 		Mount(Args[0]);
-		std::string Err;
-		if (!Host::Install(std::vector<std::string>(Args.begin() + 1, Args.end()), Err))
+		std::string ErrorText;
+		if (!Host::Install(std::vector<std::string>(Args.begin() + 1, Args.end()), ErrorText))
 		{
-			std::cerr << "install failed: " << Err << "\n";
+			std::cerr << "install failed: " << ErrorText << "\n";
 			return 1;
 		}
 		std::cout << Host::Describe();
@@ -258,7 +275,7 @@ STRATA_APP()
 
 	// ---- strata gather: the texts of an app, for translators ----
 
-	std::string ReadFile(const Fs::path& Path)
+	std::string ReadFile(const FileSystem::path& Path)
 	{
 		std::ifstream In(Path, std::ios::binary);
 		std::ostringstream Text;
@@ -270,20 +287,20 @@ STRATA_APP()
 	std::string PoQuote(const std::string& Text)
 	{
 		std::string Out = "\"";
-		for (char Ch : Text)
+		for (char Character : Text)
 		{
-			if (Ch == '"' || Ch == '\\')
+			if (Character == '"' || Character == '\\')
 			{
 				Out += '\\';
-				Out += Ch;
+				Out += Character;
 			}
-			else if (Ch == '\n')
+			else if (Character == '\n')
 			{
 				Out += "\\n";
 			}
 			else
 			{
-				Out += Ch;
+				Out += Character;
 			}
 		}
 		return Out + "\"";
@@ -316,16 +333,16 @@ STRATA_APP()
 
 	int CmdGather(const std::vector<std::string>& Args)
 	{
-		if (Args.empty())
+		if (Args.size() < 2) // without the built apps the translated labels would be dropped from the language files
 		{
 			return Usage();
 		}
-		const Fs::path Dir = Args[0];
-		const std::string Manifest = ReadFile(Dir / "app.json");
+		const FileSystem::path FolderPath = Args[0];
+		const std::string Manifest = ReadFile(FolderPath / "app.json");
 		std::smatch Found;
 		if (!std::regex_search(Manifest, Found, std::regex("\"name\"\\s*:\\s*\"([^\"]+)\"")))
 		{
-			std::cerr << Dir.string() << " has no app.json with a name\n";
+			std::cerr << FolderPath.string() << " has no app.json with a name\n";
 			return 1;
 		}
 		const std::string App = Found[1];
@@ -343,22 +360,26 @@ STRATA_APP()
 				std::cerr << "warning: " << Context << " has two different texts (" << Texts[Seen[Context]].Where << " and " << Where << "); the first is kept\n";
 			}
 		};
-		// LOCTEXT("Key", "Text") and NSLOCTEXT("Namespace", "Key", "Text") in the source files.
-		static const std::string Lit = "\"((?:[^\"\\\\]|\\\\.)*)\"";
-		const std::regex Pattern("#\\s*define\\s+LOCTEXT_NAMESPACE\\s+" + Lit + "|\\bNSLOCTEXT\\s*\\(\\s*" + Lit + "\\s*,\\s*" + Lit + "\\s*,\\s*" + Lit + "\\s*\\)|\\bLOCTEXT\\s*\\(\\s*" + Lit +
-		                         "\\s*,\\s*" + Lit + "\\s*\\)");
-		std::vector<Fs::path> Sources;
-		std::error_code Ec;
-		for (const auto& Entry : Fs::directory_iterator(Dir, Ec))
+		static const std::string TextLiteral = "\"((?:[^\"\\\\]|\\\\.)*)\"";
+		if (std::smatch Summary; std::regex_search(Manifest, Summary, std::regex("\"summary\"\\s*:\\s*" + TextLiteral)))
 		{
-			const std::string Ext = Entry.path().extension().string();
-			if (Ext == ".cpp" || Ext == ".h" || Ext == ".hpp")
+			Add("app." + App, "summary", Unquote(Summary[1]), "app.json");
+		}
+		// What the source files give LOCTEXT and NSLOCTEXT.
+		const std::regex Pattern("#\\s*define\\s+LOCTEXT_NAMESPACE\\s+" + TextLiteral + "|\\bNSLOCTEXT\\s*\\(\\s*" + TextLiteral + "\\s*,\\s*" + TextLiteral + "\\s*,\\s*" + TextLiteral + "\\s*\\)|\\bLOCTEXT\\s*\\(\\s*" + TextLiteral +
+		                         "\\s*,\\s*" + TextLiteral + "\\s*\\)");
+		std::vector<FileSystem::path> Sources;
+		std::error_code FileError;
+		for (const auto& Entry : FileSystem::directory_iterator(FolderPath, FileError))
+		{
+			const std::string Extension = Entry.path().extension().string();
+			if (Extension == ".cpp" || Extension == ".h" || Extension == ".hpp")
 			{
 				Sources.push_back(Entry.path());
 			}
 		}
 		std::sort(Sources.begin(), Sources.end());
-		for (const Fs::path& Source : Sources)
+		for (const FileSystem::path& Source : Sources)
 		{
 			const std::string Code = ReadFile(Source);
 			std::string Namespace;
@@ -384,41 +405,34 @@ STRATA_APP()
 			}
 		}
 		// What its models show: labels, help, choices. That needs the built app.
-		if (Args.size() > 1)
+		Mount(Args[1]);
+		std::string ErrorText;
+		if (!Host::Install({App}, ErrorText))
 		{
-			Mount(Args[1]);
-			std::string Err;
-			if (!Host::Install({App}, Err))
-			{
-				std::cerr << "could not install '" << App << "' to read its models: " << Err << "\n";
-				return 1;
-			}
-			for (const Host::FTextInfo& Text : Host::ModelTexts(App))
-			{
-				Add(Text.Namespace, Text.Key, Text.Source, "model " + Text.Namespace);
-			}
+			std::cerr << "could not install '" << App << "' to read its models: " << ErrorText << "\n";
+			return 1;
 		}
-		else
+		for (const Host::FTextInfo& Text : Host::ModelTexts(App))
 		{
-			std::cout << "only the texts in the source were collected; add the folder of built apps to include field labels\n";
+			Add(Text.Namespace, Text.Key, Text.Source, "model " + Text.Namespace);
 		}
-		Fs::create_directories(Dir / "i18n", Ec);
+		FileSystem::create_directories(FolderPath / "i18n", FileError);
 		const std::string Head = "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n";
 		std::string Template = "# Texts of the app '" + App + "'. Written by `strata gather`.\n# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.\n" + Head;
 		for (const FGathered& Text : Texts)
 		{
 			Template += "\n#: " + Text.Where + "\nmsgctxt " + PoQuote(Text.Context) + "\nmsgid " + PoQuote(Text.Source) + "\nmsgstr \"\"\n";
 		}
-		if (!WriteFile(Dir / "i18n" / (App + ".pot"), Template))
+		if (!WriteFile(FolderPath / "i18n" / (App + ".pot"), Template))
 		{
-			std::cerr << "could not write to " << (Dir / "i18n").string() << "\n";
+			std::cerr << "could not write to " << (FolderPath / "i18n").string() << "\n";
 			return 1;
 		}
-		std::cout << Texts.size() << " texts in " << (Dir / "i18n" / (App + ".pot")).string() << "\n";
+		std::cout << Texts.size() << " texts in " << (FolderPath / "i18n" / (App + ".pot")).string() << "\n";
 		// Each language file is brought in line: what is translated stays, new texts
 		// are added empty, and a text whose source changed is asked for again.
-		static const std::regex Entry("msgctxt\\s+" + Lit + "\\s*msgid\\s+" + Lit + "\\s*msgstr\\s+" + Lit);
-		for (const auto& File : Fs::directory_iterator(Dir / "i18n", Ec))
+		static const std::regex Entry("msgctxt\\s+" + TextLiteral + "\\s*msgid\\s+" + TextLiteral + "\\s*msgstr\\s+" + TextLiteral);
+		for (const auto& File : FileSystem::directory_iterator(FolderPath / "i18n", FileError))
 		{
 			if (File.path().extension() != ".po")
 			{
@@ -457,7 +471,7 @@ STRATA_APP()
 	// ---- strata apps check: how the apps fit together, and the admin's choice per app ----
 
 	// Said so nobody can miss it: framed in lines of '!', on the error stream.
-	void Shout(const std::string& Title, const std::vector<std::string>& Lines)
+	void PrintFramedWarning(const std::string& Title, const std::vector<std::string>& Lines)
 	{
 		const std::string Bar(100, '!');
 		std::cerr << "\n"
@@ -490,11 +504,11 @@ STRATA_APP()
 		const std::vector<std::string> Errors = Lines(Problems, Host::FAppProblem::Error), Warnings = Lines(Problems, Host::FAppProblem::Warning);
 		if (!Errors.empty())
 		{
-			Shout("ERROR: " + std::to_string(Errors.size()) + " problem(s) with the apps: a database that has them installed is not opened", Errors);
+			PrintFramedWarning("ERROR: " + std::to_string(Errors.size()) + " problem(s) with the apps: a database that has them installed is not opened", Errors);
 		}
 		if (!Warnings.empty())
 		{
-			Shout("WARNING: " + std::to_string(Warnings.size()) + " problem(s) with the apps: they run, but may misbehave", Warnings);
+			PrintFramedWarning("WARNING: " + std::to_string(Warnings.size()) + " problem(s) with the apps: they run, but may misbehave", Warnings);
 		}
 		for (const std::string& Note : Lines(Problems, Host::FAppProblem::Note))
 		{
@@ -509,18 +523,18 @@ STRATA_APP()
 
 	// Builds one app's library again with CMake. Nothing from a library reaches the command line:
 	// the name is checked, the folder must be a CMake build folder, and neither may hold a quote or a shell sign.
-	bool Rebuild(const std::string& App, const Fs::path& BuildDir)
+	bool Rebuild(const std::string& App, const FileSystem::path& BuildDir)
 	{
-		const bool bName = !App.empty() && std::all_of(App.begin(), App.end(), [](char Ch)
-		{ return (Ch >= 'a' && Ch <= 'z') || (Ch >= '0' && Ch <= '9') || Ch == '_'; });
-		const std::string Dir = BuildDir.string();
-		std::error_code Ec;
-		if (!bName || !Fs::exists(BuildDir / "CMakeCache.txt", Ec) || Dir.find_first_of("\"%!^&|<>$`\r\n") != std::string::npos)
+		const bool bName = !App.empty() && std::all_of(App.begin(), App.end(), [](char Character)
+		{ return (Character >= 'a' && Character <= 'z') || (Character >= '0' && Character <= '9') || Character == '_'; });
+		const std::string FolderPath = BuildDir.string();
+		std::error_code FileError;
+		if (!bName || !FileSystem::exists(BuildDir / "CMakeCache.txt", FileError) || FolderPath.find_first_of("\"%!^&|<>$`\r\n") != std::string::npos)
 		{
-			std::cerr << "cannot rebuild '" << App << "': " << (bName ? Dir + " is not a CMake build folder (give --build-dir)" : "that is not an app name") << "\n";
+			std::cerr << "cannot rebuild '" << App << "': " << (bName ? FolderPath + " is not a CMake build folder (give --build-dir)" : "that is not an app name") << "\n";
 			return false;
 		}
-		const std::string Command = "cmake --build \"" + Dir + "\" --target app_" + App;
+		const std::string Command = "cmake --build \"" + FolderPath + "\" --target app_" + App;
 		std::cout << "rebuilding " << App << ": " << Command << std::endl;
 		// NOLINTNEXTLINE(bugprone-command-processor,concurrency-mt-unsafe): what reaches it is checked above, and one thread runs here
 		if (std::system(Command.c_str()) != 0)
@@ -538,8 +552,8 @@ STRATA_APP()
 			return Usage();
 		}
 		const std::string Folder = Args[1];
-		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), Err;
-		Fs::path BuildDir = Fs::path(Folder).parent_path();
+		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), ErrorText;
+		FileSystem::path BuildDir = FileSystem::path(Folder).parent_path();
 		std::vector<std::string> Rebuilds;
 		std::vector<std::pair<std::string, std::string>> Choices; // (app, choice), in the order given
 		for (size_t Index = 2; Index + 1 < Args.size(); Index += 2)
@@ -584,9 +598,9 @@ STRATA_APP()
 		for (const auto& [App, Choice] : Choices)
 		{
 			std::vector<std::string> Changed;
-			if (!Host::ChooseForApp(Storage, App, Choice, Changed, Err))
+			if (!Host::ChooseForApp(Storage, App, Choice, Changed, ErrorText))
 			{
-				std::cerr << "'" << Choice << "' for " << App << ": " << Err << "\n";
+				std::cerr << "'" << Choice << "' for " << App << ": " << ErrorText << "\n";
 				bOk = false;
 				continue;
 			}
@@ -599,9 +613,9 @@ STRATA_APP()
 			std::cout << (Changed.empty() ? " nothing changed" : "") << "\n";
 		}
 		std::vector<Host::FAppProblem> Problems = Storage.empty() ? Host::CheckMountedApps() : std::vector<Host::FAppProblem>();
-		if (!Storage.empty() && !Host::CheckApps(Storage, Problems, Err))
+		if (!Storage.empty() && !Host::CheckApps(Storage, Problems, ErrorText))
 		{
-			std::cerr << "could not read the database: " << Err << "\n"; // the storage text may hold a password: it is not repeated
+			std::cerr << "could not read the database: " << ErrorText << "\n"; // the storage text may hold a password: it is not repeated
 			return 1;
 		}
 		std::cout << (Storage.empty() ? "every mounted app, as if all were installed:\n" : "the apps of the database:\n");
@@ -627,9 +641,9 @@ STRATA_APP()
 				Together.push_back(Info.Name);
 			}
 		}
-		if (!Host::Open("memory", Err) || !Host::Install(Together, Err))
+		if (!Host::Open("memory", ErrorText) || !Host::Install(Together, ErrorText))
 		{
-			std::cout << "the order of the apps could not be looked at: " << Err << "\n";
+			std::cout << "the order of the apps could not be looked at: " << ErrorText << "\n";
 			return bOk ? 0 : 1;
 		}
 		const std::vector<std::string> ByName = Host::NameDecided();
@@ -652,18 +666,54 @@ STRATA_APP()
 	}
 
 	// strata passwd: a new password for a user, set from the console by whoever runs the server.
+	// A line typed at the console, which does not show it. From a file or another program it is read as it comes.
+	std::string ReadHidden()
+	{
+#ifdef _WIN32
+		const HANDLE Console = GetStdHandle(STD_INPUT_HANDLE);
+		DWORD Mode = 0;
+		const bool bConsole = GetConsoleMode(Console, &Mode) && SetConsoleMode(Console, Mode & ~static_cast<DWORD>(ENABLE_ECHO_INPUT));
+#else
+		termios Mode{};
+		const bool bConsole = tcgetattr(STDIN_FILENO, &Mode) == 0;
+		termios Hidden = Mode;
+		Hidden.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+		tcsetattr(STDIN_FILENO, TCSANOW, &Hidden);
+#endif
+		std::string Line;
+		std::getline(std::cin, Line);
+		if (bConsole)
+		{
+#ifdef _WIN32
+			SetConsoleMode(Console, Mode);
+#else
+			tcsetattr(STDIN_FILENO, TCSANOW, &Mode);
+#endif
+		}
+		if (!Line.empty() && Line.back() == '\r')
+		{
+			Line.pop_back();
+		}
+		return Line;
+	}
+
 	int CmdPasswd(const std::vector<std::string>& Args)
 	{
 		if (Args.size() < 2)
 		{
 			return Usage();
 		}
-		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), Err;
+		std::string Storage = Core::EnvironmentValue("STRATA_DATABASE"), ErrorText;
+		bool bTwoFactorOff = false;
 		for (size_t Index = 2; Index < Args.size(); ++Index)
 		{
 			if (Args[Index] == "--db" && Index + 1 < Args.size())
 			{
 				Storage = Args[++Index];
+			}
+			else if (Args[Index] == "--two-factor-off")
+			{
+				bTwoFactorOff = true;
 			}
 			else
 			{
@@ -676,135 +726,250 @@ STRATA_APP()
 			return 2;
 		}
 		Mount(Args[0]);
-		if (!Host::Open(Storage, Err))
+		if (!Host::Open(Storage, ErrorText))
 		{
-			std::cerr << "could not open the database: " << Err << "\n";
+			std::cerr << "could not open the database: " << ErrorText << "\n";
 			return 1;
 		}
-		std::cout << "new password for " << Args[1] << " (it shows as you type): " << std::flush;
-		std::string New;
-		std::getline(std::cin, New);
-		if (!New.empty() && New.back() == '\r')
+		std::cout << "new password for " << Args[1] << " (it does not show as you type): " << std::flush;
+		const std::string New = ReadHidden();
+		std::cout << "\n";
+		if (!Core::Auth::SetPassword(Args[1], New, ErrorText))
 		{
-			New.pop_back();
-		}
-		if (!Core::Auth::SetPassword(Args[1], New, Err))
-		{
-			std::cerr << "not changed: " << Err << "\n";
+			std::cerr << "not changed: " << ErrorText << "\n";
 			return 1;
 		}
 		std::cout << "the password of " << Args[1] << " is changed, and their open sessions are ended\n";
-		return Host::Close(Err) ? 0 : 1;
+		if (bTwoFactorOff)
+		{
+			std::cout << (Core::Auth::TwoFactor::TurnOffAtConsole(Args[1]) ? "two-factor login is switched off for them\n" : "two-factor login was not on for them\n");
+		}
+		return Host::Close(ErrorText) ? 0 : 1;
 	}
 
-	int CmdServe(const std::vector<std::string>& Args)
+	// What `serve` was asked for.
+	struct FServeOptions
+	{
+		std::string Apps, Storage, Client;
+		std::string Address = "127.0.0.1", Certificate, Key; // the last two: files, or empty for Strata's own
+		std::string ShownName = "localhost";                 // what to call this computer to whoever wants to connect
+		std::vector<std::string> InstallList, Upgrade, Names;
+		int Port = 8700;
+		bool bEncrypt = false;
+
+		// Whether only this computer can connect.
+		bool IsLocal() const
+		{
+			return Address == "127.0.0.1" || Address == "localhost" || Address == "::1";
+		}
+		// Every option that takes a text as it is.
+		std::string* TextOf(const std::string& Option)
+		{
+			return Option == "--db" ? &Storage : Option == "--client"    ? &Client
+			                                 : Option == "--address"     ? &Address
+			                                 : Option == "--certificate" ? &Certificate
+			                                 : Option == "--key"         ? &Key
+			                                                             : nullptr;
+		}
+		// Every option that takes names with commas between them.
+		std::vector<std::string>* ListOf(const std::string& Option)
+		{
+			return Option == "--install" ? &InstallList : Option == "--upgrade" ? &Upgrade
+			                                          : Option == "--name"      ? &Names
+			                                                                    : nullptr;
+		}
+	};
+
+	// Reads the words after `serve`; gives 0, or what the command ends with when they are wrong.
+	int ReadServeOptions(const std::vector<std::string>& Args, FServeOptions& Options)
 	{
 		if (Args.empty())
 		{
 			return Usage();
 		}
-		std::string Storage, Err, Client;
-		std::vector<std::string> InstallList, Upgrade;
-		int Port = 8700;
-		Storage = Core::EnvironmentValue("STRATA_DATABASE");
+		Options.Apps = Args[0];
+		Options.Storage = Core::EnvironmentValue("STRATA_DATABASE");
 		for (size_t Index = 1; Index < Args.size(); ++Index)
 		{
 			const bool bMore = Index + 1 < Args.size();
 			if (Args[Index] == "--port" && bMore)
 			{
-				Port = static_cast<int>(Core::WholeNumber(Args[++Index]).value_or(0));
-				if (Port < 1 || Port > 65535)
+				Options.Port = static_cast<int>(Core::WholeNumber(Args[++Index]).value_or(0));
+				if (Options.Port < 1 || Options.Port > 65535)
 				{
 					std::cerr << "--port takes a number from 1 to 65535\n";
 					return 2;
 				}
 			}
-			else if (Args[Index] == "--db" && bMore)
+			else if (Args[Index] == "--https")
 			{
-				Storage = Args[++Index];
+				Options.bEncrypt = true;
 			}
-			else if (Args[Index] == "--client" && bMore)
+			else if (std::string* const Text = bMore ? Options.TextOf(Args[Index]) : nullptr)
 			{
-				Client = Args[++Index];
+				*Text = Args[++Index];
 			}
-			else if ((Args[Index] == "--install" || Args[Index] == "--upgrade") && bMore)
+			else if (std::vector<std::string>* const List = bMore ? Options.ListOf(Args[Index]) : nullptr)
 			{
-				AddNames(Args[Index] == "--install" ? InstallList : Upgrade, Args[Index + 1]);
-				++Index;
+				AddNames(*List, Args[++Index]);
 			}
 			else
 			{
 				return Usage();
 			}
 		}
-		Mount(Args[0]);
+		if (Options.Certificate.empty() != Options.Key.empty())
+		{
+			std::cerr << "--certificate and --key go together: the certificate, and the key it was made for\n";
+			return 2;
+		}
+		if (!Options.Certificate.empty() && !Options.Names.empty())
+		{
+			std::cerr << "--name is for Strata's own certificate; the one given with --certificate says itself what it is for\n";
+			return 2;
+		}
+		Options.bEncrypt = Options.bEncrypt || !Options.Certificate.empty() || !Options.IsLocal();
+		return 0;
+	}
+
+	// Opens the database, and installs and upgrades what was asked for. Gives 0, or what the command ends with.
+	int OpenToServe(const FServeOptions& Options)
+	{
+		std::string ErrorText;
 		// The storage settings may hold a password: they are never printed.
-		if (!Storage.empty() && !Host::Open(Storage, Err))
+		if (!Options.Storage.empty() && !Host::Open(Options.Storage, ErrorText))
 		{
 			std::vector<Host::FAppProblem> Problems;
 			std::string Why;
-			if (Host::CheckApps(Storage, Problems, Why) && !SayProblems(Problems, Args[0]))
+			if (Host::CheckApps(Options.Storage, Problems, Why) && !SayProblems(Problems, Options.Apps))
 			{
 				std::cerr << "THE SERVER DOES NOT START.\n";
 				return 1;
 			}
-			std::cerr << "could not open the database: " << Err << "\n";
+			std::cerr << "could not open the database: " << ErrorText << "\n";
 			return 1;
 		}
-		if (!InstallList.empty() && !Host::Install(InstallList, Err))
+		if (!Options.InstallList.empty() && !Host::Install(Options.InstallList, ErrorText))
 		{
-			std::cerr << "install failed: " << Err << "\n";
+			std::cerr << "install failed: " << ErrorText << "\n";
 			return 1;
 		}
-		if (!Upgrade.empty() && !Host::Upgrade(Upgrade, Err))
+		if (!Options.Upgrade.empty() && !Host::Upgrade(Options.Upgrade, ErrorText))
 		{
-			std::cerr << "upgrade failed: " << Err << "\n";
+			std::cerr << "upgrade failed: " << ErrorText << "\n";
 			return 1;
 		}
 		std::vector<Host::FAppProblem> Problems;
-		if (Host::CheckApps("", Problems, Err)) // the database in use: without --db, an empty one in memory
+		if (Host::CheckApps("", Problems, ErrorText)) // the database in use: without --db, an empty one in memory
 		{
-			SayProblems(Problems, Args[0]); // it is open, so what is left are warnings and notes
+			SayProblems(Problems, Options.Apps); // it is open, so what is left are warnings and notes
 		}
-		Server::FServer Server;
-		if (!Client.empty() && !Server.ServeClient(Client, Err))
+		return 0;
+	}
+
+	// Gives the server the certificate its connections are encrypted with: the one named, or Strata's own.
+	bool EncryptServer(Server::FServer& Server, FServeOptions& Options, std::string& ErrorText)
+	{
+		const bool bOwn = Options.Certificate.empty();
+		const auto Look = [bOwn, Extra = Options.Names, Certificate = Options.Certificate, Key = Options.Key]
 		{
-			std::cerr << Err << "\n";
+			std::vector<std::string> Names = Core::NamesOfThisComputer();
+			Names.insert(Names.end(), Extra.begin(), Extra.end());
+			return bOwn ? Core::OwnCertificate(Core::OwnCertificateFolder(), Names) : Core::ReadCertificate(Certificate, Key);
+		};
+		const Core::FCertificate Pair = Look();
+		if (!Server.Encrypt(Pair.Certificate, Pair.Key, ErrorText))
+		{
+			return false;
+		}
+		if (bOwn)
+		{
+			std::cout << "Connections are encrypted with Strata's own certificate. A browser asks once whether to trust it;\n"
+						 "compare what it shows with this fingerprint (SHA-256) first:\n  "
+					  << Core::CertificateFingerprint(Pair.Certificate) << "\n";
+		}
+		else
+		{
+			const std::vector<std::string> Names = Core::NamesOfCertificate(Pair.Certificate);
+			Options.ShownName = Names.empty() ? Options.ShownName : Names.front();
+			if (const int Days = Core::CertificateDaysLeft(Pair.Certificate); Days < Core::RenewDays)
+			{
+				std::cerr << "warning: the certificate in " << Options.Certificate << (Days < 0 ? " has ended: browsers refuse it" : " ends in " + std::to_string(Days) + " days") << "\n";
+			}
+		}
+		Server.RenewCertificateFrom([Look]
+		{
+			const Core::FCertificate Found = Look();
+			return std::pair(Found.Certificate, Found.Key);
+		});
+		return true;
+	}
+
+	// What a person has to know of a server that has just started.
+	void SayWhatIsServed(const FServeOptions& Options, int Port)
+	{
+		const std::string Place = Options.Address == "0.0.0.0" || Options.Address == "::" || !Options.Certificate.empty() ? Options.ShownName : Options.Address;
+		const std::string Where = (Options.bEncrypt ? "https://" : "http://") + Place + ":" + std::to_string(Port);
+		std::cout << "Strata is serving";
+		for (const std::string& App : Host::Installed())
+		{
+			std::cout << " " << App;
+		}
+		std::cout << "\n  " << Where << "/api\n";
+		if (!Options.Client.empty())
+		{
+			std::cout << "  " << Where << "/      the web client\n";
+		}
+		std::cout << "  passwords and tokens: " << Core::Crypto::LibraryVersion() << "\n";
+		if (const std::string Old = Core::Crypto::OldLibraryWarning(Core::Crypto::LibraryVersion(), FDateValue::Today()); !Old.empty())
+		{
+			std::cerr << "warning: " << Old << "\n";
+		}
+		std::cout << (Options.IsLocal() ? "  only this computer can connect (--address 0.0.0.0 lets others in, encrypted)\n" : "  other computers can connect: under this computer's name or address, and those given with --name\n");
+		{
+			const Host::FEnvPtr Handle = Host::NewEnv();
+			const Strata::FEnv Env(Handle.get());
+			if (Env.Ref("base.user_admin").Get("must_change_password").AsBool())
+			{
+				std::cout << "  the first login is admin with the password admin" << (Options.IsLocal() ? "" : ", on this computer only") << "; a new password is asked for at once\n";
+			}
+		}
+		if (Options.Storage.empty())
+		{
+			std::cout << "  records are kept in memory and are gone when the server stops (use --db or STRATA_DATABASE to keep them)\n";
+		}
+		std::cout << "  press Ctrl+C to stop" << std::endl;
+	}
+
+	int CmdServe(const std::vector<std::string>& Args)
+	{
+		FServeOptions Options;
+		if (const int Wrong = ReadServeOptions(Args, Options))
+		{
+			return Wrong;
+		}
+		Mount(Options.Apps);
+		if (const int Wrong = OpenToServe(Options))
+		{
+			return Wrong;
+		}
+		std::string ErrorText;
+		Server::FServer Server;
+		if (!Options.Client.empty() && !Server.ServeClient(Options.Client, ErrorText))
+		{
+			std::cerr << ErrorText << "\n";
 			return 1;
 		}
-		if (!Server.Start("127.0.0.1", Port, Err))
+		if ((Options.bEncrypt && !EncryptServer(Server, Options, ErrorText)) || !Server.Start(Options.Address, Options.Port, ErrorText))
 		{
-			std::cerr << Err << "\n";
+			std::cerr << ErrorText << "\n";
 			return 1;
 		}
 		Server.StartJobs(); // scheduled jobs (ir.cron), every minute
 		GServer = &Server;
 		std::signal(SIGINT, OnStopSignal);
 		std::signal(SIGTERM, OnStopSignal);
-		std::cout << "Strata is serving";
-		for (const std::string& App : Host::Installed())
-		{
-			std::cout << " " << App;
-		}
-		std::cout << "\n  http://127.0.0.1:" << Server.Port() << "/api\n";
-		if (!Client.empty())
-		{
-			std::cout << "  http://127.0.0.1:" << Server.Port() << "/      the web client\n";
-		}
-		std::cout << "  only this computer can connect: connections are not encrypted yet\n";
-		{
-			const Host::FEnvPtr Handle = Host::NewEnv();
-			const Strata::FEnv Env(Handle.get());
-			if (Env.Ref("base.user_admin").Get("must_change_password").AsBool())
-			{
-				std::cout << "  the first login is admin with the password admin; a new password is asked for at once\n";
-			}
-		}
-		if (Storage.empty())
-		{
-			std::cout << "  records are kept in memory and are gone when the server stops (use --db or STRATA_DATABASE to keep them)\n";
-		}
-		std::cout << "  press Ctrl+C to stop" << std::endl;
+		SayWhatIsServed(Options, Server.Port());
 		Server.Wait();
 		GServer = nullptr;
 		std::cout << "stopped\n";
@@ -816,34 +981,34 @@ STRATA_APP()
 int main(int argc, char** argv)
 {
 	std::vector<std::string> Args(argv + (argc > 1 ? 2 : 1), argv + argc);
-	std::string Cmd = argc > 1 ? argv[1] : "";
+	std::string CommandName = argc > 1 ? argv[1] : "";
 	try
 	{
-		if (Cmd == "new")
+		if (CommandName == "new")
 		{
 			return CmdNew(Args);
 		}
-		if (Cmd == "list")
+		if (CommandName == "list")
 		{
 			return CmdList(Args);
 		}
-		if (Cmd == "apps")
+		if (CommandName == "apps")
 		{
 			return CmdApps(Args);
 		}
-		if (Cmd == "describe")
+		if (CommandName == "describe")
 		{
 			return CmdDescribe(Args);
 		}
-		if (Cmd == "serve")
+		if (CommandName == "serve")
 		{
 			return CmdServe(Args);
 		}
-		if (Cmd == "gather")
+		if (CommandName == "gather")
 		{
 			return CmdGather(Args);
 		}
-		if (Cmd == "passwd")
+		if (CommandName == "passwd")
 		{
 			return CmdPasswd(Args);
 		}

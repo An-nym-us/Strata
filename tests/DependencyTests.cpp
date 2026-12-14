@@ -136,8 +136,8 @@ static void DvChanges(FApp& App, const std::string& Field)
 {
 	static std::map<std::string, std::string> Files; // the bytes must outlive the app
 	std::string Upper = Field;
-	std::transform(Upper.begin(), Upper.end(), Upper.begin(), [](char Ch)
-	{ return static_cast<char>(std::toupper(static_cast<unsigned char>(Ch))); });
+	std::transform(Upper.begin(), Upper.end(), Upper.begin(), [](char Character)
+	{ return static_cast<char>(std::toupper(static_cast<unsigned char>(Character))); });
 	Files[Field] = R"(<odoo>
 	<record id="view_v_form_)" +
 	               Field + R"(" model="ir.ui.view">
@@ -177,10 +177,10 @@ static bool HasProblem(const std::vector<Host::FAppProblem>& Problems, Host::FAp
 static std::vector<Host::FAppProblem> Problems(const std::string& Storage = "")
 {
 	std::vector<Host::FAppProblem> Out;
-	std::string Err;
-	if (!Host::CheckApps(Storage, Out, Err))
+	std::string ErrorText;
+	if (!Host::CheckApps(Storage, Out, ErrorText))
 	{
-		std::cout << "    check: " << Err << "\n";
+		std::cout << "    check: " << ErrorText << "\n";
 	}
 	return Out;
 }
@@ -192,14 +192,14 @@ static size_t Count(const std::vector<Host::FAppProblem>& Problems, Host::FAppPr
 static std::string Choose(const std::string& Storage, const std::string& App, const std::string& Choice, FStrings* Changed = nullptr)
 {
 	FStrings Done;
-	std::string Err;
-	Host::ChooseForApp(Storage, App, Choice, Done, Err);
+	std::string ErrorText;
+	Host::ChooseForApp(Storage, App, Choice, Done, ErrorText);
 	if (Changed)
 	{
 		std::sort(Done.begin(), Done.end());
 		*Changed = Done;
 	}
-	return Err;
+	return ErrorText;
 }
 static std::string WhoOfQ()
 {
@@ -212,16 +212,16 @@ static void DependencyTests()
 {
 	Run("app dependencies are read as the library writes them, and refused when they are not", []
 	{
-		std::string Err;
+		std::string ErrorText;
 		for (st_entry_fn Bad : {&AppDbad1, &AppDbad2, &AppDbad3, &AppDbad4, &AppDbad5, &AppDbad6, &AppDbad7, &AppDbad9, &AppDbad10, &AppDbad11})
 		{
-			Err.clear();
-			CHECK(!Host::RegisterStatic(Bad, Err) && Has(Err, "its dependencies are not written as Strata reads them"));
+			ErrorText.clear();
+			CHECK(!Host::RegisterStatic(Bad, ErrorText) && Has(ErrorText, "its dependencies are not written as Strata reads them"));
 		}
-		CHECK(!Host::RegisterStatic(&AppDbad8, Err) && Has(Err, "its name 'Dbad8' is not lowercase letters"));
+		CHECK(!Host::RegisterStatic(&AppDbad8, ErrorText) && Has(ErrorText, "its name 'Dbad8' is not lowercase letters"));
 		// An app's own version too: the apps built against it carry it in their build notes.
-		CHECK(!Host::RegisterStatic(&AppDbad12, Err) && Has(Err, "its version '1.0-beta' is not numbers and dots"));
-		CHECK(!Host::RegisterStatic(&AppDbad13, Err) && Has(Err, "its version '1 0' is not numbers and dots"));
+		CHECK(!Host::RegisterStatic(&AppDbad12, ErrorText) && Has(ErrorText, "its version '1.0-beta' is not numbers and dots"));
+		CHECK(!Host::RegisterStatic(&AppDbad13, ErrorText) && Has(ErrorText, "its version '1 0' is not numbers and dots"));
 		for (const Host::FAppInfo& Info : Host::Apps())
 		{
 			CHECK(Info.Name.rfind("dbad", 0) != 0 && Info.Name != "Dbad8"); // nothing of them stays
@@ -298,8 +298,8 @@ static void DependencyTests()
 		CHECK(HasProblem(Found, Host::FAppProblem::Warning, "ddrift", "was built against dq 1.0 (headers 00000000000000bb), and dq 1.0 (headers 00000000000000aa) is mounted"));
 		// With no database open, the database in use is an empty one, as for every other call:
 		// a server started without one must not say the mounted apps keep it shut.
-		std::string Err;
-		Host::Close(Err);
+		std::string ErrorText;
+		Host::Close(ErrorText);
 		CHECK_EQ(Count(Problems(), Host::FAppProblem::Error), size_t(0));
 		// Asked for, every mounted app is looked at as if all were installed.
 		const std::vector<Host::FAppProblem> All = Host::CheckMountedApps();
@@ -313,24 +313,24 @@ static void DependencyTests()
 	const std::string Storage = GPostgres.empty() ? std::string("memory:dependencies") : FreshSchema("deps");
 	const auto Reopen = [&](std::string* Why = nullptr)
 	{
-		std::string Err;
-		Host::Close(Err);
-		Err.clear();
-		const bool bOk = Host::Open(Storage, Err);
+		std::string ErrorText;
+		Host::Close(ErrorText);
+		ErrorText.clear();
+		const bool bOk = Host::Open(Storage, ErrorText);
 		if (Why)
 		{
-			*Why = Err;
+			*Why = ErrorText;
 		}
 		else if (!bOk)
 		{
-			std::cout << "    open: " << Err << "\n";
+			std::cout << "    open: " << ErrorText << "\n";
 		}
 		return bOk;
 	};
 	const auto Shut = []
 	{
-		std::string Err;
-		Host::Close(Err);
+		std::string ErrorText;
+		Host::Close(ErrorText);
 	};
 
 	// A database with dq, ddrift (built against other headers of dq) and dz installed, closed again.
@@ -444,7 +444,7 @@ static void DependencyTests()
 			const std::unique_ptr<Core::IStore> Store = Core::MakeStore(Storage);
 			Core::FStoreTerm Dq;
 			Dq.Column = "name";
-			Dq.Op = ST_EQ;
+			Dq.OperatorCode = ST_EQ;
 			Dq.Value = Core::FVal::OfStr("dq");
 			Store->Update("ir_module_module", Store->Search("ir_module_module", {Dq}, {}), Core::FRow{{"latest_version", Core::FVal::OfStr(Version)}});
 		};
@@ -590,8 +590,8 @@ static void DependencyTests()
 			FEnv Env(Handle.get());
 			CHECK_EQ(Base::SearchCount(Env["d.along"], FDomain{}), int64_t(1));
 		}
-		std::string Err;
-		CHECK(Host::Uninstall("dalong", Err));
+		std::string ErrorText;
+		CHECK(Host::Uninstall("dalong", ErrorText));
 		CHECK_EQ(Host::Installed(), (FStrings{"base"}));
 		Shut();
 	});
@@ -698,7 +698,7 @@ static void DependencyTests()
 		const std::vector<Host::FAppProblem> Found = Problems();
 		CHECK(!HasProblem(Found, Host::FAppProblem::Warning, "sale", "") && !HasProblem(Found, Host::FAppProblem::Warning, "loyalty", ""));
 		CHECK_EQ(Count(Found, Host::FAppProblem::Error), size_t(0));
-		CHECK_EQ(Host::NameDecided(), (FStrings{"res.partner, method greeting: 'loyalty' comes before 'sale' only because of their names"}));
+		CHECK_EQ(Host::NameDecided(), FStrings()); // loyalty says that it comes after sale
 		CHECK(!Install({"stalemajor"}, &Why) && Has(Why, (std::string("app 'stalemajor' was built against contacts 0.9 (headers 00000000000000aa), and contacts 1.0 (headers " + Face + ") is mounted").c_str())));
 		CHECK(!Install({"needsnewer"}, &Why) && Has(Why, "app 'needsnewer' needs contacts 1.5 or newer, below 2.0, and contacts 1.0 is mounted"));
 		CHECK(Install({"staleheaders"}));
@@ -735,13 +735,13 @@ static void DependencyTests()
 		const std::string Shop = GPostgres.empty() ? std::string("memory:switchedoff") : FreshSchema("switchedoff");
 		const auto Open = [&]
 		{
-			std::string Err;
-			Host::Close(Err);
-			Err.clear();
-			const bool bOk = Host::Open(Shop, Err);
+			std::string ErrorText;
+			Host::Close(ErrorText);
+			ErrorText.clear();
+			const bool bOk = Host::Open(Shop, ErrorText);
 			if (!bOk)
 			{
-				std::cout << "    open: " << Err << "\n";
+				std::cout << "    open: " << ErrorText << "\n";
 			}
 			return bOk;
 		};

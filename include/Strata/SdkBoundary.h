@@ -28,7 +28,7 @@ namespace Strata
 		static constexpr uint64_t Code = ST_SIG_BOOL;
 		static Raw ToRaw(const bool& bValue)
 		{
-			return bValue ? 1 : 0;
+			return static_cast<Raw>(bValue);
 		}
 		static bool FromRaw(st_env*, Raw RawValue)
 		{
@@ -40,7 +40,7 @@ namespace Strata
 		}
 		static Raw FromValue(st_env*, const st_value& Value)
 		{
-			return FValue(Value).AsBool() ? 1 : 0;
+			return static_cast<Raw>(FValue(Value).AsBool());
 		}
 	};
 	template <>
@@ -215,22 +215,22 @@ namespace Strata
 	namespace Detail
 	{
 		// The signature the host is told: 4 bits per type, the return type first (see st_sig).
-		template <class R, class... A>
+		template <class ResultType, class... ArgumentTypes>
 		constexpr uint64_t Signature()
 		{
-			static_assert(sizeof...(A) <= 15, "a method takes at most 15 arguments");
-			const uint64_t Codes[] = {TAbi<R>::Code, TAbi<A>::Code...};
-			uint64_t Sig = 0;
+			static_assert(sizeof...(ArgumentTypes) <= 15, "a method takes at most 15 arguments");
+			const uint64_t Codes[] = {TAbi<ResultType>::Code, TAbi<ArgumentTypes>::Code...};
+			uint64_t MethodSignature = 0;
 			int Shift = 0;
 			for (uint64_t Code : Codes)
 			{
-				Sig |= Code << Shift;
+				MethodSignature |= Code << Shift;
 				Shift += 4;
 			}
-			return Sig;
+			return MethodSignature;
 		}
-		template <class R, class... A>
-		using TRawFn = typename TAbi<R>::Raw(STRATA_CALL*)(st_call*, typename TAbi<A>::Raw...);
+		template <class ResultType, class... ArgumentTypes>
+		using TRawFn = typename TAbi<ResultType>::Raw(STRATA_CALL*)(st_call*, typename TAbi<ArgumentTypes>::Raw...);
 	} // namespace Detail
 
 	template <class T>
@@ -242,8 +242,8 @@ namespace Strata
 	// ---- typed method keys -----------------------------------------------------
 	// TMethod<bool(FVals)> Write{"write"};   then   Write(Records, Vals)
 
-	template <class R, class... A>
-	struct TMethod<R(A...)> : Detail::FKey
+	template <class ResultType, class... ArgumentTypes>
+	struct TMethod<ResultType(ArgumentTypes...)> : Detail::FKey
 	{
 		const char* Text;
 		st_name Name = 0;
@@ -256,17 +256,17 @@ namespace Strata
 		void Bind() override
 		{
 			Name = Detail::MakePermanentName(Text);
-			Id = GApi->method_id(Name, Detail::Signature<R, A...>());
+			Id = GApi->method_id(Name, Detail::Signature<ResultType, ArgumentTypes...>());
 			if (!Id)
 			{
 				throw FError(std::string("method '") + Text + "' is already declared with a different signature");
 			}
 		}
 
-		R operator()(const FRecordset& Rs, std::type_identity_t<A>... Args) const
+		ResultType operator()(const FRecordset& RawRecords, std::type_identity_t<ArgumentTypes>... Args) const
 		{
-			st_rs Self = Rs.Raw();
-			st_env* Env = Rs.RawEnv();
+			st_rs Self = RawRecords.Raw();
+			st_env* Env = RawRecords.RawEnv();
 			if (!Self.cache)
 			{
 				throw FError(std::string("method '") + Text + "' called on a null recordset");
@@ -276,12 +276,12 @@ namespace Strata
 			{
 				throw FError("model '" + Detail::NameStr(Model->name) + "' has no method '" + Text + "'");
 			}
-			const st_chain* Ch = &Model->chains[Id];
-			st_call Call{Env, Self, Ch, 0, Id};
-			auto Fn = reinterpret_cast<Detail::TRawFn<R, A...>>(Ch->fns[0]);
-			if constexpr (std::is_void_v<R>)
+			const st_chain* MethodChain = &Model->chains[Id];
+			st_call Call{Env, Self, MethodChain, 0, Id};
+			auto FunctionPointer = reinterpret_cast<Detail::TRawFn<ResultType, ArgumentTypes...>>(MethodChain->fns[0]);
+			if constexpr (std::is_void_v<ResultType>)
 			{
-				Fn(&Call, TAbi<A>::ToRaw(Args)...);
+				FunctionPointer(&Call, TAbi<ArgumentTypes>::ToRaw(Args)...);
 				if (Detail::Failed(Env))
 				{
 					Detail::Raise(Env);
@@ -289,19 +289,19 @@ namespace Strata
 			}
 			else
 			{
-				auto Result = Fn(&Call, TAbi<A>::ToRaw(Args)...);
+				auto Result = FunctionPointer(&Call, TAbi<ArgumentTypes>::ToRaw(Args)...);
 				if (Detail::Failed(Env))
 				{
 					Detail::Raise(Env);
 				}
-				return TAbi<R>::FromRaw(Env, Result);
+				return TAbi<ResultType>::FromRaw(Env, Result);
 			}
 		}
 	};
 
 	// What an implementation receives: the records it runs on, plus Super().
-	template <class R, class... A>
-	struct TCall<R(A...)> : FRecordset
+	template <class ResultType, class... ArgumentTypes>
+	struct TCall<ResultType(ArgumentTypes...)> : FRecordset
 	{
 		st_call* Frame;
 		explicit TCall(st_call* Call)
@@ -310,27 +310,27 @@ namespace Strata
 		}
 
 		// Runs the next implementation in the chain: the app installed before this one.
-		R Super(std::type_identity_t<A>... Args) const
+		ResultType Super(std::type_identity_t<ArgumentTypes>... Args) const
 		{
 			if (Frame->pos + 1 >= Frame->chain->len)
 			{
-				if constexpr (std::is_void_v<R>)
+				if constexpr (std::is_void_v<ResultType>)
 				{
 					return;
 				}
 				else
 				{
-					return R{};
+					return ResultType{};
 				}
 			}
 			// The frame is reused: step to the next implementation, call it, step
 			// back. Implementations never throw across the boundary, so the step
 			// back always runs.
-			auto Fn = reinterpret_cast<Detail::TRawFn<R, A...>>(Frame->chain->fns[Frame->pos + 1]);
-			if constexpr (std::is_void_v<R>)
+			auto FunctionPointer = reinterpret_cast<Detail::TRawFn<ResultType, ArgumentTypes...>>(Frame->chain->fns[Frame->pos + 1]);
+			if constexpr (std::is_void_v<ResultType>)
 			{
 				Frame->pos++;
-				Fn(Frame, TAbi<A>::ToRaw(Args)...);
+				FunctionPointer(Frame, TAbi<ArgumentTypes>::ToRaw(Args)...);
 				Frame->pos--;
 				if (Detail::Failed(Frame->env))
 				{
@@ -340,13 +340,13 @@ namespace Strata
 			else
 			{
 				Frame->pos++;
-				auto Result = Fn(Frame, TAbi<A>::ToRaw(Args)...);
+				auto Result = FunctionPointer(Frame, TAbi<ArgumentTypes>::ToRaw(Args)...);
 				Frame->pos--;
 				if (Detail::Failed(Frame->env))
 				{
 					Detail::Raise(Frame->env);
 				}
-				return TAbi<R>::FromRaw(Frame->env, Result);
+				return TAbi<ResultType>::FromRaw(Frame->env, Result);
 			}
 		}
 	};
@@ -355,22 +355,22 @@ namespace Strata
 	{
 
 		// Wraps a stateless callable as a plain C function. Exceptions stop here.
-		template <class F, class R, class... A>
+		template <class F, class ResultType, class... ArgumentTypes>
 		struct TTramp
 		{
-			static typename TAbi<R>::Raw STRATA_CALL Fn(st_call* Call, typename TAbi<A>::Raw... Args) noexcept
+			static typename TAbi<ResultType>::Raw STRATA_CALL FunctionPointer(st_call* Call, typename TAbi<ArgumentTypes>::Raw... Args) noexcept
 			{
 				try
 				{
-					TCall<R(A...)> Self(Call);
-					if constexpr (std::is_void_v<R>)
+					TCall<ResultType(ArgumentTypes...)> Self(Call);
+					if constexpr (std::is_void_v<ResultType>)
 					{
-						F{}(Self, TAbi<A>::FromRaw(Call->env, Args)...);
+						F{}(Self, TAbi<ArgumentTypes>::FromRaw(Call->env, Args)...);
 						return;
 					}
 					else
 					{
-						return TAbi<R>::ToRaw(F{}(Self, TAbi<A>::FromRaw(Call->env, Args)...));
+						return TAbi<ResultType>::ToRaw(F{}(Self, TAbi<ArgumentTypes>::FromRaw(Call->env, Args)...));
 					}
 				}
 				catch (const std::exception& Exception)
@@ -381,53 +381,53 @@ namespace Strata
 				{
 					Fail(Call->env, nullptr);
 				}
-				if constexpr (!std::is_void_v<R>)
+				if constexpr (!std::is_void_v<ResultType>)
 				{
-					return typename TAbi<R>::Raw{};
+					return typename TAbi<ResultType>::Raw{};
 				}
 			}
 		};
 
 		// Unpacks dynamic arguments and calls any implementation with this signature.
-		template <class R, class... A>
+		template <class ResultType, class... ArgumentTypes>
 		struct TThunk
 		{
-			template <size_t... I>
-			static int Run(void* Function, st_call* Call, const st_value* Args, st_value* Ret, std::index_sequence<I...>)
+			template <size_t... Positions>
+			static int Run(void* Function, st_call* Call, const st_value* Args, st_value* Returned, std::index_sequence<Positions...>)
 			{
 				(void)Args;
-				auto Fn = reinterpret_cast<TRawFn<R, A...>>(Function);
-				if constexpr (std::is_void_v<R>)
+				auto FunctionPointer = reinterpret_cast<TRawFn<ResultType, ArgumentTypes...>>(Function);
+				if constexpr (std::is_void_v<ResultType>)
 				{
-					Fn(Call, TAbi<A>::FromValue(Call->env, Args[I])...);
-					*Ret = st_value{};
+					FunctionPointer(Call, TAbi<ArgumentTypes>::FromValue(Call->env, Args[Positions])...);
+					*Returned = st_value{};
 				}
 				else
 				{
-					auto Result = Fn(Call, TAbi<A>::FromValue(Call->env, Args[I])...);
-					*Ret = TAbi<R>::ToValue(Call->env, Result);
+					auto Result = FunctionPointer(Call, TAbi<ArgumentTypes>::FromValue(Call->env, Args[Positions])...);
+					*Returned = TAbi<ResultType>::ToValue(Call->env, Result);
 				}
 				return Failed(Call->env) ? 0 : 1;
 			}
-			static int STRATA_CALL Fn(void* Function, st_call* Call, const st_value* Args, uint32_t Count, st_value* Ret) noexcept
+			static int STRATA_CALL FunctionPointer(void* Function, st_call* Call, const st_value* Args, uint32_t Count, st_value* Returned) noexcept
 			{
-				if (Count != sizeof...(A))
+				if (Count != sizeof...(ArgumentTypes))
 				{
 					SetError(Call->env, "wrong number of arguments");
 					return 0;
 				}
-				return Run(Function, Call, Args, Ret, std::index_sequence_for<A...>{});
+				return Run(Function, Call, Args, Returned, std::index_sequence_for<ArgumentTypes...>{});
 			}
 		};
 
-		template <class S>
+		template <class ServiceType>
 		struct TServiceTramp
 		{
 			static void* STRATA_CALL Make() noexcept
 			{
 				try
 				{
-					return new S();
+					return new ServiceType();
 				}
 				catch (...)
 				{
@@ -436,22 +436,22 @@ namespace Strata
 			}
 			static void STRATA_CALL Free(void* Ptr) noexcept
 			{
-				delete static_cast<S*>(Ptr);
+				delete static_cast<ServiceType*>(Ptr);
 			}
 		};
 
 		template <class F>
 		struct THookTramp
 		{
-			static void STRATA_CALL Fn(st_env* Env) noexcept
+			static void STRATA_CALL FunctionPointer(st_env* Env) noexcept
 			{
 				try
 				{
 					F{}(FEnv(Env));
 				}
-				catch (const std::exception& Ex)
+				catch (const std::exception& CaughtError)
 				{
-					Fail(Env, &Ex);
+					Fail(Env, &CaughtError);
 				}
 				catch (...)
 				{
@@ -463,15 +463,15 @@ namespace Strata
 		template <class F>
 		struct TEventTramp
 		{
-			static void STRATA_CALL Fn(st_env* Env, void*, const st_value* Args, uint32_t Count) noexcept
+			static void STRATA_CALL FunctionPointer(st_env* Env, void*, const st_value* Args, uint32_t Count) noexcept
 			{
 				try
 				{
 					F{}(FEnv(Env), reinterpret_cast<const FValue*>(Args), Count);
 				}
-				catch (const std::exception& Ex)
+				catch (const std::exception& CaughtError)
 				{
-					Fail(Env, &Ex);
+					Fail(Env, &CaughtError);
 				}
 				catch (...)
 				{

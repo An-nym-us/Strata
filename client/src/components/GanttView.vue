@@ -33,7 +33,7 @@ export default {
     const times = useTimes(props, props.screens.gantt, { first, scales: SCALES, points: false, grouped: () => ({ by: PARTS[times.scale.value], rows: rowsBy.value }), reads: () => (rowsBy.value ? [rowsBy.value] : []) })
     const { data, fields, parts, may, model, window, scale, shown, movable } = times
     const rowField = computed(() => (rowsBy.value ? fields[rowsBy.value] : null))
-    const choices = Object.values(fields).filter((field) => ROWS.includes(field.type) && field.searchable !== false && field.model !== model && ![parts.before, parts.after].includes(field.name))
+    const choices = Object.values(fields).filter((field) => ROWS.includes(field.type) && field.sortable !== false && field.model !== model && ![parts.before, parts.after].includes(field.name))
 
     // ---- where everything stands ---------------------------------------------------------------
 
@@ -378,7 +378,7 @@ export default {
   <time-bar :times="times">
     <field-menu :options="choices" :chosen="rowsBy ? [rowsBy] : []" :none="t('None')" @pick="keepRows"><span class="muted">{{ t('Rows') }}</span> {{ rowField ? rowField.label : t('None') }} ▾</field-menu>
   </time-bar>
-  <div v-if="!data.ready" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!data.ready" class="empty">{{ t('Cooking...') }}</div>
   <div v-else class="time-sheet gantt-scroll" @wheel="wheel">
     <div class="gantt" :class="'by-' + scale">
       <div class="gantt-corner">{{ rowField ? rowField.label : '' }}</div>

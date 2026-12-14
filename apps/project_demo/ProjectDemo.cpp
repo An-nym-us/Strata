@@ -28,40 +28,40 @@ namespace
 		FVals Task()
 		{
 			FVals Vals = Project.Env().Vals();
-			Vals.Set("name", std::string(Deeds[Roll(std::size(Deeds))]) + " " + std::string(Things[Roll(std::size(Things))]));
+			Vals.Set("name", std::string(Deeds[RandomBelow(std::size(Deeds))]) + " " + std::string(Things[RandomBelow(std::size(Things))]));
 			Vals.Set("project_id", FValue::Ref(Project.Id()));
-			Vals.Set("priority", Roll(8) == 0 ? "3" : Roll(4) == 0 ? "1"
-			                                                       : "0");
-			Vals.Set("allocated_hours", static_cast<double>(1 + Roll(40)) / 2);
-			const size_t At = Stages.IsEmpty() ? 0 : std::min(Roll(Stages.Num()), Roll(Stages.Num() + 1));
+			Vals.Set("priority", RandomBelow(8) == 0 ? "3" : RandomBelow(4) == 0 ? "1"
+			                                                                     : "0");
+			Vals.Set("allocated_hours", static_cast<double>(1 + RandomBelow(40)) / 2);
+			const size_t At = Stages.IsEmpty() ? 0 : std::min(RandomBelow(Stages.Num()), RandomBelow(Stages.Num() + 1));
 			const bool bLast = !Stages.IsEmpty() && At + 1 >= Stages.Num();
 			if (!Stages.IsEmpty())
 			{
 				Vals.Set("stage_id", FValue::Ref(Stages.Id(static_cast<uint32_t>(At))));
 			}
-			Vals.Set("state", bLast ? Project::Done : Roll(12) == 0 ? "02_changes_requested"
-			                                      : Roll(10) == 0   ? "03_approved"
-			                                                        : Project::InProgress);
+			Vals.Set("state", bLast ? Project::Done : RandomBelow(12) == 0 ? "02_changes_requested"
+			                                      : RandomBelow(10) == 0   ? "03_approved"
+			                                                               : Project::InProgress);
 			// Every other one takes some hours of a working day, the rest some days.
-			const int64_t Days = static_cast<int64_t>(Roll(60)) - (bLast ? 70 : 15);
-			const int64_t Hours = Roll(2) == 0 ? 1 + static_cast<int64_t>(Roll(5)) : 24 * (1 + static_cast<int64_t>(Roll(9)));
+			const int64_t Days = static_cast<int64_t>(RandomBelow(60)) - (bLast ? 70 : 15);
+			const int64_t Hours = RandomBelow(2) == 0 ? 1 + static_cast<int64_t>(RandomBelow(5)) : 24 * (1 + static_cast<int64_t>(RandomBelow(9)));
 			const FDateValue Day = FDateValue::Today() + Days;
-			const FDatetimeValue Begin = FDatetimeValue{Day.Days * 86400 * 1000000}.AddSeconds(static_cast<double>(13 + Roll(7)) * 3600 + static_cast<double>(Roll(4)) * 900);
+			const FDatetimeValue Begin = FDatetimeValue{Day.Days * 86400 * 1000000}.AddSeconds(static_cast<double>(13 + RandomBelow(7)) * 3600 + static_cast<double>(RandomBelow(4)) * 900);
 			Vals.Set("planned_date_begin", Begin);
 			Vals.Set("date_deadline", Begin.AddSeconds(static_cast<double>(Hours) * 3600));
 			if (!People.IsEmpty())
 			{
-				Vals.Set("user_ids", FValue::Ids(People[static_cast<uint32_t>(Roll(People.Num()))]));
+				Vals.Set("user_ids", FValue::Ids(People[static_cast<uint32_t>(RandomBelow(People.Num()))]));
 			}
-			if (!Tags.IsEmpty() && Roll(2) == 0)
+			if (!Tags.IsEmpty() && RandomBelow(2) == 0)
 			{
-				Vals.Set("tag_ids", FValue::Ids(Tags[static_cast<uint32_t>(Roll(Tags.Num()))]));
+				Vals.Set("tag_ids", FValue::Ids(Tags[static_cast<uint32_t>(RandomBelow(Tags.Num()))]));
 			}
 			return Vals;
 		}
 
 	private:
-		size_t Roll(size_t Sides)
+		size_t RandomBelow(size_t Sides)
 		{
 			return Sides < 2 ? 0 : Dice() % Sides;
 		}
@@ -110,14 +110,14 @@ struct FDemoProject : TExtend<FDemoProject, FProject>
 		{
 			++Number;
 			const FRecordset Project = Make("project.project", Here.Vals({{"name", Called}, {"color", Number}, {"sequence", Number}, {"type_ids", FValue::Ids(Columns)}, {"user_id", FValue::Ref(Here.Ref("base.user_admin").Id())}, {"date_start", FDateValue::Today()}, {"date", FDateValue::Today() + (30 + Number * 15)}}));
-			const FRecordset Tasks = Fill(Project, 40, static_cast<uint32_t>(Number));
+			const FRecordset Tasks = MakeTasks(Project, 40, static_cast<uint32_t>(Number));
 			for (uint32_t At = 5; At < Tasks.Num(); At += 5)
 			{ // it begins where the one before ends, and takes as long as it did
 				const FDatetimeValue Begin = Tasks[At - 1].Get("date_deadline").AsDatetime();
 				const double Length = static_cast<double>(Tasks[At].Get("date_deadline").AsDatetime().Micros - Tasks[At].Get("planned_date_begin").AsDatetime().Micros) / 1e6;
 				Base::Write(Tasks[At], Here.Vals({{"depend_on_ids", FValue::Ids(Tasks[At - 1])}, {"planned_date_begin", Begin}, {"date_deadline", Begin.AddSeconds(Length)}}));
 			}
-			Talk(Tasks);
+			AddMessagesAndActivities(Tasks);
 		}
 	}
 
@@ -133,7 +133,7 @@ struct FDemoProject : TExtend<FDemoProject, FProject>
 		{
 			for (int64_t Made = 0; Made < Count; Made += 10000)
 			{
-				Fill((*this)[Index], std::min<int64_t>(Count - Made, 10000), static_cast<uint32_t>(Made + 100));
+				MakeTasks((*this)[Index], std::min<int64_t>(Count - Made, 10000), static_cast<uint32_t>(Made + 100));
 			}
 		}
 	}
@@ -145,7 +145,7 @@ struct FDemoProject : TExtend<FDemoProject, FProject>
 
 private:
 	// A word or two from the people of the first tasks, and an activity on each for the administrator.
-	static void Talk(const FRecordset& Tasks)
+	static void AddMessagesAndActivities(const FRecordset& Tasks)
 	{
 		const FEnv Here = Tasks.Env();
 		const FRecordset People = Base::Search(Here["res.users"], FDomain{{"login", ST_LIKE, "sample."}});
@@ -163,7 +163,7 @@ private:
 		}
 	}
 
-	static FRecordset Fill(const FRecordset& Project, int64_t Count, uint32_t Start)
+	static FRecordset MakeTasks(const FRecordset& Project, int64_t Count, uint32_t Start)
 	{
 		FMaker Maker(Project, Start);
 		std::vector<FVals> Tasks;

@@ -54,25 +54,25 @@ namespace Strata
 			Out = 0;
 			for (size_t Index = 0; Index < Digits; ++Index)
 			{
-				const char Ch = Text[At + Index];
-				if (Ch < '0' || Ch > '9')
+				const char MethodChain = Text[At + Index];
+				if (MethodChain < '0' || MethodChain > '9')
 				{
 					return false;
 				}
-				Out = Out * 10 + (Ch - '0');
+				Out = Out * 10 + (MethodChain - '0');
 			}
 			At += Digits;
 			return true;
 		}
 		inline void PutDigits(std::string& Out, int64_t Number, int Digits)
 		{
-			char Buf[12];
+			char Buffer[12];
 			for (int Index = Digits; Index-- > 0;)
 			{
-				Buf[Index] = static_cast<char>('0' + Number % 10);
+				Buffer[Index] = static_cast<char>('0' + Number % 10);
 				Number /= 10;
 			}
-			Out.append(Buf, static_cast<size_t>(Digits));
+			Out.append(Buffer, static_cast<size_t>(Digits));
 		}
 		constexpr int64_t MicrosPerDay = 86400000000LL;
 	} // namespace Detail
@@ -127,51 +127,51 @@ namespace Strata
 		}
 		int Year() const
 		{
-			int Y, M, D;
-			Detail::CivilFromDays(Days, Y, M, D);
-			return Y;
+			int YearNumber, MonthNumber, DayNumber;
+			Detail::CivilFromDays(Days, YearNumber, MonthNumber, DayNumber);
+			return YearNumber;
 		}
 		int Month() const
 		{
-			int Y, M, D;
-			Detail::CivilFromDays(Days, Y, M, D);
-			return M;
+			int YearNumber, MonthNumber, DayNumber;
+			Detail::CivilFromDays(Days, YearNumber, MonthNumber, DayNumber);
+			return MonthNumber;
 		}
 		int Day() const
 		{
-			int Y, M, D;
-			Detail::CivilFromDays(Days, Y, M, D);
-			return D;
+			int YearNumber, MonthNumber, DayNumber;
+			Detail::CivilFromDays(Days, YearNumber, MonthNumber, DayNumber);
+			return DayNumber;
 		}
 		// As Odoo writes it: "2026-12-31".
 		std::string ToString() const
 		{
-			int Y, M, D;
-			Detail::CivilFromDays(Days, Y, M, D);
+			int YearNumber, MonthNumber, DayNumber;
+			Detail::CivilFromDays(Days, YearNumber, MonthNumber, DayNumber);
 			std::string Out;
-			if (Y < 0)
+			if (YearNumber < 0)
 			{
 				Out += '-';
-				Y = -Y;
+				YearNumber = -YearNumber;
 			}
-			Detail::PutDigits(Out, Y, 4);
+			Detail::PutDigits(Out, YearNumber, 4);
 			Out += '-';
-			Detail::PutDigits(Out, M, 2);
+			Detail::PutDigits(Out, MonthNumber, 2);
 			Out += '-';
-			Detail::PutDigits(Out, D, 2);
+			Detail::PutDigits(Out, DayNumber, 2);
 			return Out;
 		}
 		// Reads "2026-12-31"; false if the text is not a date that exists.
 		static bool Parse(std::string_view Text, FDateValue& Out)
 		{
 			size_t At = 0;
-			int Y = 0, M = 0, D = 0;
-			if (!Detail::ReadDigits(Text, At, 4, Y) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, M) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, D) || At != Text.size() || M < 1 || M > 12 || D < 1) // untested (without "M < 1"; without "M > 12"; without "D < 1"): the day made of them is then another, and refused below
+			int YearNumber = 0, MonthNumber = 0, DayNumber = 0;
+			if (!Detail::ReadDigits(Text, At, 4, YearNumber) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, MonthNumber) || !Detail::ReadSign(Text, At, '-') || !Detail::ReadDigits(Text, At, 2, DayNumber) || At != Text.size() || MonthNumber < 1 || MonthNumber > 12 || DayNumber < 1) // untested (without "MonthNumber < 1"; without "MonthNumber > 12"; without "DayNumber < 1"): the day made of them is then another, and refused below
 			{
 				return false;
 			}
-			const FDateValue Made = Of(Y, M, D);
-			if (Made.Month() != M || Made.Day() != D)
+			const FDateValue Made = Of(YearNumber, MonthNumber, DayNumber);
+			if (Made.Month() != MonthNumber || Made.Day() != DayNumber)
 			{
 				return false; // such as the 31st of a month with 30 days
 			}
@@ -242,20 +242,20 @@ namespace Strata
 			if (Text.size() > 10)
 			{
 				size_t At = 11;
-				int H = 0, M = 0, S = 0;
-				if ((Text[10] != ' ' && Text[10] != 'T') || !Detail::ReadDigits(Text, At, 2, H) || !Detail::ReadSign(Text, At, ':') ||
-				    !Detail::ReadDigits(Text, At, 2, M) || H > 23 || M > 59)
+				int HourNumber = 0, MinuteNumber = 0, SecondNumber = 0;
+				if ((Text[10] != ' ' && Text[10] != 'T') || !Detail::ReadDigits(Text, At, 2, HourNumber) || !Detail::ReadSign(Text, At, ':') ||
+				    !Detail::ReadDigits(Text, At, 2, MinuteNumber) || HourNumber > 23 || MinuteNumber > 59)
 				{
 					return false;
 				}
 				if (At < Text.size())
 				{
-					if (!Detail::ReadSign(Text, At, ':') || !Detail::ReadDigits(Text, At, 2, S) || S > 59)
+					if (!Detail::ReadSign(Text, At, ':') || !Detail::ReadDigits(Text, At, 2, SecondNumber) || SecondNumber > 59)
 					{
 						return false;
 					}
 				}
-				Micros += (H * 3600LL + M * 60LL + S) * 1000000LL;
+				Micros += (HourNumber * 3600LL + MinuteNumber * 60LL + SecondNumber) * 1000000LL;
 				if (At < Text.size() && Text[At] == '.')
 				{
 					int64_t Scale = 100000;
@@ -278,11 +278,17 @@ namespace Strata
 		}
 		FDatetimeValue AddSeconds(double Seconds) const
 		{
-			return FDatetimeValue{Micros + static_cast<int64_t>(Seconds * 1e6)};
+			// A time further away than can be counted is the furthest there is.
+			const double Added = Seconds * 1e6;
+			if (!(std::abs(static_cast<double>(Micros) + Added) < 9.2e18))
+			{
+				return FDatetimeValue{Added > 0 ? INT64_MAX : INT64_MIN};
+			}
+			return FDatetimeValue{Micros + static_cast<int64_t>(Added)};
 		}
 		FDatetimeValue AddDays(double Count) const
 		{
-			return FDatetimeValue{Micros + static_cast<int64_t>(Count * static_cast<double>(Detail::MicrosPerDay))};
+			return AddSeconds(Count * 86400);
 		}
 		// The seconds from `Other` to this moment.
 		double operator-(FDatetimeValue Other) const

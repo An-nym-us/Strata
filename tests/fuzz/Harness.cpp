@@ -6,8 +6,10 @@
 #include <Strata/Base.h>
 #include <Strata/BaseModels.h>
 #include <Strata/Model.h>
+#include <Strata/Server.h>
 
 #include <Core.h>
+#include <PythonText.h>
 #include <json.hpp>
 #include <pugixml.hpp>
 
@@ -20,6 +22,16 @@ using namespace Strata;
 
 // ---- the harness's own app: a model with every kind of field, and its screens ----------
 
+// Whether what is being saved is to be refused at its end (Fuzz::FTakenBack).
+static bool GTakeBack = false;
+static void RefuseTakenBack()
+{
+	if (GTakeBack)
+	{
+		throw FError("taken back");
+	}
+}
+
 struct FFuzzLine : TModel<FFuzzLine>
 {
 	static constexpr auto _name = "fuzz.line";
@@ -27,6 +39,12 @@ struct FFuzzLine : TModel<FFuzzLine>
 	FChar Name = Char("name").Required();
 	FInteger Qty = Integer("qty");
 	FMany2one ThingId = Many2one("thing_id", "fuzz.thing").OnDelete(Cascade);
+
+	STRATA_CONSTRAINS("_check_taken_back", CheckTakenBack, "name", "qty", "thing_id")
+	void CheckTakenBack_Implementation()
+	{
+		RefuseTakenBack();
+	}
 };
 
 struct FFuzzThing : TModel<FFuzzThing>
@@ -52,6 +70,12 @@ struct FFuzzThing : TModel<FFuzzThing>
 	FMany2one ParentId = Many2one("parent_id", "fuzz.thing");
 	FOne2many LineIds = One2many("line_ids", "fuzz.line", "thing_id");
 	FMany2many TagIds = Many2many("tag_ids", "res.partner.tag");
+
+	STRATA_CONSTRAINS("_check_taken_back", CheckTakenBack, "name", "code", "note", "body", "count", "ratio", "price", "done", "day", "moment", "kind", "extra", "blob", "currency_id", "partner_id", "parent_id", "line_ids", "tag_ids")
+	void CheckTakenBack_Implementation()
+	{
+		RefuseTakenBack();
+	}
 };
 
 // Records and screens to start from: the form is the fixed parent the view targets change.
@@ -119,9 +143,9 @@ namespace Strata::Fuzz
 		return All;
 	}
 
-	bool Add(const char* Key, FTarget Fn)
+	bool Add(const char* Key, FTarget FunctionPointer)
 	{
-		Targets().push_back({Key, Fn});
+		Targets().push_back({Key, FunctionPointer});
 		return true;
 	}
 
@@ -141,7 +165,7 @@ namespace Strata::Fuzz
 		Setup();
 		try
 		{
-			Target.Fn(Input);
+			Target.FunctionPointer(Input);
 		}
 		catch (const FFault& Fault)
 		{ // another exception, turned into an error on its way out of a model method: a bug all the same
@@ -175,34 +199,68 @@ namespace Strata::Fuzz
 				bSale = bSale || App.Name == "sale";
 				bFuzz = bFuzz || App.Name == "fuzz";
 			}
-			std::string Err;
+			std::string ErrorText;
 			if (!bSale)
 			{ // a fuzz program mounts the sample apps from its build; strata_tests has them already
 				std::vector<std::string> Errors;
 				Host::MountDir(STRATA_APPS_DIR, Errors);
 			}
-			if (!bFuzz && !Host::RegisterStatic(&AppFuzz, Err))
+			if (!bFuzz && !Host::RegisterStatic(&AppFuzz, ErrorText))
 			{
-				std::cerr << "strata fuzz: the harness app was refused: " << Err << "\n";
+				std::cerr << "strata fuzz: the harness app was refused: " << ErrorText << "\n";
 				std::abort();
 			}
-			Host::Close(Err); // a database may be open already (strata_tests)
-			Err.clear();
-			if (!Host::Open("memory", Err) || !Host::Install({"fuzz"}, Err))
+			Host::Close(ErrorText); // a database may be open already (strata_tests)
+			ErrorText.clear();
+			if (!Host::Open(Storage, ErrorText) || !Host::Install({"fuzz"}, ErrorText))
 			{
-				std::cerr << "strata fuzz: the database could not be set up: " << Err << "\n";
+				std::cerr << "strata fuzz: the database could not be set up: " << ErrorText << "\n";
 				std::abort();
 			}
 		});
 	}
 
-	FScope::FScope() : Handle(Host::NewEnv())
+	FScope::FScope()
+		: Handle(Host::NewEnv())
 	{
 	}
 
 	FScope::~FScope()
 	{
 		Strata::FEnv(Handle.get()).Rollback();
+	}
+
+	// The first password must be changed before anything else is answered.
+	const std::string& AdministratorsCookie()
+	{
+		static const std::string Cookie = []
+		{
+			const auto Post = [](const char* Path, const nlohmann::json& Body, const Server::FHeaders& In)
+			{
+				for (const auto& [Name, Value] : Server::Handle("POST", Path, Body.dump(), In).Headers)
+				{
+					if (Name == "Set-Cookie")
+					{
+						return Value.substr(0, Value.find(';'));
+					}
+				}
+				return std::string();
+			};
+			const std::string First = Post("/api/session/login", {{"login", "admin"}, {"password", "admin"}}, {});
+			const std::string Next = Post("/api/session/password", {{"new", Password}}, {{"Cookie", First}});
+			return Next.empty() ? First : Next;
+		}();
+		return Cookie;
+	}
+
+	FTakenBack::FTakenBack()
+	{
+		GTakeBack = true;
+	}
+
+	FTakenBack::~FTakenBack()
+	{
+		GTakeBack = false;
 	}
 
 	std::vector<std::string_view> Parts(std::string_view Input, size_t Most)
@@ -254,6 +312,13 @@ namespace Strata::Fuzz
 } // namespace Strata::Fuzz
 
 #ifdef STRATA_FUZZING
+// What libFuzzer calls before the first input: the time the database takes to be made is none of that input's.
+extern "C" int LLVMFuzzerInitialize(int*, char***)
+{
+	Strata::Fuzz::Setup();
+	return 0;
+}
+
 // What libFuzzer calls for each input. A fuzz program is built with exactly one target.
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* Data, size_t Size)
 {

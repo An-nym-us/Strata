@@ -20,7 +20,9 @@ Three rules keep this project from growing by repetition. They apply to every ch
   and depends on that formatting.
 - **A name says what the thing does or holds**, to somebody who has not read the code: `MakePermanentName`, not
   `Intern`; `RequestedCompanies`, not `Co`. Whole words, no jargon and no private abbreviations, two to four of
-  them. Code that is touched has its unclear names changed with it.
+  them. Code that is touched has its unclear names changed with it. A rename is a line in `tools/renamed.txt`, then
+  `node tools/rename.mjs`; the check "names" refuses the old name from then on, and new ones of one or two letters.
+- **What nothing uses is deleted**, not kept for later: the check "unused" names it.
 - A function is 60 lines at the most, from its declaration to its closing brace (test cases apart). The
   ones that were longer when the rule came are listed in `tools/long-functions.txt`; a function that is
   touched is split until it fits, and `node tools/check.mjs --shorter` then takes it off the list.

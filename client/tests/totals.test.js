@@ -13,7 +13,7 @@ const { cellKey, columnsOf, pivotFrom, pivotText, readPivot, rowsOf, shadesOf } 
 const { formatGroup } = await import('../src/words.js')
 const { parseXml } = await import('../src/xml.js')
 
-const field = (name, type, more = {}) => [name, { name, type, label: name, searchable: true, ...more }]
+const field = (name, type, more = {}) => [name, { name, type, label: name, searchable: true, sortable: true, ...more }]
 const fields = Object.fromEntries([
   field('id', 'integer'),
   field('who', 'many2one', { model: 'res.partner' }),
@@ -26,7 +26,7 @@ const fields = Object.fromEntries([
   field('size', 'integer'),
   field('sequence', 'integer'),
   field('color', 'integer'),
-  field('worked', 'float', { searchable: false }),
+  field('worked', 'float', { searchable: false, sortable: false }),
   field('company_id', 'many2one', { model: 'res.company' }),
   field('notes', 'text'),
 ])

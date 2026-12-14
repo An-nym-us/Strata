@@ -25,12 +25,17 @@ export function listTests(program, args = []) {
   return lines
 }
 
-// Runs test number `at`; gives { at, checks, failed, crashed, out, ms }.
+// Every run of a test has a name, so that what it left in the database can be told from the others'.
+let runs = 0
+
+// Runs test number `at`; gives { at, checks, failed, crashed, out, ms }. One that did not come to its end could not
+// drop its tables: that is done for it, or the database swells until every test is slow.
 export function runTest(program, at, args = [], env = process.env, most = limit) {
   return new Promise((done) => {
     const began = Date.now()
     let out = ''
-    const child = spawn(program, ['--only', String(at), ...args], { cwd: dirname(program), env })
+    const name = `${began}x${process.pid}x${(runs += 1)}`
+    const child = spawn(program, ['--only', String(at), ...args], { cwd: dirname(program), env: { ...env, STRATA_TEST_RUN: name } })
     const clock = setTimeout(() => child.kill(), most)
     child.stdout.on('data', (piece) => (out += piece))
     child.stderr.on('data', (piece) => (out += piece))
@@ -39,7 +44,12 @@ export function runTest(program, at, args = [], env = process.env, most = limit)
       clearTimeout(clock)
       const ms = Date.now() - began
       const sum = /(\d+) checks, (\d+) failed/.exec(out)
-      done({ at, checks: sum ? Number(sum[1]) : 0, failed: sum ? Number(sum[2]) : 1, crashed: !sum, hung: !sum && ms >= most, code, out, ms })
+      const result = { at, checks: sum ? Number(sum[1]) : 0, failed: sum ? Number(sum[2]) : 1, crashed: !sum, hung: !sum && ms >= most, code, out, ms }
+      if (sum || !env.STRATA_TEST_POSTGRES) {
+        done(result)
+      } else {
+        spawn(program, ['--clean', name], { cwd: dirname(program), env, stdio: 'ignore' }).on('error', () => done(result)).on('close', () => done(result))
+      }
     })
   })
 }

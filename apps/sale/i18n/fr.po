@@ -3,6 +3,11 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
+#: app.json
+msgctxt "app.sale,summary"
+msgid "Sales orders and customer credit"
+msgstr "Commandes clients et crédit client"
+
 #: Sale.h
 msgctxt "Sale,RuleLineCompany"
 msgid "Lines of orders of the companies the user works in"

@@ -1,0 +1,568 @@
+/* Roles, passwords and keys, and the Settings screen. */
+
+/* ---- settings: a user's roles, what a role may do, passwords and keys ---- */
+.roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+.roles-line {
+  display: grid;
+  grid-template-columns: minmax(110px, 34%) minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: start;
+}
+
+.roles-line > .f-label {
+  padding-top: 5px;
+}
+
+.roles-line small,
+.roles-tick small {
+  display: block;
+}
+
+.roles-ticks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 5px;
+}
+
+.roles-tick {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 8px;
+  align-items: center;
+}
+
+.roles-tick small {
+  grid-column: 2;
+}
+
+.rights-table {
+  max-width: 720px;
+}
+
+.rights-row {
+  cursor: default;
+}
+
+.grid .rights-mark {
+  width: 84px;
+  text-align: center;
+}
+
+.rights-mark.yes {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rights-mark.no {
+  color: var(--ink-soft);
+}
+
+.rights-mark.never,
+.rights-rules .never {
+  color: var(--danger);
+}
+
+.rights-rules {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rights-rules li {
+  display: grid;
+  grid-template-columns: minmax(110px, 24%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.rights-model {
+  color: var(--ink-soft);
+}
+
+.access {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 40px;
+}
+
+.access-part > .btn {
+  margin-right: 10px;
+}
+
+.access-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 18px 10px 0;
+}
+
+.access-fields {
+  max-width: 460px;
+}
+
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.keys-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.keys-name {
+  flex: 1;
+  min-width: 0;
+}
+
+/* What the server says once: a new key, a password it made up. */
+.once {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.once-hint {
+  margin: 0 0 6px;
+}
+
+.once-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.once-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Cascadia Mono', Menlo, monospace;
+  font-size: 15px;
+  user-select: all;
+}
+
+/* Two-factor login: how it stands, the picture a phone scans, the backup codes. */
+.two-state {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.two-state.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.two-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.two-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.two-step p {
+  margin: 0;
+}
+
+.two-step .entry-field,
+.two-step .entry-go {
+  align-self: stretch;
+}
+
+.two-picture {
+  width: 208px;
+  border-radius: 8px;
+  animation: two-in 0.35s ease-out;
+}
+
+@keyframes two-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+.two-key {
+  font-size: 13px;
+  user-select: all;
+}
+
+.two-codes {
+  margin: 0;
+}
+
+.two-codes .once-row {
+  flex-wrap: wrap;
+}
+
+.two-codes .once-text {
+  flex-basis: 100%;
+  columns: 2;
+  white-space: pre;
+}
+
+.two-lately {
+  margin-top: 10px;
+}
+
+.two-alarm .keys-name {
+  color: var(--danger);
+}
+
+/* AI agents: a light that says it runs, what it may touch, what it did. */
+.agent {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.agent-line,
+.agent-may {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.agent-may {
+  margin: 6px 0 2px 19px;
+}
+
+.agent > .two-acts {
+  margin-left: 8px;
+}
+
+.agent.stopped .keys-name,
+.agent.stopped .agent-chip {
+  color: var(--ink-soft);
+  text-decoration: line-through;
+}
+
+.agent-light {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+.agent-light.on {
+  background: var(--accent);
+  animation: agent-breathe 2.4s var(--ease-out) infinite;
+}
+
+@keyframes agent-breathe {
+  from {
+    box-shadow: 0 0 0 0 var(--accent);
+  }
+
+  70%,
+  to {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+.agent-chip {
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 13px;
+}
+
+.agent-form {
+  margin-top: 14px;
+}
+
+.agent-ticks {
+  align-self: stretch;
+  border-collapse: collapse;
+}
+
+.agent-ticks th {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
+
+.agent-ticks th,
+.agent-ticks td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: center;
+  transition: background-color var(--dur-fast);
+}
+
+.agent-ticks th:first-child,
+.agent-ticks td:first-child {
+  text-align: left;
+}
+
+.agent-holds {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.agent-ticks tr.on td {
+  background: var(--accent-soft);
+}
+
+.agent-deeds {
+  max-height: 320px;
+  margin: 8px 0 4px 23px;
+  padding: 0 0 0 14px;
+  overflow-y: auto;
+  border-left: 2px solid var(--accent);
+  list-style: none;
+}
+
+.agent-deeds li {
+  display: flex;
+  gap: 12px;
+  padding: 3px 0;
+}
+
+.agent-deeds .looked {
+  color: var(--ink-soft);
+}
+
+.agent-deeds .refused b {
+  color: var(--danger);
+}
+
+.agent-when {
+  flex: none;
+}
+
+.agent-connect {
+  display: block;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.account .f-sheet {
+  max-width: 760px;
+}
+
+.account-gap {
+  margin-top: 22px;
+}
+
+.account-make {
+  max-width: 520px;
+  margin-top: 14px;
+}
+
+@media (max-width: 760px) {
+  .access {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- the Settings screen: apps down the left, their settings in blocks ---- */
+.settings {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  min-height: 60vh;
+  overflow: hidden;
+}
+
+.settings.busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.settings-apps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 220px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--ground);
+}
+
+.settings-app {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+
+.settings-app:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.settings-app.on {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-weight: 600;
+}
+
+.settings-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.settings-body {
+  grid-column: -2 / -1;
+  min-width: 0;
+  padding: 4px 0 24px;
+}
+
+.settings-found {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 24px 4px;
+  font-size: 16px;
+}
+
+.settings-block-title {
+  margin: 14px 0 0;
+  padding: 8px 24px;
+  background: var(--ground);
+  border-block: 1px solid var(--line-soft);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 32px;
+  padding: 18px 24px 6px;
+}
+
+.setting {
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+}
+
+.setting-left {
+  flex: none;
+  padding-top: 1px;
+}
+
+.setting-right {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.setting-company {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.setting-help {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
+.setting-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  max-width: 340px;
+}
+
+.setting-fields .f-wide {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-company-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+}
+
+.setting-company-name {
+  font-weight: 600;
+}
+
+mark.hit {
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+@media (max-width: 900px) {
+  .settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-apps {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

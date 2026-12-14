@@ -41,7 +41,7 @@ export default {
       <button class="kind" type="button" :title="t('Taller hours')" :aria-label="t('Taller hours')" :disabled="zoom === ZOOMS.length - 1" @click="zoom += 1">↥</button>
     </span>
   </time-bar>
-  <div v-if="!data.ready" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!data.ready" class="empty">{{ t('Cooking...') }}</div>
   <div v-else class="time-sheet">
     <transition name="time" mode="out-in">
       <calendar-year v-if="scale === 'year'" :key="'y' + window.start" :times="times"></calendar-year>

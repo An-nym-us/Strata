@@ -30,8 +30,10 @@ export function listColumns(arch, fields) {
   return columns
 }
 
-// The fields a list has to ask for to draw these columns.
+// The fields a list has to ask for to draw its columns; one that is typed in also needs the fields it
+// hides, which its columns' conditions name (readonly="state == 'done'").
 export const columnNames = (columns) => columns.map((column) => column.name)
+export const rowNames = (arch, fields) => fieldNames(arch).filter((name) => Object.hasOwn(fields, name) && fields[name].type !== 'binary')
 
 // What a list or form offers of what the user may do: a view can leave out making, changing or
 // deleting (`create="0"`, `edit="0"`, `delete="0"`, as Odoo's views do) and never adds to it.

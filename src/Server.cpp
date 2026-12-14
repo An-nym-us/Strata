@@ -10,6 +10,8 @@
 #endif
 #include <httplib.h>
 
+#include "Agents.h"
+#include "Certificate.h"
 #include "ServerParts.h"
 
 namespace Strata::Server
@@ -18,41 +20,30 @@ namespace Strata::Server
 	namespace
 	{
 
-		// "localhost", "127.0.0.1:8700", "[::1]:8700": this computer, with or without a port.
-		bool LocalAuthority(const std::string& Given)
+		// The name in "localhost", "127.0.0.1:8700" or "[::1]:8700", in small letters and without brackets; empty when it
+		// is written in no such way.
+		std::string NameOfAuthority(const std::string& Given)
 		{
 			const std::string Address = Lower(Given);
-			std::string Name, Rest;
-			if (!Address.empty() && Address[0] == '[')
+			const bool bBrackets = Address.starts_with('[');
+			const size_t End = bBrackets ? Address.find(']') : Address.find(':');
+			if (bBrackets && End == std::string::npos)
 			{
-				const size_t End = Address.find(']');
-				if (End == std::string::npos)
-				{
-					return false;
-				}
-				Name = Address.substr(0, End + 1);
-				Rest = Address.substr(End + 1);
+				return {};
 			}
-			else
+			const std::string Rest = End == std::string::npos ? "" : Address.substr(End + (bBrackets ? 1 : 0));
+			const bool bPort = Rest.size() > 1 && Rest.size() <= 6 && Rest[0] == ':' && std::all_of(Rest.begin() + 1, Rest.end(), [](unsigned char Character)
+			{ return std::isdigit(Character) != 0; });
+			if (!Rest.empty() && !bPort)
 			{
-				const size_t End = Address.find(':');
-				Name = Address.substr(0, End);
-				Rest = End == std::string::npos ? "" : Address.substr(End);
+				return {};
 			}
-			if (Name != "localhost" && Name != "127.0.0.1" && Name != "[::1]")
-			{
-				return false;
-			}
-			if (Rest.empty())
-			{
-				return true;
-			}
-			if (Rest[0] != ':' || Rest.size() < 2 || Rest.size() > 6)
-			{
-				return false;
-			}
-			return std::all_of(Rest.begin() + 1, Rest.end(), [](unsigned char Ch)
-			{ return std::isdigit(Ch) != 0; });
+			return bBrackets ? Address.substr(1, End - 1) : Address.substr(0, End);
+		}
+
+		bool LocalAddress(const std::string& Address)
+		{
+			return Address == "127.0.0.1" || Address == "localhost" || Address == "::1";
 		}
 
 		bool LocalOrigin(const std::string& Origin)
@@ -61,27 +52,22 @@ namespace Strata::Server
 			{
 				if (Origin.rfind(Scheme, 0) == 0)
 				{
-					return LocalAuthority(Origin.substr(std::strlen(Scheme)));
+					return LocalAddress(NameOfAuthority(Origin.substr(std::strlen(Scheme))));
 				}
 			}
 			return false;
 		}
 
-		bool LocalAddress(const std::string& Address)
+		void SendReply(httplib::Response& HttpResponse, const FReply& Reply)
 		{
-			return Address == "127.0.0.1" || Address == "localhost" || Address == "::1";
-		}
-
-		void Send(httplib::Response& Res, const FReply& Reply)
-		{
-			Res.status = Reply.Status;
+			HttpResponse.status = Reply.Status;
 			for (const auto& [Name, Value] : Reply.Headers)
 			{ // cookies, and when to try again
-				Res.set_header(Name, Value);
+				HttpResponse.set_header(Name, Value);
 			}
-			Res.set_header("X-Content-Type-Options", "nosniff"); // JSON is JSON, whatever a browser thinks it looks like
-			Res.set_header("Cache-Control", "no-store");         // answers hold records: no cache keeps them
-			Res.set_content(Reply.Body, "application/json");
+			HttpResponse.set_header("X-Content-Type-Options", "nosniff"); // JSON is JSON, whatever a browser thinks it looks like
+			HttpResponse.set_header("Cache-Control", "no-store");         // answers hold records: no cache keeps them
+			HttpResponse.set_content(Reply.Body, "application/json");
 		}
 
 	} // namespace
@@ -101,7 +87,7 @@ namespace Strata::Server
 	std::vector<std::string> Paths()
 	{
 		std::vector<std::string> Out{"/api"};
-		for (const auto& [First, Rest] : Top())
+		for (const auto& [First, Rest] : KnownPaths())
 		{
 			for (const std::string& More : Rest)
 			{
@@ -124,49 +110,72 @@ namespace Strata::Server
 		GPatience = Milliseconds;
 	}
 
+	bool IsChangeWaiting()
+	{
+		return GGate.IsTaken();
+	}
+
+	// The answer to one request, or what went wrong with it thrown.
+	static FReply Answer(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
+	{
+		if (Core::NestedDeeperThan(Body, Core::DeepestJson))
+		{ // the functions that read a request call themselves once per level (values inside commands inside values)
+			return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
+		}
+		// Every request is somebody's. Only the session routes can be reached without
+		// being logged in, and a user who must choose a new password reaches nothing else.
+		const std::vector<std::string> Parts = SplitPath(Path);
+		Core::Auth::OnWaiting = &WaitOutsideTheGate;
+		std::optional<FInside> Inside(std::in_place);
+		if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
+		{
+			return Session::Route(Method, Parts, Body, In);
+		}
+		if (Parts.empty() || Parts[0] != "api")
+		{
+			return Problem(404, "nothing lives here; the interface is under /api");
+		}
+		if (Parts.size() == 2 && Parts[1] == "mcp")
+		{ // an agent's key is good here and nowhere else, and nothing else is good here
+			return AnswerAgent(Method, Body, In);
+		}
+		const Core::Auth::FWho Who = Session::Identify(In);
+		if (!Who.Uid)
+		{
+			return Session::LoginFirst();
+		}
+		if (Who.bMustChange)
+		{
+			return Session::ChangeFirst();
+		}
+		if (Who.bMustSetUp)
+		{
+			return Session::SetUpFirst();
+		}
+		const bool bApps = Parts.size() > 2 && Parts[1] == "apps";
+		if (bApps)
+		{ // it goes in by itself, and then waits until nobody is inside
+			Inside.reset();
+		}
+		FReply Out = bApps ? ChangeApps(Who, Method, Parts, Body) : Route(Who, Method, Path, Body);
+		// untested (always so; never so): whoever is inside goes out and in again; outside, only the cookie is made
+		if (bApps)
+		{
+			Inside.emplace(); // untested: see above
+		}
+		Session::Renew(Out, Who, In);
+		return Out;
+	}
+
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
 	{
+		const auto Broken = [&](const std::exception& Exception) { // what went wrong is for the log, not for the client
+			std::cerr << "strata server: " << Method << " " << Path << " failed: " << Exception.what() << "\n";
+			return Problem(500, "the server could not carry out the request");
+		};
 		try
 		{
-			if (Core::NestedDeeperThan(Body, Core::DeepestJson))
-			{ // the functions that read a request call themselves once per level (values inside commands inside values)
-				return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
-			}
-			// Every request is somebody's. Only the session routes can be reached without
-			// being logged in, and a user who must choose a new password reaches nothing else.
-			const std::vector<std::string> Parts = SplitPath(Path);
-			Core::Auth::OnWaiting = &StepOut;
-			std::optional<FInside> Inside(std::in_place);
-			if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
-			{
-				return Session::Route(Method, Parts, Body, In);
-			}
-			if (Parts.empty() || Parts[0] != "api")
-			{
-				return Problem(404, "nothing lives here; the interface is under /api");
-			}
-			const Core::Auth::FWho Who = Session::Identify(In);
-			if (!Who.Uid)
-			{
-				return Session::LoginFirst();
-			}
-			if (Who.bMustChange)
-			{
-				return Session::ChangeFirst();
-			}
-			const bool bApps = Parts.size() > 2 && Parts[1] == "apps";
-			if (bApps)
-			{ // it goes in by itself, and then waits until nobody is inside
-				Inside.reset();
-			}
-			FReply Out = bApps ? ChangeApps(Who, Method, Parts, Body) : Route(Who, Method, Path, Body);
-			// untested (always so; never so): whoever is inside goes out and in again; outside, only the cookie is made
-			if (bApps)
-			{
-				Inside.emplace(); // untested: see above
-			}
-			Session::Renew(Out, Who, In);
-			return Out;
+			return Answer(Method, Path, Body, In);
 		}
 		catch (const FProblem& Refusal)
 		{
@@ -174,11 +183,23 @@ namespace Strata::Server
 		}
 		catch (const FAccessError& Exception)
 		{ // Odoo's AccessError: the user may not do this
-			return Problem(403, Exception.what());
+			return Problem(403, Exception.what(), "AccessError");
+		}
+		catch (const FMissingError& Exception)
+		{
+			return Problem(404, Exception.what(), "MissingError");
+		}
+		catch (const FValidationError& Exception)
+		{
+			return Problem(422, Exception.what(), "ValidationError");
+		}
+		catch (const FFault& Exception)
+		{ // a bug in an app
+			return Broken(Exception);
 		}
 		catch (const FError& Exception)
 		{ // a model refused: a missing value, a delete rule, an app's own check
-			return Problem(422, Exception.what());
+			return Problem(422, Exception.what(), "UserError");
 		}
 		catch (const FJson::exception&)
 		{
@@ -186,8 +207,7 @@ namespace Strata::Server
 		}
 		catch (const std::exception& Exception)
 		{
-			std::cerr << "strata server: " << Method << " " << Path << " failed: " << Exception.what() << "\n";
-			return Problem(500, "the server could not carry out the request");
+			return Broken(Exception);
 		}
 		catch (...)
 		{
@@ -197,7 +217,9 @@ namespace Strata::Server
 
 	struct FServer::FImpl
 	{
-		httplib::Server Http;
+		std::unique_ptr<Core::FServedCertificate> Certificate; // what connections are encrypted with; none: they are not
+		std::function<std::pair<std::string, std::string>()> LookForCertificate;
+		std::unique_ptr<httplib::Server> Http = std::make_unique<httplib::Server>(); // after the certificate: it goes first
 		std::thread Thread;
 		int Port = 0;
 		// The scheduled jobs, when StartJobs() was called.
@@ -223,140 +245,310 @@ namespace Strata::Server
 		return Impl->Port;
 	}
 
-	bool FServer::Start(const std::string& Address, int Port, std::string& Err)
+	bool FServer::Encrypt(const std::string& Certificate, const std::string& Key, std::string& ErrorText)
 	{
 		if (Impl->Thread.joinable())
 		{
-			Err = "the server is already running";
+			ErrorText = "a server is given its certificate before it starts";
 			return false;
 		}
-		if (!LocalAddress(Address))
+		auto Served = std::make_unique<Core::FServedCertificate>();
+		try
 		{
-			Err = "Strata has no encrypted connections (HTTPS) yet, so the server only listens on this computer: use 127.0.0.1";
+			Served->Take({Certificate, Key});
+		}
+		catch (const FError& Exception)
+		{
+			ErrorText = std::string("connections cannot be encrypted: ") + Exception.what();
 			return false;
 		}
-		if (!Core::Crypto::SelfTest(Err))
+		Impl->Http = std::make_unique<httplib::SSLServer>([&](httplib::tls::ctx_t Context)
 		{
-			Err = "the server does not start: " + Err;
-			return false;
-		}
-		Host::Api(); // the runtime is up before the first request arrives
-		httplib::Server& Http = Impl->Http;
-		Http.set_payload_max_length(size_t(32) * 1024 * 1024); // room for a large batch
-		// A login attempt that waits out a wrong password holds its thread asleep, and at most
-		// 2 * MostWaiting do at once: that many threads are added, so they are never all there are.
-		Http.new_task_queue = []
-		{
-			return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT + 2 * Core::Auth::MostWaiting);
-		};
+			Served->ServeWith(Context);
+			return true;
+		});
+		Impl->Certificate = std::move(Served); // the server before this one is gone, and with it what used the old one
+		return true;
+	}
 
-		Http.set_pre_routing_handler([](const httplib::Request& Req, httplib::Response& Res)
+	void FServer::RenewCertificateFrom(std::function<std::pair<std::string, std::string>()> Look)
+	{
+		Impl->LookForCertificate = std::move(Look);
+	}
+
+	bool FServer::RenewCertificate()
+	{
+		if (!Impl->LookForCertificate)
 		{
-			using FResult = httplib::Server::HandlerResponse;
-			// A web page on another site can make the browser send requests here. Those are refused:
-			// by the name the request was addressed to, and by the site the page came from.
-			if (!LocalAuthority(Req.get_header_value("Host")))
+			return false;
+		}
+		const auto [Certificate, Key] = Impl->LookForCertificate();
+		if (Certificate == Impl->Certificate->Certificate())
+		{
+			return false;
+		}
+		Impl->Certificate->Take({Certificate, Key});
+		return true;
+	}
+
+	namespace
+	{
+		// A body larger than this is only read from somebody who is logged in.
+		constexpr uint64_t MostFromStrangers = uint64_t(64) * 1024;
+		// How long a body may take to arrive: somebody who sends one letter at a time would hold a thread for days.
+		constexpr std::chrono::seconds SmallBodyTime{20}, LargeBodyTime{600};
+
+		bool IsLarge(const httplib::Request& HttpRequest)
+		{
+			return HttpRequest.get_header_value_u64("Content-Length") > MostFromStrangers;
+		}
+
+		// The address of an encrypted server's pages, from what a request names it by ("ERP.example.com:8443").
+		std::string PageOf(const std::string& Host)
+		{
+			return "https://" + Lower(Host);
+		}
+
+		// Who a request says it is from, what their browser says it is, the address it came from and whether the
+		// connection is encrypted (the last two are not theirs to say), and the name it was addressed to (RefuseOtherSites
+		// answers none but the server's own).
+		FHeaders WhoOf(const httplib::Request& HttpRequest, bool bEncrypted)
+		{
+			FHeaders In{{RemoteAddress, HttpRequest.remote_addr}, {EncryptedConnection, bEncrypted ? "1" : ""}, {HostName, Lower(NameOfAuthority(HttpRequest.get_header_value("Host")))}, {PageAddress, bEncrypted ? PageOf(HttpRequest.get_header_value("Host")) : ""}};
+			for (const char* Name : {"Cookie", "Authorization", "User-Agent"})
 			{
-				Send(Res, Problem(403, "this server only answers requests addressed to this computer"));
-				return FResult::Handled;
+				if (HttpRequest.has_header(Name))
+				{
+					In.emplace_back(Name, HttpRequest.get_header_value(Name));
+				}
 			}
-			const std::string Origin = Req.get_header_value("Origin");
+			return In;
+		}
+
+		// Why a request is refused for where it comes from: a web page on another site can make the browser send
+		// requests here, which shows by the name the request was addressed to and by the site the page came from.
+		// `Certificate`: the names an encrypted server has. Nothing, when it may go on.
+		std::optional<FReply> RefuseOtherSites(const httplib::Request& HttpRequest, const Core::FServedCertificate* Certificate)
+		{
+			const std::string Host = HttpRequest.get_header_value("Host"), Origin = HttpRequest.get_header_value("Origin"), Name = NameOfAuthority(Host);
+			if (!Certificate ? !LocalAddress(Name) : !Certificate->IsFor(Name))
+			{
+				return Problem(403, !Certificate ? "this server only answers requests addressed to this computer" : "this server only answers under the names its certificate is for");
+			}
+			// Of an encrypted server only its own pages may ask; without, any page this computer serves (the client while it is developed).
+			if (!Origin.empty() && !(!Certificate ? LocalOrigin(Origin) : Lower(Origin) == PageOf(Host)))
+			{
+				return Problem(403, "requests made by pages of other websites are refused");
+			}
+			return std::nullopt;
+		}
+
+		// Why a request's body is refused before it is read. Nothing, when it may go on.
+		std::optional<FReply> RefuseBody(const httplib::Request& HttpRequest, bool bEncrypted)
+		{
+			if (HttpRequest.method != "POST")
+			{
+				const bool bBody = HttpRequest.has_header("Transfer-Encoding") || HttpRequest.get_header_value_u64("Content-Length") > 0;
+				return bBody ? std::optional(Problem(400, "only a POST request has a body")) : std::nullopt;
+			}
+			if (HttpRequest.has_header("Transfer-Encoding"))
+			{ // one sent in pieces of no length known could be drawn out for days
+				return Problem(411, "say how long the body is: Content-Length");
+			}
+			if (Lower(HttpRequest.get_header_value("Content-Type")).rfind("application/json", 0) != 0)
+			{
+				return Problem(415, "send the request body as JSON, with the header Content-Type: application/json");
+			}
+			const auto IsKnown = [&](const FHeaders& In)
+			{ return HttpRequest.path == "/api/mcp" ? Core::Auth::Agents::ByKey(Session::BearerOf(In)).Uid != 0 : Handle("GET", "/api/session", "", In).Status == 200; };
+			if (IsLarge(HttpRequest) && !IsKnown(WhoOf(HttpRequest, bEncrypted)))
+			{
+				return Problem(413, "log in first: a request this large is only read from somebody who is logged in");
+			}
+			return std::nullopt;
+		}
+
+		// Lets a page served from this computer read the answers (a browser asks first, with OPTIONS). True: that was the question.
+		bool AnswerOtherPage(const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
+		{
+			const std::string Origin = HttpRequest.get_header_value("Origin");
 			if (!Origin.empty())
 			{
-				if (!LocalOrigin(Origin))
+				HttpResponse.set_header("Access-Control-Allow-Origin", Origin);
+				HttpResponse.set_header("Vary", "Origin");
+			}
+			if (HttpRequest.method != "OPTIONS")
+			{
+				return false;
+			}
+			HttpResponse.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+			HttpResponse.set_header("Access-Control-Allow-Headers", "Content-Type");
+			HttpResponse.set_header("Access-Control-Max-Age", "600");
+			HttpResponse.status = 204;
+			return true;
+		}
+
+		// What the browser may do with the client's pages: run only the scripts that came from this
+		// server (so text that reached a screen can never run as code), load nothing from elsewhere,
+		// send what it reads to nowhere else, and never show the pages inside another site's frame.
+		void GuardPage(const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
+		{
+			HttpResponse.set_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+			                                                   "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+			HttpResponse.set_header("X-Content-Type-Options", "nosniff");
+			HttpResponse.set_header("X-Frame-Options", "DENY");
+			HttpResponse.set_header("Referrer-Policy", "no-referrer");
+			// The page names its scripts by their content, so they may be kept; the page itself is asked for each time,
+			// or a browser would go on showing the client as it was before it was built again.
+			if (HttpRequest.path.rfind("/assets/", 0) != 0)
+			{
+				HttpResponse.set_header("Cache-Control", "no-cache");
+			}
+		}
+
+		const char* WhyNoAnswer(int Status)
+		{
+			return Status == 413 ? "the request is too large" : Status == 404 ? "nothing lives here; the interface is under /api"
+			                                                                  : "the request could not be handled";
+		}
+
+		// Everything the server does with a request, until Handle() has it and after.
+		void SetUpAnswers(httplib::Server& Http, const Core::FServedCertificate* Certificate)
+		{
+			const bool bEncrypted = Certificate != nullptr;
+			Http.set_payload_max_length(size_t(32) * 1024 * 1024); // room for a large batch
+			// A login attempt that waits out a wrong password holds its thread asleep, and at most
+			// 2 * MostWaiting do at once: that many threads are added, so they are never all there are.
+			Http.new_task_queue = []
+			{
+				return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT + 2 * Core::Auth::MostWaiting);
+			};
+			Http.set_keep_alive_parking(true); // a connection nobody asks anything over holds no thread
+			Http.set_pre_routing_handler([Certificate, bEncrypted](const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
+			{
+				using FResult = httplib::Server::HandlerResponse;
+				std::optional<FReply> Refusal = RefuseOtherSites(HttpRequest, Certificate);
+				if (!Refusal)
 				{
-					Send(Res, Problem(403, "requests made by pages of other websites are refused"));
-					return FResult::Handled;
+					if (AnswerOtherPage(HttpRequest, HttpResponse))
+					{
+						return FResult::Handled;
+					}
+					Refusal = RefuseBody(HttpRequest, bEncrypted);
 				}
-				Res.set_header("Access-Control-Allow-Origin", Origin);
-				Res.set_header("Vary", "Origin");
-			}
-			if (Req.method == "OPTIONS")
-			{ // a browser asking whether a page served from this computer may call
-				Res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-				Res.set_header("Access-Control-Allow-Headers", "Content-Type");
-				Res.set_header("Access-Control-Max-Age", "600");
-				Res.status = 204;
-				return FResult::Handled;
-			}
-			if (Req.method == "POST" && Lower(Req.get_header_value("Content-Type")).rfind("application/json", 0) != 0)
-			{
-				Send(Res, Problem(415, "send the request body as JSON, with the header Content-Type: application/json"));
-				return FResult::Handled;
-			}
-			return FResult::Unhandled;
-		});
-		if (!Impl->Client.empty())
-		{ // the web client's pages: files are looked for first, so /api stays what it is
-			Http.set_mount_point("/", Impl->Client);
-			Http.set_file_request_handler([](const httplib::Request& Req, httplib::Response& Res)
-			{
-				// What the browser may do with the client's pages: run only the scripts that came from this
-				// server (so text that reached a screen can never run as code), load nothing from elsewhere,
-				// send what it reads to nowhere else, and never show the pages inside another site's frame.
-				Res.set_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-				                                          "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
-				Res.set_header("X-Content-Type-Options", "nosniff");
-				Res.set_header("X-Frame-Options", "DENY");
-				Res.set_header("Referrer-Policy", "no-referrer");
-				// The page names its scripts by their content, so they may be kept; the page itself is asked for each time,
-				// or a browser would go on showing the client as it was before it was built again.
-				if (Req.path.rfind("/assets/", 0) != 0)
+				if (Refusal)
 				{
-					Res.set_header("Cache-Control", "no-cache");
+					SendReply(HttpResponse, *Refusal);
+				}
+				return Refusal ? FResult::Handled : FResult::Unhandled;
+			});
+			Http.set_file_request_handler(GuardPage);
+			Http.Get(".*", [bEncrypted](const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
+			{ SendReply(HttpResponse, Handle(HttpRequest.method, HttpRequest.path, "", WhoOf(HttpRequest, bEncrypted))); });
+			Http.Post(".*", [bEncrypted](const httplib::Request& HttpRequest, httplib::Response& HttpResponse, const httplib::ContentReader& Read)
+			{
+				const auto Until = std::chrono::steady_clock::now() + (IsLarge(HttpRequest) ? LargeBodyTime : SmallBodyTime);
+				std::string Body;
+				bool bInTime = true;
+				const bool bWhole = Read([&](const char* Data, size_t Size)
+				{
+					Body.append(Data, Size);
+					bInTime = std::chrono::steady_clock::now() < Until;
+					return bInTime;
+				});
+				if (bWhole)
+				{
+					SendReply(HttpResponse, Handle(HttpRequest.method, HttpRequest.path, Body, WhoOf(HttpRequest, bEncrypted)));
+				}
+				else if (!bInTime)
+				{
+					SendReply(HttpResponse, Problem(408, "the request took too long to arrive"));
+				}
+			});
+			Http.set_error_handler([](const httplib::Request&, httplib::Response& HttpResponse)
+			{
+				if (HttpResponse.body.empty())
+				{
+					SendReply(HttpResponse, Problem(HttpResponse.status, WhyNoAnswer(HttpResponse.status)));
 				}
 			});
 		}
-		const auto Serve = [](const httplib::Request& Req, httplib::Response& Res)
-		{
-			FHeaders In;
-			for (const char* Name : {"Cookie", "Authorization"})
-			{
-				if (Req.has_header(Name))
-				{
-					In.emplace_back(Name, Req.get_header_value(Name));
-				}
-			}
-			Send(Res, Handle(Req.method, Req.path, Req.body, In));
-		};
-		Http.Get(".*", Serve);
-		Http.Post(".*", Serve);
-		Http.set_error_handler([](const httplib::Request&, httplib::Response& Res)
-		{
-			if (Res.body.empty())
-			{
-				Send(Res, Problem(Res.status, Res.status == 413 ? "the request is too large" : Res.status == 404 ? "nothing lives here; the interface is under /api"
-				                                                                                                 : "the request could not be handled"));
-			}
-		});
+	} // namespace
 
+	bool FServer::Start(const std::string& Address, int Port, std::string& ErrorText)
+	{
+		if (Impl->Thread.joinable())
+		{
+			ErrorText = "the server is already running";
+			return false;
+		}
+		if (!Impl->Certificate && !LocalAddress(Address))
+		{
+			ErrorText = "without encrypted connections (HTTPS) the server only listens on this computer: use 127.0.0.1";
+			return false;
+		}
+		if (!Core::Crypto::SelfTest(ErrorText))
+		{
+			ErrorText = "the server does not start: " + ErrorText;
+			return false;
+		}
+		Host::Api(); // the runtime is up before the first request arrives
+		httplib::Server& Http = *Impl->Http;
+		SetUpAnswers(Http, Impl->Certificate.get());
+		if (Impl->Certificate && !Core::IsOwnCertificate(Impl->Certificate->Certificate()))
+		{ // from now on browsers ask for this name encrypted only. Not with Strata's own certificate: one who has not
+			// trusted it yet could then not reach the server at all.
+			Http.set_default_headers({{"Strict-Transport-Security", "max-age=31536000"}});
+		}
+		if (!Impl->Client.empty())
+		{ // the web client's pages: files are looked for first, so /api stays what it is
+			Http.set_mount_point("/", Impl->Client);
+		}
 		Impl->Port = Port ? (Http.bind_to_port(Address, Port) ? Port : -1) : Http.bind_to_any_port(Address);
 		if (Impl->Port <= 0)
 		{
 			Impl->Port = 0;
-			Err = "could not listen on " + Address + (Port ? ":" + std::to_string(Port) : "") + " (is another program using that port?)";
+			ErrorText = "could not listen on " + Address + (Port ? ":" + std::to_string(Port) : "") + " (is another program using that port?)";
 			return false;
 		}
 		Impl->Thread = std::thread([this]
-		{ Impl->Http.listen_after_bind(); });
+		{ Impl->Http->listen_after_bind(); });
 		Http.wait_until_ready();
 		return true;
 	}
 
-	bool FServer::ServeClient(const std::string& Folder, std::string& Err)
+	bool FServer::ServeClient(const std::string& Folder, std::string& ErrorText)
 	{
 		if (Impl->Thread.joinable())
 		{
-			Err = "the pages to serve are named before the server starts";
+			ErrorText = "the pages to serve are named before the server starts";
 			return false;
 		}
 		if (!std::ifstream(Folder + "/index.html").good())
 		{
-			Err = "there is no index.html in " + Folder + " (build the web client first: npm run build, in the client folder)";
+			ErrorText = "there is no index.html in " + Folder + " (build the web client first: npm run build, in the client folder)";
 			return false;
 		}
 		Impl->Client = Folder;
 		return true;
+	}
+
+	// Runs one thing the server does by itself, and tells what went wrong with it.
+	static void TryJob(const std::function<void(std::string&)>& Job)
+	{
+		std::string Problems;
+		try
+		{
+			Job(Problems);
+		}
+		catch (const std::exception& Exception)
+		{
+			Problems = Exception.what();
+		}
+		if (!Problems.empty())
+		{
+			std::fprintf(stderr, "[strata error] %s\n", Problems.c_str());
+		}
 	}
 
 	void FServer::StartJobs(int EverySeconds)
@@ -374,25 +566,28 @@ namespace Strata::Server
 			{ return Impl->bJobsStop; }))
 			{
 				Lock.unlock();
-				std::string Problems;
-				try
+				// One that fails keeps none of the others from its turn.
+				TryJob([](std::string& Problems)
 				{
 					const FInside Inside;
 					Host::RunDueJobs(Problems);
-					Waited += EverySeconds;
-					if (Waited >= 3600)
-					{ // once an hour: wizards' records that nobody needs any more
-						Waited = 0;
-						Host::Vacuum(3600);
-					}
-				}
-				catch (const std::exception& Exception)
+				});
+				Waited += EverySeconds;
+				if (Waited >= 3600)
 				{
-					Problems = Exception.what();
-				}
-				if (!Problems.empty())
-				{
-					std::fprintf(stderr, "[strata error] %s\n", Problems.c_str());
+					Waited = 0;
+					TryJob([](std::string&)
+					{
+						const FInside Inside;
+						Host::Vacuum(3600); // wizards' records that nobody needs any more
+					});
+					TryJob([this](std::string&)
+					{
+						if (RenewCertificate())
+						{
+							std::printf("the certificate was renewed; its fingerprint (SHA-256) is now:\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
+						}
+					});
 				}
 				Lock.lock();
 			}
@@ -418,7 +613,7 @@ namespace Strata::Server
 
 	void FServer::RequestStop()
 	{
-		Impl->Http.stop();
+		Impl->Http->stop();
 	}
 
 	void FServer::Stop()
@@ -428,10 +623,14 @@ namespace Strata::Server
 	}
 
 	FReply Request(const std::string& Address, int Port, const std::string& Method, const std::string& Path, const std::string& Body,
-	               const FHeaders& Headers, const std::string& ContentType)
+	               const FHeaders& Headers, const std::string& ContentType, const std::string& Trusted)
 	{
 		FReply Out;
-		httplib::Client Client(Address, Port);
+		httplib::Client Client((Trusted.empty() ? "http://" : "https://") + (Address.find(':') == std::string::npos ? Address : "[" + Address + "]") + ":" + std::to_string(Port));
+		if (!Trusted.empty())
+		{
+			Client.load_ca_cert_store(Trusted.data(), Trusted.size());
+		}
 		Client.set_connection_timeout(5, 0);
 		Client.set_read_timeout(60, 0);
 		httplib::Headers Sent;

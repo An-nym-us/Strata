@@ -22,13 +22,8 @@ export default {
       matches.state.open = true
       matches.ask()
     }
-    const enter = () => {
-      if (matches.state.open && matches.state.found[matches.state.at]) {
-        add(matches.state.found[matches.state.at])
-      }
-    }
     const label = (id) => nameOf(props.field.model, id)
-    return { matches: matches.state, show: matches.show, hide: matches.hide, move: matches.move, add, remove, typing, enter, label, tintOf }
+    return { matches: matches.state, show: matches.show, hide: matches.hide, move: matches.move, add, remove, typing, enter: (event) => matches.enter(event, add), escape: matches.escape, label, tintOf }
   },
 }
 </script>
@@ -38,7 +33,7 @@ export default {
   <span v-for="id in modelValue || []" :key="id" class="tag" :class="'tint-' + (tintOf(field, id) % 12)">{{ label(id) }}<button v-if="!readonly" class="tag-x" type="button" aria-label="Remove" @click="remove(id)">×</button></span>
   <div v-if="!readonly" class="rel tags-add">
     <input type="text" class="f-input" :value="matches.typed" :placeholder="placeholder && !(modelValue || []).length ? placeholder : t('Search to add...')"
-      @focus="show" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter.prevent="enter" @keydown.esc="matches.open = false">
+      @focus="show" @input="typing" @blur="hide" @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)" @keydown.enter="enter" @keydown.esc="escape">
     <div v-if="matches.open && matches.found.length" class="rel-list">
       <div v-for="(pair, at) in matches.found" :key="pair[0]" class="rel-item" :class="{ on: at === matches.at }" @mousedown.prevent="add(pair)">{{ pair[1] }}</div>
     </div>

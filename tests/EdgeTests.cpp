@@ -5,7 +5,7 @@
 using namespace Strata;
 
 static TMethod<void()> MakeNothing{"_t_make_nothing"};
-static TMethod<void()> MakeRank{"_t_make_rank"};
+static TMethod<void()> MakeDecidedRank{"_t_make_decided_rank"}, MakeRank{"_t_make_rank"}, TagIt{"_t_tag_it"};
 
 STRATA_STATIC_APP(AppTedge, "tedge", "1.0", "sale")
 {
@@ -40,8 +40,25 @@ STRATA_STATIC_APP(AppTedge, "tedge", "1.0", "sale")
 		FVals Vals = Self.Super();
 		Vals.Set("name", "decided");
 		Vals.Set("tag_ids", FValue::Ids({1}));
+		Vals.Set("rank", 77);
 		return Vals;
 	});
+	// Worked out, and a person may overwrite it.
+	App.Extend("t.decides").Field("rank", Integer().Compute(MakeDecidedRank).Depends({"name"}).Stored().Readonly(false)).Method(MakeDecidedRank, [](TCall<void()>& Self)
+	{
+		for (const FRecordset One : FRecordset(Self))
+		{
+			One.Set("rank", 5);
+		}
+	});
+	// In the order of what they link to, which is not the order they were made in; and one that follows its own kind.
+	App.Model("t.shelf").Order("name desc").Field("name", Char());
+	App.Model("t.book").Field("name", Char()).Field("shelf_id", Many2one("t.shelf"));
+	App.Model("t.branching").Order("parent_id, name").Field("parent_id", Many2one("t.branching")).Field("name", Char());
+	App.Extend("t.decides").Method(TagIt, [](TCall<void()>& Self)
+	{
+		Self.Set("tag_ids", FValue::Ids({Self.Related("tag_ids").Id(), Base::Create(Self.Env()["t.edge_tag"], Self.Env().Vals({{"name", "made"}})).Id()}));
+	}).Onchange("_t_tag_it", {"name"});
 	App.Model("t.edge_line").Field("edge_id", Many2one("t.edge").Required().OnDelete(Restrict)).Field("name", Char());
 	App.Model("t.edge_heir").Delegate("t.edge", "base_id").Field("base_id", Many2one("t.edge").Required().OnDelete(Cascade)).Field("own", Integer());
 	// Trees, and what is called parent_id and makes none: a text, a link elsewhere, one worked out, one kept on another record.
@@ -52,10 +69,154 @@ STRATA_STATIC_APP(AppTedge, "tedge", "1.0", "sale")
 	App.Model("t.tree_root").Field("parent_id", Many2one("t.tree_heir")).Field("name", Char());
 	App.Model("t.tree_heir").Delegate("t.tree_root", "root_id").Field("root_id", Many2one("t.tree_root").Required().OnDelete(Cascade));
 	App.Model("t.bare").LogAccess(false).Field("name", Char());
+	// Kept on two others at once.
+	App.Model("t.engine").Field("power", Integer());
+	App.Model("t.body").Field("colour", Char());
+	App.Model("t.car").Delegate("t.engine", "engine_id").Delegate("t.body", "body_id").Field("engine_id", Many2one("t.engine").Required().OnDelete(Cascade)).Field("body_id", Many2one("t.body").Required().OnDelete(Cascade));
+	// A link read through another link, declared before the one it reads is known.
+	App.Extend("t.tree").Field("far_parent_id", Related("parent_id.near_parent_id")).Field("near_parent_id", Related("parent_id.parent_id"));
 }
 
-static const FArea GArea("edges", {&AppTedge}, []
+// What cannot be: a rule that looks up a tree, and two fields that are each read from the other.
+STRATA_STATIC_APP(AppTtreerule, "ttreerule", "1.0", "")
 {
+	App.Model("t.tree_ruled").Field("parent_id", Many2one("t.tree_ruled")).Rule("below", NSLOCTEXT("ttreerule", "Below", "Those below the first"), FDomain{{"id", ST_CHILD_OF, 1}}, EPerm::Read, true);
+}
+STRATA_STATIC_APP(AppTcircle, "tcircle", "1.0", "")
+{
+	App.Model("t.circle").Field("next_id", Many2one("t.circle")).Field("here", Related("next_id.there")).Field("there", Related("next_id.here"));
+}
+
+// Boxes whose room is worked out when it is read, and searched through a method that asks for their sides instead.
+static TMethod<void()> MeasureBox{"_t_measure_box"};
+static TMethod<FValue(int64_t, FValue)> SearchIsWide{"_t_search_is_wide"}, SearchLabel{"_t_search_label"}, SearchForever{"_t_search_forever"}, SearchNothing{"_t_search_nothing"}, SearchLid{"_t_search_lid"};
+
+STRATA_STATIC_APP(AppTbox, "tbox", "1.0", "")
+{
+	App.Model("t.box")
+		.Field("width", Integer().Groups("base.group_system"))
+		.Field("code", Char())
+		.Field("active", Boolean().Default(true))
+		.Field("lid_id", Many2one("t.box"))
+		.Field("is_wide", Boolean().Compute(MeasureBox).Depends({"width"}).Search("_t_search_is_wide"))
+		.Field("label", Char().Compute(MeasureBox).Depends({"code"}).Search("_t_search_label"))
+		.Field("lid_wide", Boolean().Compute(MeasureBox).Search("_t_search_lid"))
+		.Field("forever", Boolean().Compute(MeasureBox).Search("_t_search_forever"))
+		.Field("nothing", Boolean().Compute(MeasureBox).Search("_t_search_nothing"))
+		.Field("unsearched", Boolean().Compute(MeasureBox))
+		.Method(MeasureBox, [](TCall<void()>& Self)
+	{
+		for (uint32_t At = 0; At < Self.Num(); ++At)
+		{
+			const FRecordset Box = Self[At];
+			Box.Set("is_wide", Box.Sudo().Get("width").AsInt() > 100);
+			Box.Set("label", FValue(Self.Env().Hold("Box " + std::string(Box.Get("code").AsStr()))));
+			for (const char* Other : {"lid_wide", "forever", "nothing", "unsearched"})
+			{
+				Box.Set(Other, false);
+			}
+		}
+	}).Method(SearchIsWide, [](TCall<FValue(int64_t, FValue)>& Self, int64_t Comparison, FValue Wanted)
+	{
+		const FDomain Wide{{"width", ST_GT, 100}};
+		return Self.Env().Hold((Comparison == ST_EQ) == Wanted.AsBool() ? Wide : !Wide);
+	}).Method(SearchLabel, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue Wanted)
+	{
+		const std::string Code = std::string(Wanted.AsStr()).substr(4); // gone when this returns: what is given has to be a copy
+		const FDomain Same{{"code", ST_EQ, std::string_view(Code)}};
+		return Self.Env().Hold(Same);
+	}).Method(SearchLid, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue)
+	{
+		const std::vector<st_id> Wide = Base::Search(Self.Env()["t.box"], FDomain{{"is_wide", ST_EQ, true}}).Ids(); // a search inside the search
+		return Self.Env().Hold(FDomain{{"lid_id", ST_IN, FValue::Ids(Wide)}, {"lid_id.is_wide", ST_EQ, true}});
+	}).Method(SearchForever, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue)
+	{ return Self.Env().Hold(FDomain{{"forever", ST_EQ, true}}); })
+		.Method(SearchNothing, [](TCall<FValue(int64_t, FValue)>&, int64_t, FValue)
+	{ return FValue(); });
+}
+
+// A record rule that asks such a method.
+struct FTBoxRuled : TModel<FTBoxRuled>
+{
+	static constexpr auto _name = "t.box_ruled";
+
+	FInteger Width = Integer("width");
+	FBoolean IsWide = Boolean("is_wide").Compute("_t_measure_box").Search("_t_search_is_wide");
+	FRecordRule WideRule = Rule("t_box_ruled_wide", FLocText("TBox", "RuleWide", "The wide ones"), FDomain{{"is_wide", ST_EQ, true}}).Global();
+};
+STRATA_STATIC_APP(AppTboxruled, "tboxruled", "1.0", "")
+{
+	App.Register<FTBoxRuled>();
+	App.Extend("t.box_ruled").Method(MeasureBox, [](TCall<void()>&) {}).Method(SearchIsWide, [](TCall<FValue(int64_t, FValue)>&, int64_t, FValue)
+	{ return FValue(); });
+}
+
+static const FArea GArea("edges", {&AppTedge, &AppTbox, &AppTboxruled, &AppTtreerule, &AppTcircle}, []
+{
+	Run("searching: a computed field is searched through the method its app gives", []
+	{
+		Begin({"tbox"});
+		st_id Narrow = 0, Wide = 0, Lidded = 0, Uma = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Boxes = Env["t.box"];
+			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "boxes"}, {"model_id", FValue::Ref(Env.Ref("tbox.model_t_box").Id())}, {"perm_read", true}}));
+			Narrow = Base::Create(Boxes, Env.Vals({{"width", 100}, {"code", "n"}})).Id();
+			Wide = Base::Create(Boxes, Env.Vals({{"width", 101}, {"code", "w"}})).Id();
+			Lidded = Base::Create(Boxes, Env.Vals({{"width", 5}, {"code", "l"}, {"lid_id", FValue::Ref(Wide)}})).Id();
+			Base::Create(Boxes, Env.Vals({{"width", 500}, {"code", "w"}, {"active", false}}));
+			Uma = Base::Create(Env["res.users"], Env.Vals({{"name", "Uma"}, {"login", "uma"}, {"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}})).Id();
+			Env.Commit();
+		});
+		for (const st_id Who : {st_id{0}, Uma}) // the system, and someone from whom the width is kept: the app asks for it, not they
+		{
+			const auto Handle = Who ? Host::NewEnvAs(Who) : Host::NewEnv();
+			FEnv Env(Handle.get());
+			const auto Found = [&](const FDomain& Conditions)
+			{ return Base::Search(Env["t.box"], Conditions).Ids(); };
+			CHECK_EQ(Found({{"is_wide", ST_EQ, true}}), (std::vector<st_id>{Wide}));
+			CHECK_EQ(Found({{"is_wide", ST_NE, true}}), (std::vector<st_id>{Narrow, Lidded}));
+			CHECK_EQ(Found(!FDomain{{"is_wide", ST_EQ, true}}), (std::vector<st_id>{Narrow, Lidded}));
+			CHECK_EQ(Found({{"label", ST_EQ, "Box w"}}), (std::vector<st_id>{Wide}));
+			CHECK_EQ(Found({{"lid_id.is_wide", ST_EQ, true}}), (std::vector<st_id>{Lidded}));
+			CHECK_EQ(Found({{"lid_wide", ST_EQ, true}}), (std::vector<st_id>{Lidded}));
+			FDomain Many{{"is_wide", ST_EQ, true}};
+			for (int Turn = 0; Turn < 12; ++Turn) // side by side, not one inside another
+			{
+				Many = Many && FDomain{{"is_wide", ST_EQ, true}};
+			}
+			CHECK_EQ(Found(Many), (std::vector<st_id>{Wide}));
+			CHECK_ERROR("gives a condition on the field itself", Found({{"forever", ST_EQ, true}}));
+			CHECK_ERROR("'_t_search_nothing' gave no conditions", Found({{"nothing", ST_EQ, true}}));
+			CHECK_ERROR("it is not stored", Found({{"unsearched", ST_EQ, true}}));
+			CHECK_ERROR("it is not stored", Found(FDomain().OrderBy("is_wide")));
+		}
+		const auto Handle = Host::NewEnvAs(Uma);
+		FEnv Env(Handle.get());
+		CHECK_ERROR("has no field 'width'", Base::Search(Env["t.box"], FDomain{{"is_wide", ST_EQ, true}, {"width", ST_GT, 100}})); // what they ask themselves is still refused
+		// Kept past the method: the words and ids are copies.
+		const std::vector<st_id> Ids{Narrow, Wide};
+		const FDomain Plain{{"code", ST_EQ, "w"}, {"id", ST_IN, FValue::Ids(Ids)}};
+		const st_domain* const Copy = static_cast<const st_domain*>(Env.Hold(Plain).Raw.u.p);
+		CHECK(Copy->n == 2 && Copy->terms[0].value.u.s != Plain.Raw().terms[0].value.u.s && Copy->terms[1].value.u.ids != Plain.Raw().terms[1].value.u.ids);
+		CHECK(std::string_view(Copy->terms[0].value.u.s, Copy->terms[0].value.len) == "w" && Copy->terms[1].value.u.ids[1] == Wide);
+	});
+
+	Run("searching: a record rule is about what the records hold, and asks no method", []
+	{
+		Begin({});
+		std::string Why;
+		CHECK(!Install({"tboxruled"}, &Why) && Has(Why, "searching on 't.box_ruled.is_wide' asks a method, which a rule cannot"));
+		CHECK(!Install({"ttreerule"}, &Why) && Has(Why, "child_of and parent_of cannot be used in a rule"));
+	});
+
+	Run("related: two fields that are each read from the other are refused", []
+	{
+		Begin({});
+		std::string Why;
+		CHECK(!Install({"tcircle"}, &Why) && Has(Why, "is a related field that, through other related fields, reads itself"));
+	});
+
 	Run("searching: only a model whose parent_id leads to its own records has a tree", []
 	{
 		Begin({"tedge"});
@@ -69,7 +230,32 @@ static const FArea GArea("edges", {&AppTedge}, []
 		}
 	});
 
-	Run("searching: False means 'has none', except where False or 0 is a value", []
+	Run("delegating: a record kept on two others passes each what is its own", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		Base::Create(Env["t.body"], Env.Vals({{"colour", "none"}}));                                            // so that the two are not the same number
+		CHECK_ERROR("does not exist", Base::Write(Env["t.edge"].Browse({987654}), Env.Vals({{"worth", 1.0}}))); // an amount asks the record for its currency
+		const FRecordset Car = Base::Create(Env["t.car"], Env.Vals({{"power", 70}, {"colour", "red"}}));
+		Base::Write(Car, Env.Vals({{"colour", "blue"}, {"power", 90}}));
+		CHECK(Car.Related("engine_id").Get("power").AsInt() == 90 && Car.Related("body_id").Get("colour").AsStr() == "blue");
+	});
+
+	Run("related: a link that is read through other links gives records, whatever the order they are declared in", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		std::vector<FRecordset> Line;
+		for (int Depth = 0; Depth < 4; ++Depth)
+		{
+			Line.push_back(Base::Create(Env["t.tree"], Env.Vals({{"name", "n"}, {"parent_id", Line.empty() ? FValue() : FValue::Ref(Line.back().Id())}})));
+		}
+		CHECK(Line[3].Related("near_parent_id").Id() == Line[1].Id() && Line[3].Related("far_parent_id").Id() == Line[0].Id());
+	});
+
+	Run("searching: False means 'has none', and a field never set counts as false, 0 or an empty text, as in Odoo", []
 	{
 		Begin({"tedge"});
 		auto Handle = Host::NewEnv();
@@ -79,8 +265,8 @@ static const FArea GArea("edges", {&AppTedge}, []
 		const st_id Full = Base::Create(Edges, Env.Vals({{"name", "full"}, {"size", 2}, {"weight", 1.5}, {"worth", 3.0}, {"yes", true}, {"day", "2026-03-04"}, {"tag_ids", FValue::Ids({Tag.Id()})}})).Id();
 		const st_id Zero = Base::Create(Edges, Env.Vals({{"name", "zero"}, {"size", 0}, {"weight", 0.0}, {"worth", 0.0}, {"yes", false}})).Id();
 		const st_id Bare = Base::Create(Edges, Env.Vals({{"size", FValue()}})).Id();
-		const auto Found = [&](const char* Field, uint32_t Op, const FValue& Value)
-		{ return Sorted(Base::Search(Edges, FDomain{{Field, static_cast<st_op>(Op), Value}}).Ids()); };
+		const auto Found = [&](const char* Field, uint32_t OperatorCode, const FValue& Value)
+		{ return Sorted(Base::Search(Edges, FDomain{{Field, static_cast<st_op>(OperatorCode), Value}}).Ids()); };
 		CHECK_EQ(Found("name", ST_EQ, false), Sorted({Bare}));
 		CHECK_EQ(Found("name", ST_NE, false), Sorted({Full, Zero}));
 		CHECK_EQ(Found("day", ST_EQ, false), Sorted({Zero, Bare}));
@@ -89,11 +275,39 @@ static const FArea GArea("edges", {&AppTedge}, []
 		CHECK_EQ(Found("tag_ids", ST_EQ, FValue()), Sorted({Zero, Bare}));
 		CHECK_EQ(Found("tag_ids", ST_EQ, FValue::Ref(Tag.Id())), Sorted({Full}));
 		CHECK_EQ(Found("yes", ST_EQ, true), Sorted({Full}));
-		CHECK(Found("yes", ST_EQ, false) != Sorted({Full}));
-		for (const char* Number : {"size", "weight", "worth"})
+		for (const FValue& No : {FValue(false), FValue()})
 		{
-			CHECK_EQ(Number + std::string(Found(Number, ST_EQ, false) == std::vector<st_id>{Zero} ? " 0" : " ?"), Number + std::string(" 0")); // a number that is 0, not one that is missing
+			CHECK_EQ(Found("yes", ST_EQ, No), Sorted({Zero, Bare}));
+			CHECK_EQ(Found("yes", ST_NE, No), Sorted({Full}));
+			CHECK_EQ(Found("size", ST_EQ, No), Sorted({Zero, Bare}));
 		}
+		CHECK_EQ(Found("yes", ST_NE, true), Sorted({Zero, Bare}));
+		CHECK_EQ(Found("day", ST_LT, "2030-01-01"), Sorted({Full})); // there is no empty day to count as
+		for (const char* Number : {"size", "weight", "worth"})
+		{ // beside 0, and beside a number on each side of it
+			const std::vector<st_id> Nothing = Sorted({Zero, Bare}), All = Sorted({Full, Zero, Bare}), One = {Full}, None;
+			CHECK_EQ(Found(Number, ST_EQ, 0), Nothing);
+			CHECK_EQ(Found(Number, ST_NE, 0), One);
+			CHECK_EQ(Found(Number, ST_LT, 0), None);
+			CHECK_EQ(Found(Number, ST_LE, 0), Nothing);
+			CHECK_EQ(Found(Number, ST_GT, 0), One);
+			CHECK_EQ(Found(Number, ST_GE, 0), All);
+			CHECK_EQ(Found(Number, ST_EQ, 1), None);
+			CHECK_EQ(Found(Number, ST_NE, 1), All);
+			CHECK_EQ(Found(Number, ST_LT, 1), Nothing);
+			CHECK_EQ(Found(Number, ST_LE, 1), Nothing);
+			CHECK_EQ(Found(Number, ST_GT, 1), One);
+			CHECK_EQ(Found(Number, ST_GT, -1), All);
+			CHECK_EQ(Found(Number, ST_GE, -1), All);
+			CHECK_EQ(Found(Number, ST_LT, -1), None);
+		}
+		// One group for those, not one for false and one for nothing; a number has a group for none.
+		const auto Groups = [&](const char* By)
+		{ return Edges.ReadGroup(FDomain(), {By}, {"__count"}).size(); };
+		CHECK_EQ(Groups("yes"), size_t(2));
+		CHECK_EQ(Groups("size"), size_t(3));
+		CHECK_EQ(Found("name", ST_EQ, ""), Sorted({Bare}));
+		CHECK_EQ(Found("name", ST_GE, ""), Sorted({Full, Zero, Bare}));
 		CHECK_ERROR("expects text", Found("name", ST_EQ, true));
 		CHECK_ERROR("takes a record id or a list of them", Found("tag_ids", ST_EQ, true));
 		CHECK_EQ(Found("tag_ids", ST_IN, false), Sorted({Zero, Bare}));
@@ -163,6 +377,42 @@ static const FArea GArea("edges", {&AppTedge}, []
 		CHECK(Sizes == (std::vector<uint32_t>{1000, 1}));
 	});
 
+	Run("dates: a moment is read whole or not at all, and one too far away is the furthest there is", []
+	{
+		FDatetimeValue At;
+		CHECK(FDatetimeValue::Parse("2026-12-13 23:59:59", At) && At.ToString() == "2026-12-13 23:59:59");
+		for (const char* Not : {"2026-12-13 24:00", "2026-12-13 10:60", "2026-12-13 10:75:00", "2026-12-13 10:00:60", "2026-12-13x10:00", "2026-12-13 10:00:00 "})
+		{
+			CHECK(!FDatetimeValue::Parse(Not, At));
+		}
+		CHECK_EQ(FDatetimeValue{0}.AddSeconds(1.5).Micros, int64_t(1500000));
+		CHECK_EQ(FDatetimeValue{0}.AddSeconds(9.2e12).Micros, INT64_MAX);
+		CHECK_EQ(FDatetimeValue{0}.AddSeconds(-9.2e12).Micros, INT64_MIN);
+		CHECK_EQ(FDatetimeValue{INT64_MAX - 5}.AddSeconds(60).Micros, INT64_MAX);
+		CHECK_EQ(FDatetimeValue{0}.AddSeconds(1e300).Micros, INT64_MAX);
+	});
+
+	Run("records: a stored value that waits to be worked out is not read along as it was", [&]
+	{
+		Begin({"tedge"});
+		st_id Id = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Edge = Base::Create(Env["t.edge"], Env.Vals({{"name", "one"}, {"size", 1}}));
+			Id = Edge.Id();
+			Env.Commit();
+		});
+		AsSystem([&](FEnv& Env)
+		{ CHECK_EQ(Env["t.edge"].Browse({Id}).Get("kept").AsInt(), int64_t(10)); }); // from now on it is read with the others
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Edge = Env["t.edge"].Browse({Id});
+			Edge.Set("size", 2);
+			CHECK_EQ(Edge.Get("name").AsStr(), std::string_view("one"));
+			CHECK_EQ(Edge.Get("kept").AsInt(), int64_t(20));
+		});
+	});
+
 	Run("records: a list of links starts as the model's own default_get says", []
 	{
 		Begin({"tedge"});
@@ -172,6 +422,9 @@ static const FArea GArea("edges", {&AppTedge}, []
 		const auto TagsOf = [&](const char* Model, const FVals& Vals)
 		{ return Base::Create(Env[Model], Vals).Related("tag_ids").Ids(); };
 		CHECK_EQ(TagsOf("t.edge", Env.Vals()), std::vector<st_id>{});
+		CHECK_EQ(Base::Create(Env["t.edge"], Env.Vals()).Get("tag_ids").Raw.type, ST_IDS); // an empty list, not nothing
+		CHECK_EQ(Base::Create(Env["t.decides"], Env.Vals()).Get("rank").AsInt(), 77);      // it decides for a worked-out field one may overwrite as well
+		CHECK_EQ(Base::Create(Env["t.decides"], Env.Vals({{"rank", 3}})).Get("rank").AsInt(), 3);
 		CHECK_EQ(TagsOf("t.decides", Env.Vals()), std::vector<st_id>{Tag});
 		CHECK_EQ(TagsOf("t.decides", Env.Vals({{"tag_ids", FValue::Ids({Other})}})), std::vector<st_id>{Other}); // what is given wins
 		CHECK_EQ(TagsOf("t.decides", Env.Vals({{"tag_ids", FValue()}})), std::vector<st_id>{});                  // also when it is nothing
@@ -212,6 +465,91 @@ static const FArea GArea("edges", {&AppTedge}, []
 			CHECK_ERROR("a date can be grouped by day, week, month, quarter or year, a moment by hour as well", Groups(Bad));
 		}
 		CHECK_ERROR("totals and groups work on fields stored with the record itself", Groups("made_ids"));
+	});
+
+	Run("records: totals leave out what holds nothing, and tell the least and the most in whatever order they come", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Edges = Env["t.edge"];
+		for (const FValue& Size : {FValue(5), FValue(), FValue(2), FValue(9), FValue(2)})
+		{
+			Base::Create(Edges, Env.Vals({{"size", Size}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}}));
+		}
+		const auto Totals = Edges.ReadGroup(FDomain(), {}, {"size:min", "size:max", "size:count", "size:count_distinct", "size:sum", "size:avg", "currency_id:count"});
+		std::vector<double> Numbers;
+		for (const FValue& One : Totals[0])
+		{
+			Numbers.push_back(One.AsFloat());
+		}
+		CHECK(Numbers == (std::vector<double>{2, 9, 4, 3, 18, 4.5, 5}));
+		const auto Kind = [&](std::string_view By)
+		{ return Edges.ReadGroup(FDomain(), {By}, {"__count"})[0][0].Raw.type; };
+		CHECK(Kind("size") == ST_INT + 0u && Kind("currency_id") == ST_REF + 0u);
+		for (const char* Bad : {"made:sum", "tag_ids:count"})
+		{
+			CHECK_ERROR("totals and groups work on fields stored with the record itself", Edges.ReadGroup(FDomain(), {}, {Bad}));
+		}
+		CHECK_ERROR("only numbers can be added up or averaged", Edges.ReadGroup(FDomain(), {}, {"name:avg"}));
+	});
+
+	Run("searching: an order by a link is the order of the records it leads to, and a tree is followed three steps up", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		for (const char* Name : {"a", "c", "b"})
+		{
+			const FRecordset Shelf = Base::Create(Env["t.shelf"], Env.Vals({{"name", Name}}));
+			Base::Create(Env["t.book"], Env.Vals({{"name", std::string_view(Name)}, {"shelf_id", FValue::Ref(Shelf.Id())}}));
+		}
+		const auto Books = [&](const char* Order)
+		{
+			std::string Out;
+			for (const FRecordset Book : Base::Search(Env["t.book"], FDomain().OrderBy(Order)))
+			{
+				Out += Book.Get("name").AsStr();
+			}
+			return Out;
+		};
+		CHECK_EQ(Books("shelf_id"), std::string("cba")); // the shelves' own order is backwards
+		CHECK_EQ(Books("shelf_id desc"), std::string("abc"));
+		// The link itself ends each step: name and link for the record, and for each of the three above it.
+		CHECK_EQ(Core::TheRuntime().OwningDatabase().ModelRegistry->Get(Core::MakePermanentName("t.branching"))->Order.size(), size_t(8));
+	});
+
+	Run("searching: records that stand side by side in an order come in the order of their numbers", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const FRecordset Tags = Env["t.edge_tag"];
+		std::vector<st_id> Made;
+		for (int Count = 0; Count < 5; ++Count)
+		{
+			Made.push_back(Base::Create(Tags, Env.Vals({{"name", "other"}})).Id());
+		}
+		Env.Commit();
+		for (const st_id Id : {Made[2], Made[0]}) // changed later, they lie behind the others in the table
+		{
+			Base::Write(Tags.Browse({Id}), Env.Vals({{"name", "same"}}));
+			Env.Commit();
+		}
+		Base::Write(Tags.Browse({Made[1], Made[3], Made[4]}), Env.Vals({{"name", "same"}}));
+		Env.Commit();
+		CHECK_EQ(Base::Search(Tags, FDomain{{"name", ST_EQ, "same"}}.OrderBy("name")).Ids(), Made);
+	});
+
+	Run("forms: a record made only to answer a form is in no list of the answer", []
+	{
+		Begin({"tedge"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		const st_id Tag = Base::Create(Env["t.edge_tag"], Env.Vals({{"name", "there"}})).Id();
+		const FVals Answer = Base::Onchange(Env["t.decides"], Env.Vals({{"name", "x"}, {"tag_ids", FValue::Ids({Tag})}}), "name");
+		const FValue Tags = Answer.Get("tag_ids");
+		CHECK(Tags.IsIds() && Tags.Raw.len == 1 && Tags.Raw.u.ids[0] == Tag);
 	});
 
 	Run("access: what another user may do is asked of their own rights and rules, with what waits written first", []
@@ -262,15 +600,15 @@ static const FArea GArea("edges", {&AppTedge}, []
 		Base::Write(Mine, Env.Vals({{"seen", 2}, {"loud", 1}}));
 		CHECK_EQ(Mine.Get("write_uid").AsInt(), World.Sal);
 		// What holds a record is not named to someone without the right to it.
-		AsSystem([&](FEnv& Su)
+		AsSystem([&](FEnv& SystemEnv)
 		{
 			Env.Commit();
-			Base::Create(Su["t.edge_line"], Su.Vals({{"name", "line"}, {"edge_id", FValue::Ref(Edge)}}));
-			Su.Commit();
+			Base::Create(SystemEnv["t.edge_line"], SystemEnv.Vals({{"name", "line"}, {"edge_id", FValue::Ref(Edge)}}));
+			SystemEnv.Commit();
 		});
 		CHECK_ERROR("it is still in use", Base::Unlink(Env["t.edge"].Browse({Edge})));
-		AsSystem([&](FEnv& Su)
-		{ CHECK_ERROR("1 t.edge_line record still refers to it through", Base::Unlink(Su["t.edge"].Browse({Edge}))); });
+		AsSystem([&](FEnv& SystemEnv)
+		{ CHECK_ERROR("1 t.edge_line record still refers to it through", Base::Unlink(SystemEnv["t.edge"].Browse({Edge}))); });
 	});
 
 	Run("access: a batch knows of the rights changed before it, and its owner of those changed in it", []

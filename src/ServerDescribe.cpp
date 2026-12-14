@@ -36,13 +36,13 @@ namespace Strata::Server
 
 		// Methods whose name starts with '_' are an app's own helpers. Records cannot
 		// be passed as an argument from outside (the records a method runs on can).
-		bool Remote(const std::string& Name, uint64_t Sig)
+		bool IsCallableFromOutside(const std::string& Name, uint64_t MethodSignature)
 		{
 			if (Name.empty() || Name[0] == '_')
 			{
 				return false;
 			}
-			for (uint64_t Code : ArgCodes(Sig))
+			for (uint64_t Code : ArgCodes(MethodSignature))
 			{
 				if (Code == ST_SIG_RECORDS)
 				{
@@ -73,33 +73,20 @@ namespace Strata::Server
 			}
 		}
 
-		FJson FieldJson(const FModelClass* Model, const Core::FField& Field)
+		// Where a field's records are: their model, and what a screen may do with them.
+		void DescribeLink(FJson& Json, const Core::FField& Field)
 		{
-			FJson Json = FJson::object();
-			const std::string Name = NameToText(Field.Name);
-			Json["name"] = Name;
-			Json["type"] = TypeName(Field.Type);
-			Json["label"] = Shown(Model, "field." + Name, Field.Label);
-			if (!Field.Help.empty())
-			{
-				Json["help"] = Shown(Model, "help." + Name, Field.Help);
-			}
-			Json["required"] = Field.Required();
-			// A computed field is only read, unless a value set on it goes somewhere: a related field
-			// declared with Readonly(false) (a company's name), or one with an inverse method.
-			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0 || (Field.Computed() && !Field.bWriteThrough && Field.InverseName.empty());
-			Json["searchable"] = !Field.Computed() || Field.Stored();
 			if (Field.Comodel)
 			{
 				Json["model"] = NameToText(Field.Comodel);
-				if (Field.Type == ST_F_MANY2ONE && Field.Co && GAsking && Core::Allowed(GAsking, Field.Co, ST_PERM_READ))
+				if (Field.Type == ST_F_MANY2ONE && Field.LinkedModel && GAskingEnv && Core::IsOperationAllowed(GAskingEnv, Field.LinkedModel, ST_PERM_READ))
 				{ // the person asking may read such records: a screen can offer to open the one linked
 					Json["open"] = true;
 				}
 				static const st_name ColorField = MakePermanentName("color");
-				const int Color = Field.Co ? Field.Co->Find(ColorField) : -1;
-				if (Color >= 0 && Field.Co->Fields[static_cast<size_t>(Color)].Type == ST_F_INT) // untested (>= as >): a model's first field is its name, not its colour
-				{                                                                                // a tag, or a bar of a calendar, is drawn in the linked record's colour
+				const int Color = Field.LinkedModel ? Field.LinkedModel->Find(ColorField) : -1;
+				if (Color >= 0 && Field.LinkedModel->Fields[static_cast<size_t>(Color)].Type == ST_F_INT) // untested (>= as >): a model's first field is its name, not its colour
+				{                                                                                         // a tag, or a bar of a calendar, is drawn in the linked record's colour
 					Json["colored"] = true;
 				}
 			}
@@ -112,28 +99,33 @@ namespace Strata::Server
 				Json["on_delete"] = Field.Ondelete == ST_OD_CASCADE ? "cascade" : Field.Ondelete == ST_OD_RESTRICT ? "restrict"
 				                                                                                                   : "set null";
 			}
-			if (!Field.Selection.empty())
+		}
+
+		// The choices of a selection field, worded for who asks.
+		FJson ChoicesJson(const FModelClass* Model, const Core::FField& Field)
+		{
+			FJson Choices = FJson::array();
+			for (const auto& [Value, Label] : Field.Selection)
 			{
-				FJson Choices = FJson::array();
-				for (const auto& [Value, Label] : Field.Selection)
-				{
-					FJson Choice = FJson::object();
-					Choice["value"] = Value;
-					Choice["label"] = Shown(Model, "selection." + Name + "." + Value, Label);
-					Choices.push_back(std::move(Choice));
+				if (Field.Type == ST_F_REFERENCE && GAskingEnv)
+				{ // the models the person asking may link to: the others are not named
+					const FModelClass* Target = GAskingEnv->ModelRegistry->Get(Core::FindPermanentName(Value));
+					if (!Target || !Core::IsOperationAllowed(GAskingEnv, Target, ST_PERM_READ))
+					{
+						continue;
+					}
 				}
-				Json["selection"] = std::move(Choices);
+				FJson Choice = FJson::object();
+				Choice["value"] = Value;
+				Choice["label"] = DeclaredText(Model, "selection." + NameToText(Field.Name) + "." + Value, Label);
+				Choices.push_back(std::move(Choice));
 			}
-			if (Field.bHasDefault)
-			{
-				Json["default"] = ValJson(Field.Def);
-			}
-			if (const Core::FRegistry::FSetting* Setting = GAsking ? GAsking->Reg->SettingOf(Field.Name) : nullptr; Setting && Setting->Model == Model)
-			{ // a setting: whose it is (the database's, each company's, each user's), and that its value is never shown
-				static constexpr const char* Levels[] = {"database", "company", "user"};
-				Json["level"] = Levels[Setting->Level];
-				Json["secret"] = Setting->bSecret;
-			}
+			return Choices;
+		}
+
+		// What a value of the field has to be.
+		void DescribeLimits(FJson& Json, const Core::FField& Field)
+		{
 			if (Field.Digits >= 0)
 			{
 				Json["digits"] = Field.Digits;
@@ -150,26 +142,67 @@ namespace Strata::Server
 			{
 				Json["domain"] = Field.Domain;
 			}
+		}
+
+		// What a computed field is worked out from.
+		void DescribeComputed(FJson& Json, const Core::FField& Field)
+		{
+			Json["computed"] = true;
+			Json["stored"] = Field.Stored();
+			Json["depends"] = Field.Depends;
+			if (!Field.Related.empty())
+			{
+				std::string Path;
+				for (st_name Step : Field.Related)
+				{
+					Path += (Path.empty() ? "" : ".") + NameToText(Step);
+				}
+				Json["related"] = Path;
+			}
+		}
+
+		FJson FieldJson(const FModelClass* Model, const Core::FField& Field)
+		{
+			FJson Json = FJson::object();
+			const std::string Name = NameToText(Field.Name);
+			Json["name"] = Name;
+			Json["type"] = TypeName(Field.Type);
+			Json["label"] = DeclaredText(Model, "field." + Name, Field.Label);
+			if (!Field.Help.empty())
+			{
+				Json["help"] = DeclaredText(Model, "help." + Name, Field.Help);
+			}
+			Json["required"] = Field.Required();
+			Json["readonly"] = (Field.Flags & ST_FF_READONLY) != 0;
+			Core::FStorePath Through;
+			const Core::FField& Kept = Core::KeptField(Model, Field, Through);
+			Json["sortable"] = (!Kept.Computed() || Kept.Stored()) && Field.Type != ST_F_REFERENCE; // and grouped by: the database has it, and what it has is what is shown
+			Json["searchable"] = !Field.Computed() || Field.Stored() || Field.SearchMethodId;
+			DescribeLink(Json, Field);
+			if (!Field.Selection.empty())
+			{
+				Json["selection"] = ChoicesJson(Model, Field);
+			}
+			if (Field.bHasDefault)
+			{
+				Json["default"] = ValJson(Field.DefaultValue);
+			}
+			if (const Core::FRegistry::FSetting* Setting = GAskingEnv ? GAskingEnv->ModelRegistry->SettingOf(Field.Name) : nullptr; Setting && Setting->Model == Model)
+			{ // a setting: whose it is (the database's, each company's, each user's), and that its value is never shown
+				static constexpr const char* Levels[] = {"database", "company", "user"};
+				Json["level"] = Levels[Setting->Level];
+				Json["secret"] = Setting->bSecret;
+			}
+			DescribeLimits(Json, Field);
 			if (Field.Computed())
 			{
-				Json["computed"] = true;
-				Json["stored"] = Field.Stored();
-				Json["depends"] = Field.Depends;
-				if (!Field.Related.empty())
-				{
-					std::string Path;
-					for (st_name Step : Field.Related)
-					{
-						Path += (Path.empty() ? "" : ".") + NameToText(Step);
-					}
-					Json["related"] = Path;
-				}
+				DescribeComputed(Json, Field);
 			}
 			if (Field.bInherited)
 			{
 				Json["kept_on"] = NameToText(Field.ParentModel);
 			}
-			if (Administers())
+			if (IsAdministrator())
 			{
 				Json["apps"] = Field.Apps;
 			}
@@ -179,8 +212,8 @@ namespace Strata::Server
 		FJson ModelSummary(const FModelClass* Model)
 		{
 			FJson Json = FJson::object();
-			Json["model"] = Model->NameS;
-			Json["description"] = Shown(Model, "model", Model->Description);
+			Json["model"] = Model->NameText;
+			Json["description"] = DeclaredText(Model, "model", Model->Description);
 			Json["order"] = Model->OrderSpec.empty() ? "id" : Model->OrderSpec;
 			Json["abstract"] = Model->bAbstract;
 			Json["transient"] = Model->bTransient;
@@ -189,37 +222,23 @@ namespace Strata::Server
 
 	} // namespace
 
-	std::vector<uint64_t> ArgCodes(uint64_t Sig)
+	std::vector<uint64_t> ArgCodes(uint64_t MethodSignature)
 	{
 		std::vector<uint64_t> Codes;
-		for (Sig >>= 4; Sig; Sig >>= 4)
+		for (MethodSignature >>= 4; MethodSignature; MethodSignature >>= 4)
 		{
-			Codes.push_back(Sig & 15);
+			Codes.push_back(MethodSignature & 15);
 		}
 		return Codes;
 	}
 
-	// What a model shows people, in the language of the request (the context value
-	// "lang"). The texts are keyed by model: "field.<name>" is a field's label,
-	// "help.<name>" its help, "selection.<name>.<value>" a choice, "model" the
-	// model's own description.
-	std::string Shown(const FModelClass* Model, const std::string& Key, const std::string& Source)
-	{
-		if (Core::GLang.empty() || Source.empty())
-		{
-			return Source;
-		}
-		const std::string* Text = Core::TextFor(Core::GLang, Model->NameS, Key, Source);
-		return Text ? *Text : Source;
-	}
-
 	// The models that are there for the person asking, each in a line.
-	FJson ModelsJson(FRequest& Rq)
+	FJson ModelsJson(FRequest& ClientRequest)
 	{
 		FJson Out = FJson::array();
-		for (const auto& Model : Rq.Env->Reg->Models)
+		for (const auto& Model : ClientRequest.Env->ModelRegistry->Models)
 		{
-			if (Core::KnowsModel(Rq.Env, Model.get()))
+			if (Core::KnowsModel(ClientRequest.Env, Model.get()))
 			{
 				Out.push_back(ModelSummary(Model.get()));
 			}
@@ -233,9 +252,9 @@ namespace Strata::Server
 	FJson MayJson(const FModelClass* Model)
 	{
 		FJson Json = FJson::object();
-		Json["create"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_CREATE);
-		Json["write"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_WRITE);
-		Json["unlink"] = GAsking && Core::Allowed(GAsking, Model, ST_PERM_UNLINK);
+		Json["create"] = GAskingEnv && Core::IsOperationAllowed(GAskingEnv, Model, ST_PERM_CREATE);
+		Json["write"] = GAskingEnv && Core::IsOperationAllowed(GAskingEnv, Model, ST_PERM_WRITE);
+		Json["unlink"] = GAskingEnv && Core::IsOperationAllowed(GAskingEnv, Model, ST_PERM_UNLINK);
 		return Json;
 	}
 
@@ -250,7 +269,7 @@ namespace Strata::Server
 		FJson Fields = FJson::array();
 		for (const Core::FField& Field : Model->Fields)
 		{
-			if (Seen(Model, Field))
+			if (IsVisibleToUser(Model, Field))
 			{ // a field that is not there for the person asking is not described
 				Fields.push_back(FieldJson(Model, Field));
 			}
@@ -263,19 +282,19 @@ namespace Strata::Server
 			{
 				continue;
 			}
-			const uint64_t Sig = MethodSig(Id);
+			const uint64_t MethodSignature = MethodSig(Id);
 			const std::string Name = NameToText(MethodName(Id));
 			FJson Method = FJson::object();
 			Method["name"] = Name;
 			FJson Args = FJson::array();
-			for (uint64_t Code : ArgCodes(Sig))
+			for (uint64_t Code : ArgCodes(MethodSignature))
 			{
 				Args.push_back(SigName(Code));
 			}
 			Method["args"] = std::move(Args);
-			Method["returns"] = SigName(Sig & 15);
-			Method["remote"] = Remote(Name, Sig);
-			if (Administers())
+			Method["returns"] = SigName(MethodSignature & 15);
+			Method["remote"] = IsCallableFromOutside(Name, MethodSignature);
+			if (IsAdministrator())
 			{
 				Method["apps"] = Model->ChainOwner[Id]; // newest override first
 			}
@@ -285,25 +304,31 @@ namespace Strata::Server
 		return Json;
 	}
 
-	FJson InfoJson(FRequest& Rq)
+	FJson InfoJson(FRequest& ClientRequest)
 	{
 		FJson Json = FJson::object();
 		Json["name"] = "strata";
 		Json["interface"] = STRATA_ABI_VERSION;
-		if (Administers())
+		if (IsAdministrator())
 		{
 			FJson Apps = FJson::array();
-			for (const FAppDef* AppDef : Rq.Env->Reg->Apps)
+			for (const FAppDef* AppDef : ClientRequest.Env->ModelRegistry->Apps)
 			{
 				Apps.push_back(AppDef->Name);
 			}
 			Json["installed"] = std::move(Apps);
 		}
 		Json["default_limit"] = DefaultLimit;
-		const FModelClass* const Inbox = Rq.Env->Reg->Get(FindPermanentName("mail.notification"));
-		Json["inbox"] = Inbox && Allowed(Rq.Env, Inbox, ST_PERM_READ); // whether the top bar's bell and clock have something to show this person
-		Json["languages"] = Host::Languages();                         // those the apps have texts for, besides the one they are written in
+		const FModelClass* const Inbox = ClientRequest.Env->ModelRegistry->Get(FindPermanentName("mail.notification"));
+		Json["inbox"] = Inbox && IsOperationAllowed(ClientRequest.Env, Inbox, ST_PERM_READ); // whether the top bar's bell and clock have something to show this person
+		Json["languages"] = Host::Languages();                                               // those the apps have texts for, besides the one they are written in
 		return Json;
+	}
+
+	// What an app says it is for, in the language of the request.
+	static std::string AppSummary(const Host::FAppInfo& App)
+	{
+		return Host::Translate(Core::GLang, "app." + App.Name, "summary", App.Summary);
 	}
 
 	// Every app whose library is in the folder: its state ("installed", "off", "uninstalled", or
@@ -322,7 +347,7 @@ namespace Strata::Server
 					NeededBy.push_back(Other.Name);
 				}
 			}
-			Out.push_back({{"name", Info.Name}, {"version", Info.Version}, {"newer", Info.Newer}, {"summary", Info.Summary}, {"depends", Info.Depends}, {"needed_by", std::move(NeededBy)}, {"state", Info.State}, {"installed", Info.State == "installed"}});
+			Out.push_back({{"name", Info.Name}, {"version", Info.Version}, {"newer", Info.Newer}, {"summary", AppSummary(Info)}, {"icon", Host::Picture(Info.Name, "static/icon.svg")}, {"depends", Info.Depends}, {"needed_by", std::move(NeededBy)}, {"state", Info.State}, {"installed", Info.State == "installed"}});
 		}
 		for (const Host::FRefused& Each : Host::Refused())
 		{
@@ -336,10 +361,10 @@ namespace Strata::Server
 	static FReply WhatGoes(const std::string& App)
 	{
 		std::vector<Host::FDeletedRecords> Deleted;
-		std::string Err;
-		if (!Host::WhatUninstallDeletes(App, Deleted, Err))
+		std::string ErrorText;
+		if (!Host::WhatUninstallDeletes(App, Deleted, ErrorText))
 		{
-			Fail(422, Err);
+			RefuseRequest(422, ErrorText);
 		}
 		std::ranges::stable_sort(Deleted, std::ranges::greater{}, &Host::FDeletedRecords::Count);
 		FJson Out = FJson::object();
@@ -360,12 +385,12 @@ namespace Strata::Server
 		const FJson Given = FJson::parse(Body, nullptr, false);
 		if (!Given.contains("confirm") || Given["confirm"] != App)
 		{
-			Fail(422, "uninstalling '" + App + "' deletes all its records for good: confirm it with its name, {\"confirm\": \"" + App + "\"}");
+			RefuseRequest(422, "uninstalling '" + App + "' deletes all its records for good: confirm it with its name, {\"confirm\": \"" + App + "\"}");
 		}
 	}
 
 	// Does one thing to the apps; what it found goes into `Out`. False when it could not be done, with the reason.
-	static bool CarryOut(const std::string& Action, const std::string& App, FJson& Out, std::string& Err)
+	static bool CarryOut(const std::string& Action, const std::string& App, FJson& Out, std::string& ErrorText)
 	{
 		if (Action == "look" && App.empty())
 		{
@@ -375,21 +400,21 @@ namespace Strata::Server
 		}
 		if (!App.empty() && Action == "install")
 		{
-			return Host::Install({App}, Err);
+			return Host::Install({App}, ErrorText);
 		}
 		if (!App.empty() && Action == "upgrade")
 		{
-			return Host::Upgrade({App}, Err);
+			return Host::Upgrade({App}, ErrorText);
 		}
 		if (!App.empty() && Action == "uninstall")
 		{
-			return Host::Uninstall(App, Err);
+			return Host::Uninstall(App, ErrorText);
 		}
 		if (!App.empty() && Action == "run_anyway")
 		{
-			return Host::RunWeak(App, Err);
+			return Host::RunWeak(App, ErrorText);
 		}
-		Fail(404, "under /api/apps there are look, <app>/install, <app>/upgrade, <app>/what_goes, <app>/uninstall and <app>/run_anyway");
+		RefuseRequest(404, "under /api/apps there are look, <app>/install, <app>/upgrade, <app>/what_goes, <app>/uninstall and <app>/run_anyway");
 	}
 
 	// POST /api/apps/look                  looks through the folder again, for new apps and newer versions
@@ -405,14 +430,14 @@ namespace Strata::Server
 		const std::string Action = Parts.size() > 4 ? "" : Parts.back(), App = Parts.size() == 4 ? Parts[2] : "";
 		{
 			const FInside Inside;
-			const FRequest Rq(Who);
-			if (!Administers())
+			const FRequest ClientRequest(Who);
+			if (!IsAdministrator())
 			{
-				Fail(404, NoSuchPath(Parts[1]));
+				RefuseRequest(404, NoSuchPath(Parts[1]));
 			}
 			if (Method != "POST")
 			{
-				Fail(405, "use POST to change the apps");
+				RefuseRequest(405, "use POST to change the apps");
 			}
 			if (Action == "what_goes" && !App.empty())
 			{
@@ -424,13 +449,14 @@ namespace Strata::Server
 			RequireConfirmed(App, Body);
 		}
 		FJson Out = FJson::object();
-		std::string Err;
+		std::string ErrorText;
 		const FAlone Alone;
-		if (!CarryOut(Action, App, Out, Err))
+		if (!CarryOut(Action, App, Out, ErrorText))
 		{
-			Fail(422, Err);
+			RefuseRequest(422, ErrorText);
 		}
 		std::cerr << "strata server: user " << Who.Uid << ": apps, " << Action << " " << App << "\n"; // who changed what the server runs
+		const FSpoken Language(FJson::parse(Body, nullptr, false));
 		Out["apps"] = AppsJson();
 		return Reply(Out);
 	}

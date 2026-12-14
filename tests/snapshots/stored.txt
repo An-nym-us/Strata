@@ -202,7 +202,7 @@ project.project.message.named json
 project.project.message.res_id link to project.project, goes with it, required, indexed
 project.project.message.write_date datetime
 project.project.message.write_uid link to res.users, is cleared
-project.project.name char, required
+project.project.name char, required, any part of it indexed
 project.project.partner_id link to res.partner, is cleared
 project.project.privacy_visibility selection, required: followers, employees
 project.project.sequence integer
@@ -215,6 +215,7 @@ project.tags.create_uid link to res.users, is cleared
 project.tags.name char, required
 project.tags.write_date datetime
 project.tags.write_uid link to res.users, is cleared
+project.task.about_id reference: res.partner, project.project
 project.task.active boolean
 project.task.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
 project.task.activity.create_date datetime
@@ -247,7 +248,7 @@ project.task.message.named json
 project.task.message.res_id link to project.task, goes with it, required, indexed
 project.task.message.write_date datetime
 project.task.message.write_uid link to res.users, is cleared
-project.task.name char, required, indexed
+project.task.name char, required, indexed, any part of it indexed
 project.task.parent_id link to project.task, goes with it, indexed
 project.task.partner_id link to res.partner, is cleared
 project.task.planned_date_begin datetime, indexed
@@ -299,10 +300,18 @@ res.currency.rounding float
 res.currency.symbol char, required
 res.currency.write_date datetime
 res.currency.write_uid link to res.users, is cleared
+res.groups keeps the rule res_groups_session_days_in_bounds
 res.groups.comment text
 res.groups.create_date datetime
 res.groups.create_uid link to res.users, is cleared
 res.groups.full_name char
+res.groups.limit keeps the rule res_groups_limit_user_group_uniq
+res.groups.limit.create_date datetime
+res.groups.limit.create_uid link to res.users, is cleared
+res.groups.limit.group_id link to res.groups, goes with it, required, indexed
+res.groups.limit.user_id link to res.users, goes with it, required, indexed
+res.groups.limit.write_date datetime
+res.groups.limit.write_uid link to res.users, is cleared
 res.groups.name char, required
 res.groups.privilege.create_date datetime
 res.groups.privilege.create_uid link to res.users, is cleared
@@ -313,6 +322,7 @@ res.groups.privilege.write_date datetime
 res.groups.privilege.write_uid link to res.users, is cleared
 res.groups.privilege_id link to res.groups.privilege, is cleared, indexed
 res.groups.sequence integer
+res.groups.session_days integer
 res.groups.share boolean
 res.groups.write_date datetime
 res.groups.write_uid link to res.users, is cleared
@@ -331,7 +341,7 @@ res.partner.activity.write_uid link to res.users, is cleared
 res.partner.create_date datetime
 res.partner.create_uid link to res.users, is cleared
 res.partner.credit_limit float
-res.partner.email char
+res.partner.email char, any part of it indexed
 res.partner.kind selection, required: person, company, reseller
 res.partner.lang char
 res.partner.message.activity json
@@ -347,7 +357,7 @@ res.partner.message.named json
 res.partner.message.res_id link to res.partner, goes with it, required, indexed
 res.partner.message.write_date datetime
 res.partner.message.write_uid link to res.users, is cleared
-res.partner.name char, indexed
+res.partner.name char, indexed, any part of it indexed
 res.partner.parent_id link to res.partner, is cleared, indexed
 res.partner.phone char
 res.partner.revenue float
@@ -361,6 +371,39 @@ res.partner.write_date datetime
 res.partner.write_uid link to res.users, is cleared
 res.users keeps the rule res_users_login_key
 res.users.active boolean
+res.users.agent.app keeps the rule res_users_agent_app_agent_app_uniq
+res.users.agent.app.agent_id link to res.users.agent, goes with it, required, indexed
+res.users.agent.app.app char, required
+res.users.agent.app.create_date datetime
+res.users.agent.app.create_uid link to res.users, is cleared
+res.users.agent.app.may_change boolean
+res.users.agent.app.may_delete boolean
+res.users.agent.app.may_look boolean
+res.users.agent.app.write_date datetime
+res.users.agent.app.write_uid link to res.users, is cleared
+res.users.agent.create_date datetime
+res.users.agent.create_uid link to res.users, is cleared
+res.users.agent.deed.agent_id link to res.users.agent, goes with it, required, indexed
+res.users.agent.deed.changed boolean
+res.users.agent.deed.create_date datetime
+res.users.agent.deed.create_uid link to res.users, is cleared
+res.users.agent.deed.fields char
+res.users.agent.deed.model char
+res.users.agent.deed.record_ids char
+res.users.agent.deed.records integer
+res.users.agent.deed.refused boolean
+res.users.agent.deed.times integer
+res.users.agent.deed.tool char, required
+res.users.agent.deed.write_date datetime
+res.users.agent.deed.write_uid link to res.users, is cleared
+res.users.agent.expiration_date datetime
+res.users.agent.index char of 8, required, indexed
+res.users.agent.key_hash char, required
+res.users.agent.name char, required
+res.users.agent.stopped datetime
+res.users.agent.user_id link to res.users, goes with it, required, indexed
+res.users.agent.write_date datetime
+res.users.agent.write_uid link to res.users, is cleared
 res.users.all_companies boolean
 res.users.apikeys.create_date datetime
 res.users.apikeys.create_uid link to res.users, is cleared
@@ -375,22 +418,61 @@ res.users.apikeys.write_uid link to res.users, is cleared
 res.users.company_id link to res.company, keeps it from being deleted, required
 res.users.create_date datetime
 res.users.create_uid link to res.users, is cleared
+res.users.history.by_id link to res.users, is cleared
+res.users.history.create_date datetime
+res.users.history.create_uid link to res.users, is cleared
+res.users.history.user_id link to res.users, goes with it, required, indexed
+res.users.history.what selection, required: two_factor_on, two_factor_off, codes_made, code_used, codes_wrong, passkey_made, passkey_removed, agent_made, agent_changed, agent_stopped, password_changed, password_given, password_set, key_made, key_revoked
+res.users.history.write_date datetime
+res.users.history.write_uid link to res.users, is cleared
 res.users.login char, required
 res.users.must_change_password boolean
 res.users.partner_id link to res.partner, keeps it from being deleted, required, indexed
+res.users.passkey keeps the rule res_users_passkey_credential_uniq
+res.users.passkey.create_date datetime
+res.users.passkey.create_uid link to res.users, is cleared
+res.users.passkey.credential_id char, required
+res.users.passkey.host char, required
+res.users.passkey.last_used datetime
+res.users.passkey.name char, required
+res.users.passkey.public_key char, required
+res.users.passkey.sign_count integer
+res.users.passkey.user_id link to res.users, goes with it, required, indexed
+res.users.passkey.write_date datetime
+res.users.passkey.write_uid link to res.users, is cleared
 res.users.password char
 res.users.session keeps the rule res_users_session_token_hash_uniq
+res.users.session.address char
+res.users.session.browser char
 res.users.session.companies json
 res.users.session.create_date datetime
 res.users.session.create_uid link to res.users, is cleared
+res.users.session.device_id link to res.users.session, is cleared, indexed
 res.users.session.expires datetime, indexed
 res.users.session.kind selection, required: session, device
 res.users.session.last_seen datetime
+res.users.session.passkey_id link to res.users.passkey, is cleared, indexed
+res.users.session.system char
 res.users.session.token_hash char, required
+res.users.session.trusted_until datetime
 res.users.session.user_id link to res.users, goes with it, required, indexed
 res.users.session.write_date datetime
 res.users.session.write_uid link to res.users, is cleared
 res.users.share boolean
+res.users.twofactor keeps the rule res_users_twofactor_user_uniq
+res.users.twofactor.backup_codes json
+res.users.twofactor.create_date datetime
+res.users.twofactor.create_uid link to res.users, is cleared
+res.users.twofactor.last_step integer
+res.users.twofactor.secret char
+res.users.twofactor.user_id link to res.users, goes with it, required, indexed
+res.users.twofactor.waiting_secret char
+res.users.twofactor.waiting_since datetime
+res.users.twofactor.waiting_wrong integer
+res.users.twofactor.write_date datetime
+res.users.twofactor.write_uid link to res.users, is cleared
+res.users.twofactor.wrong_at datetime
+res.users.twofactor.wrong_codes integer
 res.users.write_date datetime
 res.users.write_uid link to res.users, is cleared
 sale.order.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
@@ -427,7 +509,7 @@ sale.order.message.named json
 sale.order.message.res_id link to sale.order, goes with it, required, indexed
 sale.order.message.write_date datetime
 sale.order.message.write_uid link to res.users, is cleared
-sale.order.name char, required
+sale.order.name char, required, any part of it indexed
 sale.order.partner_id link to res.partner, keeps it from being deleted, required
 sale.order.state selection: draft, sale
 sale.order.total_amount float

@@ -70,41 +70,42 @@ struct FAnswerWorld : FLoginWorld
 
 static const FArea GArea("answers", {&AppTanswer}, []
 {
-	Run("apps: changing them waits for the work going on, what comes meanwhile waits for the change, and a second change is turned away", []
+	Run("apps: changing them waits for the work going on, what comes meanwhile waits for the change, a second change too", []
 	{
 		const FAnswerWorld World;
 		const Server::FHeaders Root = LogIn("admin", AdminPw);
-		Server::SetGatePatience(20'000);
+		Server::SetGatePatience(240'000); // far more than the waiting below takes, also on a computer that has much else to do
 		GHeld = false;
 		GLetGo = false;
-		std::atomic<int> Held{0}, Changed{0}, Later{0};
+		std::atomic<int> Held{0}, Changed{0}, Second{0}, Later{0};
 		std::thread Long([&]
 		{ Held = AskAs(Root, "POST", "/api/models/t.held/call/hold", FJsonDoc::object()).Status; });
 		CHECK(Until([]
 		{ return GHeld.load(); }));
 		std::thread Change([&]
 		{ Changed = AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Status; });
-		// It is at the gate once a second one is refused at once.
-		int Second = 200;
-		Server::SetGatePatience(10);
-		CHECK(Until([&]
-		{ return (Second = AskAs(Root, "POST", "/api/apps/nothing/install", FJsonDoc::object()).Status) == 503; }));
+		CHECK(Until([]
+		{ return Server::IsChangeWaiting(); }));
+		std::thread Next([&]
+		{ Second = AskAs(Root, "POST", "/api/apps/nothing/install", FJsonDoc::object()).Status; });
 		std::thread Meanwhile([&]
 		{ Later = AskAs(Root, "POST", "/api/models/t.held/count", FJsonDoc::object()).Status; });
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		const int EarlyChange = Changed, EarlyLater = Later;
+		const int Early = Changed + Second + Later;
 		GLetGo = true;
 		const auto From = std::chrono::steady_clock::now();
 		Long.join();
 		Change.join();
+		Next.join();
 		Meanwhile.join();
-		CHECK(std::chrono::steady_clock::now() - From < std::chrono::seconds(8)); // told, not found out when the patience ended
+		CHECK(std::chrono::steady_clock::now() - From < std::chrono::seconds(120)); // told, not found out when the patience ended
 		CHECK_EQ(Held.load(), 200);
 		CHECK_EQ(Later.load(), 200);
-		// The change was either the one that waited, or it was refused while the trial above held the gate for its moment.
-		CHECK((EarlyChange == 0 && EarlyLater == 0 && Changed == 200) || (EarlyChange == 503 && Changed == 503));
+		CHECK(Early == 0 && Changed == 200 && Second == 422); // there is no such app
+		CHECK(!Server::IsChangeWaiting());
 
 		// One whose patience ends says so and lets everybody in again.
+		Server::SetGatePatience(1500);
 		GHeld = false;
 		GLetGo = false;
 		std::thread Again([&]
@@ -149,7 +150,7 @@ static const FArea GArea("answers", {&AppTanswer}, []
 		{
 			try
 			{
-				Core::Auth::NewKey(World.Sal, "wrong", "mine", 0);
+				Core::Auth::NewKey({World.Sal, ""}, "wrong", "mine", 0);
 			}
 			catch (const std::exception&)
 			{ // wrong, as it should be
@@ -270,7 +271,7 @@ static const FArea GArea("answers", {&AppTanswer}, []
 			CHECK_EQ(Got.Status, Status);
 			CHECK_EQ(Has(Got.Error(), Says) ? "" : Got.Error(), std::string());
 		};
-		Refused("/api/models/t.column/create", J(R"({"values": {"color": {"a": 1}}})"), 400, "expects a whole number");
+		Refused("/api/models/t.column/create", ParseJson(R"({"values": {"color": {"a": 1}}})"), 400, "expects a whole number");
 		Refused("/api/models/t.column/search", {{"order", 5}}, 400, "\"order\" is text, like");
 		Refused("/api/models/t.column/count", {{"limit", uint64_t(UINT32_MAX) + 1}}, 400, "\"limit\" is the number to stop counting at");
 		CHECK_EQ(AskAs(Root, "POST", "/api/models/t.column/count", {{"limit", UINT32_MAX}}).Status, 200);
@@ -279,7 +280,7 @@ static const FArea GArea("answers", {&AppTanswer}, []
 		Refused("/api/models/t.column/write", {{"each", 3}}, 400, "\"each\" is a list of records and what changes on them");
 		for (const char* Wrong : {R"([3])", R"([{"id": 1}])", R"([{"id": "1", "values": {}}])", R"([{"id": 1, "values": {}, "more": 1}])", R"([{"id": 1, "valuez": {}}])"})
 		{
-			Refused("/api/models/t.column/write", {{"each", J(Wrong)}}, 400, "each of \"each\" is a record and what changes on it");
+			Refused("/api/models/t.column/write", {{"each", ParseJson(Wrong)}}, 400, "each of \"each\" is a record and what changes on it");
 		}
 		// What is exported are the records in sight, unless the archived ones are asked for.
 		AsSystem([&](FEnv& Env)
@@ -300,12 +301,14 @@ static const FArea GArea("answers", {&AppTanswer}, []
 		CHECK_EQ(Rows(FJsonDoc::object()), 1);
 		CHECK_EQ(Rows({{"active_test", false}}), 2);
 		// A value that cannot be one is said of its row; the others are told of too.
-		const FRemote Import = AskAs(Root, "POST", "/api/models/t.column/import", {{"fields", {"name"}}, {"rows", J(R"([["good"], ["a\u0000b"]])")}});
+		const FRemote Import = AskAs(Root, "POST", "/api/models/t.column/import", {{"fields", {"name"}}, {"rows", ParseJson(R"([["good"], ["a\u0000b"]])")}});
 		CHECK(Import.Status == 200 && Import.Body["created"] == 1 && Import.Body["failed"] == FJsonDoc::array({1}) && Has(Import.Body["problems"][0]["message"].get<std::string>(), "takes UTF-8 text without zero bytes"));
-		std::string Err;
+		std::string ErrorText;
 		Server::FServer Http;
-		CHECK(Http.Start("127.0.0.1", 0, Err));
-		CHECK_EQ(Server::Request("127.0.0.1", Http.Port(), "POST", "/api/session/login", std::string(size_t(33) * 1024 * 1024, ' ')).Status, 413);
-		CHECK_EQ(Server::Request("127.0.0.1", Http.Port(), "POST", "/api/session/login", std::string(size_t(1) * 1024 * 1024, ' ')).Status, 401);
+		CHECK(Http.Start("127.0.0.1", 0, ErrorText));
+		const auto Sized = [&](size_t Megabytes) // somebody logged in: what others may send is less (RemoteTests.cpp)
+		{ return Server::Request("127.0.0.1", Http.Port(), "POST", "/api/models/t.column/search", "{}" + std::string(Megabytes * 1024 * 1024 - 2, ' '), Root).Status; };
+		CHECK_EQ(Sized(33), 413);
+		CHECK_EQ(Sized(32), 200);
 	});
 });

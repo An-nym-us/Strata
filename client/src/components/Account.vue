@@ -1,23 +1,39 @@
 <script>
-// "My account", for everyone: choose a new password, and the person's own API keys for scripts
-// (make one, shown once; take one away). Making a key asks for the password again.
+// "My account", for everyone: choose a new password, switch two-factor login on or off, make passkeys, see where one is
+// logged in and end it, the AI agents that work for the person, and their own API keys for scripts (make one, shown once; take one away). Making a key asks for the password again.
 import { onMounted, reactive } from 'vue'
 
 import { api, session } from '../api.js'
 import { attempt, notify, sure } from '../store.js'
 import { problemText, t } from '../texts.js'
+import AgentList from './AgentList.vue'
 import KeyList from './KeyList.vue'
+import LoginList from './LoginList.vue'
+import PasskeyList from './PasskeyList.vue'
 import ShownOnce from './ShownOnce.vue'
+import TwoFactor from './TwoFactor.vue'
 
 export default {
   name: 'Account',
-  components: { KeyList, ShownOnce },
+  components: { AgentList, KeyList, LoginList, PasskeyList, ShownOnce, TwoFactor },
   setup() {
-    const data = reactive({ keys: [], name: '', until: '', password: '', busy: false, problem: '', made: '', madeId: 0 })
+    const data = reactive({ keys: [], logins: [], name: '', until: '', password: '', busy: false, problem: '', made: '', madeId: 0 })
     const loadKeys = () =>
       attempt(async () => {
         data.keys = await api.keys()
       })
+    const loadLogins = () =>
+      attempt(async () => {
+        data.logins = await api.logins()
+      })
+    // Ends one login, or without one every other than this.
+    const endLogin = async (login) => {
+      await attempt(async () => {
+        await (login ? api.endLogin(login.id) : api.endOtherLogins())
+        notify(login?.ended ? t('Trusted no longer') : t('Logged out there'), 'ok')
+      })
+      await loadLogins()
+    }
     const make = async () => {
       data.problem = ''
       data.made = ''
@@ -53,8 +69,8 @@ export default {
       })
       await loadKeys()
     }
-    onMounted(loadKeys)
-    return { data, session, make, revoke }
+    onMounted(() => Promise.all([loadKeys(), loadLogins()]))
+    return { data, session, make, revoke, endLogin }
   },
 }
 </script>
@@ -67,6 +83,15 @@ export default {
       <div class="f-separator">{{ session.user.name }}</div>
       <p class="muted">{{ session.user.login }}</p>
       <button class="btn" type="button" @click="session.changing = true">{{ t('Choose a new password') }}</button>
+      <div class="f-separator account-gap">{{ t('Two-factor login') }}</div>
+      <two-factor></two-factor>
+      <div class="f-separator account-gap">{{ t('Passkeys') }}</div>
+      <passkey-list></passkey-list>
+      <div class="f-separator account-gap">{{ t('Where you are logged in') }}</div>
+      <login-list :logins="data.logins" @end="endLogin"></login-list>
+      <button v-if="data.logins.length > 1" class="btn" type="button" @click="endLogin(null)">{{ t('Log out everywhere else') }}</button>
+      <div class="f-separator account-gap">{{ t('AI agents') }}</div>
+      <agent-list></agent-list>
       <div class="f-separator account-gap">{{ t('Your API keys, for scripts') }}</div>
       <key-list :keys="data.keys" @revoke="revoke"></key-list>
       <form class="account-make" @submit.prevent="make">

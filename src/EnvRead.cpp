@@ -31,18 +31,35 @@ namespace Strata::Core
 		}
 	}
 
+	// Whether a condition looks at other records than the one it is asked of.
+	static bool LooksAtOthers(const std::vector<FStoreTerm>& Terms)
+	{
+		return std::any_of(Terms.begin(), Terms.end(), [](const FStoreTerm& Term)
+		{ return Term.Link || LooksAtOthers(Term.Parts); }); // untested (always so): whether the rules allow a record is then only asked again more often
+	}
+
 	// For a user whose reading of the model the record rules narrow: drops the rows they may not
 	// read. Rows not asked about yet are settled with one query; a record that does not exist is
 	// out of reach like a hidden one. Stored values that are out of date are settled first (Flush).
 	static void KeepReadable(FEnv* Env, FCache* Cache, std::vector<uint32_t>& Rows)
 	{
-		std::vector<FStoreTerm> Terms = RuleTerms(Env, Cache->Cls, ST_PERM_READ);
+		std::vector<FStoreTerm> Terms = RuleTerms(Env, Cache->ModelClass, ST_PERM_READ);
 		SyncSeen(Env, Cache);
+		// untested (without "Cache->SeenChanges != Env->ChangeCount"): they are only asked again more often
+		if (Cache->SeenChanges != Env->ChangeCount && LooksAtOthers(Terms)) // untested (without "LooksAtOthers(Terms)"): as above
+		{                                                                   // a record such a rule looks at (the order of a line) may be the one that changed
+			std::fill(Cache->Seen.begin(), Cache->Seen.end(), uint8_t(0));
+		}
+		Cache->SeenChanges = Env->ChangeCount; // untested: as above
 		FStoreTerm Among;
 		Among.Column = "id";
-		Among.Op = ST_IN;
+		Among.OperatorCode = ST_IN;
 		for (const uint32_t Row : Rows)
 		{
+			if (Cache->Ids[Row] >= FirstDraftId) // untested (>= as >): that very number is never drawn
+			{                                    // what the person is typing into a form: the rules are asked when it is saved, as in Odoo
+				Cache->Seen[Row] = 1;
+			}
 			if (Cache->Seen[Row] == 0)
 			{
 				Among.Ids.push_back(Cache->Ids[Row]);
@@ -55,7 +72,7 @@ namespace Strata::Core
 			// speed: a query of its own before the read that follows it. The rules could go into
 			// that read (SearchRead) so that a load under rules is one query, not two.
 			// access: this is the check: the read rules, asked of storage for exactly these records
-			for (const st_id Id : Env->Store().Search(Cache->Cls->Table, Terms, FStorePage{}))
+			for (const st_id Id : Env->Store().Search(Cache->ModelClass->Table, Terms, FStorePage{}))
 			{
 				Cache->Seen[Cache->Row(Id)] = 1;
 			}
@@ -68,7 +85,7 @@ namespace Strata::Core
 	// Records a search under the rules found are known to be readable: reading them asks nothing more.
 	void MarkSeen(FEnv* Env, FCache* Cache, const st_rs& Records)
 	{
-		if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+		if (!HasRecordRules(Env, Cache->ModelClass, ST_PERM_READ))
 		{
 			return;
 		}
@@ -85,8 +102,8 @@ namespace Strata::Core
 	{
 		try
 		{
-			RequireRight(Env, Cache->Cls, ST_PERM_READ);
-			if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+			RequireRight(Env, Cache->ModelClass, ST_PERM_READ);
+			if (!HasRecordRules(Env, Cache->ModelClass, ST_PERM_READ))
 			{
 				return true;
 			}
@@ -95,7 +112,7 @@ namespace Strata::Core
 			KeepReadable(Env, Cache, Rows);
 			if (Rows.empty())
 			{
-				throw FAccessError(OutOfReach(Cache->Cls, ST_PERM_READ, {Cache->Ids[Row]}));
+				throw FAccessError(OutOfReach(Cache->ModelClass, ST_PERM_READ, {Cache->Ids[Row]}));
 			}
 			return true;
 		}
@@ -108,12 +125,12 @@ namespace Strata::Core
 
 	void RequireReadable(FEnv* Env, FCache* Cache, const st_rs& Records)
 	{
-		if (Env->bSu || !Records.n)
+		if (Env->bAsSystem || !Records.n)
 		{
 			return;
 		}
-		RequireRight(Env, Cache->Cls, ST_PERM_READ);
-		if (!Ruled(Env, Cache->Cls, ST_PERM_READ))
+		RequireRight(Env, Cache->ModelClass, ST_PERM_READ);
+		if (!HasRecordRules(Env, Cache->ModelClass, ST_PERM_READ))
 		{
 			return;
 		}
@@ -130,13 +147,13 @@ namespace Strata::Core
 		}
 		if (!Hidden.empty())
 		{
-			throw FAccessError(OutOfReach(Cache->Cls, ST_PERM_READ, Hidden));
+			throw FAccessError(OutOfReach(Cache->ModelClass, ST_PERM_READ, Hidden));
 		}
 	}
 
 	std::string NoSuchField(const FModelClass* Model, std::string_view Field)
 	{
-		return "model '" + Model->NameS + "' has no field '" + std::string(Field) + "'";
+		return "model '" + Model->NameText + "' has no field '" + std::string(Field) + "'";
 	}
 
 	void RequireShown(FEnv* Env, const FModelClass* Model, const FField& Field, const char* Tail)
@@ -144,6 +161,20 @@ namespace Strata::Core
 		if (!FieldShown(Env, Model, Field))
 		{
 			throw FError(NoSuchField(Model, NameToText(Field.Name)) + Tail);
+		}
+	}
+
+	void RequireReferable(FEnv* Env, const FField& Field, const FReferred& To)
+	{
+		FModelClass* Model = HasChoice(Field, To.Model) ? Env->ModelRegistry->Get(FindPermanentName(To.Model)) : nullptr;
+		if (!Model || !IsOperationAllowed(Env, Model, ST_PERM_READ))
+		{
+			throw FError("'" + Field.Label + "' does not link to such records");
+		}
+		RequireRows(Env, Model, ST_PERM_READ, {To.Id});
+		if (FRecordset(Env->Raw(), Browse(Env, Env->Cache(Model), &To.Id, 1)).Sudo().Exists().IsEmpty())
+		{
+			throw FError("'" + Field.Label + "' links to a record that does not exist");
 		}
 	}
 
@@ -161,17 +192,21 @@ namespace Strata::Core
 				{
 					return &Value;
 				}
-				if (Env->bSu || Model->bByCode || (Field.Flags & ST_FF_READONLY) || !FieldShown(Env, Model, Field)) // untested (without "Model->bByCode"): rows that only code makes are made under sudo, which is left out already
+				if (Env->bAsSystem || Model->bByCode || (Field.Flags & ST_FF_READONLY) || !FieldShown(Env, Model, Field)) // untested (without "Model->bByCode"): rows that only code makes are made under sudo, which is left out already
 				{
 					break; // not the sender's to say
 				}
-				if (Field.Type == ST_F_MANY2ONE && Field.Co && (Value.Type == ST_INT || Value.Type == ST_REF) && Value.IntValue > 0)
+				if (Field.Type == ST_F_MANY2ONE && Field.LinkedModel && (Value.Type == ST_INT || Value.Type == ST_REF) && Value.IntValue > 0)
 				{
-					RequireRight(Env, Field.Co, ST_PERM_READ);
-					if (Ruled(Env, Field.Co, ST_PERM_READ)) // untested (always so): asking after the rows of a model without rules only takes longer
+					RequireRight(Env, Field.LinkedModel, ST_PERM_READ);
+					if (HasRecordRules(Env, Field.LinkedModel, ST_PERM_READ)) // untested (always so): asking after the rows of a model without rules only takes longer
 					{
-						RequireRows(Env, Field.Co, ST_PERM_READ, {Value.IntValue});
+						RequireRows(Env, Field.LinkedModel, ST_PERM_READ, {Value.IntValue});
 					}
+				}
+				if (FReferred To; Field.Type == ST_F_REFERENCE && FReferred::Parse(Value.StringValue, To))
+				{
+					RequireReferable(Env, Field, To);
 				}
 				return &Value;
 			}
@@ -179,11 +214,9 @@ namespace Strata::Core
 		return nullptr;
 	}
 
-	// The records of a list a user under record rules may read, in the list's order: what
-	// following a link to many records gives them.
-	static std::vector<st_id> ReadableOf(FEnv* Env, FModelClass* Co, const std::vector<st_id>& Ids)
+	std::vector<st_id> ReadableOf(FEnv* Env, FModelClass* LinkedModel, const std::vector<st_id>& Ids)
 	{
-		FCache* Cache = Env->Cache(Co);
+		FCache* Cache = Env->Cache(LinkedModel);
 		Flush(Env);
 		std::vector<uint32_t> Rows;
 		for (const st_id Id : Ids)
@@ -203,41 +236,41 @@ namespace Strata::Core
 	}
 
 	// How many of these the user may read: what a message may say there are. For the framework's own work on their behalf.
-	size_t KnownTo(FEnv* Env, FModelClass* Co, const std::vector<st_id>& Ids)
+	size_t KnownTo(FEnv* Env, FModelClass* LinkedModel, const std::vector<st_id>& Ids)
 	{
-		const bool bWas = std::exchange(Env->bSu, false);
+		const bool bWas = std::exchange(Env->bAsSystem, false);
 		size_t Known = 0;
-		if (Allowed(Env, Co, ST_PERM_READ))
+		if (IsOperationAllowed(Env, LinkedModel, ST_PERM_READ))
 		{
-			Known = ReadableOf(Env, Co, Ids).size();
+			Known = ReadableOf(Env, LinkedModel, Ids).size();
 		}
-		Env->bSu = bWas; // untested: the refusal this is asked for ends the delete, which puts it back as well
+		Env->bAsSystem = bWas; // untested: the refusal this is asked for ends the delete, which puts it back as well
 		return Known;
 	}
 
-	// Whether a list of links into `Co` may hold records its reader is not shown (ShownOf).
-	bool Narrowed(FEnv* Env, const FModelClass* Co)
+	// Whether a list of links into `LinkedModel` may hold records its reader is not shown (ShownOf).
+	bool RulesMayHideRecords(FEnv* Env, const FModelClass* LinkedModel)
 	{
-		return Co->ActiveSlot >= 0 || Ruled(Env, Co, ST_PERM_READ); // untested (always so): a list nothing is hidden from comes out as it was
+		return LinkedModel->ActiveSlot >= 0 || HasRecordRules(Env, LinkedModel, ST_PERM_READ); // untested (always so): a list nothing is hidden from comes out as it was
 	}
 
 	// The records of a list that following the link shows: those the user may read and, as in Odoo,
 	// that are not archived, unless the context has `active_test` off.
-	std::vector<st_id> ShownOf(FEnv* Env, FModelClass* Co, std::vector<st_id> Ids)
+	std::vector<st_id> ShownOf(FEnv* Env, FModelClass* LinkedModel, std::vector<st_id> Ids)
 	{
 		static const st_name ActiveTest = MakePermanentName("active_test");
-		if (Ruled(Env, Co, ST_PERM_READ)) // untested (always so): of a model without rules everything is readable: asked for nothing
+		if (HasRecordRules(Env, LinkedModel, ST_PERM_READ)) // untested (always so): of a model without rules everything is readable: asked for nothing
 		{
-			Ids = ReadableOf(Env, Co, Ids);
+			Ids = ReadableOf(Env, LinkedModel, Ids);
 		}
-		const FVal* Test = Env->Ctx(ActiveTest);
-		if (Co->ActiveSlot < 0 || (Test && !Test->IntValue))
+		const FVal* Test = Env->ContextValue(ActiveTest);
+		if (LinkedModel->ActiveSlot < 0 || (Test && !Test->IntValue))
 		{
 			return Ids;
 		}
 		// speed: one read of `active` per list and column loaded; asked once for every list of a screen it would be one
-		FCache* Cache = Env->Cache(Co);
-		const uint32_t Slot = static_cast<uint32_t>(Co->ActiveSlot);
+		FCache* Cache = Env->Cache(LinkedModel);
+		const uint32_t Slot = static_cast<uint32_t>(LinkedModel->ActiveSlot);
 		for (const st_id Id : Ids)
 		{
 			// untested: only faster
@@ -262,6 +295,7 @@ namespace Strata::Core
 		{
 			case ST_F_CHAR:
 			case ST_F_SELECTION:
+			case ST_F_REFERENCE:
 			case ST_F_BOOL:
 			case ST_F_INT:
 			case ST_F_FLOAT:
@@ -278,20 +312,20 @@ namespace Strata::Core
 	// Whether values of a computed field wait to be worked out again.
 	static bool HasStale(const FEnv* Env, const FModelClass* Model, uint32_t Slot)
 	{
-		const auto It = Env->Todo.find({Model->Abi.index, Slot});
-		return It != Env->Todo.end() && !It->second.empty(); // untested (without "!It->second.empty()"): an empty one only keeps the column from being read along
+		const auto FoundEntry = Env->Todo.find({Model->Abi.index, Slot});
+		return FoundEntry != Env->Todo.end() && !FoundEntry->second.empty(); // untested (without "!FoundEntry->second.empty()"): an empty one only keeps the column from being read along
 	}
 
 	static bool Prefetch(FEnv* Env, FCache* Cache, uint32_t Slot, uint32_t Around = UINT32_MAX)
 	{
-		const FField& Field = Cache->Cls->Fields[Slot];
+		const FField& Field = Cache->ModelClass->Fields[Slot];
 		bool bRuled = false;
-		if (!Env->bSu)
+		if (!Env->bAsSystem)
 		{ // a user's read: the right to read the model first; the rules narrow the rows below
 			try
 			{
-				RequireRight(Env, Cache->Cls, ST_PERM_READ);
-				bRuled = Ruled(Env, Cache->Cls, ST_PERM_READ);
+				RequireRight(Env, Cache->ModelClass, ST_PERM_READ);
+				bRuled = HasRecordRules(Env, Cache->ModelClass, ST_PERM_READ);
 				if (bRuled)
 				{
 					Flush(Env); // a rule may read a stored value that is out of date
@@ -309,10 +343,10 @@ namespace Strata::Core
 		const std::set<st_id>* StaleIds = nullptr;
 		if (Field.Computed())
 		{
-			auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
-			if (It != Env->Todo.end() && !It->second.empty())
+			auto FoundEntry = Env->Todo.find({Cache->ModelClass->Abi.index, Slot});
+			if (FoundEntry != Env->Todo.end() && !FoundEntry->second.empty())
 			{
-				StaleIds = &It->second;
+				StaleIds = &FoundEntry->second;
 			}
 		}
 		const uint32_t RowCount = static_cast<uint32_t>(Cache->Ids.size());
@@ -346,7 +380,7 @@ namespace Strata::Core
 		{
 			return true;
 		}
-		const FField* Link = Field.Type == ST_F_ONE2MANY ? &Field.Co->Fields[static_cast<size_t>(Field.Co->Find(Field.Inverse))] : nullptr;
+		const FField* Link = Field.Type == ST_F_ONE2MANY ? &Field.LinkedModel->Fields[static_cast<size_t>(Field.LinkedModel->Find(Field.Inverse))] : nullptr;
 		const bool bLinkWorkedOut = Link && Link->Computed(); // untested (without "Link->Computed()"): what waits is then written earlier than it has to be
 		if (!Env->Computed.empty() || bLinkWorkedOut)         // untested (always so): with nothing waiting there is nothing to do
 		{                                                     // values on their way to storage go first, so what is read is what was written; and links that wait to be worked out, for the list they make
@@ -364,9 +398,9 @@ namespace Strata::Core
 		{ // one store call lists the related records of every waiting row
 			try
 			{
-				// access: the rows were narrowed to what the user may read above; the list itself is narrowed when it is followed (RelGet)
-				FIdPairs Pairs = Link ? Env->Store().Children(Field.Co->Table, Link->Column, Ids)
-				                      : Env->Store().RelRead(FRelSpec{Field.RelTable, Field.RelCol1, Field.RelCol2}, Ids);
+				// access: the rows were narrowed to what the user may read above; the list itself is narrowed when it is followed (ReadLinked)
+				FIdPairs Pairs = Link ? Env->Store().Children(Field.LinkedModel->Table, Link->Column, Ids)
+				                      : Env->Store().RelRead(FRelSpec{Field.RelationTableName, Field.RelationColumn1, Field.RelationColumn2}, Ids);
 				std::unordered_map<st_id, std::vector<st_id>> Found;
 				for (const auto& [Mine, Other] : Pairs)
 				{
@@ -401,10 +435,10 @@ namespace Strata::Core
 			std::vector<std::string> Columns{Field.Column};
 			if (PlainColumn(Field)) // untested: only faster: what is read along is what would be read a moment later
 			{
-				Cache->Cls->ReadBefore[Slot] = true;
-				for (const FField& Other : Cache->Cls->Fields)
+				Cache->ModelClass->ReadBefore[Slot] = true;
+				for (const FField& Other : Cache->ModelClass->Fields)
 				{
-					if (Other.Slot != Slot && Cache->Cls->ReadBefore[Other.Slot] && !HasStale(Env, Cache->Cls, Other.Slot)) // untested (without "Other.Slot != Slot"): the same column twice, with the same value
+					if (Other.Slot != Slot && Cache->ModelClass->ReadBefore[Other.Slot] && !HasStale(Env, Cache->ModelClass, Other.Slot)) // untested (without "Other.Slot != Slot"): the same column twice, with the same value
 					{
 						Slots.push_back(Other.Slot);
 						Columns.push_back(Other.Column);
@@ -412,7 +446,7 @@ namespace Strata::Core
 				}
 			}
 			// access: the rows were narrowed to what the user may read above
-			auto Data = Env->Store().Read(Cache->Cls->Table, Ids, Columns);
+			auto Data = Env->Store().Read(Cache->ModelClass->Table, Ids, Columns);
 			for (size_t Index = 0; Index < Rows.size(); ++Index)
 			{
 				if (Data[Index].empty())
@@ -429,8 +463,8 @@ namespace Strata::Core
 						continue; // known already, maybe newer than what is stored
 					}
 					FVal Value;
-					std::string Err;
-					if (!Coerce(Cache->Cls->Fields[Slots[At]], Data[Index][At], Value, Err))
+					std::string ErrorText;
+					if (!ConvertToFieldType(Cache->ModelClass->Fields[Slots[At]], Data[Index][At], Value, ErrorText))
 					{
 						Value = FVal{};
 					}
@@ -448,16 +482,16 @@ namespace Strata::Core
 
 	bool EnsureLoaded(FEnv* Env, FCache* Cache, uint32_t Slot)
 	{
-		return Cache->Cls->Fields[Slot].Computed() ? ComputeColumn(Env, Cache, Slot) : Prefetch(Env, Cache, Slot);
+		return Cache->ModelClass->Fields[Slot].Computed() ? ComputeColumn(Env, Cache, Slot) : Prefetch(Env, Cache, Slot);
 	}
 
 	bool CellGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot, st_value* Out)
 	{
-		const FField& Field = Cache->Cls->Fields[Slot];
+		const FField& Field = Cache->ModelClass->Fields[Slot];
 		if (Field.bInherited)
 		{ // follow the link to the parent record
 			st_value Link{};
-			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->Cls->Find(Field.ViaLink)), &Link))
+			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->ModelClass->Find(Field.ViaLink)), &Link))
 			{
 				return false;
 			}
@@ -466,16 +500,16 @@ namespace Strata::Core
 				*Out = st_value{};
 				return true;
 			}
-			FModelClass* Pm = Env->Reg->Get(Field.ParentModel);
-			FCache* Pc = Env->Cache(Pm);
+			FModelClass* ParentModelClass = Env->ModelRegistry->Get(Field.ParentModel);
+			FCache* ParentCache = Env->Cache(ParentModelClass);
 			// The part kept on the parent is the record's own: once the record itself was read, it
 			// is read as Odoo reads a related field, without asking again.
 			const FAsSystem Own(Env);
-			return CellGet(Env, Pc, Pc->Row(Link.u.i), static_cast<uint32_t>(Pm->Find(Field.Name)), Out);
+			return CellGet(Env, ParentCache, ParentCache->Row(Link.u.i), static_cast<uint32_t>(ParentModelClass->Find(Field.Name)), Out);
 		}
 		if (Cache->States[Slot][Row] == 0)
 		{
-			if (!Env->bSu && Field.Computed() && !MayRead(Env, Cache, Row))
+			if (!Env->bAsSystem && Field.Computed() && !MayRead(Env, Cache, Row))
 			{ // nothing is worked out for a record the user may not read
 				return false;
 			}
@@ -486,45 +520,94 @@ namespace Strata::Core
 		}
 		if (Cache->Gone[Row])
 		{
-			Env->SetError("record " + Cache->Cls->NameS + "(" + std::to_string(Cache->Ids[Row]) + ") does not exist");
+			Env->SetError("record " + Cache->ModelClass->NameText + "(" + std::to_string(Cache->Ids[Row]) + ") does not exist", ST_ERROR_MISSING);
 			return false;
 		}
-		if (Cache->States[Slot][Row] == 0 && !Env->bSu)
+		if (Cache->States[Slot][Row] == 0 && !Env->bAsSystem)
 		{ // not loaded: the rules keep the record from this user, or it is gone, which reads the same
-			Env->SetError(OutOfReach(Cache->Cls, ST_PERM_READ, {Cache->Ids[Row]}), ST_ERROR_ACCESS);
+			Env->SetError(OutOfReach(Cache->ModelClass, ST_PERM_READ, {Cache->Ids[Row]}), ST_ERROR_ACCESS);
 			return false;
 		}
 		*Out = CellValue(Field, Cache->Cells[Slot][Row], Cache->States[Slot][Row]);
 		return true;
 	}
 
-	st_rs RelGet(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
+	// The records of a list, those a user's search would show them.
+	static st_rs ReadListed(FEnv* Env, const FField& Field, const std::vector<st_id>& All)
 	{
-		const FField& Field = Cache->Cls->Fields[Slot];
+		try
+		{
+			if (RulesMayHideRecords(Env, Field.LinkedModel)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
+			{
+				const std::vector<st_id> Mine = ShownOf(Env, Field.LinkedModel, All);
+				return Browse(Env, Env->Cache(Field.LinkedModel), Mine.data(), static_cast<uint32_t>(Mine.size()));
+			}
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->Fail(Exception);
+			return st_rs{};
+		}
+		return Browse(Env, Env->Cache(Field.LinkedModel), All.data(), static_cast<uint32_t>(All.size()));
+	}
+
+	// The record a reference names; none when it is gone, or its model with the app that had it.
+	static st_rs ReadReferred(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
+	{
+		st_value Value{};
+		FReferred To;
+		if (!CellGet(Env, Cache, Row, Slot, &Value) || !FReferred::Parse(FVal::From(Value).StringValue, To))
+		{
+			return st_rs{};
+		}
+		FModelClass* Model = Env->ModelRegistry->Get(FindPermanentName(To.Model));
+		if (!Model)
+		{
+			return st_rs{};
+		}
+		try
+		{
+			const FRecordset Named(Env->Raw(), Browse(Env, Env->Cache(Model), &To.Id, 1));
+			return Named.Sudo().Exists().IsEmpty() ? Named.Browse(nullptr, 0).Raw() : Named.Raw();
+		}
+		catch (const std::exception& Exception)
+		{
+			Env->Fail(Exception); // untested: only after a failure of the database
+			return st_rs{};
+		}
+	}
+
+	st_rs ReadLinked(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
+	{
+		const FField& Field = Cache->ModelClass->Fields[Slot];
 		if (Field.bInherited)
 		{ // the field lives on the delegated parent record
-			FModelClass* Pm = Env->Reg->Get(Field.ParentModel);
-			FCache* Pc = Env->Cache(Pm);
+			FModelClass* ParentModelClass = Env->ModelRegistry->Get(Field.ParentModel);
+			FCache* ParentCache = Env->Cache(ParentModelClass);
 			st_value Link{};
-			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->Cls->Find(Field.ViaLink)), &Link))
+			if (!CellGet(Env, Cache, Row, static_cast<uint32_t>(Cache->ModelClass->Find(Field.ViaLink)), &Link))
 			{
 				return st_rs{};
 			}
-			uint32_t Pslot = static_cast<uint32_t>(Pm->Find(Field.Name));
+			uint32_t ParentSlot = static_cast<uint32_t>(ParentModelClass->Find(Field.Name));
 			if (Link.type != ST_NULL)
 			{
-				return RelGet(Env, Pc, Pc->Row(Link.u.i), Pslot);
+				return ReadLinked(Env, ParentCache, ParentCache->Row(Link.u.i), ParentSlot);
 			}
-			const FField& Pf = Pm->Fields[Pslot];
-			return Pf.Co ? st_rs{&Env->Cache(Pf.Co)->Abi, nullptr, 0, 0} : st_rs{};
+			const FField& ParentField = ParentModelClass->Fields[ParentSlot];
+			return ParentField.LinkedModel ? st_rs{&Env->Cache(ParentField.LinkedModel)->Abi, nullptr, 0, 0} : st_rs{};
 		}
-		const std::string Where = "field '" + Cache->Cls->NameS + "." + NameToText(Field.Name) + "'";
+		if (Field.Type == ST_F_REFERENCE)
+		{
+			return ReadReferred(Env, Cache, Row, Slot);
+		}
+		const std::string Where = "field '" + Cache->ModelClass->NameText + "." + NameToText(Field.Name) + "'";
 		if (Field.Type != ST_F_MANY2ONE && !IsMany(Field.Type))
 		{
 			Env->SetError(Where + " does not refer to other records");
 			return st_rs{};
 		}
-		if (!Field.Co)
+		if (!Field.LinkedModel)
 		{
 			Env->SetError(Where + " refers to model '" + NameToText(Field.Comodel) + "', which no installed app defines");
 			return st_rs{};
@@ -534,30 +617,16 @@ namespace Strata::Core
 		{
 			return st_rs{};
 		}
-		FCache* Cc = Env->Cache(Field.Co);
+		FCache* LinkedCache = Env->Cache(Field.LinkedModel);
 		if (Value.type == ST_REF)
 		{
-			return Browse(Env, Cc, &Value.u.i, 1);
+			return Browse(Env, LinkedCache, &Value.u.i, 1);
 		}
 		if (Value.type == ST_IDS)
 		{
-			const std::vector<st_id> All(Value.u.ids, Value.u.ids + Value.len);
-			try
-			{
-				if (Narrowed(Env, Field.Co)) // untested (always so): of a model without rules, and without archived records, everything is shown: asked for nothing
-				{
-					const std::vector<st_id> Mine = ShownOf(Env, Field.Co, All);
-					return Browse(Env, Cc, Mine.data(), static_cast<uint32_t>(Mine.size()));
-				}
-			}
-			catch (const std::exception& Exception)
-			{
-				Env->Fail(Exception);
-				return st_rs{};
-			}
-			return Browse(Env, Cc, All.data(), static_cast<uint32_t>(All.size()));
+			return ReadListed(Env, Field, std::vector<st_id>(Value.u.ids, Value.u.ids + Value.len));
 		}
-		return st_rs{&Cc->Abi, nullptr, 0, 0};
+		return st_rs{&LinkedCache->Abi, nullptr, 0, 0};
 	}
 
 	st_rs Browse(FEnv* Env, FCache* Cache, const st_id* Ids, uint32_t Count)
@@ -576,20 +645,20 @@ namespace Strata::Core
 
 	static bool ComputeCell(FEnv* Env, FCache* Cache, uint32_t Row, uint32_t Slot)
 	{
-		const FField& Field = Cache->Cls->Fields[Slot];
+		const FField& Field = Cache->ModelClass->Fields[Slot];
 		try
 		{
 			if (!Field.Stored())
 			{
-				Recompute(Env, Cache->Cls, Slot, {Cache->Ids[Row]});
+				Recompute(Env, Cache->ModelClass, Slot, {Cache->Ids[Row]});
 				return true;
 			}
-			auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
-			if (It != Env->Todo.end() && It->second.count(Cache->Ids[Row]))
+			auto FoundEntry = Env->Todo.find({Cache->ModelClass->Abi.index, Slot});
+			if (FoundEntry != Env->Todo.end() && FoundEntry->second.count(Cache->Ids[Row]))
 			{ // out of date: settle every record that is waiting
-				const std::vector<st_id> Ids(It->second.begin(), It->second.end());
-				Env->Todo.erase(It);
-				Recompute(Env, Cache->Cls, Slot, Ids);
+				const std::vector<st_id> Ids(FoundEntry->second.begin(), FoundEntry->second.end());
+				Env->Todo.erase(FoundEntry);
+				Recompute(Env, Cache->ModelClass, Slot, Ids);
 				return true;
 			}
 		}
@@ -603,26 +672,26 @@ namespace Strata::Core
 
 	static bool ComputeColumn(FEnv* Env, FCache* Cache, uint32_t Slot)
 	{
-		const FField& Field = Cache->Cls->Fields[Slot];
+		const FField& Field = Cache->ModelClass->Fields[Slot];
 		try
 		{
 			std::vector<st_id> Ids;
 			if (Field.Stored())
 			{
-				auto It = Env->Todo.find({Cache->Cls->Abi.index, Slot});
-				if (It != Env->Todo.end())
+				auto FoundEntry = Env->Todo.find({Cache->ModelClass->Abi.index, Slot});
+				if (FoundEntry != Env->Todo.end())
 				{
-					Ids.assign(It->second.begin(), It->second.end());
-					Env->Todo.erase(It);
+					Ids.assign(FoundEntry->second.begin(), FoundEntry->second.end());
+					Env->Todo.erase(FoundEntry);
 				}
 			}
 			else
 			{
 				bool bRuled = false;
-				if (!Env->bSu)
+				if (!Env->bAsSystem)
 				{ // nothing is worked out for records the user may not read
-					RequireRight(Env, Cache->Cls, ST_PERM_READ);
-					bRuled = Ruled(Env, Cache->Cls, ST_PERM_READ);
+					RequireRight(Env, Cache->ModelClass, ST_PERM_READ);
+					bRuled = HasRecordRules(Env, Cache->ModelClass, ST_PERM_READ);
 					if (bRuled)
 					{
 						Flush(Env);
@@ -645,7 +714,7 @@ namespace Strata::Core
 					Ids.push_back(Cache->Ids[Row]);
 				}
 			}
-			Recompute(Env, Cache->Cls, Slot, Ids);
+			Recompute(Env, Cache->ModelClass, Slot, Ids);
 		}
 		catch (const std::exception& Exception)
 		{

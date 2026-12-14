@@ -31,6 +31,8 @@ function noteRefusal(status, code) {
     session.user = null
   } else if (status === 403 && code === 'password_change_required' && session.user) {
     session.user.must_change_password = true
+  } else if (status === 403 && code === 'two_factor_required' && session.user) {
+    session.user.must_set_up_two_factor = true
   }
 }
 
@@ -74,7 +76,8 @@ const there = (body) => ({ ...body, context: { ...(body.context || {}), tz: zone
 
 export const api = {
   whoami: () => send('GET', '/session'),
-  login: (login, password) => send('POST', '/session/login', { login, password }),
+  // `more`: the code of two-factor login, and whether this browser is let off it from now on.
+  login: (login, password, more = {}) => send('POST', '/session/login', { login, password, ...more }),
   logout: () => send('POST', '/session/logout', {}),
   // `old` is '' when the server itself asked for a new password: it wants no old one then.
   changePassword: (old, fresh) => send('POST', '/session/password', old ? { old, new: fresh } : { new: fresh }),
@@ -89,6 +92,33 @@ export const api = {
   // Makes a key of one's own; the answer's `key` is shown this once. `expiration` is '' or a moment to come.
   makeKey: (name, password, expiration) => send('POST', '/session/apikeys', expiration ? { name, password, expiration } : { name, password }),
   revokeKey: (id) => send('POST', '/session/apikeys/revoke', { id }),
+  // AI agents: one's own with the apps there are to tick, or those of user `id`. `what`: {name, password, apps, expiration}.
+  agents: () => send('GET', '/session/agents'),
+  agentsOf: (id) => send('POST', '/session/agents/of', { id }),
+  makeAgent: (what) => send('POST', '/session/agents', what),
+  changeAgent: (id, password, apps) => send('POST', '/session/agents/change', { id, password, apps }),
+  stopAgent: (id) => send('POST', '/session/agents/stop', { id }),
+  agentDeeds: (id, before = 0) => send('POST', '/session/agents/did', { id, before }),
+  // Where a person is logged in: oneself, or (for who manages users) user `id`. Ending one logs that browser out.
+  logins: () => send('GET', '/session/logins'),
+  loginsOf: (id) => send('POST', '/session/logins/of', { id }),
+  endLogin: (id) => send('POST', '/session/logins/end', { id }),
+  endOtherLogins: () => send('POST', '/session/logins/end', { others: true }),
+  // Passkeys: the question and the answer of a login with one, and the keys of oneself or of user `id`.
+  passkeyQuestion: () => send('POST', '/session/passkeys/question', {}),
+  passkeyLogin: (answer) => send('POST', '/session/passkeys/login', answer),
+  passkeys: () => send('GET', '/session/passkeys'),
+  passkeysOf: (id) => send('POST', '/session/passkeys/of', { id }),
+  beginPasskey: (password) => send('POST', '/session/passkeys/begin', { password }),
+  keepPasskey: (made) => send('POST', '/session/passkeys', made),
+  removePasskey: (id, password) => send('POST', '/session/passkeys/remove', { id, password }),
+  // Two-factor login: how it stands for oneself, or (for who manages users) for user `id`.
+  twoFactor: () => send('GET', '/session/twofactor'),
+  twoFactorOf: (id) => send('POST', '/session/twofactor/of', { id }),
+  beginTwoFactor: (password) => send('POST', '/session/twofactor/begin', { password }),
+  confirmTwoFactor: (code) => send('POST', '/session/twofactor/confirm', { code }),
+  newCodes: (password) => send('POST', '/session/twofactor/codes', { password }),
+  endTwoFactor: (password, id = 0) => send('POST', '/session/twofactor/off', id ? { password, id } : { password }),
   info: () => send('GET', ''),
   menus: () => (session.lang ? send('POST', '/menus', spoken()) : send('GET', '/menus')),
   action: (id) => (session.lang ? send('POST', `/actions/${id}`, spoken()) : send('GET', `/actions/${id}`)),
@@ -96,8 +126,8 @@ export const api = {
   // onchange, read_group, get_views, export, import, and `call/<method>`.
   model: (model, action, body, quiet) => send('POST', `/models/${encodeURIComponent(model)}/${action}`, spoken(['read_group', 'export', 'import'].includes(action) ? there(body) : body), quiet),
   // The apps of the server, for administrators; what changes them ('look', 'sale/install') answers the new list.
-  apps: () => send('GET', '/apps'),
-  changeApps: (what, body = {}) => send('POST', `/apps/${what}`, body),
+  apps: () => (session.lang ? send('POST', '/apps', spoken()) : send('GET', '/apps')),
+  changeApps: (what, body = {}) => send('POST', `/apps/${what}`, spoken(body)),
   // A file the person chose, as rows of text ('read'), or rows as a file ('write').
   sheets: (action, body) => send('POST', `/sheets/${action}`, spoken(body)),
   // What a method gives, called on these records.

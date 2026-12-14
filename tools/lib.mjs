@@ -13,7 +13,7 @@ export const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r
 // The folder of the newest Visual Studio, or '' where there is none.
 export function studio() {
   const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
-  return existsSync(vswhere) ? spawnSync(vswhere, ['-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim() : ''
+  return existsSync(vswhere) ? spawnSync(vswhere, ['-all', '-latest', '-prerelease', '-property', 'installationPath'], { encoding: 'utf8' }).stdout.trim() : ''
 }
 
 // The clang-format to use: what CLANG_FORMAT names, the one on the path, or Visual Studio's; or none.
@@ -25,9 +25,9 @@ export function clangFormat() {
   return candidates.find((candidate) => candidate && spawnSync(candidate, ['--version'], { encoding: 'utf8' }).status === 0)
 }
 
-// The same C++ with names changed as `wanted` says (a Map, old to new). Texts and comments are left as they are.
+// The same C++ with names changed as `wanted` says (a Map, old to new). Texts, comments and #include lines are left as they are.
 export function renamedCode(text, wanted) {
-  const pattern = /R"([^\s()\\]{0,16})\([\s\S]*?\)\1"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|\b[A-Za-z_]\w*\b/g
+  const pattern = /^[ \t]*#[ \t]*include[^\n]*|R"([^\s()\\]{0,16})\([\s\S]*?\)\1"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\/\/[^\n]*|\/\*[\s\S]*?\*\/|\b[A-Za-z_]\w*\b/gm
   return text.replace(pattern, (found) => wanted.get(found) ?? found)
 }
 
@@ -49,6 +49,23 @@ export function renamesFor(file, renames) {
     }
   }
   return wanted
+}
+
+// The names in this C++ nobody can read without its author: those tools/renamed.txt changed to clearer ones
+// (`renames`, each [old, new, where]) that came back, and those of one or two letters that are not in `plain`.
+export function crypticNames(file, text, renames, plain) {
+  const gone = renamesFor(file, renames)
+  const found = new Map()
+  renamedCode(text, {
+    get: (word) => {
+      if (gone.has(word)) {
+        found.set(word, gone.get(word))
+      } else if (/^[A-Z]\w?$/.test(word) && !plain.has(word)) {
+        found.set(word, '')
+      }
+    },
+  })
+  return found
 }
 
 // What stands in the way of these renames in these files ([file, text] each): a new name that a file has already.
@@ -74,7 +91,7 @@ export function renamedBaseline(since) {
     return since
   }
   const git = (args, options = {}) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, ...options })
-  const code = git(['ls-tree', '-r', '--name-only', since]).split('\n').filter((file) => /^(src|include|apps|tests|bench)\/.*\.(cpp|h)$/.test(file))
+  const code = git(['ls-tree', '-r', '--name-only', since]).split('\n').filter((file) => /^(src|include|apps)\/.*\.(cpp|h)$/.test(file)) // what is compared: the code that ships
   const texts = new Map(code.map((file) => [file, git(['show', `${since}:${file}`]).replace(/\r\n/g, '\n')]))
   const clashes = renameClashes(texts, now)
   if (clashes.length) {

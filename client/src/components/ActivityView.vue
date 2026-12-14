@@ -125,7 +125,7 @@ export default {
       <button class="btn icon" :disabled="view.offset === 0" :aria-label="t('Earlier')" @click="turn(-1)">‹</button>
       <button class="btn icon" :disabled="view.offset + data.rows.length >= counted.count && !counted.more" :aria-label="t('Later')" @click="turn(1)">›</button></span>
   </template></control-panel>
-  <div v-if="!data.ready" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!data.ready" class="empty">{{ t('Cooking...') }}</div>
   <div v-else-if="!data.rows.length" class="sheet-table"><div class="empty in-table"><p class="empty-title">{{ t('Nothing is planned on these records.') }}</p></div></div>
   <div v-else class="sheet-table">
     <table class="grid act-grid">
@@ -133,7 +133,7 @@ export default {
         <span class="act-sum"><i v-for="part in sums[at]" :key="part.tone" :class="part.tone" :style="{ flexGrow: part.count }" :title="part.count">{{ part.count }}</i></span></th></tr></thead>
       <tbody>
         <tr v-for="(row, at) in data.rows" :key="row.record.id" class="record-row" :style="{ '--i': staggerOf(at) }">
-          <td class="act-record" @click="open(row.record.id)"><b>{{ row.name }}</b><span v-for="name in more" :key="name" class="muted"><field-value :field="fields[name]" :value="row.record[name]" :record="row.record"></field-value></span></td>
+          <td class="act-record" @click="open(row.record.id, data.rows.map((one) => one.record.id))"><b>{{ row.name }}</b><span v-for="name in more" :key="name" class="muted"><field-value :field="fields[name]" :value="row.record[name]" :record="row.record"></field-value></span></td>
           <td v-for="kind in data.kinds" :key="kind.id" class="act-place">
             <button v-if="cell(row, kind).length" class="act-cell" :class="toneOf(cell(row, kind)[0])" type="button" :title="cell(row, kind)[0].summary || kind.name" @click="press($event, row, kind)"><span>{{ dueOf(cell(row, kind)[0].date_deadline).text }}</span><face-mark :name="cell(row, kind)[0].user_id.name"></face-mark><span v-if="cell(row, kind).length > 1" class="act-more">+{{ cell(row, kind).length - 1 }}</span></button>
             <button v-else-if="mayChange" class="act-cell none" type="button" :aria-label="t('Plan it')" @click="press($event, row, kind)">+</button>

@@ -336,7 +336,7 @@ static void SheetTests()
 // A person in the trips' database: one who may export, and one who may not.
 struct FTrips
 {
-	FLoginWorld World{true, {"texchange", "sale"}};
+	FLoginWorld Logins{true, {"texchange", "sale"}};
 	Server::FHeaders Admin = LogIn("admin", AdminPw), Nia = LogIn("nia", NiaPw);
 	st_id Paris = 0, Rome = 0, Trip = 0;
 
@@ -344,7 +344,7 @@ struct FTrips
 	{
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["res.users"].Browse({World.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}}));
+			Base::Write(Env["res.users"].Browse({Logins.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}}));
 			Paris = Base::Create(Env["t.city"], Env.Vals({{"name", "Paris"}})).Id();
 			Rome = Base::Create(Env["t.city"], Env.Vals({{"name", "Rome"}})).Id();
 			Base::Create(Env["t.city"], Env.Vals({{"name", "Parish"}}));
@@ -385,51 +385,51 @@ static void ExportTests()
 {
 	Run("export: the values people see, a line for each record of a list, and a head for each column", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		const FJsonDoc Fields{"name", "seats", "price", "paid", "day", "leaves", "kind", "city_id", "city_ids", "stop_ids/name", "stop_ids/city_id/name", ".id"};
-		const std::string Id = std::to_string(W.Trip);
-		const FRemote Excel = On(W.Admin, "t.trip", "export", {{"fields", Fields}, {"context", {{"tz", "Europe/Paris"}}}});
+		const std::string Id = std::to_string(World.Trip);
+		const FRemote Excel = On(World.Admin, "t.trip", "export", {{"fields", Fields}, {"context", {{"tz", "Europe/Paris"}}}});
 		CHECK_EQ(RowsOf(Excel), (FRows{{"Name", "Seats", "Price", "Paid", "Day", "Leaves", "Kind", "City", "City Ids", "Stop Ids/Name", "Stop Ids/City/Name", "ID"},
 		                               {"First", "4", "12.5", "TRUE", "2026-03-01", "2026-03-02 00:30:00", "By bus", "Paris", "Paris,Rome", "Gare", "Paris", Id},
 		                               {"", "", "", "", "", "", "", "", "", "Termini", "Rome"}}));
 		CHECK_EQ(Excel.Body["name"], "Trip.xlsx");
 		CHECK_EQ(Excel.Body["rows"], 2);
-		const FRemote Csv = On(W.Admin, "t.trip", "export", {{"fields", {"name", "city_id/id", "id"}}, {"format", "csv"}, {"compatible", true}});
+		const FRemote Csv = On(World.Admin, "t.trip", "export", {{"fields", {"name", "city_id/id", "id"}}, {"format", "csv"}, {"compatible", true}});
 		CHECK_EQ(BytesOf(Csv.Body), "\xEF\xBB\xBFname,city_id/id,id\r\nFirst,,\r\n");
 	});
 	Run("export: only for who holds the role, only what they may read, and only what they choose", [&]
 	{
-		const FTrips W;
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"name"}}}).Status, 403);
-		CHECK_EQ(AskAs(W.Nia, "GET", "/api/session").Body["may_export"], false);
-		CHECK_EQ(AskAs(W.Admin, "GET", "/api/session").Body["may_export"], true);
+		const FTrips World;
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"name"}}}).Status, 403);
+		CHECK_EQ(AskAs(World.Nia, "GET", "/api/session").Body["may_export"], false);
+		CHECK_EQ(AskAs(World.Admin, "GET", "/api/session").Body["may_export"], true);
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["res.users"].Browse({W.World.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id(), Env.Ref("base.group_allow_export").Id()})}}));
+			Base::Write(Env["res.users"].Browse({World.Logins.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id(), Env.Ref("base.group_allow_export").Id()})}}));
 			Base::Write(Base::Search(Env["t.stop"], FDomain{{"name", ST_EQ, "Gare"}}), Env.Vals({{"hush", true}})); // from here on nobody's
 			Env.Commit();
 		});
-		const FRemote Hidden = On(W.Nia, "t.trip", "export", {{"fields", {"secret"}}});
-		const FRemote None = On(W.Nia, "t.trip", "export", {{"fields", {"secrez"}}});
+		const FRemote Hidden = On(World.Nia, "t.trip", "export", {{"fields", {"secret"}}});
+		const FRemote None = On(World.Nia, "t.trip", "export", {{"fields", {"secrez"}}});
 		CHECK_EQ(Hidden.Status, None.Status);
 		CHECK(Hidden.Status == 400 && Hidden.Body.dump().find("secret") != std::string::npos);
-		CHECK_EQ(RowsOf(On(W.Nia, "t.trip", "export", {{"fields", {"name", "stop_ids/name"}}})), (FRows{{"Name", "Stop Ids/Name"}, {"First", "Termini"}}));
-		CHECK_EQ(On(W.Nia, "sale.order", "export", {{"fields", {"name"}}}).Status, 404);
+		CHECK_EQ(RowsOf(On(World.Nia, "t.trip", "export", {{"fields", {"name", "stop_ids/name"}}})), (FRows{{"Name", "Stop Ids/Name"}, {"First", "Termini"}}));
+		CHECK_EQ(On(World.Nia, "sale.order", "export", {{"fields", {"name"}}}).Status, 404);
 		for (const FJsonDoc& Bad : std::vector<FJsonDoc>{{{"fields", "name"}}, {{"fields", {1}}}, {{"fields", {"name/x"}}}, {{"fields", {"id/name"}}}, {{"fields", {"name"}}, {"format", "pdf"}}, {{"fields", {"name"}}, {"compatible", 1}}, {{"fields", {"stop_ids/trip_id/stop_ids/trip_id/stop_ids/trip_id/stop_ids/trip_id/name"}}}, {{"fields", {"name"}}, {"order", 3}}})
 		{
-			CHECK_EQ(Bad.dump() + std::to_string(On(W.Admin, "t.trip", "export", Bad).Status), Bad.dump() + "400");
+			CHECK_EQ(Bad.dump() + std::to_string(On(World.Admin, "t.trip", "export", Bad).Status), Bad.dump() + "400");
 		}
 	});
 	Run("export: a file in a cell, a time zone there is none of: said, and nothing given", [&]
 	{
-		const FTrips W;
-		CHECK_EQ(On(W.Admin, "t.trip", "export", {{"fields", {"ticket"}}}).Status, 422);
-		CHECK(Has(On(W.Admin, "t.trip", "export", {{"fields", {"ticket/name"}}}).Error(), "'ticket' does not lead to other records"));
-		CHECK_EQ(On(W.Admin, "t.trip", "export", {{"fields", {"name"}}, {"context", {{"tz", "Moon/Base"}}}}).Status, 422);
+		const FTrips World;
+		CHECK_EQ(On(World.Admin, "t.trip", "export", {{"fields", {"ticket"}}}).Status, 422);
+		CHECK(Has(On(World.Admin, "t.trip", "export", {{"fields", {"ticket/name"}}}).Error(), "'ticket' does not lead to other records"));
+		CHECK_EQ(On(World.Admin, "t.trip", "export", {{"fields", {"name"}}, {"context", {{"tz", "Moon/Base"}}}}).Status, 422);
 	});
 	Run("export: a search in its order, with the archived ones when asked for, or the records named", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		AsSystem([&](FEnv& Env)
 		{
 			Base::Create(Env["t.trip"], Env.Vals({{"name", "Second"}}));
@@ -440,7 +440,7 @@ static void ExportTests()
 		{
 			In["fields"] = {"name"};
 			std::string Out;
-			for (const std::vector<std::string>& Row : RowsOf(On(W.Admin, "t.trip", "export", In)))
+			for (const std::vector<std::string>& Row : RowsOf(On(World.Admin, "t.trip", "export", In)))
 			{
 				Out += Row[0] + " ";
 			}
@@ -449,15 +449,15 @@ static void ExportTests()
 		CHECK_EQ(Names({{"order", "name desc"}}), "Name Second First ");
 		CHECK_EQ(Names({{"order", "name"}, {"active_test", false}}), "Name First Old Second ");
 		CHECK_EQ(Names({{"domain", FRows{{"name", "=", "Second"}}}}), "Name Second ");
-		CHECK_EQ(Names({{"ids", {W.Trip}}}), "Name First ");
+		CHECK_EQ(Names({{"ids", {World.Trip}}}), "Name First ");
 		CHECK_EQ(Names({{"domain", FRows{{"name", "=", "Nothing"}}}}), "Name ");
 	});
 	Run("export: lists in lists are stopped before they take the memory", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		AsSystem([&](FEnv& Env)
 		{
-			std::vector<FVals> Stops(60, Env.Vals({{"name", "S"}, {"trip_id", FValue::Ref(W.Trip)}}));
+			std::vector<FVals> Stops(60, Env.Vals({{"name", "S"}, {"trip_id", FValue::Ref(World.Trip)}}));
 			Env["t.stop"].CreateMany(Stops);
 			const st_id Second = Base::Create(Env["t.trip"], Env.Vals({{"name", "Second"}})).Id();
 			Env["t.stop"].CreateMany(std::vector<FVals>(62, Env.Vals({{"name", "S"}, {"trip_id", FValue::Ref(Second)}})));
@@ -471,7 +471,7 @@ static void ExportTests()
 				Fields.push_back(std::string(Own) + Last);
 			}
 		}
-		const FRemote Out = On(W.Admin, "t.trip", "export", {{"fields", Fields}, {"format", "csv"}});
+		const FRemote Out = On(World.Admin, "t.trip", "export", {{"fields", Fields}, {"format", "csv"}});
 		CHECK_EQ(Out.Status, 422);
 		CHECK(Out.Body.dump().find("more than 10") != std::string::npos);
 	});
@@ -481,49 +481,49 @@ static void WordTests()
 {
 	Run("export: what a link leads to is shown as far as each step may be read, and no request is guessed at", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		AsSystem([&](FEnv& Env)
 		{
-			Base::Write(Env["res.users"].Browse({W.World.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id(), Env.Ref("base.group_allow_export").Id()})}}));
+			Base::Write(Env["res.users"].Browse({World.Logins.Nia}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id(), Env.Ref("base.group_allow_export").Id()})}}));
 			const FRecordset Best = Base::Search(Env["t.stop"], FDomain{{"name", ST_EQ, "Gare"}});
-			Base::Write(Env["t.trip"].Browse({W.Trip}), Env.Vals({{"best_id", FValue::Ref(Best.Id())}, {"kind", "train"}}));
+			Base::Write(Env["t.trip"].Browse({World.Trip}), Env.Vals({{"best_id", FValue::Ref(Best.Id())}, {"kind", "train"}}));
 			Base::Write(Best, Env.Vals({{"hush", true}}));
 			Base::Create(Env["t.trip"], Env.Vals({{"name", "Bare"}, {"seats", FValue()}, {"paid", FValue()}, {"kind", "bus"}}));
 			Env.Commit();
 		});
 		const auto Rows = [&](const FJsonDoc& Fields, const FJsonDoc& Context = FJsonDoc::object())
-		{ return RowsOf(On(W.Nia, "t.trip", "export", {{"fields", Fields}, {"context", Context}, {"order", "id"}})); };
+		{ return RowsOf(On(World.Nia, "t.trip", "export", {{"fields", Fields}, {"context", Context}, {"order", "id"}})); };
 		CHECK_EQ(Rows({"best_id", "best_id/name", "best_id/minutes", "best_id/city_id/name"}), (FRows{{"Best", "Best/Name", "Best/Minutes", "Best/City/Name"}, {"Gare"}})); // its name, as everywhere; nothing of what is in it
 		CHECK_EQ(Rows({"name", "best_id/.id"}), (FRows{{"Name", "Best/ID"}, {"First"}, {"Bare"}}));
 		CHECK_EQ(Rows({"name", "seats", "paid", "kind", "leaves"}), (FRows{{"Name", "Seats", "Paid", "Kind", "Leaves"}, {"First", "4", "TRUE", "By train", "2026-03-01 23:30:00"}, {"Bare", "", "", "By bus"}}));
 		CHECK_EQ(Rows({"name", "kind"}, {{"lang", "fr"}}), (FRows{{"Nom", "Kind"}, {"First", "By train"}, {"Bare", "En bus"}}));
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"vault_id"}}}).Body["rows"], 2);
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"vault_id/name"}}}).Status, 403);
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"vault_id/.id"}}}).Status, 403);
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"stop_ids/trip_id/stop_ids/trip_id/stop_ids/trip_id/stop_ids/name"}}}).Status, 200); // eight steps
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"vault_id"}}}).Body["rows"], 2);
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"vault_id/name"}}}).Status, 403);
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"vault_id/.id"}}}).Status, 403);
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"stop_ids/trip_id/stop_ids/trip_id/stop_ids/trip_id/stop_ids/name"}}}).Status, 200); // eight steps
 		const auto Said = [&](const FJsonDoc& In, const char* Method = "export")
-		{ return On(W.Nia, "t.trip", Method, In).Body.dump(); };
+		{ return On(World.Nia, "t.trip", Method, In).Body.dump(); };
 		CHECK(Has(Said({{"fields", {1}}}), "is a list of fields, like"));
 		CHECK(Has(Said({{"fields", FJsonDoc::array()}}), "Choose at least one field"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"format", 5}}), "is text"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"format", "pdf"}}), R"(is one of \"xlsx\", \"csv\")"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"compatible", "yes"}}), "is true or false"));
-		CHECK_EQ(On(W.Nia, "t.trip", "export", {{"fields", {"name"}}, {"format", nullptr}, {"compatible", false}}).Body["name"], "Trip.xlsx");
-		CHECK_EQ(RowsOf(On(W.Nia, "t.trip", "export", {{"fields", {"name"}}, {"compatible", false}}))[0], (std::vector<std::string>{"Name"}));
+		CHECK_EQ(On(World.Nia, "t.trip", "export", {{"fields", {"name"}}, {"format", nullptr}, {"compatible", false}}).Body["name"], "Trip.xlsx");
+		CHECK_EQ(RowsOf(On(World.Nia, "t.trip", "export", {{"fields", {"name"}}, {"compatible", false}}))[0], (std::vector<std::string>{"Name"}));
 		const FJsonDoc One = FJsonDoc::array({FJsonDoc::array({"x", nullptr})});
 		CHECK(Has(Said({{"fields", {1}}, {"rows", One}}, "import"), "one for each column, with null"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"rows", {{true}}}}, "import"), "each a list of texts and numbers"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"rows", FJsonDoc::array({"a", "b"})}}, "import"), "each a list of texts and numbers"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"rows", FJsonDoc::array({FJsonDoc::array({FJsonDoc::array()})})}}, "import"), "each a list of texts and numbers"));
 		CHECK(Has(Said({{"fields", {"name"}}, {"rows", One}, {"tracking", 1}}, "import"), "is true or false"));
-		CHECK_EQ(On(W.Nia, "t.trip", "import", {{"fields", {"name", "note"}}, {"rows", One}, {"mode", "save"}}).Body["saved"], true);
+		CHECK_EQ(On(World.Nia, "t.trip", "import", {{"fields", {"name", "note"}}, {"rows", One}, {"mode", "save"}}).Body["saved"], true);
 	});
 	Run("import: a cell is refused in words that say what it should have been", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		const auto Said = [&](const char* Field, const FJsonDoc& Cell, FJsonDoc How = FJsonDoc::object()) -> std::string
 		{
-			const FJsonDoc Out = On(W.Nia, "t.trip", "import", [&]
+			const FJsonDoc Out = On(World.Nia, "t.trip", "import", [&]
 			{ How["fields"] = {"name", Field}; How["rows"] = FJsonDoc::array({FJsonDoc::array({"N", Cell})}); How["mode"] = "test"; return How; }())
 			                         .Body;
 			return Out["problems"].empty() ? std::string() : Out["problems"][0]["message"].get<std::string>();
@@ -545,42 +545,42 @@ static void WordTests()
 		CHECK_EQ(Said("kind", "en BUS", {{"context", {{"lang", "fr"}}}}), "");
 		CHECK_EQ(Said("kind", "by bus", {{"context", {{"lang", "fr"}}}}), "");
 		CHECK(Has(Said("kind", "en BUS"), "not one of the choices"));
-		CHECK_EQ(W.Count(), 1); // each was a trial, the good ones too
+		CHECK_EQ(World.Count(), 1); // each was a trial, the good ones too
 	});
 	Run("import: links by their ids, several at once, and what empty cells leave alone", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		AsSystem([&](FEnv& Env)
 		{
-			FIrModelData::Assign(Env, "texchange.rome", Env["t.city"].Browse({W.Rome}));
-			FIrModelData::Assign(Env, "__import__.paris", Env["t.city"].Browse({W.Paris}));
+			FIrModelData::Assign(Env, "texchange.rome", Env["t.city"].Browse({World.Rome}));
+			FIrModelData::Assign(Env, "__import__.paris", Env["t.city"].Browse({World.Paris}));
 			FIrModelData::Assign(Env, "lines.hidden", Base::Create(Env["t.stop"], Env.Vals({{"name", "Hidden"}, {"hush", true}})));
 			Env.Commit();
 		});
-		const FJsonDoc Out = W.Import({"id", "name", "city_id/id", "city_ids", "leaves"}, FRows{{"", "A", "texchange.rome", "Paris, ,Rome,", "2026-01-01 10:00"}, {"", "B", "paris", "", ""}});
+		const FJsonDoc Out = World.Import({"id", "name", "city_id/id", "city_ids", "leaves"}, FRows{{"", "A", "texchange.rome", "Paris, ,Rome,", "2026-01-01 10:00"}, {"", "B", "paris", "", ""}});
 		CHECK_EQ(Out["created"], 2);
-		const FJsonDoc Rows = W.Read(Out["ids"], {"city_id", "city_ids", "leaves"});
-		CHECK(Rows[0]["city_id"]["id"] == W.Rome && Rows[0]["city_ids"].size() == 2 && Rows[0]["leaves"] == "2026-01-01 10:00:00"); // no time zone: as it stands
-		CHECK_EQ(Rows[1]["city_id"]["id"], W.Paris);
+		const FJsonDoc Rows = World.Read(Out["ids"], {"city_id", "city_ids", "leaves"});
+		CHECK(Rows[0]["city_id"]["id"] == World.Rome && Rows[0]["city_ids"].size() == 2 && Rows[0]["leaves"] == "2026-01-01 10:00:00"); // no time zone: as it stands
+		CHECK_EQ(Rows[1]["city_id"]["id"], World.Paris);
 		const std::string Id = Out["ids"][0].dump();
-		CHECK_EQ(W.Import({".id"}, FRows{{Id}})["updated"], 1);
+		CHECK_EQ(World.Import({".id"}, FRows{{Id}})["updated"], 1);
 		// A trip keeps its stops when a file that changes it says nothing of them.
-		CHECK_EQ(W.Import({".id", "name", "stop_ids/name"}, FRows{{std::to_string(W.Trip), "Still", ""}})["updated"], 1);
-		CHECK_EQ(W.Read({W.Trip}, {"stop_ids"})[0]["stop_ids"].size(), size_t(2));
+		CHECK_EQ(World.Import({".id", "name", "stop_ids/name"}, FRows{{std::to_string(World.Trip), "Still", ""}})["updated"], 1);
+		CHECK_EQ(World.Read({World.Trip}, {"stop_ids"})[0]["stop_ids"].size(), size_t(2));
 		// A record is left out for its own cell though its lines are good.
-		const FJsonDoc Half = W.Import({"name", "seats", "stop_ids/name"}, FRows{{"Bad", "many", "S"}}, "good");
+		const FJsonDoc Half = World.Import({"name", "seats", "stop_ids/name"}, FRows{{"Bad", "many", "S"}}, "good");
 		CHECK(Half["saved"] == false && Half["created"] == 0);
 		// An id of another model's record, of one that is hidden, and of one that was deleted.
-		CHECK_EQ(W.Import({"id", "name"}, FRows{{"mine.trip", "T"}})["created"], 1);
+		CHECK_EQ(World.Import({"id", "name"}, FRows{{"mine.trip", "T"}})["created"], 1);
 		const auto Stop = [&](const char* Xid)
-		{ return On(W.Nia, "t.stop", "import", {{"fields", {"id", "name"}}, {"rows", FRows{{Xid, "S"}}}, {"mode", "save"}}).Body; };
+		{ return On(World.Nia, "t.stop", "import", {{"fields", {"id", "name"}}, {"rows", FRows{{Xid, "S"}}}, {"mode", "save"}}).Body; };
 		// The same words for each, and for an id that is none: they do not say that there is a record out of reach.
 		for (const char* Xid : {"mine.trip", "lines.hidden", "mine.", ".trip"})
 		{
 			CHECK(Has(Stop(Xid).dump(), (std::string("The external id '") + Xid + "' cannot be used").c_str()));
 		}
-		const FJsonDoc Gone = On(W.Admin, "t.trip", "search", {{"domain", FRows{{"name", "=", "T"}}}}).Body["ids"];
-		CHECK_EQ(On(W.Admin, "t.trip", "unlink", {{"ids", Gone}}).Status, 200);
+		const FJsonDoc Gone = On(World.Admin, "t.trip", "search", {{"domain", FRows{{"name", "=", "T"}}}}).Body["ids"];
+		CHECK_EQ(On(World.Admin, "t.trip", "unlink", {{"ids", Gone}}).Status, 200);
 		CHECK_EQ(Stop("mine.trip")["created"], 1);
 	});
 }
@@ -589,7 +589,7 @@ static void ImportTests()
 {
 	Run("import: numbers, days and times are never taken for another one", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		// What a cell says, and what is saved; nothing: it is refused.
 		const auto Takes = [&](const char* Field, const FJsonDoc& Cell, const FJsonDoc& How) -> std::string
 		{
@@ -597,10 +597,10 @@ static void ImportTests()
 			In["fields"] = {"name", Field};
 			In["rows"] = FJsonDoc::array({FJsonDoc::array({"N", Cell})});
 			In["mode"] = "save";
-			const FRemote Answer = On(W.Nia, "t.trip", "import", In);
+			const FRemote Answer = On(World.Nia, "t.trip", "import", In);
 			CHECK_EQ(Answer.Status, Field == std::string_view("name") ? 422 : 200);
 			const FJsonDoc& Out = Answer.Body;
-			return Out.value("saved", false) ? W.Read(Out["ids"], {Field})[0][Field].dump() : std::string();
+			return Out.value("saved", false) ? World.Read(Out["ids"], {Field})[0][Field].dump() : std::string();
 		};
 		const FJsonDoc Point = FJsonDoc::object(), Comma{{"decimal", ","}};
 		for (const auto& [Cell, Want] : std::vector<std::pair<const char*, const char*>>{{"1,234.5", "1234.5"}, {"12,345,678", "12345678.0"}, {"12,34,567", "1234567.0"}, {"-1,234", "-1234.0"}, {"+1 234", "1234.0"}, {"1\xC2\xA0"
@@ -675,160 +675,160 @@ static void ImportTests()
 	});
 	Run("import: one record, one line of a list and one link are each said once, and are whose they are", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		for (const std::vector<std::string>& Twice : std::vector<std::vector<std::string>>{{"city_id", "city_id/id"}, {"city_id/id", "city_id/.id"}, {"id", ".id"}, {"stop_ids/id", "stop_ids/.id"}, {"stop_ids/city_id", "stop_ids/city_id/.id"}})
 		{
-			CHECK(W.Import(Twice, FRows{{"", ""}}, "save", FJsonDoc::object(), 422).dump().find("Two columns") != std::string::npos);
+			CHECK(World.Import(Twice, FRows{{"", ""}}, "save", FJsonDoc::object(), 422).dump().find("Two columns") != std::string::npos);
 		}
-		const FJsonDoc New = W.Import({"id", "name"}, FRows{{"twin", "A"}, {"other", "B"}, {"__import__.twin", "C"}});
+		const FJsonDoc New = World.Import({"id", "name"}, FRows{{"twin", "A"}, {"other", "B"}, {"__import__.twin", "C"}});
 		CHECK_EQ(New["saved"], false);
 		CHECK_EQ(New["failed"], FJsonDoc{2});
 		CHECK(New.dump().find("stands twice") != std::string::npos);
 		// A line of another trip is not moved here, nor changed.
-		const std::string Stop = On(W.Admin, "t.stop", "search", {{"domain", {{"trip_id", "=", W.Trip}}}}).Body["ids"][0].dump();
-		const st_id Second = W.Import({"name"}, FRows{{"Second"}})["ids"][0].get<st_id>();
+		const std::string Stop = On(World.Admin, "t.stop", "search", {{"domain", {{"trip_id", "=", World.Trip}}}}).Body["ids"][0].dump();
+		const st_id Second = World.Import({"name"}, FRows{{"Second"}})["ids"][0].get<st_id>();
 		for (const std::string& Owner : {std::to_string(Second), std::string()})
 		{
-			const FJsonDoc Out = W.Import({".id", "name", "stop_ids/.id", "stop_ids/name"}, FRows{{Owner, "Mine", Stop, "Taken"}}, "good");
+			const FJsonDoc Out = World.Import({".id", "name", "stop_ids/.id", "stop_ids/name"}, FRows{{Owner, "Mine", Stop, "Taken"}}, "good");
 			CHECK_EQ(Out["saved"], false);
 			CHECK(Out.dump().find("belongs to another record") != std::string::npos);
 		}
-		CHECK(W.Import({"name", "stop_ids/id", "stop_ids/name"}, FRows{{"T", "a.b", "New"}}).dump().find("There is no line 'a.b'") != std::string::npos);
+		CHECK(World.Import({"name", "stop_ids/id", "stop_ids/name"}, FRows{{"T", "a.b", "New"}}).dump().find("There is no line 'a.b'") != std::string::npos);
 	});
 	Run("import: every kind of value as people write it", [&]
 	{
-		const FTrips W;
-		const FJsonDoc Out = W.Import({"name", "seats", "price", "paid", "day", "leaves", "kind", "city_id", "city_ids", "extra", ""},
-		                              {{"A", "1'200", "1.234,5", "Yes", "28.2.2026", "1/3/26 00:30", "by TRAIN", "paris", "Rome, Paris", "{\"a\": 1}", "left out"},
-		                               {" B ", "", "", "0", "2026-02-28", "", "bus", "", "", "", ""}},
-		                              "save", {{"dates", "dmy"}, {"decimal", ","}, {"context", {{"tz", "Europe/Paris"}}}});
+		const FTrips World;
+		const FJsonDoc Out = World.Import({"name", "seats", "price", "paid", "day", "leaves", "kind", "city_id", "city_ids", "extra", ""},
+		                                  {{"A", "1'200", "1.234,5", "Yes", "28.2.2026", "1/3/26 00:30", "by TRAIN", "paris", "Rome, Paris", "{\"a\": 1}", "left out"},
+		                                   {" B ", "", "", "0", "2026-02-28", "", "bus", "", "", "", ""}},
+		                                  "save", {{"dates", "dmy"}, {"decimal", ","}, {"context", {{"tz", "Europe/Paris"}}}});
 		CHECK_EQ(Out["problems"], FJsonDoc::array());
 		CHECK_EQ(Out["saved"], true);
 		CHECK_EQ(Out["created"], 2);
-		const FJsonDoc Rows = W.Read(Out["ids"], {"name", "seats", "price", "paid", "day", "leaves", "kind", "city_id", "city_ids", "extra"});
+		const FJsonDoc Rows = World.Read(Out["ids"], {"name", "seats", "price", "paid", "day", "leaves", "kind", "city_id", "city_ids", "extra"});
 		CHECK_EQ(Rows[0]["seats"], 1200);
 		CHECK_EQ(Rows[0]["price"], 1234.5);
 		CHECK_EQ(Rows[0]["paid"], true);
 		CHECK_EQ(Rows[0]["day"], "2026-02-28");
 		CHECK_EQ(Rows[0]["leaves"], "2026-02-28 23:30:00");
 		CHECK_EQ(Rows[0]["kind"], "train");
-		CHECK_EQ(Rows[0]["city_id"]["id"], W.Paris);
+		CHECK_EQ(Rows[0]["city_id"]["id"], World.Paris);
 		CHECK_EQ(Rows[0]["city_ids"].size(), size_t(2));
 		CHECK_EQ(Rows[0]["extra"]["a"], 1);
 		CHECK_EQ(Rows[1]["name"], "B");
 		CHECK_EQ(Rows[1]["seats"], 4); // nothing said: the default
 		CHECK_EQ(Rows[1]["paid"], false);
-		CHECK_EQ(W.Import({"name", "day"}, FRows{{"C", "12/31/2026"}}, "save", {{"dates", "mdy"}})["saved"], true);
-		CHECK_EQ(W.Import({"name", "price"}, FRows{{"D", "1,234.5"}})["saved"], true);
+		CHECK_EQ(World.Import({"name", "day"}, FRows{{"C", "12/31/2026"}}, "save", {{"dates", "mdy"}})["saved"], true);
+		CHECK_EQ(World.Import({"name", "price"}, FRows{{"D", "1,234.5"}})["saved"], true);
 	});
 	Run("import: what a cell cannot be is said by line and column, and nothing is saved", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		const std::vector<std::pair<std::string, std::string>> Cells{{"seats", "1.5"}, {"seats", "many"}, {"price", "1.2.3"}, {"paid", "perhaps"}, {"day", "31.2.2026"}, {"day", "tomorrow"}, {"day", "2026-13-01"}, {"day", "2026/1"}, {"leaves", "2026-01-01 25:00"}, {"kind", "plane"}, {"city_id", "Par"}, {"city_ids", "Paris,Oslo"}, {"extra", "{"}, {"stop_ids", "Gare"}, {"city_id/id", "base.nothing"}, {"city_id/id", "base.main_company"}, {"city_id/.id", "99999"}, {"city_id/.id", "1x"}};
 		for (const auto& [Field, Said] : Cells)
 		{
-			const FJsonDoc Out = W.Import(std::vector<std::string>{"name", Field}, {{"Good", ""}, {"Bad", Said}});
+			const FJsonDoc Out = World.Import(std::vector<std::string>{"name", Field}, {{"Good", ""}, {"Bad", Said}});
 			const bool bRight = Out["saved"] == false && Out["failed"] == FJsonDoc{1} && Out["problems"].size() == 1 && Out["problems"][0]["row"] == 1 && Out["problems"][0]["column"] == 1 && Out["ids"].empty();
 			CHECK_EQ(bRight ? "" : Field + " " + Said + ": " + Out.dump(), "");
 		}
-		CHECK_EQ(W.Count(), 1);
-		const FJsonDoc Missing = W.Import({"name", "seats"}, FRows{{"", "3"}}); // found by saving it: about the line, not a cell
+		CHECK_EQ(World.Count(), 1);
+		const FJsonDoc Missing = World.Import({"name", "seats"}, FRows{{"", "3"}}); // found by saving it: about the line, not a cell
 		CHECK(Missing["saved"] == false && Missing["problems"][0]["column"].is_null());
 		for (const auto& [Fields, Status] : std::vector<std::pair<std::vector<std::string>, int>>{{{"name", "name"}, 422}, {{""}, 422}, {{"nothing"}, 400}, {{"secret"}, 400}, {{"ticket"}, 422}, {{"city_id/name"}, 400}, {{"name/id"}, 400}, {{".id/name"}, 400}, {{"stop_ids/city_id/name"}, 400}})
 		{
-			W.Import(Fields, FRows{{"x", "y"}}, "save", FJsonDoc::object(), Status);
+			World.Import(Fields, FRows{{"x", "y"}}, "save", FJsonDoc::object(), Status);
 		}
-		W.Import({"name"}, FRows{{"x"}}, "maybe", FJsonDoc::object(), 400);
+		World.Import({"name"}, FRows{{"x"}}, "maybe", FJsonDoc::object(), 400);
 		for (const char* Wrong : {R"({"fields": ["name"], "rows": [[true]]})", R"({"fields": ["name"], "rows": ["x"]})", R"({"fields": [1], "rows": [["x"]]})", R"({"fields": ["name"]})", R"({"fields": ["name"], "rows": [["x"]], "decimal": ";"})"})
 		{
-			CHECK_EQ(On(W.Nia, "t.trip", "import", FJsonDoc::parse(Wrong)).Status, 400);
+			CHECK_EQ(On(World.Nia, "t.trip", "import", FJsonDoc::parse(Wrong)).Status, 400);
 		}
 	});
 	Run("import: a test run saves nothing, 'good' keeps what can be kept, and the lines that failed are named", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		const std::vector<std::string> Fields{"name", "code", "stop_ids/name", "stop_ids/minutes"};
 		const FRows Rows{{"A", "a", "a1", "1"}, {"", "", "a2", "2"}, {"", "", "", ""}, {"B", "a", "b1", "1"}, {"C", "c", "c1", "1"}, {"", "", "c2", "long"}, {"D", "d", "", ""}};
-		const FJsonDoc Test = W.Import(Fields, Rows, "test");
+		const FJsonDoc Test = World.Import(Fields, Rows, "test");
 		CHECK_EQ(Test["saved"], false);
 		CHECK_EQ(Test["created"], 2);
 		CHECK_EQ(Test["failed"], (FJsonDoc{3, 4, 5}));
 		CHECK_EQ(Test["problems"].size(), size_t(2));
 		CHECK(Test.dump().find("That code is taken") != std::string::npos);
-		CHECK_EQ(W.Count(), 1);
-		CHECK_EQ(W.Import(Fields, Rows)["saved"], false);
-		CHECK_EQ(W.Count(), 1);
-		const FJsonDoc Good = W.Import(Fields, Rows, "good");
+		CHECK_EQ(World.Count(), 1);
+		CHECK_EQ(World.Import(Fields, Rows)["saved"], false);
+		CHECK_EQ(World.Count(), 1);
+		const FJsonDoc Good = World.Import(Fields, Rows, "good");
 		CHECK_EQ(Good["saved"], true);
 		CHECK_EQ(Good["failed"], (FJsonDoc{3, 4, 5}));
-		CHECK_EQ(W.Count(), 3);
-		const FJsonDoc Kept = W.Read(Good["ids"], {"name", "stop_ids"});
+		CHECK_EQ(World.Count(), 3);
+		const FJsonDoc Kept = World.Read(Good["ids"], {"name", "stop_ids"});
 		CHECK_EQ(Kept[0]["name"], "A");
 		CHECK_EQ(Kept[0]["stop_ids"].size(), size_t(2));
 		CHECK_EQ(Kept[1]["name"], "D");
-		CHECK_EQ(W.Import({"name"}, FRows{{""}, {""}}, "good")["saved"], false); // nothing in it
+		CHECK_EQ(World.Import({"name"}, FRows{{""}, {""}}, "good")["saved"], false); // nothing in it
 	});
 	Run("import: records are found again by their external id or number, and changed", [&]
 	{
-		const FTrips W;
-		CHECK_EQ(W.Import({"id", "name", "seats"}, FRows{{"trip_a", "A", "7"}, {"other.b", "B", ""}})["created"], 2);
-		const FJsonDoc Again = W.Import({"id", "name", "seats"}, FRows{{"__import__.trip_a", "A2", ""}, {"other.b", "B", "9"}, {"", "C", ""}});
+		const FTrips World;
+		CHECK_EQ(World.Import({"id", "name", "seats"}, FRows{{"trip_a", "A", "7"}, {"other.b", "B", ""}})["created"], 2);
+		const FJsonDoc Again = World.Import({"id", "name", "seats"}, FRows{{"__import__.trip_a", "A2", ""}, {"other.b", "B", "9"}, {"", "C", ""}});
 		CHECK_EQ(Again["updated"], 2);
 		CHECK_EQ(Again["created"], 1);
-		const FJsonDoc Rows = On(W.Admin, "t.trip", "search_read", {{"order", "id desc"}, {"limit", 3}, {"fields", {"name", "seats"}}}).Body["records"];
+		const FJsonDoc Rows = On(World.Admin, "t.trip", "search_read", {{"order", "id desc"}, {"limit", 3}, {"fields", {"name", "seats"}}}).Body["records"];
 		CHECK_EQ(Rows[2]["name"], "A2");
 		CHECK_EQ(Rows[2]["seats"], nullptr); // an empty cell empties a field of a record there is
 		CHECK_EQ(Rows[1]["seats"], 9);
-		CHECK_EQ(W.Import({".id", "city_id/id", "city_ids", "paid"}, FRows{{std::to_string(W.Trip), "", "", ""}})["updated"], 1);
-		const FJsonDoc First = W.Read({W.Trip}, {"city_id", "city_ids", "paid", "name"})[0];
+		CHECK_EQ(World.Import({".id", "city_id/id", "city_ids", "paid"}, FRows{{std::to_string(World.Trip), "", "", ""}})["updated"], 1);
+		const FJsonDoc First = World.Read({World.Trip}, {"city_id", "city_ids", "paid", "name"})[0];
 		CHECK(First["city_id"].is_null() && First["city_ids"].empty() && First["paid"] == false && First["name"] == "First");
 		// One that is another model's, one in an app's name, a record there is not.
-		CHECK(W.Import({"id", "name"}, FRows{{"base.main_company", "X"}}).dump().find("cannot be used") != std::string::npos);
-		CHECK(W.Import({"id", "name"}, FRows{{"texchange.mine", "X"}}).dump().find("cannot be used") != std::string::npos);
-		CHECK_EQ(W.Import({".id", "name"}, FRows{{"99999", "X"}})["saved"], false);
-		const FJsonDoc Lines = On(W.Admin, "t.stop", "search", {{"domain", {{"trip_id", "=", W.Trip}}}}).Body["ids"];
-		CHECK_EQ(W.Import({".id", "stop_ids/.id", "stop_ids/minutes"}, FRows{{std::to_string(W.Trip), Lines[0].dump(), "55"}, {"", "", ""}})["saved"], true);
-		CHECK_EQ(W.Read(FJsonDoc::array({Lines[0]}), {"minutes"}, "t.stop")[0]["minutes"], 55);
+		CHECK(World.Import({"id", "name"}, FRows{{"base.main_company", "X"}}).dump().find("cannot be used") != std::string::npos);
+		CHECK(World.Import({"id", "name"}, FRows{{"texchange.mine", "X"}}).dump().find("cannot be used") != std::string::npos);
+		CHECK_EQ(World.Import({".id", "name"}, FRows{{"99999", "X"}})["saved"], false);
+		const FJsonDoc Lines = On(World.Admin, "t.stop", "search", {{"domain", {{"trip_id", "=", World.Trip}}}}).Body["ids"];
+		CHECK_EQ(World.Import({".id", "stop_ids/.id", "stop_ids/minutes"}, FRows{{std::to_string(World.Trip), Lines[0].dump(), "55"}, {"", "", ""}})["saved"], true);
+		CHECK_EQ(World.Read(FJsonDoc::array({Lines[0]}), {"minutes"}, "t.stop")[0]["minutes"], 55);
 		// A line of no trip is not one of a trip that is not there yet either.
-		st_id Loose = 0;
+		st_id ValueOfAnyType = 0;
 		AsSystem([&](FEnv& Env)
 		{
-			Loose = Base::Create(Env["t.stop"], Env.Vals({{"name", "Loose"}})).Id();
+			ValueOfAnyType = Base::Create(Env["t.stop"], Env.Vals({{"name", "Loose"}})).Id();
 			Env.Commit();
 		});
-		const FJsonDoc Taken = W.Import({"name", "stop_ids/.id", "stop_ids/minutes"}, FRows{{"New", "", "1"}, {"Other", std::to_string(Loose), "5"}});
+		const FJsonDoc Taken = World.Import({"name", "stop_ids/.id", "stop_ids/minutes"}, FRows{{"New", "", "1"}, {"Other", std::to_string(ValueOfAnyType), "5"}});
 		CHECK(Taken["saved"] == false && Has(Taken.dump(), "This line belongs to another record"));
 		CHECK_EQ(Taken["failed"], (FJsonDoc{0, 1}));
 	});
 	Run("import: more lines than go in one step, with one that the database refuses among them", [&]
 	{
-		const FTrips W;
+		const FTrips World;
 		FRows Rows;
 		for (int Row = 0; Row < 1100; ++Row)
 		{
 			Rows.push_back({"R" + std::to_string(Row), std::to_string(Row == 700 ? 3 : Row), Row < 600 ? "Paris" : "x" + std::to_string(Row)});
 		}
-		const FJsonDoc Out = W.Import({"name", "code", "city_id"}, Rows, "good");
+		const FJsonDoc Out = World.Import({"name", "code", "city_id"}, Rows, "good");
 		CHECK_EQ(Out["created"], 600);
 		CHECK_EQ(Out["problems"].size(), size_t(500));
 		CHECK_EQ(Out["more_problems"], 0);
-		const FJsonDoc Plain = W.Import({"name", "code", ""}, Rows, "good");
+		const FJsonDoc Plain = World.Import({"name", "code", ""}, Rows, "good");
 		CHECK_EQ(Plain["created"], 499);
 		CHECK_EQ(Plain["more_problems"], 101);
 		CHECK_EQ(Plain["failed"].size(), size_t(601));
 	});
 	Run("import: who may not create or change records of a model may not import them", [&]
 	{
-		const FTrips W;
-		CHECK_EQ(On(W.Nia, "t.city", "import", {{"fields", {"name"}}, {"rows", FRows{{"Oslo"}}}, {"mode", "good"}}).Status, 403);
-		CHECK_EQ(On(W.Nia, "sale.order", "import", {{"fields", {"name"}}, {"rows", FRows{{"x"}}}}).Status, 404);
+		const FTrips World;
+		CHECK_EQ(On(World.Nia, "t.city", "import", {{"fields", {"name"}}, {"rows", FRows{{"Oslo"}}}, {"mode", "good"}}).Status, 403);
+		CHECK_EQ(On(World.Nia, "sale.order", "import", {{"fields", {"name"}}, {"rows", FRows{{"x"}}}}).Status, 404);
 		AsSystem([&](FEnv& Env) { // may change trips, and not make them
 			Base::Write(Env.Ref("texchange.a_trip"), Env.Vals({{"perm_create", false}}));
 			Base::Create(Env["t.city"], Env.Vals({{"name", "ROME"}}));
 			Env.Commit();
 		});
-		CHECK_EQ(W.Import({"name"}, FRows{{"New"}}, "good")["saved"], false);
-		const FJsonDoc Changed = W.Import({".id", "city_id"}, FRows{{std::to_string(W.Trip), "Rome"}});
+		CHECK_EQ(World.Import({"name"}, FRows{{"New"}}, "good")["saved"], false);
+		const FJsonDoc Changed = World.Import({".id", "city_id"}, FRows{{std::to_string(World.Trip), "Rome"}});
 		CHECK_EQ(Changed["saved"], true);
 		CHECK(Changed["problems"][0]["warning"] == true && Changed["failed"].empty()); // two of that name: the first, and said
 	});
@@ -838,23 +838,23 @@ static void FileTests()
 {
 	Run("files: a file becomes rows and rows become a file, for whoever is logged in", [&]
 	{
-		const FTrips W;
-		const FRemote Made = AskAs(W.Nia, "POST", "/api/sheets/write", {{"name", "Lines"}, {"rows", {{"a", 1.5, nullptr}, {"b"}}}});
+		const FTrips World;
+		const FRemote Made = AskAs(World.Nia, "POST", "/api/sheets/write", {{"name", "Lines"}, {"rows", {{"a", 1.5, nullptr}, {"b"}}}});
 		CHECK_EQ(Made.Body["name"], "Lines.xlsx");
-		const FRemote Read = AskAs(W.Nia, "POST", "/api/sheets/read", {{"data", Made.Body["data"]}});
+		const FRemote Read = AskAs(World.Nia, "POST", "/api/sheets/read", {{"data", Made.Body["data"]}});
 		CHECK_EQ(Read.Body["rows"], (FJsonDoc::array({FJsonDoc::array({"a", 1.5}), FJsonDoc::array({"b"})}))); // a number comes as one
 		CHECK_EQ(Read.Body["sheet"], "Lines");
 		CHECK(Read.Body["sheets"] == FJsonDoc::array({"Lines"}) && Read.Body["separator"].is_null());
-		CHECK_EQ(AskAs(W.Nia, "POST", "/api/sheets/read", {{"data", "YSxi"}}).Body["separator"], ",");
-		CHECK_EQ(AskAs(W.Nia, "POST", "/api/sheets/read", {{"data", "YSxi"}, {"separator", ";"}}).Body["rows"], (FJsonDoc::array({FJsonDoc::array({"a,b"})})));
+		CHECK_EQ(AskAs(World.Nia, "POST", "/api/sheets/read", {{"data", "YSxi"}}).Body["separator"], ",");
+		CHECK_EQ(AskAs(World.Nia, "POST", "/api/sheets/read", {{"data", "YSxi"}, {"separator", ";"}}).Body["rows"], (FJsonDoc::array({FJsonDoc::array({"a,b"})})));
 		for (const FJsonDoc& Bad : std::vector<FJsonDoc>{FJsonDoc::object(), {{"data", "?"}}, {{"data", "YQ=="}, {"separator", ";;"}}, {{"data", "YQ=="}, {"sheet", 1}}, {{"data", "YQ=="}, {"x", 1}}, {{"data", 5}}, {{"data", "YQ=="}, {"separator", "\""}}, {{"data", "YQ=="}, {"separator", "\n"}}, {{"data", "YQ=="}, {"separator", "\r"}}})
 		{
-			CHECK_EQ(AskAs(W.Nia, "POST", "/api/sheets/read", Bad).Status, 400);
+			CHECK_EQ(AskAs(World.Nia, "POST", "/api/sheets/read", Bad).Status, 400);
 		}
-		CHECK(Has(AskAs(W.Nia, "POST", "/api/sheets/read", {{"data", 5}}).Error(), "\"data\" is the file's bytes as base64 text"));
-		CHECK_EQ(AskAs(W.Nia, "POST", "/api/sheets/write", {{"rows", {1}}}).Status, 400);
-		CHECK_EQ(AskAs(W.Nia, "GET", "/api/sheets/read").Status, 405);
-		CHECK_EQ(AskAs(W.Nia, "POST", "/api/sheets/other").Status, 404);
+		CHECK(Has(AskAs(World.Nia, "POST", "/api/sheets/read", {{"data", 5}}).Error(), "\"data\" is the file's bytes as base64 text"));
+		CHECK_EQ(AskAs(World.Nia, "POST", "/api/sheets/write", {{"rows", {1}}}).Status, 400);
+		CHECK_EQ(AskAs(World.Nia, "GET", "/api/sheets/read").Status, 405);
+		CHECK_EQ(AskAs(World.Nia, "POST", "/api/sheets/other").Status, 404);
 	});
 }
 

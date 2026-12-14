@@ -1,0 +1,735 @@
+/* The messages and activities beside a record, and the bell and clock in the bar. */
+
+/* ---- the chatter: beside the record where there is room, under it where there is not ---- */
+.form-body:has(.chatter) {
+  max-width: 1640px;
+}
+
+.f-form.with-chatter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+}
+
+.chatter {
+  min-width: 0;
+  margin-top: 16px;
+  padding: 12px 16px 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+@media (min-width: 1200px) {
+  .f-form.with-chatter {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 32%);
+    column-gap: 16px;
+  }
+
+  .with-chatter > :not(.chatter) {
+    grid-column: 1;
+  }
+
+  .with-chatter > .chatter {
+    grid-column: 2;
+    grid-row: 1 / span 4;
+    align-self: start;
+    margin-top: 0;
+  }
+}
+
+.chatter-new {
+  margin: 4px 0;
+}
+
+.chatter-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chatter-follow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.follow {
+  padding-inline: 8px;
+}
+
+.follow.on {
+  color: var(--accent);
+}
+
+.act-icon {
+  flex: none;
+  vertical-align: -2px;
+}
+
+.chatter-top {
+  padding: 12px 0;
+  animation: rise var(--dur-base) var(--ease-out);
+}
+
+.people-box {
+  position: relative;
+}
+
+.people-list {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  min-width: 220px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+  animation: drop-in var(--dur-fast) var(--ease-out);
+}
+
+.people-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.people-item.on,
+.people-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.writer-text {
+  display: block;
+  min-height: 38px;
+  max-height: 40vh;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  resize: none;
+  overflow: auto;
+}
+
+.chatter-top.note .writer-text {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--series-4) 9%, transparent);
+}
+
+.writer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+  animation: fade-in var(--dur-base);
+}
+
+.writer-hint {
+  margin-right: auto;
+  font-size: 12px;
+}
+
+.plan {
+  display: grid;
+  gap: 10px;
+}
+
+.plan-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease-pop),
+    background-color var(--dur-fast);
+}
+
+.plan-kind:hover {
+  background: var(--hover);
+}
+
+.plan-kind.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  transform: scale(1.03);
+}
+
+.plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.plan-cell {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.chatter-title {
+  margin: 4px 0 8px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* How near a thing to do is: the same three colours on cards, in the bar and in lists. */
+.late {
+  --due: var(--danger);
+}
+
+.today {
+  --due: var(--series-4);
+}
+
+.planned {
+  --due: var(--series-6);
+}
+
+.act {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.act-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--due) 18%, transparent);
+  color: var(--due);
+}
+
+.act-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.act-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.act-due {
+  color: var(--due);
+  font-weight: 600;
+}
+
+.act-whose {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.act-note {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.act-tools {
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.act-tool,
+.msg-tools button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.act-tool:hover,
+.msg-tools button:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.act-tool.done {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.act-done {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  animation: rise var(--dur-fast) var(--ease-out);
+}
+
+.act-done .f-input {
+  flex: 1;
+}
+
+.chatter-day {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chatter-day::before,
+.chatter-day::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line-soft);
+}
+
+.msg {
+  display: flex;
+  gap: 10px;
+  padding: 8px;
+  border-radius: var(--radius);
+}
+
+.msg.note {
+  background: color-mix(in srgb, var(--series-4) 9%, transparent);
+}
+
+.msg-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.msg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.msg-head time {
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-kind {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--series-4) 24%, transparent);
+  font-size: 11px;
+}
+
+.msg-tools {
+  display: flex;
+  gap: 10px;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+
+.msg:hover .msg-tools,
+.msg:focus-within .msg-tools {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-tools {
+    opacity: 1;
+  }
+}
+
+.msg-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg-name {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-weight: 600;
+}
+
+.msg-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+.msg-field {
+  color: var(--ink-soft);
+}
+
+.msg-old {
+  color: var(--ink-soft);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+.msg-arrow {
+  color: var(--accent);
+}
+
+.msg-now {
+  font-weight: 600;
+}
+
+.msg-done {
+  margin-top: 2px;
+}
+
+.msg-done .act-icon {
+  margin-right: 6px;
+  color: var(--series-6);
+}
+
+.msg-done p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chatter-more {
+  display: block;
+  margin: 10px auto 0;
+}
+
+.chatter-made {
+  margin: 14px 8px 0;
+  font-size: 13px;
+}
+
+/* While the messages are on their way. */
+.chatter-wait i {
+  display: block;
+  height: 42px;
+  margin-top: 10px;
+  border-radius: var(--radius);
+  background: var(--hover);
+  animation: fade-in 700ms ease-in-out infinite alternate;
+}
+
+.msg-enter-active,
+.act-enter-active {
+  transition:
+    opacity var(--dur-slow) var(--ease-out),
+    transform var(--dur-slow) var(--ease-out),
+    background-color 1.2s;
+}
+
+.msg-enter-from,
+.act-enter-from {
+  opacity: 0;
+  transform: translateY(-10px);
+  background-color: var(--accent-soft);
+}
+
+.msg-leave-active,
+.act-leave-active {
+  transition:
+    opacity var(--dur-base),
+    transform var(--dur-base) var(--ease-out);
+}
+
+.msg-leave-to,
+.act-leave-to {
+  opacity: 0;
+  transform: translateX(24px);
+}
+
+/* ---- the bell and the clock in the bar ---- */
+button.bar-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+}
+
+.bar-icon .act-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.bar-notice {
+  flex: none;
+}
+
+.bar-count {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  animation: pop var(--dur-slow) var(--ease-pop);
+}
+
+.bar-count.late {
+  background: var(--danger-bg);
+  color: #fff;
+}
+
+.bar-notice .notice-list {
+  left: auto;
+  right: 0;
+  width: min(380px, 92vw);
+  padding: 10px;
+  color: var(--ink);
+}
+
+.notice-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px 8px;
+}
+
+.notice-title .act-tool {
+  margin-left: auto;
+}
+
+.notice-tabs .tab {
+  padding: 3px 8px;
+}
+
+.notice-sums {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.notice-sums span {
+  padding: 6px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--due) 12%, transparent);
+  color: var(--ink-soft);
+  font-size: 12px;
+  text-align: center;
+}
+
+.notice-sums b {
+  display: block;
+  color: var(--due);
+  font-size: 20px;
+}
+
+.notice-scroll {
+  max-height: min(60vh, 460px);
+  overflow: auto;
+}
+
+.notice {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast);
+}
+
+.notice:hover {
+  background: var(--hover);
+}
+
+.notice.unread {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.notice-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-text time {
+  font-size: 12px;
+}
+
+.notice-body {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-soft);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.notice-when {
+  color: var(--due);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.notice-none {
+  padding: 18px 8px;
+  text-align: center;
+}
+
+/* ---- the activities of many records as a table ---- */
+.act-grid td.act-record {
+  min-width: 220px;
+  cursor: pointer;
+}
+
+.act-record b,
+.act-record .muted {
+  display: block;
+}
+
+.act-col {
+  min-width: 140px;
+}
+
+.act-col-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.act-sum {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  margin-top: 4px;
+}
+
+.act-sum i {
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--due) 30%, transparent);
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+  text-align: center;
+  transition: flex-grow var(--dur-slow) var(--ease-out);
+}
+
+.grid td.act-place {
+  padding: 4px;
+}
+
+.act-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 0;
+  border-left: 3px solid var(--due);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--due) 14%, transparent);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast);
+}
+
+.act-cell:hover {
+  background: color-mix(in srgb, var(--due) 26%, transparent);
+  transform: translateY(-1px);
+}
+
+.act-cell .face {
+  margin-left: auto;
+}
+
+.act-cell.none {
+  --due: var(--ink-soft);
+  justify-content: center;
+  border-left-color: transparent;
+  background: none;
+  opacity: 0;
+}
+
+.record-row:hover .act-cell.none,
+.act-cell.none:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .act-cell.none {
+    opacity: 0.5;
+  }
+}
+
+.act-more {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.act-popover {
+  width: min(420px, 92vw);
+}
+
+/* The next thing to do on a record, in a list or on a card. */
+.next-act-due {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--due);
+  white-space: nowrap;
+}

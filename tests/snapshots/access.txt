@@ -5,12 +5,20 @@ field   project.project.message.changes is never sent
 field   project.project.message.named is never sent
 field   project.task.message.changes is never sent
 field   project.task.message.named is never sent
+field   res.groups.session_days for [base.group_system]
 field   res.partner.message.changes is never sent
 field   res.partner.message.named is never sent
 field   res.partner.revenue for [sale.group_sale_salesman]
+field   res.users.agent.key_hash is never sent
 field   res.users.apikeys.key is never sent
+field   res.users.company_id for [base.group_erp_manager]
+field   res.users.passkey.credential_id is never sent
+field   res.users.passkey.public_key is never sent
 field   res.users.password is never sent
 field   res.users.session.token_hash is never sent
+field   res.users.twofactor.backup_codes is never sent
+field   res.users.twofactor.secret is never sent
+field   res.users.twofactor.waiting_secret is never sent
 field   sale.order.message.changes is never sent
 field   sale.order.message.named is never sent
 model   mail.notification is written by its own methods alone, whatever the rights say
@@ -55,6 +63,7 @@ right   res.currency.rate: base.group_system allow read write create unlink
 right   res.currency.rate: base.group_user allow read
 right   res.currency: base.group_system allow read write create unlink
 right   res.currency: base.group_user allow read
+right   res.groups.limit: base.group_erp_manager allow read write create unlink
 right   res.groups.privilege: base.group_erp_manager allow read
 right   res.groups.privilege: base.group_system allow read write create unlink
 right   res.groups: base.group_erp_manager allow read write create unlink
@@ -64,7 +73,13 @@ right   res.partner: base.group_partner_manager allow read write create unlink
 right   res.partner: base.group_user allow read
 right   res.partner: loyalty.group_loyalty_user allow read write create
 right   res.partner: sale.group_sale_salesman allow read write create
+right   res.users.agent.app: base.group_system allow read
+right   res.users.agent.deed: base.group_system allow read
+right   res.users.agent: base.group_system allow read
+right   res.users.history: base.group_system allow read
+right   res.users.passkey: base.group_system allow read
 right   res.users.settings: base.group_user allow read write
+right   res.users.twofactor: base.group_system allow read
 right   res.users: base.group_erp_manager allow read write create unlink
 right   res.users: base.group_user allow read
 right   sale.order.line: sale.group_sale_salesman allow read write create unlink
@@ -109,6 +124,7 @@ rule    sale.order: sale.sale_order_personal_rule for [sale.group_sale_salesman]
 rule    sale.order: sale.sale_order_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []
 shown   a part of base.view_company_form to [base.group_company_branches]
 shown   a part of base.view_company_list to [base.group_company_branches]
+shown   a part of base.view_groups_form to [base.group_multi_company]
 shown   a part of base.view_users_form to [base.group_multi_company]
 shown   a part of base.view_users_list to [base.group_multi_company]
 shown   a part of contacts.view_partner_form to [base.group_multi_company]

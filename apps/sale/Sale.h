@@ -120,7 +120,7 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	static constexpr auto _inherit = "mail.thread, mail.activity.mixin";
 	static constexpr auto _description = "Sales order";
 
-	Strata::FChar Name = Char("name").String("Order Reference").Required().Default("New").Copy(false);
+	Strata::FChar Name = Char("name").String("Order Reference").Required().TextIndex().Default("New").Copy(false);
 	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict).CheckCompany().Tracking(); // a customer with orders cannot be deleted; one the order's company shares
 	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                                                       // charged on top of the lines
 	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft").Tracking();

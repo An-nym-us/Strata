@@ -5,7 +5,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $build = if ($env:STRATA_BUILD_DIR) { $env:STRATA_BUILD_DIR } else { Join-Path $root "build" }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) { Write-Host "error: Visual Studio was not found"; exit 1 }
-$latest = & $vswhere -latest -prerelease -products * -property installationPath
+# -all: one that was updated and waits for the computer to be started again counts too; its compiler works.
+$latest = & $vswhere -all -latest -prerelease -products * -property installationPath
 $others = @(& $vswhere -all -prerelease -products * -property installationPath | Where-Object { $_ -ne $latest })
 
 # Configures (the first time) and builds $Source into $Out with one Visual Studio; prints the errors when it fails.

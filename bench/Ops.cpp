@@ -123,9 +123,9 @@ static double NsPer(uint64_t Count, F&& Body)
 	return Best;
 }
 
-static void Report(const char* What, double Ns)
+static void Report(const char* What, double Nanoseconds)
 {
-	std::printf("  %-66s %12.1f ns\n", What, Ns);
+	std::printf("  %-66s %12.1f ns\n", What, Nanoseconds);
 	std::fflush(stdout);
 }
 
@@ -141,19 +141,19 @@ int main(int ArgCount, char** Args)
 		std::printf("set STRATA_TEST_POSTGRES to libpq connection settings; records must be 1000 or more\n");
 		return 2;
 	}
-	std::string Err;
+	std::string ErrorText;
 	const std::string Schema = "strata_ops_" + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
 	for (st_entry_fn Entry : {&OpsOne, &OpsTwo, &OpsThree})
 	{
-		if (!Host::RegisterStatic(Entry, Err))
+		if (!Host::RegisterStatic(Entry, ErrorText))
 		{
-			std::printf("could not start: %s\n", Err.c_str());
+			std::printf("could not start: %s\n", ErrorText.c_str());
 			return 1;
 		}
 	}
-	if (!Host::Open("postgres[" + Schema + "]:" + Settings, Err) || !Host::Install({"ops3"}, Err))
+	if (!Host::Open("postgres[" + Schema + "]:" + Settings, ErrorText) || !Host::Install({"ops3"}, ErrorText))
 	{
-		std::printf("could not start: %s\n", Err.c_str());
+		std::printf("could not start: %s\n", ErrorText.c_str());
 		return 1;
 	}
 	std::printf("ops.entry with %lld records, in PostgreSQL (schema %s); each line is the quickest of five\n", static_cast<long long>(Rows), Schema.c_str());
@@ -172,7 +172,7 @@ int main(int ArgCount, char** Args)
 		FEnv Env(Handle.get());
 		FOpsEntry Entries = Cast<FOpsEntry>(Env["ops.entry"]);
 		FOpsEntry Found = Entries.Search(FDomain().OrderBy("id"));
-		const uint64_t N = Found.Num();
+		const uint64_t CallCount = Found.Num();
 		// Everything the steps below read is brought into memory first: they time the work, not the fetching.
 		double Loaded = 0;
 		for (FOpsEntry& Entry : Found)
@@ -200,7 +200,7 @@ int main(int ArgCount, char** Args)
 			}
 			GSink = Value;
 		}));
-		Report("read one field of each record in a loop, per record", NsPer(N, [&]
+		Report("read one field of each record in a loop, per record", NsPer(CallCount, [&]
 		{
 			double Sum = 0;
 			for (FOpsEntry& Entry : Found)
@@ -209,7 +209,7 @@ int main(int ArgCount, char** Args)
 			}
 			GFsink = Sum;
 		}));
-		Report("run a rule on each record (a method reading 3 fields), per record", NsPer(N, [&]
+		Report("run a rule on each record (a method reading 3 fields), per record", NsPer(CallCount, [&]
 		{
 			double Sum = 0;
 			for (FOpsEntry& Entry : Found)
@@ -219,21 +219,21 @@ int main(int ArgCount, char** Args)
 			GFsink = Sum;
 		}));
 		uint32_t Kept = 0;
-		Report("filtered: keep the records a test says yes to, per record", NsPer(N, [&]
+		Report("filtered: keep the records a test says yes to, per record", NsPer(CallCount, [&]
 		{
 			Kept = Found.Filtered([](FOpsEntry& Entry)
 			{ return Entry.Debit > 500.0; })
 			           .Num();
 		}));
 		st_id First = 0;
-		Report("sorted: put the records in the order of a field, per record", NsPer(N, [&]
+		Report("sorted: put the records in the order of a field, per record", NsPer(CallCount, [&]
 		{
 			First = Found.Sorted([](FOpsEntry& Entry)
 			{ return Entry.Debit.Get(); })[0]
 			            .Id();
 		}));
 		double Total = 0;
-		Report("total of one field over the records, per record", NsPer(N, [&]
+		Report("total of one field over the records, per record", NsPer(CallCount, [&]
 		{
 			Total = Found.Sum(OpsKeys::Debit);
 		}));
@@ -242,10 +242,10 @@ int main(int ArgCount, char** Args)
 		double Began = Seconds();
 		Found.Write({{"credit", 1.0}});
 		Env.Commit();
-		Report("one write to every record, computed field follows, saved; per record", (Seconds() - Began) * 1e9 / static_cast<double>(N));
+		Report("one write to every record, computed field follows, saved; per record", (Seconds() - Began) * 1e9 / static_cast<double>(CallCount));
 
 		// A different change for each record, in a loop: the balance follows each, and all of it is saved.
-		const uint32_t Some = static_cast<uint32_t>(std::min<uint64_t>(20000, N));
+		const uint32_t Some = static_cast<uint32_t>(std::min<uint64_t>(20000, CallCount));
 		FOpsEntry Part = Entries.Search(FDomain().OrderBy("id").Limit(Some));
 		Began = Seconds();
 		for (FOpsEntry& Entry : Part)
@@ -267,6 +267,6 @@ int main(int ArgCount, char** Args)
 		std::printf("stopped: %s\n", Problem.what());
 		return 1;
 	}
-	Host::Close(Err);
+	Host::Close(ErrorText);
 	return 0;
 }

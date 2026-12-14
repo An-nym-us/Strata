@@ -55,7 +55,7 @@ namespace Strata
 	struct FTerm
 	{
 		std::string_view Field;
-		st_op Op;
+		st_op OperatorCode;
 		FValue Value;
 	};
 
@@ -103,12 +103,12 @@ namespace Strata
 			}
 			Terms.insert(Terms.end(), Part.Terms.begin(), Part.Terms.end());
 		}
-		static FDomain Join(st_op Op, std::initializer_list<FDomain> Parts)
+		static FDomain Join(st_op OperatorCode, std::initializer_list<FDomain> Parts)
 		{
 			FDomain Joined;
 			for (size_t Index = 1; Index < Parts.size(); ++Index)
 			{
-				Joined.Operator(Op);
+				Joined.Operator(OperatorCode);
 			}
 			for (const FDomain& Part : Parts)
 			{
@@ -123,17 +123,17 @@ namespace Strata
 		{
 			for (const FTerm& Term : InTerms)
 			{
-				Where(Term.Field, Term.Op, Term.Value);
+				Where(Term.Field, Term.OperatorCode, Term.Value);
 			}
 		}
-		FDomain& Where(std::string_view Field, st_op Op, const FValue& Value)
+		FDomain& Where(std::string_view Field, st_op OperatorCode, const FValue& Value)
 		{
-			return WhereNamed(Detail::MakePermanentName(Field), Op, Value);
+			return WhereNamed(Detail::MakePermanentName(Field), OperatorCode, Value);
 		}
 		// The same, for a field whose name the host has already looked up.
-		FDomain& WhereNamed(st_name Field, st_op Op, const FValue& Value)
+		FDomain& WhereNamed(st_name Field, st_op OperatorCode, const FValue& Value)
 		{
-			Terms.push_back(st_term{Field, static_cast<uint32_t>(Op), Value.Raw});
+			Terms.push_back(st_term{Field, static_cast<uint32_t>(OperatorCode), Value.Raw});
 			return *this;
 		}
 		// The value every record has to have in `Field`: that of a condition "field = value" these
@@ -160,9 +160,9 @@ namespace Strata
 		}
 		// For writing conditions the way Odoo does: ST_OR and ST_AND apply to the next
 		// two conditions, ST_NOT to the next one. Any() and Not() are easier to read.
-		FDomain& Operator(st_op Op)
+		FDomain& Operator(st_op OperatorCode)
 		{
-			Terms.push_back(st_term{0, static_cast<uint32_t>(Op), FValue().Raw});
+			Terms.push_back(st_term{0, static_cast<uint32_t>(OperatorCode), FValue().Raw});
 			return *this;
 		}
 		// Records that meet every one of `Parts`.
@@ -244,9 +244,9 @@ namespace Strata
 				}
 				const size_t Space = Part.find(' ');
 				std::string Direction(Space == std::string_view::npos ? std::string_view() : Part.substr(Space + 1));
-				for (char& Ch : Direction)
+				for (char& MethodChain : Direction)
 				{
-					Ch = (Ch >= 'A' && Ch <= 'Z') ? static_cast<char>(Ch - 'A' + 'a') : Ch;
+					MethodChain = (MethodChain >= 'A' && MethodChain <= 'Z') ? static_cast<char>(MethodChain - 'A' + 'a') : MethodChain;
 				}
 				while (!Direction.empty() && Direction.front() == ' ')
 				{
@@ -353,10 +353,10 @@ namespace Strata
 		}
 
 	private:
-		static FCommand Make(uint32_t Op, st_id Id, st_vals* Values)
+		static FCommand Make(uint32_t OperatorCode, st_id Id, st_vals* Values)
 		{
 			FCommand Command;
-			Command.Raw.op = Op;
+			Command.Raw.op = OperatorCode;
 			Command.Raw.id = Id;
 			Command.Raw.vals = Values;
 			return Command;
@@ -420,9 +420,9 @@ namespace Strata
 		FVals Vals(std::initializer_list<std::pair<std::string_view, FValue>> Items = {}) const
 		{
 			FVals Vals(GApi->vals_new(Ptr));
-			for (const auto& Kv : Items)
+			for (const auto& NameAndValue : Items)
 			{
-				Vals.Set(Kv.first, Kv.second);
+				Vals.Set(NameAndValue.first, NameAndValue.second);
 			}
 			return Vals;
 		}
@@ -434,15 +434,42 @@ namespace Strata
 			Pointer[Text.size()] = 0;
 			return std::string_view(Pointer, Text.size());
 		}
-		template <class S>
-		S& Service(std::string_view Name) const
+		// Conditions as a value a method can return: they and the values in them are copied into request memory.
+		FValue Hold(const FDomain& Conditions) const
+		{
+			const st_domain Given = Conditions.Raw();
+			st_domain* const Kept = static_cast<st_domain*>(GApi->alloc(Ptr, sizeof(st_domain)));
+			st_term* const Terms = static_cast<st_term*>(GApi->alloc(Ptr, sizeof(st_term) * (Given.n + 1)));
+			for (uint32_t Index = 0; Index < Given.n; ++Index)
+			{
+				Terms[Index] = Given.terms[Index];
+				st_value& Value = Terms[Index].value;
+				if (Value.type == ST_STR)
+				{
+					Value.u.s = Hold(std::string_view(Value.u.s, Value.len)).data();
+				}
+				else if (Value.type == ST_IDS)
+				{
+					st_id* const Ids = static_cast<st_id*>(GApi->alloc(Ptr, sizeof(st_id) * (Value.len + 1)));
+					std::copy_n(Value.u.ids, Value.len, Ids);
+					Value.u.ids = Ids;
+				}
+			}
+			*Kept = st_domain{Terms, Given.n, 0, 0, 0, nullptr};
+			FValue Out;
+			Out.Raw.type = ST_PTR;
+			Out.Raw.u.p = Kept;
+			return Out;
+		}
+		template <class ServiceType>
+		ServiceType& Service(std::string_view Name) const
 		{
 			void* Pointer = GApi->service(Ptr, Detail::MakePermanentName(Name));
 			if (!Pointer)
 			{
 				Detail::Raise(Ptr);
 			}
-			return *static_cast<S*>(Pointer);
+			return *static_cast<ServiceType*>(Pointer);
 		}
 		void Emit(std::string_view Event, std::initializer_list<FValue> Args = {}) const
 		{

@@ -60,7 +60,6 @@ export default {
       commit: () => {},
       press: () => {},
       settle: () => {},
-      openLink: () => {},
     })
     provide('form', form)
 
@@ -191,7 +190,7 @@ export default {
     </div>
     <div class="cp-right"></div>
   </div>
-  <div v-if="!version" class="empty">{{ t('Loading...') }}</div>
+  <div v-if="!version" class="empty">{{ t('Cooking...') }}</div>
   <div v-else class="settings" :class="{ busy: form.busy }">
     <nav v-if="pages.length > 1" class="settings-apps" :aria-label="title">
       <button v-for="(page, at) in pages" :key="page.name" type="button" class="settings-app" :class="{ on: !typed.trim() && shown[0] === page }" :style="{ '--i': staggerOf(at) }" @click="choose(page)">

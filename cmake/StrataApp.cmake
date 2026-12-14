@@ -301,8 +301,20 @@ function(strata_app_version dir out)
   set(${out} "${version}" PARENT_SCOPE)
 endfunction()
 
-# Writes the source file that holds an app's data and language files.
+# Writes the source file that holds an app's data and language files, with a function that hands them to it:
+# StrataAppFiles, or the name given as a fifth argument (the base app is inside the host, beside others in the tests).
 function(strata_pack_files out dir data texts)
+  set(function StrataAppFiles ${ARGN})
+  list(GET function -1 function)
+  # Its pictures (static/icon.svg) travel with the data files; the host knows them by their folder.
+  file(GLOB pictures CONFIGURE_DEPENDS RELATIVE "${dir}" "${dir}/static/*")
+  foreach(picture ${pictures})
+    file(SIZE "${dir}/${picture}" bytes)
+    if(bytes GREATER 65536)
+      message(FATAL_ERROR "${dir}/${picture} is ${bytes} bytes: an app's pictures are sent with every menu, so each may take 64 KB at most")
+    endif()
+  endforeach()
+  list(APPEND data ${pictures})
   set(arrays "")
   set(calls "")
   set(index 0)
@@ -329,7 +341,7 @@ function(strata_pack_files out dir data texts)
       math(EXPR index "${index} + 1")
     endforeach()
   endforeach()
-  set(text "// Written by the build (cmake/StrataApp.cmake): the files that travel inside this app.\n#include <Strata/Sdk.h>\n\nnamespace\n{\n${arrays}} // namespace\n\nvoid StrataAppFiles(::Strata::FApp& App);\nvoid StrataAppFiles([[maybe_unused]] ::Strata::FApp& App)\n{\n${calls}}\n")
+  set(text "// Written by the build (cmake/StrataApp.cmake): the files that travel inside this app.\n#include <Strata/Sdk.h>\n\nnamespace\n{\n${arrays}} // namespace\n\nvoid ${function}(::Strata::FApp& App);\nvoid ${function}([[maybe_unused]] ::Strata::FApp& App)\n{\n${calls}}\n")
   if(EXISTS "${out}")
     file(READ "${out}" had)
   else()
@@ -452,7 +464,8 @@ function(strata_add_app)
       LIBRARY_OUTPUT_DIRECTORY_${cfg} "${STRATA_APPS_OUT}")
   endforeach()
   # An app needs only the SDK headers: it does not link against the host.
-  target_include_directories(${target} PRIVATE "${STRATA_SDK_INCLUDE}" "${dir}/..")
+  # Other apps' headers (<contacts/Contacts.h>) are found beside this one, and for an app built on its own among Strata's.
+  target_include_directories(${target} PRIVATE "${STRATA_SDK_INCLUDE}" "${dir}/.." "${STRATA_SDK_INCLUDE}/../apps")
   target_include_directories(${target} SYSTEM PRIVATE "${STRATA_SDK_INCLUDE}/../third_party/nlohmann") # <json.hpp>, for an app that reads or writes JSON
   target_compile_definitions(${target} PRIVATE
     STRATA_APP_NAME="${name}" STRATA_APP_VERSION="${version}"

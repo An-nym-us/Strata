@@ -65,5 +65,5 @@ export default {
     </div>
   </div>
 </div>
-<div v-else class="muted">{{ t('Loading...') }}</div>
+<div v-else class="muted">{{ t('Cooking...') }}</div>
 </template>

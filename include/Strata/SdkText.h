@@ -92,8 +92,8 @@ namespace Strata
 			return Source;
 		}
 		// Puts values where the text has {0}, {1}, ...: texts, numbers or other FTexts.
-		template <class... A>
-		static std::string Format(const FLocText& Pattern, const A&... Args)
+		template <class... ArgumentTypes>
+		static std::string Format(const FLocText& Pattern, const ArgumentTypes&... Args)
 		{
 			const std::string Pieces[] = {std::string(), Piece(Args)...};
 			const std::string Text = Pattern.ToString();
@@ -132,6 +132,20 @@ namespace Strata
 		{
 		}
 	};
+	// Odoo's UserError: what was asked for cannot be done, said to the person who asked. Every other
+	// refusal is one too, so code that catches this catches them all.
+	using FUserError = FError;
+	// Odoo's ValidationError: the values break a rule of the model (a required field left empty, a
+	// constraint, what a check method finds wrong).
+	struct FValidationError : FError
+	{
+		using FError::FError;
+	};
+	// Odoo's MissingError: the record is no longer there.
+	struct FMissingError : FError
+	{
+		using FError::FError;
+	};
 	// Odoo's AccessError: the user may not do this (CheckAccess, the rights of their roles). It keeps
 	// its kind across the host and back, through any number of methods.
 	struct FAccessError : FError
@@ -152,9 +166,9 @@ namespace Strata
 	class FVals;
 	class FDomain;
 	class FEnv;
-	template <class Sig>
+	template <class MethodSignature>
 	struct TMethod;
-	template <class Sig>
+	template <class MethodSignature>
 	struct TCall;
 
 	namespace Detail
@@ -228,8 +242,19 @@ namespace Strata
 		// The st_error_kind of a caught exception (null: not even an std::exception).
 		inline uint32_t KindOf(const std::exception* Problem)
 		{
-			return IsFault(Problem) ? ST_ERROR_FAULT : dynamic_cast<const FAccessError*>(Problem) ? ST_ERROR_ACCESS
-			                                                                                      : ST_ERROR_REFUSAL;
+			if (IsFault(Problem))
+			{
+				return ST_ERROR_FAULT;
+			}
+			if (dynamic_cast<const FAccessError*>(Problem))
+			{
+				return ST_ERROR_ACCESS;
+			}
+			if (dynamic_cast<const FValidationError*>(Problem))
+			{
+				return ST_ERROR_INVALID;
+			}
+			return dynamic_cast<const FMissingError*>(Problem) ? ST_ERROR_MISSING : ST_ERROR_REFUSAL;
 		}
 		// Throws an error of this kind: what a pending error is thrown again as.
 		[[noreturn]] inline void Throw(uint32_t Kind, const std::string& Message)
@@ -242,6 +267,14 @@ namespace Strata
 			{
 				throw FAccessError(Message);
 			}
+			if (Kind == ST_ERROR_INVALID)
+			{
+				throw FValidationError(Message);
+			}
+			if (Kind == ST_ERROR_MISSING)
+			{
+				throw FMissingError(Message);
+			}
 			throw FError(Message);
 		}
 		// Turns a caught exception into the environment's pending error, with its kind.
@@ -253,10 +286,10 @@ namespace Strata
 		[[noreturn]] inline void Raise(st_env* Env)
 		{
 			st_str Message = GApi->get_error(Env);
-			std::string Msg(Message.ptr, static_cast<size_t>(Message.len));
+			std::string MessageText(Message.ptr, static_cast<size_t>(Message.len));
 			const uint32_t Kind = Env->main->error;
 			GApi->clear_error(Env);
-			Throw(Kind, Msg);
+			Throw(Kind, MessageText);
 		}
 
 	} // namespace Detail

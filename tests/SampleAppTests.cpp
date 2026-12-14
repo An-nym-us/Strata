@@ -24,16 +24,18 @@ static void LibraryTests()
 	{
 		CHECK_EQ(GMounted, (FStrings{"contacts", "loyalty", "mail", "project", "project_demo", "sale"}));
 		const size_t Before = Host::Apps().size();
-		std::string Err;
-		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("not a Strata app") != std::string::npos);
-		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badabi" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("built for Strata interface v99, this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // a newer one
-		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/oldabi" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("built for Strata interface v" + std::to_string(STRATA_ABI_VERSION - 1) + ", this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // one version back: built before users and sudo
-		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, Err));
-		CHECK(Err.find("method 'greeting' is already declared with a different signature") != std::string::npos);
-		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, Err));
+		std::string ErrorText;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, ErrorText));
+		CHECK(ErrorText.find("not a Strata app") != std::string::npos);
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badabi" STRATA_LIB_EXT, ErrorText));
+		CHECK(ErrorText.find("built for Strata interface v99, this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // a newer one
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/oldabi" STRATA_LIB_EXT, ErrorText));
+		CHECK(ErrorText.find("built for Strata interface v" + std::to_string(STRATA_ABI_VERSION - 1) + ", this host speaks v" + std::to_string(STRATA_ABI_VERSION)) != std::string::npos); // one version back: built before users and sudo
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/badsig" STRATA_LIB_EXT, ErrorText));
+		CHECK(ErrorText.find("method 'greeting' is already declared with a different signature") != std::string::npos);
+		CHECK_EQ(Core::MethodFind(Core::MakePermanentName("_badsig_only_here")), 0u); // what it declared before that is taken back: its next build may say it otherwise
+		CHECK(Core::MethodFind(Core::MakePermanentName("greeting")) != 0);
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/nothing_here" STRATA_LIB_EXT, ErrorText));
 		CHECK_EQ(Host::Apps().size(), Before); // none of them got in
 	});
 
@@ -56,8 +58,8 @@ static void LibraryTests()
 	{
 		CHECK(Start(Storage("main")));
 		CHECK(Install({"sale", "loyalty"}));
-		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty", "sale"}));
-		CHECK_EQ(Host::Chain("res.partner", "greeting"), (FStrings{"sale", "loyalty", "contacts"}));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "sale", "loyalty"}));
+		CHECK_EQ(Host::Chain("res.partner", "greeting"), (FStrings{"loyalty", "sale", "contacts"}));
 		CHECK_EQ(Host::Chain("res.partner", "write"), (FStrings{"sale", "mail", "base", "base"})); // the chatter's, base's res.partner (its guard of the system user's contact), then the base model
 		CHECK_EQ(Host::Field("res.partner", "kind").Selection, std::string("person,company,reseller"));
 	});
@@ -73,7 +75,7 @@ static void LibraryTests()
 		CHECK_EQ(Ada.Get(Contacts::Name), std::string_view("Ada"));
 		CHECK_EQ(Ada.Get(Contacts::Kind), std::string_view("person")); // default from contacts
 		CHECK_EQ(Ada.Get(Sale::CreditLimit), 100.0);                   // default from sale
-		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada *member* [credit 100]"));
+		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada [credit 100] *member*"));
 		CHECK_EQ(std::string(Base::DisplayName(Ada)), std::string("Ada"));
 
 		Base::Create(Env["res.partner"], Env.Vals({{"name", "Bob"}, {"email", "bob@example.com"}, {"kind", "reseller"}}));
@@ -82,9 +84,9 @@ static void LibraryTests()
 		Ada.Set(Sale::CreditLimit, 250.0); // one field of one record, through the same write chain
 		CHECK_EQ(Ada.Get(Sale::CreditLimit), 250.0);
 		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"name", ST_ILIKE, "b"}}).Num(), 1u);
-		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 4u); // and the two contacts there before sale: a new column gives them its default
 		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{{"kind", ST_EQ, "reseller"}}).Get(Contacts::Name), std::string_view("Bob"));
-		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{}).Sum(Sale::CreditLimit), 350.0);
+		CHECK_EQ(Base::Search(Env["res.partner"], FDomain{}).Sum(Sale::CreditLimit), 550.0);
 		CHECK_ERROR("expects a number", Base::Write(Ada, Env.Vals({{"credit_limit", "lots"}})));
 
 		// A second environment reads what the first one stored, once it is committed.
@@ -160,7 +162,7 @@ static void LibraryTests()
 		FEnv& Env = Shop.Env;
 		const st_id AdaId = Shop.AdaId;
 		FRecordset Ada = Env["res.partner"].Browse({AdaId});
-		CHECK_EQ(std::string(Ada.CallDynamic("greeting").AsStr()), std::string("Hello Ada *member* [credit 250]"));
+		CHECK_EQ(std::string(Ada.CallDynamic("greeting").AsStr()), std::string("Hello Ada [credit 250] *member*"));
 		CHECK_ERROR("has no method 'no_such_method'", Ada.CallDynamic("no_such_method"));
 		CHECK_ERROR("wrong number of arguments", Ada.CallDynamic("greeting", {FValue(1)}));
 	});
@@ -337,6 +339,21 @@ static void LibraryTests()
 		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("amount desc"))), (FStrings{"S-c", "S-d", "S-b", "S-a"}));
 		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("amount DESC, name desc"))), (FStrings{"S-d", "S-c", "S-b", "S-a"}));
 		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("id desc"))), (FStrings{"S-b", "S-d", "S-a", "S-c"}));
+		// By a link: in the order of the records linked to, two of one name apart, and the same backwards.
+		const auto ByCustomer = [&](const char* Wanted)
+		{
+			FStrings Out;
+			const FRecordset Found = Base::Search(Orders, FDomain(Mine).OrderBy(Wanted));
+			for (uint32_t Index = 0; Index < Found.Num(); ++Index)
+			{
+				Out.push_back(std::string(Found[Index].Related("partner_id").Get("name").AsStr()) + " " + std::string(Found[Index].Get("name").AsStr()));
+			}
+			return Out;
+		};
+		FStrings Forwards = ByCustomer("partner_id, name"), Backwards = ByCustomer("partner_id desc, name desc");
+		CHECK(Forwards.size() == 4 && std::is_sorted(Forwards.begin(), Forwards.end()) && Forwards.front().substr(0, 3) != Forwards.back().substr(0, 3));
+		std::reverse(Backwards.begin(), Backwards.end());
+		CHECK_EQ(Forwards, Backwards);
 		// Pages.
 		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name").Offset(1).Limit(2))), (FStrings{"S-b", "S-c"}));
 		CHECK_EQ(NamesOf(Base::Search(Orders, FDomain(Mine).OrderBy("name").Offset(3).Limit(2))), (FStrings{"S-d"}));
@@ -350,7 +367,6 @@ static void LibraryTests()
 
 		CHECK_ERROR("has no field 'nope' to order by", Base::Search(Orders, FDomain(Mine).OrderBy("nope")));
 		CHECK_ERROR("it lists records", Base::Search(Orders, FDomain(Mine).OrderBy("line_ids")));
-		CHECK_ERROR("not supported yet", Base::Search(Orders, FDomain(Mine).OrderBy("partner_id")));
 		CHECK_ERROR("not stored with the record", Base::Search(Orders, FDomain(Mine).OrderBy("partner_email")));
 		CHECK_ERROR("is not understood", Base::Search(Orders, FDomain(Mine).OrderBy("name sideways")));
 	});
@@ -509,7 +525,7 @@ static void LibraryTests()
 		Env.Commit();
 		const int Threads = 8, Each = 25;
 		std::atomic<int> Failures{0};
-		std::mutex Mu;
+		std::mutex Mutex;
 		std::string FirstError;
 		std::vector<std::thread> Workers;
 		for (int ThreadIndex = 0; ThreadIndex < Threads; ++ThreadIndex)
@@ -549,7 +565,7 @@ static void LibraryTests()
 				catch (const std::exception& Ex)
 				{
 					++Failures;
-					std::lock_guard<std::mutex> Lock(Mu);
+					std::lock_guard<std::mutex> Lock(Mutex);
 					if (FirstError.empty())
 					{
 						FirstError = Ex.what();
@@ -579,11 +595,11 @@ static void LibraryTests()
 		Base::Create(Env["sale.order"], Env.Vals({{"name", "S1"}, {"partner_id", FValue::Ref(AdaId)}}));
 		Base::Create(Env["loyalty.card"], Env.Vals({{"partner_id", FValue::Ref(AdaId)}, {"points", 5}}));
 		Env.Commit();
-		std::string Err;
-		CHECK(!Host::Uninstall("contacts", Err));
-		CHECK(Err.find("still needed by") != std::string::npos);
-		Err.clear();
-		CHECK(Host::Uninstall("sale", Err));
+		std::string ErrorText;
+		CHECK(!Host::Uninstall("contacts", ErrorText));
+		CHECK(ErrorText.find("still needed by") != std::string::npos);
+		ErrorText.clear();
+		CHECK(Host::Uninstall("sale", ErrorText));
 		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty"}));
 		auto Handle = Host::NewEnv();
 		FRecordset Partners = FEnv(Handle.get())["res.partner"];
@@ -610,7 +626,7 @@ static void PostgresTests()
 			return Skip("the records are kept in memory");
 		}
 		const std::string Storage = FreshSchema("disk");
-		std::string Err;
+		std::string ErrorText;
 		CHECK(Start(Storage));
 		CHECK(Install({"sale", "loyalty"}));
 		st_id AdaId = 0, CardId = 0;
@@ -629,12 +645,12 @@ static void PostgresTests()
 			AdaId = Ada.Id();
 			CardId = Card.Id();
 			Env.Commit();
-			CHECK(!Host::Close(Err)); // refused while an environment is open
+			CHECK(!Host::Close(ErrorText)); // refused while an environment is open
 		}
-		Err.clear();
-		CHECK(Host::Close(Err));
-		CHECK(Host::Open(Storage, Err));
-		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "loyalty", "sale"}));
+		ErrorText.clear();
+		CHECK(Host::Close(ErrorText));
+		CHECK(Host::Open(Storage, ErrorText));
+		CHECK_EQ(Host::Installed(), (FStrings{"base", "mail", "contacts", "sale", "loyalty"}));
 
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
@@ -643,7 +659,7 @@ static void PostgresTests()
 		CHECK_EQ(Ada.Get(Contacts::Name), std::string_view("Ada"));
 		CHECK_EQ(Ada.Get(Contacts::Kind), std::string_view("reseller"));
 		CHECK_EQ(Ada.Get(Sale::CreditLimit), 250.0);
-		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada *member* [credit 250]"));
+		CHECK_EQ(std::string(Contacts::Greeting(Ada)), std::string("Hello Ada [credit 250] *member*"));
 		CHECK_EQ(Ada.Get(Contacts::TagIds).Get(Contacts::Name), std::string_view("VIP")); // links survived the restart
 		CHECK_EQ(Ada.Get(Contacts::TagIds).Get(Contacts::PartnerIds).Ids(), (std::vector<st_id>{AdaId}));
 		FRecordset Order = Base::Search(Env["sale.order"], FDomain{{"name", ST_EQ, "S1"}});
@@ -652,12 +668,12 @@ static void PostgresTests()
 		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 5u); // and base.main_partner (the first company's contact) and base.partner_admin
 		CHECK_EQ(NamesOf(Base::Search(Partners, FDomain{{"name", ST_ILIKE, "AD"}}).Sorted("name")), (FStrings{"Ada", "Administrator"}));
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "AD"}}).Num(), 0u);
-		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 2u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_GE, 100.0}}).Num(), 4u); // and the two contacts there before sale: a new column gives them its default
 		CHECK_EQ(Base::Search(Partners, FDomain{{"credit_limit", ST_LT, 100.0}}).Get(Contacts::Name), std::string_view("Bob"));
 		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_NE, "reseller"}}).Num(), 4u); // base.main_partner and the administrator's have no kind: not 'reseller' either
 		CHECK_EQ(Base::Search(Partners, FDomain{{"kind", ST_EQ, "reseller"}, {"name", ST_EQ, "Ada"}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{}.Limit(2)).Num(), 2u);
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Sum(Sale::CreditLimit), 370.5);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Sum(Sale::CreditLimit), 570.5);
 
 		FRecordset Card = Env["loyalty.card"].Browse({CardId});
 		CHECK_EQ(Card.Get(Contacts::Name), std::string_view("Cy")); // stored on the linked contact
@@ -684,8 +700,20 @@ static void PostgresTests()
 		CHECK_EQ(FEnv(Other.get())["res.partner"].Browse({Tricky.Id()}).Get(Contacts::Name), std::string_view(Odd));
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_EQ, Odd}}).Num(), 1u);
 		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "100%_"}}).Num(), 1u);
-		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "%"}}).Num(), 1u); // a literal percent sign, not "anything"
-		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 5u);                       // the table is still there
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "%"}}).Num(), 1u);        // a literal percent sign, not "anything"
+		const FRecordset Zoe = Base::Create(Partners, Env.Vals({{"name", "Zoë Ødegård"}})); // letters of more than one byte are looked for whole
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "oë Ø"}}).Num(), 1u);
+		Base::Unlink(Zoe);
+		CHECK_EQ(Base::Search(Partners, FDomain{}).Num(), 5u); // the table is still there
+		const FRecordset Slashed = Base::Create(Partners, Env.Vals({{"name", "C:\\_old\\50%off"}, {"email", "c@example.com"}}));
+		for (const char* Part : {"\\_OLD", "\\50%", "c:\\", "50%OFF"})
+		{
+			CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_ILIKE, Part}}).Ids(), Slashed.Ids());
+			CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_NOT_ILIKE, Part}}).Num(), 5u);
+		}
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "_old"}}).Ids(), Slashed.Ids());
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_LIKE, "_OLD"}}).Num(), 0u);
+		CHECK_EQ(Base::Search(Partners, FDomain{{"name", ST_NOT_LIKE, "_OLD"}}).Num(), 6u);
 	});
 }
 

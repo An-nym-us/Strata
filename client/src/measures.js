@@ -25,7 +25,7 @@ const byLabel = (one, other) => one.label.localeCompare(other.label)
 // What the records can be measured by: how many there are, and the sum of each number kept.
 // `hidden`: fields the view keeps out of the menus.
 export function measuresOf(fields, hidden = []) {
-  const numbers = Object.values(fields).filter((field) => isNumber(field) && field.searchable && !NO_MEASURE.includes(field.name) && !hidden.includes(field.name))
+  const numbers = Object.values(fields).filter((field) => isNumber(field) && field.sortable && !NO_MEASURE.includes(field.name) && !hidden.includes(field.name))
   return [{ name: COUNT, label: t('Count'), field: null }, ...numbers.map((field) => ({ name: field.name, label: field.label, field })).sort(byLabel)]
 }
 
@@ -33,7 +33,7 @@ export function measuresOf(fields, hidden = []) {
 // the company: that there could be others is not theirs to know (`companies`: how many they have).
 export function dimensionsOf(fields, companies, hidden = []) {
   return Object.values(fields)
-    .filter((field) => GROUPS.includes(field.type) && field.searchable && !NO_MEASURE.includes(field.name) && !hidden.includes(field.name))
+    .filter((field) => GROUPS.includes(field.type) && field.sortable && !NO_MEASURE.includes(field.name) && !hidden.includes(field.name))
     .filter((field) => field.model !== 'res.company' || companies > 1)
     .map((field) => ({ name: field.name, label: field.label, field, parts: partsOf(field) }))
     .sort(byLabel)
@@ -43,7 +43,7 @@ export function dimensionsOf(fields, companies, hidden = []) {
 export function dimensionFrom(text, fields) {
   const [name, part = ''] = String(text || '').split(':')
   const field = Object.hasOwn(fields, name) ? fields[name] : null
-  if (!field || !GROUPS.includes(field.type) || !field.searchable) {
+  if (!field || !GROUPS.includes(field.type) || !field.sortable) {
     return null
   }
   const parts = partsOf(field)

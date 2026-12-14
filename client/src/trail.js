@@ -105,6 +105,12 @@ export function withRecord(trail, record) {
   return { action: trail.action, record, links: [], from: trail.from || null }
 }
 
+// The list a trail stands in, as one text: what tells the records opened from it from those of another.
+export function listOf(trail) {
+  const { params } = routeOf(withRecord(trail, ''))
+  return [params.action, ...params.trail].join('/')
+}
+
 // The trail one step deeper: a record reached through a link from the one on screen.
 export function withLink(trail, model, id) {
   return { action: trail.action, record: trail.record, links: [...trail.links, { model, id }], from: trail.from || null }

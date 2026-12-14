@@ -4,6 +4,11 @@ msgid ""
 msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 
+#: app.json
+msgctxt "app.project_demo,summary"
+msgid "Sample projects to try the Project app with, and a way to fill it with a million tasks"
+msgstr ""
+
 #: model project.project
 msgctxt "project.project,view.Add 10,000 Tasks"
 msgid "Add 10,000 Tasks"

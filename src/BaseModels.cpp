@@ -12,7 +12,7 @@ namespace Strata::Core
 	{
 		FModelClass* ClassOf(const FRecordset& Records)
 		{
-			return reinterpret_cast<FCache*>(Records.Raw().cache)->Cls;
+			return reinterpret_cast<FCache*>(Records.Raw().cache)->ModelClass;
 		}
 		bool IsDelegateLink(const FModelClass* Model, const FField& Field)
 		{
@@ -24,6 +24,14 @@ namespace Strata::Core
 				}
 			}
 			return false;
+		}
+
+		// Whether a copy is given what this field holds: not what is worked out (also on the record it delegates to), nor the
+		// lines, which are copied one by one.
+		bool IsGivenToCopy(const FModelClass* Model, const FField& Field)
+		{
+			FStorePath Through;
+			return Field.bCopy && !KeptField(Model, Field, Through).Computed() && !Model->IsLogField(static_cast<int>(Field.Slot)) && Field.Type != ST_F_ONE2MANY && !IsDelegateLink(Model, Field);
 		}
 
 		FRecordset CopyRecords(TCall<FRecordset(FVals)>& Self, FVals Overrides)
@@ -39,7 +47,7 @@ namespace Strata::Core
 				FVals Vals = Env.Vals();
 				for (const FField& Field : Model->Fields)
 				{
-					if (!Field.bCopy || Field.Computed() || Model->IsLogField(static_cast<int>(Field.Slot)) || Field.Type == ST_F_ONE2MANY || IsDelegateLink(Model, Field))
+					if (!IsGivenToCopy(Model, Field))
 					{
 						continue;
 					}
@@ -123,7 +131,7 @@ namespace Strata::Core
 			{
 				if (!Model->RecName)
 				{
-					throw FError("model '" + Model->NameS + "' has no name field to search by");
+					throw FError("model '" + Model->NameText + "' has no name field to search by");
 				}
 				All = FDomain{{NameToText(Model->RecName), ST_ILIKE, FValue(Name)}} && Conditions;
 			}
@@ -134,38 +142,41 @@ namespace Strata::Core
 			return Base::Search(Self.Browse(nullptr, 0), All);
 		}
 
-		FVals FormChanged(TCall<FVals(FVals, std::string_view)>& Self, FVals Values, std::string_view Changed)
+		// One answer to a form that is being filled in: the record is made or changed as a draft, the
+		// methods that watch the changed field run, and what is then different from what was sent is told.
+		struct FFormAnswer
 		{
+			TCall<FVals(FVals, std::string_view)>& Self;
+			const FVals& Values;
 			const FModelClass* Model = ClassOf(Self);
 			FEnv* Env = HostEnv(Self);
-			if (Self.Num() > 1)
-			{
-				throw FError("onchange works on one record at a time");
-			}
 			const FValsObj* Sent = Values.Raw() ? reinterpret_cast<const FValsObj*>(Values.Raw()) : nullptr;
-			int ChangedSlot = -1;
-			if (!Changed.empty())
+			int ChangedSlot = -1; // -1: the form was opened, nothing was changed
+			FRecordset Record = Self;
+			std::vector<std::pair<st_name, FVal>> After = {};
+			std::vector<std::pair<st_name, std::vector<st_id>>> AfterLists = {};
+
+			void FindChanged(std::string_view Changed)
 			{
+				if (Changed.empty())
+				{
+					return;
+				}
 				ChangedSlot = Model->Find(MakePermanentName(Changed));
 				if (ChangedSlot < 0)
 				{
-					throw FError("model '" + Model->NameS + "' has no field '" + std::string(Changed) + "'");
+					throw FError("model '" + Model->NameText + "' has no field '" + std::string(Changed) + "'");
 				}
 			}
-			std::vector<std::pair<st_name, FVal>> After;
-			std::vector<std::pair<st_name, std::vector<st_id>>> AfterLists;
-			const uint32_t Mark = Env->Savepoint();
-			const bool bWasDraft = Env->bDraft;
-			Env->bDraft = true;
-			try
+
+			// The framework's own create and write, not the apps' overrides of them: nothing is being
+			// saved, so nothing an app does when a record is saved (numbering it, telling others) may happen.
+			void FillIn()
 			{
-				FRecordset Record = Self;
-				// The framework's own create and write, not the apps' overrides of them: nothing is being
-				// saved, so nothing an app does when a record is saved (numbering it, telling others) may happen.
 				if (Self.IsEmpty())
 				{
-					FVals Given = Sent ? Values : Self.Env().Vals();
-					const st_rs Made = DraftCreate(Env, Self.Raw(), Given.Raw());
+					const FVals Start = Sent ? Values : Self.Env().Vals();
+					const st_rs Made = DraftCreate(Env, Self.Raw(), Start.Raw());
 					if (Env->Abi.error)
 					{
 						Detail::Raise(Env->Raw());
@@ -176,6 +187,14 @@ namespace Strata::Core
 				{
 					Detail::Raise(Env->Raw());
 				}
+				if (ChangedSlot >= 0)
+				{ // a computed field that can be typed into was sent with what it held before this change
+					MarkWorkedOutFrom(Env, CacheOf(Record.Raw().cache)->ModelClass, static_cast<uint32_t>(ChangedSlot), Record.Id());
+				}
+			}
+
+			void RunWatchers()
+			{
 				for (const FModelClass::FCheck& Watch : Model->Onchanges)
 				{
 					if (ChangedSlot >= 0 && std::find(Watch.Slots.begin(), Watch.Slots.end(), static_cast<uint32_t>(ChangedSlot)) == Watch.Slots.end())
@@ -188,6 +207,39 @@ namespace Strata::Core
 						Detail::Raise(Env->Raw());
 					}
 				}
+			}
+
+			// Whether the form already shows this value: it was sent so.
+			bool IsAsSent(const FField& Field, const FVal& Now) const
+			{
+				bool bAsSent = false;
+				for (size_t Index = 0; Sent && Index < Sent->Items.size(); ++Index)
+				{
+					if (Sent->Items[Index].first != Field.Name)
+					{
+						continue;
+					}
+					const FVal Was = FVal::From(Sent->Items[Index].second);
+					bAsSent = Was.Type == Now.Type && (Was.IsNull() || Compare(Was, Now) == 0);
+					// A related field that is typed into, on a record that has nothing to read it from yet
+					// (a new company's name, before the company has its contact): what was typed stays.
+					FRecordset From = Record;
+					for (size_t At = 0; Field.bWriteThrough && At + 1 < Field.Related.size() && !From.IsEmpty(); ++At)
+					{
+						From = From.Related(NameToText(Field.Related[At]));
+					}
+					bAsSent = bAsSent || (Field.bWriteThrough && From.IsEmpty());
+				}
+				return bAsSent;
+			}
+
+			static bool IsDraft(st_id Id)
+			{
+				return Id >= FirstDraftId; // untested (>= as >): that very number is never drawn
+			}
+
+			void NoteDifferences()
+			{
 				for (const FField& Field : Model->Fields)
 				{
 					if (Field.Type == ST_F_ONE2MANY || Model->IsLogField(static_cast<int>(Field.Slot)))
@@ -197,32 +249,55 @@ namespace Strata::Core
 					const std::string Name = NameToText(Field.Name);
 					if (Field.Type == ST_F_MANY2MANY)
 					{
-						AfterLists.emplace_back(Field.Name, Record.Related(Name).Ids());
+						std::vector<st_id> Ids = Record.Related(Name).Ids();
+						std::erase_if(Ids, IsDraft);
+						AfterLists.emplace_back(Field.Name, std::move(Ids));
 						continue;
 					}
 					FVal Now = FVal::From(Record.Get(Name).Raw);
-					bool bAsSent = false;
-					for (size_t Index = 0; Sent && Index < Sent->Items.size(); ++Index)
-					{
-						if (Sent->Items[Index].first == Field.Name)
-						{
-							const FVal Was = FVal::From(Sent->Items[Index].second);
-							bAsSent = Was.Type == Now.Type && (Was.IsNull() || Compare(Was, Now) == 0);
-							// A related field that is typed into, on a record that has nothing to read it from yet
-							// (a new company's name, before the company has its contact): what was typed stays.
-							FRecordset From = Record;
-							for (size_t At = 0; Field.bWriteThrough && At + 1 < Field.Related.size() && !From.IsEmpty(); ++At)
-							{
-								From = From.Related(NameToText(Field.Related[At]));
-							}
-							bAsSent = bAsSent || (Field.bWriteThrough && From.IsEmpty());
-						}
+					if (Field.Type == ST_F_MANY2ONE && IsDraft(Now.IntValue)) // untested (without "Field.Type == ST_F_MANY2ONE"): no number, day or moment is as large
+					{                                                         // made for this answer only (a new user's contact): the form is not told of a record that will not be there
+						Now = FVal();
 					}
-					if (!bAsSent)
+					if (!IsAsSent(Field, Now))
 					{
 						After.emplace_back(Field.Name, std::move(Now));
 					}
 				}
+			}
+
+			FVals Answer() const
+			{
+				FVals Out = Self.Env().Vals();
+				for (const auto& [Name, Value] : After)
+				{
+					GApi->vals_set(Out.Raw(), Name, Value.View());
+				}
+				for (const auto& [Name, List] : AfterLists)
+				{
+					GApi->vals_set(Out.Raw(), Name, FValue::Ids(List).Raw);
+				}
+				return Out;
+			}
+		};
+
+		FVals FormChanged(TCall<FVals(FVals, std::string_view)>& Self, FVals Values, std::string_view Changed)
+		{
+			if (Self.Num() > 1)
+			{
+				throw FError("onchange works on one record at a time");
+			}
+			FFormAnswer Form{Self, Values};
+			Form.FindChanged(Changed);
+			FEnv* Env = Form.Env;
+			const uint32_t Mark = Env->Savepoint();
+			const bool bWasDraft = Env->bDraft;
+			Env->bDraft = true;
+			try
+			{
+				Form.FillIn();
+				Form.RunWatchers();
+				Form.NoteDifferences();
 			}
 			catch (...)
 			{
@@ -232,17 +307,9 @@ namespace Strata::Core
 			}
 			Env->bDraft = bWasDraft;
 			Env->SavepointEnd(Mark, false);
-			FVals Out = Self.Env().Vals();
-			for (const auto& [Name, Value] : After)
-			{
-				GApi->vals_set(Out.Raw(), Name, Value.View());
-			}
-			for (const auto& [Name, List] : AfterLists)
-			{
-				GApi->vals_set(Out.Raw(), Name, FValue::Ids(List).Raw);
-			}
-			return Out;
+			return Form.Answer();
 		}
+
 		// The system user (id 1) stays as base made it: every record the system makes names it as its
 		// maker, and it passes every check. No one deletes it or makes it active (Odoo refuses both
 		// for SUPERUSER_ID), only the system changes it at all, and it is never given a password, so
@@ -297,18 +364,21 @@ namespace Strata::Core
 
 		// A user whose password changes, or who is archived, is logged out everywhere: a session
 		// someone else got hold of does not outlive the password it was opened with. The browsers
-		// the user logged in from stay known.
+		// the user logged in from are strangers again, too. Wrong codes typed by somebody who knew the old
+		// password are forgotten. Comes after the write, which keeps a login under way waiting until all of it is done.
 		void EndSessions(const FRecordset& Users, const FVals& Vals)
 		{
 			if (!Vals.Has("password") && !(Vals.Has("active") && !Vals.Get("active").AsBool()))
 			{
 				return;
 			}
-			const FRecordset Open = Base::Search(Users.Env().Sudo()["res.users.session"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}, {"kind", ST_EQ, "session"}});
+			const FRecordset Open = Base::Search(Users.Env().Sudo()["res.users.session"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}});
 			if (!Open.IsEmpty())
 			{
 				Base::Unlink(Open);
 			}
+			const FRecordset Codes = Base::Search(Users.Env().Sudo()["res.users.twofactor"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}, {"wrong_codes", ST_GT, FValue(int64_t(0))}});
+			Base::Write(Codes, Codes.Env().Vals({{"wrong_codes", int64_t(0)}}));
 		}
 
 		// res.users' create. A password the defaults give (a default_password in the context, say)
@@ -335,11 +405,12 @@ namespace Strata::Core
 		bool WriteUsers(TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			KeepSystemUser(Self, &Vals);
-			EndSessions(Self, Vals);
 			if (!Vals.Has("password") || Self.Num() <= 1)
 			{
 				KeepPasswordHashed(Vals);
-				return Self.Super(Vals);
+				const bool bWritten = Self.Super(Vals);
+				EndSessions(Self, Vals);
+				return bWritten;
 			}
 			const std::string Given(Vals.Get("password").AsStr());
 			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
@@ -351,6 +422,7 @@ namespace Strata::Core
 				KeepPasswordHashed(Vals);
 				TCall<bool(FVals)>(&One).Super(Vals);
 			}
+			EndSessions(Self, Vals);
 			return true;
 		}
 	} // namespace
@@ -439,6 +511,7 @@ namespace Strata::Core
 access_res_users_group_user,res_users group_user,model_res_users,group_user,1,0,0,0
 access_res_users_group_erp_manager,res_users group_erp_manager,model_res_users,group_erp_manager,1,1,1,1
 access_res_groups_group_erp_manager,res_groups group_erp_manager,model_res_groups,group_erp_manager,1,1,1,1
+access_res_groups_limit_group_erp_manager,res_groups_limit group_erp_manager,model_res_groups_limit,group_erp_manager,1,1,1,1
 access_ir_model_access_group_erp_manager,ir_model_access group_erp_manager,model_ir_model_access,group_erp_manager,1,0,0,0
 access_ir_model_access_group_system,ir_model_access group_system,model_ir_model_access,group_system,1,1,1,1
 access_ir_rule_group_erp_manager,ir_rule group_erp_manager,model_ir_rule,group_erp_manager,1,0,0,0
@@ -460,6 +533,12 @@ access_ir_sequence_group_system,ir_sequence group_system,model_ir_sequence,group
 access_ir_setting_group_system,ir_setting group_system,model_ir_setting,group_system,1,0,0,0
 access_res_config_settings_group_system,res_config_settings group_system,model_res_config_settings,group_system,1,1,0,0
 access_res_users_settings_group_user,res_users_settings group_user,model_res_users_settings,group_user,1,1,0,0
+access_res_users_twofactor_group_system,res_users_twofactor group_system,model_res_users_twofactor,group_system,1,0,0,0
+access_res_users_passkey_group_system,res_users_passkey group_system,model_res_users_passkey,group_system,1,0,0,0
+access_res_users_agent_group_system,res_users_agent group_system,model_res_users_agent,group_system,1,0,0,0
+access_res_users_agent_app_group_system,res_users_agent_app group_system,model_res_users_agent_app,group_system,1,0,0,0
+access_res_users_agent_deed_group_system,res_users_agent_deed group_system,model_res_users_agent_deed,group_system,1,0,0,0
+access_res_users_history_group_system,res_users_history group_system,model_res_users_history,group_system,1,0,0,0
 access_ir_ui_menu_group_system,ir_ui_menu group_system,model_ir_ui_menu,group_system,1,1,1,1
 access_ir_actions_act_window_group_system,ir_actions_act_window group_system,model_ir_actions_act_window,group_system,1,1,1,1
 )csv";
@@ -493,6 +572,14 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                     <notebook>
                         <page string="Roles" name="roles">
                             <field name="group_ids" widget="roles" nolabel="1"/>
+                            <group name="limits" string="Roles that count in some companies only" groups="base.group_multi_company">
+                                <field name="role_limit_ids" nolabel="1">
+                                    <list editable="bottom">
+                                        <field name="group_id" string="Role"/>
+                                        <field name="company_ids" widget="many2many_tags" string="Counts in"/>
+                                    </list>
+                                </field>
+                            </group>
                         </page>
                         <page string="Password and keys" name="access">
                             <widget name="user_access"/>
@@ -543,7 +630,16 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                         </group>
                         <group name="who">
                             <field name="user_ids" widget="many2many_tags" string="People who hold it"/>
+                            <field name="session_days"/>
                         </group>
+                    </group>
+                    <group name="limits" string="People for whom it counts in some companies only" groups="base.group_multi_company">
+                        <field name="limit_ids" nolabel="1" readonly="1">
+                            <list>
+                                <field name="user_id"/>
+                                <field name="company_ids" widget="many2many_tags" string="Counts in"/>
+                            </list>
+                        </field>
                     </group>
                     <separator string="What it may do"/>
                     <field name="access_summary" widget="role_rights" nolabel="1"/>
@@ -654,6 +750,9 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
                         <setting id="session_days">
                             <field name="session_days"/>
                         </setting>
+                        <setting id="two_factor_for">
+                            <field name="two_factor_for"/>
+                        </setting>
                     </block>
                     <block title="Dates and numbers" name="formats_setting_container">
                         <setting id="date_format">
@@ -725,7 +824,7 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
         <field name="view_mode">list,form</field>
     </record>
 
-    <menuitem id="menu_administration" name="Settings" sequence="900" groups="base.group_erp_manager">
+    <menuitem id="menu_administration" name="Settings" sequence="900" web_icon="base,static/icon.svg" groups="base.group_erp_manager">
         <menuitem id="menu_config" name="General Settings" action="action_general_configuration" sequence="0" groups="base.group_system"/>
         <menuitem id="menu_action_res_users" action="action_res_users" sequence="1"/>
         <menuitem id="menu_action_res_groups" action="action_res_groups" sequence="2"/>
@@ -757,9 +856,9 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		{ return SearchByName(Self, Name, Conditions, Limit); })
 			.Method(Base::Onchange, [](TCall<FVals(FVals, std::string_view)>& Self, FVals Values, std::string_view Changed)
 		{ return FormChanged(Self, Values, Changed); });
-		Strata::FApp Sdk(reinterpret_cast<st_appdef*>(&App));
-		Sdk.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FResUsers, FResGroupsPrivilege, FResGroups, FIrModelAccess, FIrRule, FResUsersApikeys, FResUsersSession, FIrModel,
-		             FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrSetting, FResConfigSettings, FResUsersSettings, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
+		Strata::FApp AppEnv(reinterpret_cast<st_appdef*>(&App));
+		AppEnv.Register<FResCurrency, FResCurrencyRate, FResPartner, FResCompany, FResUsers, FResGroupsPrivilege, FResGroups, FResGroupsLimit, FIrModelAccess, FIrRule, FResUsersApikeys, FResUsersSession, FResUsersTwofactor, FResUsersPasskey, FResUsersAgent, FResUsersAgentApp, FResUsersAgentDeed, FResUsersHistory, FIrModel,
+		                FIrModelData, FIrModuleModule, FIrSequence, FIrConfigParameter, FIrSetting, FResConfigSettings, FResUsersSettings, FIrCron, FIrUiView, FIrActionsActWindow, FIrUiMenu>();
 		FModelBuilder(ModelDefOf(App, "res.users"))
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{ return CreateUsers(Self, Vals); })
@@ -769,10 +868,10 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 		{
 			KeepSystemUser(Self, nullptr);
 			const Strata::FEnv Env = Self.Env();
-			const std::vector<st_id> Staffed = Env.IsSudo() ? std::vector<st_id>() : FResCompany::Staffed(Env.Sudo(), FResUsers::CompaniesOf(FRecordset(Self)));
+			const std::vector<st_id> CompaniesWithPeople = Env.IsSudo() ? std::vector<st_id>() : FResCompany::CompaniesWithPeople(Env.Sudo(), FResUsers::CompaniesOf(FRecordset(Self)));
 			const bool bDone = Self.Super();
 			RequireAdministrator(Env);
-			FResCompany::RequireStaffed(Env.Sudo(), Staffed);
+			FResCompany::RequireStaffed(Env.Sudo(), CompaniesWithPeople);
 			return bDone;
 		});
 		FModelBuilder(ModelDefOf(App, "res.partner")).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
@@ -824,34 +923,34 @@ access_ir_actions_act_window_group_system,ir_actions_act_window group_system,mod
 
 	void BaseUsers(FEnv& Env)
 	{
-		const Strata::FEnv Sdk(&Env.Abi);
-		if (!NeedsBaseUsers(Sdk))
+		const Strata::FEnv AppEnv(&Env.Abi);
+		if (!NeedsBaseUsers(AppEnv))
 		{
 			return;
 		}
-		const st_id Company = Sdk.Ref("base.main_company").Id();
+		const st_id Company = AppEnv.Ref("base.main_company").Id();
 		// Made in code, not in a data file: data files follow their file at every upgrade, which
 		// would set the administrator's password back to "admin".
 		const auto Make = [&](std::string_view Id, st_id Want, FVals Partner, FVals User)
 		{
-			const FRecordset Contact = Base::Create(Sdk["res.partner"], Partner);
-			FIrModelData::Assign(Sdk, "base.partner_" + std::string(Id), Contact);
+			const FRecordset Contact = Base::Create(AppEnv["res.partner"], Partner);
+			FIrModelData::Assign(AppEnv, "base.partner_" + std::string(Id), Contact);
 			User.Set("partner_id", FValue::Ref(Contact.Id()));
 			User.Set("company_id", FValue::Ref(Company));
 			User.Set("company_ids", FValue::Ids({Company}));
-			const FRecordset Made = Base::Create(Sdk["res.users"], User);
+			const FRecordset Made = Base::Create(AppEnv["res.users"], User);
 			if (Made.Id() != Want)
 			{ // uid 1 passes every check: it must be the system user and no one else
 				throw FError("the user base.user_" + std::string(Id) + " was given id " + std::to_string(Made.Id()) + " instead of " + std::to_string(Want) +
 				             "; res_users must be empty when base makes its users");
 			}
-			FIrModelData::Assign(Sdk, "base.user_" + std::string(Id), Made);
+			FIrModelData::Assign(AppEnv, "base.user_" + std::string(Id), Made);
 		};
 		// The system itself: no password and archived, so it can never log in.
-		Make("root", 1, Sdk.Vals({{"name", "System"}, {"active", false}}), Sdk.Vals({{"login", "__system__"}, {"active", false}}));
-		Env.SetWho(FPrincipal{});                               // from here on, what is made is made by the system user
-		Make("admin", 2, Sdk.Vals({{"name", "Administrator"}}), // their contacts are every company's: no company is listed on them
-		     Sdk.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({Sdk.Ref("base.group_system").Id(), Sdk.Ref("base.group_partner_manager").Id(), Sdk.Ref("base.group_allow_export").Id()})}}));
+		Make("root", 1, AppEnv.Vals({{"name", "System"}, {"active", false}}), AppEnv.Vals({{"login", "__system__"}, {"active", false}}));
+		Env.SetWho(FPrincipal{});                                  // from here on, what is made is made by the system user
+		Make("admin", 2, AppEnv.Vals({{"name", "Administrator"}}), // their contacts are every company's: no company is listed on them
+		     AppEnv.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({AppEnv.Ref("base.group_system").Id(), AppEnv.Ref("base.group_partner_manager").Id(), AppEnv.Ref("base.group_allow_export").Id()})}}));
 	}
 
 } // namespace Strata::Core

@@ -31,9 +31,9 @@ namespace Strata::Core
 			return "no installed app declares the setting '" + NameToText(Key) + "'";
 		}
 
-		const FSetting& Declared(const FRegistry& Reg, st_name Key)
+		const FSetting& DeclaredSetting(const FRegistry& ModelRegistry, st_name Key)
 		{
-			const FSetting* Found = Reg.SettingOf(Key);
+			const FSetting* Found = ModelRegistry.SettingOf(Key);
 			if (!Found)
 			{
 				throw FError(NoSuch(Key));
@@ -42,9 +42,9 @@ namespace Strata::Core
 		}
 
 		// The value a setting has where none is kept: the code's default; a yes-or-no one is never "nothing".
-		FVal Starting(const FField& Field)
+		FVal StartingValue(const FField& Field)
 		{
-			FVal Value = Field.Def;
+			FVal Value = Field.DefaultValue;
 			if (Field.Type == ST_F_BOOL)
 			{
 				Value.Type = ST_BOOL;
@@ -54,16 +54,16 @@ namespace Strata::Core
 
 		// A kept text as the setting's value; false when it is none any more (another type in a
 		// newer version of the app, a choice that is gone, a value a required setting cannot miss).
-		bool Understood(const FField& Field, const FVal& Text, FVal& Out)
+		bool ReadKeptText(const FField& Field, const FVal& Text, FVal& Out)
 		{
 			Out = FVal{};
-			std::string Err;
+			std::string ErrorText;
 			FVal Read;
 			if (Text.IsNull())
 			{
 				return !Field.Required() && Field.Type != ST_F_BOOL;
 			}
-			return !FromText(Field.Type, Text.StringValue, Read) && Coerce(Field, Read, Out, Err);
+			return !FromText(Field.Type, Text.StringValue, Read) && ConvertToFieldType(Field, Read, Out, ErrorText);
 		}
 
 		// The rows of ir.setting that meet these conditions, as (key, company, value) with the value
@@ -76,7 +76,7 @@ namespace Strata::Core
 		};
 		std::vector<FKept> KeptRows(FEnv* Env, const std::vector<FStoreTerm>& Terms)
 		{
-			const FModelClass* Rows = Env->Reg->Get(MakePermanentName("ir.setting"));
+			const FModelClass* Rows = Env->ModelRegistry->Get(MakePermanentName("ir.setting"));
 			std::vector<FKept> Out;
 			// access: none, the values themselves; what a person is given of them is decided in CurrentValues
 			const std::vector<st_id> Ids = Env->Store().Search(Rows->Table, Terms, {});
@@ -93,7 +93,7 @@ namespace Strata::Core
 		{
 			FStoreTerm Term;
 			Term.Column = "user_id";
-			Term.Op = ST_EQ;
+			Term.OperatorCode = ST_EQ;
 			Term.Value = Uid;
 			return Term;
 		}
@@ -103,12 +103,13 @@ namespace Strata::Core
 		// changed a setting, and from this transaction's own rows once it did itself.
 		const FSettings& KeptOf(FEnv* Env)
 		{
-			FDatabase* Db = Env->Db;
-			const uint64_t Gen = Db->AccessGen.load();
+			FDatabase* OwningDatabase = Env->OwningDatabase;
+			const uint64_t Generation = OwningDatabase->AccessGeneration.load();
+			const std::string& Noted = Env->NotedNow();
 			const auto Current = [&](const std::shared_ptr<const FSettings>& Kept)
 			{
 				// untested: an environment opened before an install may meet the values of after it, and a second reading costs only time
-				return Kept && Kept->Reg == Env->Reg.get() && (Env->bWroteAccess || Kept->Gen == Gen);
+				return Kept && Kept->ModelRegistry == Env->ModelRegistry.get() && (Env->bWroteAccess || (Kept->Generation == Generation && Kept->Noted == Noted));
 			};
 			if (Current(Env->Kept))
 			{
@@ -116,27 +117,28 @@ namespace Strata::Core
 			}
 			if (!Env->bWroteAccess) // untested (never so): the settings are then read again, which is only slower
 			{
-				const std::lock_guard Lock(Db->PlanMu);
-				if (Current(Db->Kept)) // untested: reading them again gives the same, only later
+				const std::lock_guard Lock(OwningDatabase->PlanMu);
+				if (Current(OwningDatabase->Kept)) // untested: reading them again gives the same, only later
 				{
-					Env->Kept = Db->Kept;
+					Env->Kept = OwningDatabase->Kept;
 					return *Env->Kept;
 				}
 			}
 			auto Built = std::make_shared<FSettings>();
-			Built->Gen = Gen;
-			Built->Reg = Env->Reg.get();
+			Built->Generation = Generation;
+			Built->Noted = Noted;
+			Built->ModelRegistry = Env->ModelRegistry.get();
 			for (const FKept& Row : KeptRows(Env, {OfUser(FVal{})}))
 			{
-				const FSetting* Setting = Env->Reg->SettingOf(Row.Key);
+				const FSetting* Setting = Env->ModelRegistry->SettingOf(Row.Key);
 				FVal Value;
 				// What the code no longer understands is as if it were not there: the next value that is stands in.
-				if (Setting && Understood(Setting->Field(), Row.Text, Value))
+				if (Setting && ReadKeptText(Setting->Field(), Row.Text, Value))
 				{
 					Built->Values[Row.Key][Row.Company] = std::move(Value);
 				}
 			}
-			const std::string& Companies = Env->Reg->Get(MakePermanentName("res.company"))->Table;
+			const std::string& Companies = Env->ModelRegistry->Get(MakePermanentName("res.company"))->Table;
 			// access: none, which company is a branch of which, to find whose value holds
 			const std::vector<st_id> Ids = Env->Store().Search(Companies, {}, {});
 			const std::vector<std::vector<FVal>> Parents = Env->Store().Read(Companies, Ids, {"parent_id"}); // access: none, as above
@@ -150,8 +152,8 @@ namespace Strata::Core
 			Env->Kept = Built;
 			if (!Env->bWroteAccess) // untested (never so): the settings are then read again, which is only slower
 			{
-				const std::lock_guard Lock(Db->PlanMu);
-				Db->Kept = Env->Kept; // untested: without it everyone reads them for themselves, which only takes longer
+				const std::lock_guard Lock(OwningDatabase->PlanMu);
+				OwningDatabase->Kept = Env->Kept; // untested: without it everyone reads them for themselves, which only takes longer
 			}
 			return *Env->Kept;
 		}
@@ -174,9 +176,9 @@ namespace Strata::Core
 				Uid.IntValue = Env->Who.Uid;
 				for (const FKept& Row : KeptRows(Env, {OfUser(Uid)}))
 				{
-					const FSetting* Setting = Env->Reg->SettingOf(Row.Key);
+					const FSetting* Setting = Env->ModelRegistry->SettingOf(Row.Key);
 					FVal Value;
-					if (Setting && Understood(Setting->Field(), Row.Text, Value))
+					if (Setting && ReadKeptText(Setting->Field(), Row.Text, Value))
 					{
 						Mine[Row.Key] = std::move(Value);
 					}
@@ -215,19 +217,19 @@ namespace Strata::Core
 		// What a new setting starts with: the value found under the Odoo key it takes the place of,
 		// which then goes away, or the code's default. A value found there that does not fit the
 		// setting stays where it is, and is told of.
-		FVal TakenOver(const Strata::FEnv& Sdk, const FSetting& Setting)
+		FVal TakenOver(const Strata::FEnv& AppEnv, const FSetting& Setting)
 		{
 			const FField& Field = Setting.Field();
-			const FRecordset Parameter = Field.Replaces.empty() ? FRecordset() : Base::Search(Sdk["ir.config_parameter"], FDomain{{"key", ST_EQ, Field.Replaces}});
+			const FRecordset Parameter = Field.Replaces.empty() ? FRecordset() : Base::Search(AppEnv["ir.config_parameter"], FDomain{{"key", ST_EQ, Field.Replaces}});
 			FVal Value;
 			if (Parameter.IsEmpty())
 			{
-				return Starting(Field);
+				return StartingValue(Field);
 			}
-			if (!Understood(Field, FVal::OfStr(std::string(Parameter.Get("value").AsStr())), Value))
+			if (!ReadKeptText(Field, FVal::OfStr(std::string(Parameter.Get("value").AsStr())), Value))
 			{
 				std::fprintf(stderr, "[strata info] the system parameter '%s' does not hold a value for the setting '%s'; the setting starts with its default\n", Field.Replaces.c_str(), NameToText(Field.Name).c_str());
-				return Starting(Field);
+				return StartingValue(Field);
 			}
 			Base::Unlink(Parameter);
 			return Value;
@@ -238,10 +240,10 @@ namespace Strata::Core
 		FVals CurrentValues(TCall<FVals()>& Self)
 		{
 			FEnv* Env = HostEnv(Self);
-			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
+			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->ModelClass;
 			Self.CheckAccess(EPerm::Read);
 			FVals Out = Self.Env().Vals();
-			for (const auto& [Key, Setting] : Env->Reg->Settings)
+			for (const auto& [Key, Setting] : Env->ModelRegistry->Settings)
 			{
 				if (Setting.Model == Model && FieldShown(Env, Model, Setting.Field()))
 				{
@@ -256,12 +258,12 @@ namespace Strata::Core
 		bool SaveValues(TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			FEnv* Env = HostEnv(Self);
-			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->Cls;
+			const FModelClass* Model = reinterpret_cast<FCache*>(Self.Raw().cache)->ModelClass;
 			Self.Env().Atomic([&]
 			{
 				for (const auto& [Key, Value] : reinterpret_cast<const FValsObj*>(Vals.Raw())->Items)
 				{
-					const FSetting& Setting = Declared(*Env->Reg, Key);
+					const FSetting& Setting = DeclaredSetting(*Env->ModelRegistry, Key);
 					if (Setting.Model != Model)
 					{
 						throw FError(NoSuch(Key));
@@ -290,7 +292,7 @@ namespace Strata::Core
 		}
 		// Rows of ir.setting were written: what was read of them is read again. One user's own choice
 		// is nothing to the others, so it does not make everyone's be read again.
-		void Changed(const FRecordset& Rows, bool bShared)
+		void SettingsWereWritten(const FRecordset& Rows, bool bShared)
 		{
 			FEnv* Env = HostEnv(Rows);
 			Env->Mine.reset();
@@ -308,16 +310,16 @@ namespace Strata::Core
 		std::map<std::string, st_name> Replaced;
 		for (const auto& Model : Models)
 		{
-			const bool bCompany = Model->NameS == CompanyModel, bUser = Model->NameS == UserModel;
+			const bool bCompany = Model->NameText == CompanyModel, bUser = Model->NameText == UserModel;
 			for (FField& Field : Model->Fields)
 			{
 				const std::string Name = NameToText(Field.Name);
-				const std::string Where = "setting '" + Name + "' (" + Model->NameS + ", app '" + (Field.Apps.empty() ? std::string("?") : Field.Apps.front()) + "')";
+				const std::string Where = "setting '" + Name + "' (" + Model->NameText + ", app '" + (Field.Apps.empty() ? std::string("?") : Field.Apps.front()) + "')";
 				if (!bCompany && !bUser)
 				{
 					if (Field.bForDatabase || !Field.Replaces.empty() || !Field.ImpliedGroup.empty())
 					{
-						throw FError("field '" + Model->NameS + "." + Name + "': ForDatabase(), Replaces() and ImpliedGroup() are for settings, the fields of " + CompanyModel + " and " + UserModel);
+						throw FError("field '" + Model->NameText + "." + Name + "': ForDatabase(), Replaces() and ImpliedGroup() are for settings, the fields of " + CompanyModel + " and " + UserModel);
 					}
 					continue;
 				}
@@ -355,12 +357,12 @@ namespace Strata::Core
 				}
 				if (Field.Type == ST_F_MANY2ONE)
 				{
-					Field.Co = Get(Field.Comodel);
+					Field.LinkedModel = Get(Field.Comodel);
 					if (Field.bHasDefault)
 					{
 						throw FError(Where + ": a record cannot be given as a Default()");
 					}
-					if (!Field.Co || Field.Co->bAbstract) // untested (without "!Field.Co"): a link to a model that is not there is refused before, as every field's is
+					if (!Field.LinkedModel || Field.LinkedModel->bAbstract) // untested (without "!Field.LinkedModel"): a link to a model that is not there is refused before, as every field's is
 					{
 						throw FError(Where + " links to '" + NameToText(Field.Comodel) + "', which holds no records here");
 					}
@@ -371,9 +373,9 @@ namespace Strata::Core
 				}
 				if (!Field.Replaces.empty())
 				{
-					if (const auto [It, bNew] = Replaced.emplace(Field.Replaces, Field.Name); !bNew)
+					if (const auto [FoundEntry, bNew] = Replaced.emplace(Field.Replaces, Field.Name); !bNew)
 					{
-						throw FError(Where + " replaces '" + Field.Replaces + "', and so does '" + NameToText(It->second) + "'");
+						throw FError(Where + " replaces '" + Field.Replaces + "', and so does '" + NameToText(FoundEntry->second) + "'");
 					}
 				}
 				if (!Field.ImpliedGroup.empty())
@@ -382,9 +384,9 @@ namespace Strata::Core
 					{ // one company's choice cannot say what a screen that shows several looks like
 						throw FError(Where + ": ImpliedGroup(\"app.role\") is for a Boolean setting with ForDatabase()");
 					}
-					if (const auto [It, bNew] = Switches.emplace(Field.ImpliedGroup, Field.Name); !bNew)
+					if (const auto [FoundEntry, bNew] = Switches.emplace(Field.ImpliedGroup, Field.Name); !bNew)
 					{
-						throw FError(Where + " answers for '" + Field.ImpliedGroup + "', and so does '" + NameToText(It->second) + "'");
+						throw FError(Where + " answers for '" + Field.ImpliedGroup + "', and so does '" + NameToText(FoundEntry->second) + "'");
 					}
 				}
 			}
@@ -393,7 +395,7 @@ namespace Strata::Core
 
 	FVal ReadSetting(FEnv* Env, st_name Key)
 	{
-		const FSetting& Setting = Declared(*Env->Reg, Key);
+		const FSetting& Setting = DeclaredSetting(*Env->ModelRegistry, Key);
 		const FField& Field = Setting.Field();
 		const FVal* Found = nullptr;
 		const auto Values = KeptOf(Env).Values.find(Key);
@@ -421,8 +423,8 @@ namespace Strata::Core
 			}
 		}
 		Found = Found ? Found : Kept(0);
-		FVal Value = Found ? *Found : Starting(Field);
-		if (Value.Type == ST_REF && Strata::FEnv(&Env->SudoAbi)[Field.Co->NameS].Browse({Value.IntValue}).Exists().IsEmpty())
+		FVal Value = Found ? *Found : StartingValue(Field);
+		if (Value.Type == ST_REF && Strata::FEnv(&Env->SudoAbi)[Field.LinkedModel->NameText].Browse({Value.IntValue}).Exists().IsEmpty())
 		{
 			return FVal{}; // the record was deleted since: the setting says nothing
 		}
@@ -431,7 +433,7 @@ namespace Strata::Core
 
 	void WriteSetting(FEnv* Env, st_name Key, const FVal& Given)
 	{
-		const FSetting& Setting = Declared(*Env->Reg, Key);
+		const FSetting& Setting = DeclaredSetting(*Env->ModelRegistry, Key);
 		const FField& Field = Setting.Field();
 		RequireRight(Env, Setting.Model, ST_PERM_WRITE);
 		if (!FieldShown(Env, Setting.Model, Field))
@@ -439,10 +441,10 @@ namespace Strata::Core
 			throw FError(NoSuch(Key));
 		}
 		FVal Value;
-		std::string Err;
-		if (!Coerce(Field, Given, Value, Err))
+		std::string ErrorText;
+		if (!ConvertToFieldType(Field, Given, Value, ErrorText))
 		{
-			throw FError("'" + Field.Label + "' " + Err);
+			throw FError("'" + Field.Label + "' " + ErrorText);
 		}
 		for (const FBounds& Bound : Bounds)
 		{
@@ -460,18 +462,18 @@ namespace Strata::Core
 			Value = FVal{};
 			Value.Type = Field.Type == ST_F_BOOL ? ST_BOOL : ST_NULL;
 		}
-		const Strata::FEnv Su(&Env->SudoAbi);
-		if (Value.Type == ST_REF && Su[Field.Co->NameS].Browse({Value.IntValue}).Exists().IsEmpty())
+		const Strata::FEnv SystemEnv(&Env->SudoAbi);
+		if (Value.Type == ST_REF && SystemEnv[Field.LinkedModel->NameText].Browse({Value.IntValue}).Exists().IsEmpty())
 		{
-			throw FError("'" + Field.Label + "': there is no " + Field.Co->Description + " record with id " + std::to_string(Value.IntValue));
+			throw FError("'" + Field.Label + "': there is no " + Field.LinkedModel->Description + " record with id " + std::to_string(Value.IntValue));
 		}
 		const st_id Company = Setting.Level == FSetting::Company ? CurrentCompany(Env) : 0;
 		const st_id User = Setting.Level == FSetting::User ? Env->Who.Uid : 0;
 		const std::string Scope = Company ? "company," + std::to_string(Company) : (User ? "user," + std::to_string(User) : std::string("default"));
-		const FRecordset Rows = Su["ir.setting"];
+		const FRecordset Rows = SystemEnv["ir.setting"];
 		const std::string Name = NameToText(Key);
 		const FRecordset Had = Base::Search(Rows, FDomain{{"key", ST_EQ, Name}, {"scope", ST_EQ, Scope}});
-		FVals Values = Su.Vals();
+		FVals Values = SystemEnv.Vals();
 		PutValue(Values, Setting, Value);
 		if (!Had.IsEmpty())
 		{
@@ -489,8 +491,8 @@ namespace Strata::Core
 
 	std::optional<bool> SwitchFor(FEnv* Env, const std::string& Role)
 	{
-		const auto Switch = Env->Reg->Switches.find(Role);
-		if (Switch == Env->Reg->Switches.end())
+		const auto Switch = Env->ModelRegistry->Switches.find(Role);
+		if (Switch == Env->ModelRegistry->Switches.end())
 		{
 			return std::nullopt;
 		}
@@ -514,9 +516,9 @@ namespace Strata::Core
 
 	void SyncSettings(FEnv& Env, const FAppDef& App)
 	{
-		const Strata::FEnv Sdk(&Env.Abi);
-		const FRecordset Rows = Sdk["ir.setting"];
-		for (const auto& [Key, Setting] : Env.Reg->Settings)
+		const Strata::FEnv AppEnv(&Env.Abi);
+		const FRecordset Rows = AppEnv["ir.setting"];
+		for (const auto& [Key, Setting] : Env.ModelRegistry->Settings)
 		{
 			if (AppOf(Setting) != App.Name)
 			{
@@ -531,7 +533,7 @@ namespace Strata::Core
 				const bool bDefault = Row.Get("scope").AsStr() == "default";
 				const FValue Text = Row.Get(Row.Get("is_secret").AsBool() ? "secret_value" : "value");
 				FVal Value;
-				const bool bFits = Understood(Field, FVal::From(Text.Raw), Value);
+				const bool bFits = ReadKeptText(Field, FVal::From(Text.Raw), Value);
 				// A value the setting, as it is now, has no place for: it does not fit, or is one company's
 				// or user's where the setting is kept for others. What everyone starts with always has one.
 				if (!bFits || (!bDefault && Row.Get("level").AsStr() != Levels[Setting.Level]))
@@ -540,14 +542,14 @@ namespace Strata::Core
 					continue;
 				}
 				bStarts = bStarts || bDefault;
-				FVals Values = Sdk.Vals({{"app", App.Name}, {"level", Levels[Setting.Level]}});
+				FVals Values = AppEnv.Vals({{"app", App.Name}, {"level", Levels[Setting.Level]}});
 				PutValue(Values, Setting, Value);
 				Base::Write(Row, Values);
 			}
 			if (!bStarts)
 			{
-				FVals Values = Sdk.Vals({{"key", NameToText(Key)}, {"app", App.Name}, {"level", Levels[Setting.Level]}, {"scope", "default"}});
-				PutValue(Values, Setting, TakenOver(Sdk, Setting));
+				FVals Values = AppEnv.Vals({{"key", NameToText(Key)}, {"app", App.Name}, {"level", Levels[Setting.Level]}, {"scope", "default"}});
+				PutValue(Values, Setting, TakenOver(AppEnv, Setting));
 				Base::Create(Rows, Values);
 			}
 		}
@@ -555,7 +557,7 @@ namespace Strata::Core
 		const FRecordset Theirs = Base::Search(Rows, FDomain{{"app", ST_EQ, App.Name}});
 		for (uint32_t Index = 0; Index < Theirs.Num(); ++Index)
 		{
-			if (!Env.Reg->SettingOf(MakePermanentName(Theirs[Index].Get("key").AsStr())))
+			if (!Env.ModelRegistry->SettingOf(MakePermanentName(Theirs[Index].Get("key").AsStr())))
 			{
 				Base::Unlink(Theirs[Index]);
 			}
@@ -581,18 +583,18 @@ namespace Strata::Core
 			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
 		{
 			const FRecordset Made = Self.Super(Vals);
-			Changed(Made, AreShared(Made));
+			SettingsWereWritten(Made, AreShared(Made));
 			return Made;
 		}).Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			const bool bDone = Self.Super(Vals);
-			Changed(Self, AreShared(Self));
+			SettingsWereWritten(Self, AreShared(Self));
 			return bDone;
 		}).Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			const bool bShared = AreShared(Self);
 			const bool bDone = Self.Super();
-			Changed(Self, bShared);
+			SettingsWereWritten(Self, bShared);
 			return bDone;
 		});
 	}

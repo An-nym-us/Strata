@@ -6,10 +6,12 @@ import { computed, onMounted, provide, reactive, ref } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
 import { api } from '../api.js'
+import { changedValues, defaultsOf, missingFields, reactions, startingValues } from '../editing.js'
 import { isMany, sameValue, toServer } from '../format.js'
+import { formatNumber } from '../moments.js'
 import { attempt, flashSaved, notify, rememberName, selfMayHaveChanged, state, sure } from '../store.js'
 import { t } from '../texts.js'
-import { depthOfTrail, openedFor, routeOf, startsWith, wayBack, withLink, withRecord } from '../trail.js'
+import { depthOfTrail, listOf, openedFor, routeOf, startsWith, wayBack, withLink, withRecord } from '../trail.js'
 import { fieldNames, offered } from '../views.js'
 
 const copy = (value) => JSON.parse(JSON.stringify(value))
@@ -34,7 +36,7 @@ export default {
     // What the action gives new records: {'default_kind': 'company'}, as in Odoo.
     const { n, ...query } = route.query // `n`: what this new record starts with (trail.js)
     const starts = Object.entries(startsWith({ n })).map(([key, value]) => [`default_${key}`, value])
-    const defaults = { ...Object.fromEntries(Object.entries((props.action && props.action.context) || {}).filter(([key]) => key.startsWith('default_'))), ...Object.fromEntries(starts) }
+    const defaults = { ...defaultsOf(props.action), ...Object.fromEntries(starts) }
     const missing = ref(false)
     let original = {}
     let leaving = false
@@ -100,21 +102,12 @@ export default {
             return
           }
           values = got.records[0]
+          names.filter((name) => values[name] === undefined).forEach((name) => (values[name] = isMany(fields[name]) ? [] : null))
+          original = copy(values)
         } else {
-          values = (await api.model(model, 'default_get', { context: defaults })).values || {}
-        }
-        for (const name of names) {
-          if (!(name in values) || values[name] === undefined) {
-            values[name] = isMany(fields[name]) ? [] : null
-          }
-        }
-        original = copy(values)
-        if (!form.id) {
-          for (const [key, value] of Object.entries(defaults)) {
-            if (fields[key.slice(8)]) {
-              values[key.slice(8)] = value
-            }
-          }
+          const start = await startingValues(model, fields, names, defaults)
+          values = start.values
+          original = copy(start.own)
         }
         for (const key of Object.keys(form.values)) {
           delete form.values[key]
@@ -161,19 +154,8 @@ export default {
     }
 
     function changes() {
-      const out = {}
-      for (const name of names) {
-        const field = fields[name]
-        if (isOne2many(name)) {
-          const commands = lineCommands(name)
-          if (commands.length) {
-            out[name] = commands
-          }
-        } else if (!field.readonly && !sameValue(form.values[name], original[name], field)) {
-          out[name] = isMany(field) ? form.values[name] || [] : toServer(form.values[name], field)
-        }
-      }
-      return out
+      const lines = names.filter(isOne2many).map((name) => [name, lineCommands(name)])
+      return { ...changedValues(form.values, original, fields, names), ...Object.fromEntries(lines.filter(([, commands]) => commands.length)) }
     }
 
     // One save at a time: a second press, or leaving while one is under way, waits for that one, so
@@ -191,11 +173,7 @@ export default {
       return saving
     }
     async function keep() {
-      const empty = names.filter((name) => {
-        const field = fields[name]
-        const value = form.values[name]
-        return field.required && !field.readonly && field.type !== 'boolean' && !isMany(field) && (value === null || value === undefined || value === '')
-      })
+      const empty = missingFields(form.values, fields, names)
       if (empty.length) {
         notify(t('Fill in: {0}', empty.map((name) => fields[name].label).join(', ')))
         return false
@@ -306,30 +284,15 @@ export default {
 
     // The model's own reactions to a change (its onchange methods): what they set is taken over.
     async function onchange(name) {
-      if (!fields[name] || isMany(fields[name])) {
-        return
-      }
-      const values = {}
-      for (const key of names) {
-        const field = fields[key]
-        if (!field.readonly && !isMany(field)) {
-          values[key] = toServer(form.values[key], field)
-        }
-      }
-      try {
-        const got = await api.model(model, 'onchange', form.id ? { id: form.id, values, field: name } : { values, field: name })
-        for (const [key, value] of Object.entries(got.value || {})) {
-          if (names.includes(key) && !isMany(fields[key])) {
-            form.values[key] = value
-          }
-        }
-      } catch {
-        // a model that cannot react yet (a value still missing) says so when saving
-      }
+      Object.assign(form.values, await reactions(model, form.id, form.values, fields, names, name))
     }
 
     // One screen back along the trail: the list, or the record this one was reached from.
     const back = () => router.push(wayBack(props.trail, depthOfTrail(props.trail) - 1, route.query))
+    // The records of the list this one was opened from: one before it and one after it, and from the last back to the first.
+    const around = computed(() => (props.action && form.id && state.around.list === listOf(props.trail) ? state.around.ids : []))
+    const place = computed(() => around.value.indexOf(form.id))
+    const step = (by) => router.replace(routeOf(withRecord(props.trail, around.value[(place.value + by + around.value.length) % around.value.length]), query))
     const another = () => router.push(routeOf(withRecord(props.trail, 'new'), query))
     // One screen deeper: the record a link field points at. What was typed here is saved
     // first, as in Odoo, so that nothing is lost and the way back finds the record as left.
@@ -348,7 +311,7 @@ export default {
     // A new record asked for by its address, by someone who may not make one: back to the list.
     onMounted(() => (!form.id && !may.create ? back() : load()))
 
-    return { arch, form, version, missing, dirty, title, may, state, gear, save, discard, remove, back, another }
+    return { arch, form, version, missing, dirty, title, may, state, gear, save, discard, remove, back, another, around, place, step, formatNumber }
   },
 }
 </script>
@@ -368,6 +331,11 @@ export default {
     <span v-if="state.saved && !dirty" class="saved-tick" role="status">✓ {{ t('Saved') }}</span>
     </div>
     <div class="cp-right">
+    <span v-if="place >= 0 && around.length > 1" class="pager">
+      <span class="pager-text">{{ formatNumber(place + 1) }} / {{ formatNumber(around.length) }}</span>
+      <button class="btn icon" :disabled="form.busy" @click="step(-1)" :aria-label="t('Previous record')" :title="t('Previous record')">‹</button>
+      <button class="btn icon" :disabled="form.busy" @click="step(1)" :aria-label="t('Next record')" :title="t('Next record')">›</button>
+    </span>
     <button v-if="form.id && !missing && may.unlink" class="btn danger quiet" :disabled="form.busy" @click="remove">{{ t('Delete') }}</button>
     <gear-menu :parts="gear"></gear-menu>
     </div>
@@ -376,6 +344,6 @@ export default {
   <div v-else-if="version" class="form-body" :class="{ busy: form.busy }">
     <form-node :key="version" :node="arch"></form-node>
   </div>
-  <div v-else class="empty">{{ t('Loading...') }}</div>
+  <div v-else class="empty">{{ t('Cooking...') }}</div>
 </div>
 </template>

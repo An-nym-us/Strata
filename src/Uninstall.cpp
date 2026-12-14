@@ -29,10 +29,10 @@ namespace Strata::Core
 				std::set<std::string>& Columns = Found[Model->Table];
 				for (const FField& Field : Model->Fields)
 				{
-					Columns.insert(Field.Column); // one that is not stored has no column there, and nothing is deleted for it
-					if (!Field.RelTable.empty())  // untested (always so): the name of no table would be in both sets of classes
+					Columns.insert(Field.Column);         // one that is not stored has no column there, and nothing is deleted for it
+					if (!Field.RelationTableName.empty()) // untested (always so): the name of no table would be in both sets of classes
 					{
-						Found[Field.RelTable];
+						Found[Field.RelationTableName];
 					}
 				}
 			}
@@ -57,10 +57,14 @@ namespace Strata::Core
 		// made for it, external ids and the entries of people's inboxes, which name a record of it too. What is
 		// about a model that goes is deleted: it would be of no use, or, when the app is installed again and the
 		// numbers of its records start again, be about other records.
-		void DeleteWhatIsAbout(const Strata::FEnv& Sdk, const FRegistry& Staying, const std::vector<const FModelClass*>& Gone)
+		void DeleteWhatIsAbout(const Strata::FEnv& AppEnv, const FRegistry& Staying, const std::vector<const FModelClass*>& Gone)
 		{
 			for (const auto& Model : Staying.Models)
 			{
+				if (Model->NameText == "res.users.agent.deed") // what an AI agent did there stays written down
+				{
+					continue;
+				}
 				if (Model->bAbstract) // untested (never so): no model that only others build on names another one
 				{
 					continue; // untested: as above
@@ -75,7 +79,41 @@ namespace Strata::Core
 					}
 					for (const FModelClass* Left : Gone)
 					{
-						Base::Unlink(Base::Search(Sdk[Model->NameS], FDomain{{NamesModel, ST_EQ, Left->NameS}}.WithArchived()));
+						Base::Unlink(Base::Search(AppEnv[Model->NameText], FDomain{{NamesModel, ST_EQ, Left->NameText}}.WithArchived()));
+					}
+				}
+			}
+		}
+
+		// References of models that stay to records of the models that go are emptied: the numbers of those records start
+		// again when the app is installed again, and would be other ones. Nothing is told of it, as of a column that goes.
+		void EmptyReferences(FEnv& Env, const FRegistry& Staying, const std::vector<const FModelClass*>& Gone)
+		{
+			for (const auto& Model : Staying.Models)
+			{
+				for (const FField& Field : Model->Fields)
+				{
+					if (Model->bAbstract || Field.Type != ST_F_REFERENCE || !Field.Stored() || Field.bInherited)
+					{
+						continue;
+					}
+					for (const FModelClass* Left : Gone)
+					{
+						FStoreTerm Names;
+						Names.Column = Field.Column;
+						Names.OperatorCode = ST_LIKE;
+						// untested: "sale.order,5": without it more are read, and left alone below
+						Names.Value = FVal::OfStr(Left->NameText + ",");
+						// access: none, the app is uninstalled by the system, for everybody
+						std::vector<st_id> Ids = Env.Store().Search(Model->Table, {Names}, FStorePage{});
+						const std::vector<std::vector<FVal>> Held = Env.Store().Read(Model->Table, Ids, {Field.Column}); // access: as above
+						size_t Place = 0;
+						std::erase_if(Ids, [&](st_id)
+						{
+							FReferred To;
+							return !FReferred::Parse(Held[Place++][0].StringValue, To) || To.Model != Left->NameText; // "other.sale.order,5"
+						});
+						Env.StoreToChange().Update(Model->Table, Ids, {{Field.Column, FVal{}}});
 					}
 				}
 			}
@@ -108,10 +146,11 @@ namespace Strata::Core
 
 	void DeleteAppData(FEnv& Env, const FRegistry& With)
 	{
-		const Strata::FEnv Sdk(&Env.Abi);
-		const std::vector<const FModelClass*> Gone = ModelsOnlyIn(With, *Env.Reg);
-		DeleteWhatIsAbout(Sdk, *Env.Reg, Gone);
-		Env.Store().DeleteStored(PartsOnlyIn(With, *Env.Reg));
+		const Strata::FEnv AppEnv(&Env.Abi);
+		const std::vector<const FModelClass*> Gone = ModelsOnlyIn(With, *Env.ModelRegistry);
+		DeleteWhatIsAbout(AppEnv, *Env.ModelRegistry, Gone);
+		EmptyReferences(Env, *Env.ModelRegistry, Gone);
+		Env.Store().DeleteStored(PartsOnlyIn(With, *Env.ModelRegistry));
 	}
 
 	// What is left of removals that were cut short: the app is no longer in the list of installed
@@ -119,8 +158,8 @@ namespace Strata::Core
 	void DropLeftovers(FDatabase& Database)
 	{
 		FEnv Env(&Database);
-		const Strata::FEnv Sdk(&Env.Abi);
-		const FRecordset Rows = Base::Search(Sdk["ir.module.module"], FDomain{{"state", ST_EQ, "installed"}});
+		const Strata::FEnv AppEnv(&Env.Abi);
+		const FRecordset Rows = Base::Search(AppEnv["ir.module.module"], FDomain{{"state", ST_EQ, "installed"}});
 		for (uint32_t Index = 0; Index < Rows.Num(); ++Index)
 		{
 			const std::string Name(Rows[Index].Get("name").AsStr());
@@ -128,8 +167,8 @@ namespace Strata::Core
 			{
 				continue;
 			}
-			const auto Mounted = Rt().ByName.find(Name);
-			if (Mounted == Rt().ByName.end()) // untested (never so): a test's apps always have their library
+			const auto Mounted = TheRuntime().ByName.find(Name);
+			if (Mounted == TheRuntime().ByName.end()) // untested (never so): a test's apps always have their library
 			{
 				// What goes under its name needs the name alone; which tables it had, nobody can say without its library.
 				FAppDef Unknown;
@@ -167,8 +206,8 @@ namespace Strata::Host
 		Others.insert(Database.Off.begin(), Database.Off.end()); // a switched-off app still needs what it needs
 		for (const std::string& Other : Others)
 		{
-			const auto It = Runtime.ByName.find(Other);
-			const std::vector<std::string> Needs = It == Runtime.ByName.end() ? std::vector<std::string>() : It->second->Depends;
+			const auto FoundEntry = Runtime.ByName.find(Other);
+			const std::vector<std::string> Needs = FoundEntry == Runtime.ByName.end() ? std::vector<std::string>() : FoundEntry->second->Depends;
 			if (std::find(Needs.begin(), Needs.end(), App) != Needs.end())
 			{
 				throw FError("app '" + App + "' is still needed by '" + Other + "'");
@@ -176,39 +215,39 @@ namespace Strata::Host
 		}
 	}
 
-	bool WhatUninstallDeletes(const std::string& App, std::vector<FDeletedRecords>& Deleted, std::string& Err)
+	bool WhatUninstallDeletes(const std::string& App, std::vector<FDeletedRecords>& Deleted, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			const std::unique_lock Lock(Runtime.Mu);
-			FDatabase& Database = Runtime.Db();
+			FRuntime& Runtime = TheRuntime();
+			const std::unique_lock Lock(Runtime.Mutex);
+			FDatabase& Database = Runtime.OwningDatabase();
 			RequireRemovable(Runtime, Database, App);
 			std::set<std::string> Staying = Database.Installed;
 			Staying.erase(App);
 			const std::shared_ptr<FRegistry> Without = MakeRegistry(Staying);
 			Core::FEnv Env(&Database);
-			for (const FModelClass* Model : ModelsOnlyIn(*Database.Reg, *Without))
+			for (const FModelClass* Model : ModelsOnlyIn(*Database.ModelRegistry, *Without))
 			{
 				// access: none, how many records go is for the administrator who removes the app
-				Deleted.push_back({Model->NameS, Model->Description.empty() ? Model->NameS : Model->Description, Env.Store().Count(Model->Table, {})});
+				Deleted.push_back({Model->NameText, Model->Description.empty() ? Model->NameText : Model->Description, Env.Store().Count(Model->Table, {})});
 			}
 			return true;
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}
 
-	bool Uninstall(const std::string& App, std::string& Err)
+	bool Uninstall(const std::string& App, std::string& ErrorText)
 	{
 		try
 		{
-			FRuntime& Runtime = Rt();
-			const std::unique_lock Lock(Runtime.Mu);
-			FDatabase& Database = Runtime.Db();
+			FRuntime& Runtime = TheRuntime();
+			const std::unique_lock Lock(Runtime.Mutex);
+			FDatabase& Database = Runtime.OwningDatabase();
 			RequireRemovable(Runtime, Database, App);
 			const std::set<std::string> Before = Database.Installed;
 			std::set<std::string> Staying = Before;
@@ -218,13 +257,13 @@ namespace Strata::Host
 				// the app is as it was, with all it had. The hook works with the classes the app is part
 				// of, which this environment keeps; what follows works without them.
 				Core::FEnv WithApp(&Database);
-				const std::shared_ptr<FRegistry> Full = Database.Reg;
+				const std::shared_ptr<FRegistry> Full = Database.ModelRegistry;
 				try
 				{
 					Database.Rebuild(Staying);
 					RunHooks(WithApp, *Runtime.ByName[App], ST_HOOK_UNINSTALL);
 					Core::FEnv Without(&Database);
-					Lend(WithApp, Without, [&]
+					WorkInTransactionOf(WithApp, Without, [&]
 					{
 						DeleteAppData(Without, *Full);
 						DropAppRecords(Without, *Runtime.ByName[App]); // what its data files put in models that stay
@@ -247,7 +286,7 @@ namespace Strata::Host
 		}
 		catch (const std::exception& Exception)
 		{
-			Err = Exception.what();
+			ErrorText = Exception.what();
 			return false;
 		}
 	}

@@ -9,7 +9,7 @@
 STRATA_FUZZ_TARGET(Po)
 {
 	using namespace Strata::Core;
-	FRuntime& Runtime = Rt();
+	FRuntime& Runtime = TheRuntime();
 	struct FForget
 	{ // runs on a refusal too
 		FRuntime& Runtime;

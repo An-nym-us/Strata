@@ -1,0 +1,2 @@
+create_record
+{"model": "fuzz.thing", "values": {"name": "Two", "count": 3, "day": "2026-02-28", "moment": "2026-12-13 10:00:00", "kind": "two", "partner_id": 1}}
