@@ -123,8 +123,7 @@ static void MessageTests()
 			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "sal's"}, {"second_id", FValue::Ref(World.Sal)}}))), std::vector<st_id>{World.Sal});
 			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"name", "nia's"}, {"second_id", FValue::Ref(World.Nia)}}))), std::vector<st_id>{}); // who cannot open it follows nothing
 			// The first is said as a command, which only the record itself can tell; the second plainly.
-			const st_id Sam = World.Sam;
-			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"first_ids", FValue::Ids(&Sam, 1, ST_IDS_ADD)}, {"second_id", FValue::Ref(World.Sal)}}))), Sorted({World.Sal, World.Sam}));
+			CHECK_EQ(Followers(Base::Create(Env["tmail.duo"], Env.Vals({{"first_ids", FCommand::List({FCommand::Link(World.Sam)})}, {"second_id", FValue::Ref(World.Sal)}}))), Sorted({World.Sal, World.Sam}));
 			const FRecordset Later = Base::Create(Env["tmail.duo"], Env.Vals({{"name", "given later"}}));
 			Base::Write(Later, Env.Vals({{"second_id", FValue::Ref(1)}})); // given to the system: it follows nothing
 			CHECK_EQ(Followers(Later), std::vector<st_id>{});
@@ -160,6 +159,19 @@ static void MessageTests()
 		});
 		CHECK_EQ(World.Tray(World.AsSal, "2026-12-12")["unread"], 100);
 		CHECK_EQ(World.Inbox(World.AsSal).size(), 50u);
+	});
+
+	Run("chatter: somebody without a name is not named by a bare @", [&]
+	{
+		const FMailWorld World;
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({World.Sal}).Related("partner_id"), Env.Vals({{"type", "other"}, {"name", FValue()}}));
+			Env.Commit();
+		});
+		CHECK_EQ(World.Say(World.AsAdmin, World.Own, "meet me @ home", {World.Sal}, "note").Status, 200);
+		const FJsonDoc Said = World.Messages(World.AsAdmin, World.Own);
+		CHECK(Said.size() == 1 && Said[0]["body"] == "meet me @ home" && Said[0]["mentions"].empty());
 	});
 
 	Run("chatter: a message is read and written by whoever may open its record, and nobody else", [&]

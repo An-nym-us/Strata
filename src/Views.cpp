@@ -936,6 +936,7 @@ namespace Strata::Core
 		// the host's alone: one a view's author wrote is dropped, not passed on.
 		void FinishForClient(pugi::xml_node Node, const FModelClass* Model)
 		{
+			// untested (without "!Words.empty()"; without "!GLang.empty()"): no text is kept for no words or for no language, so looking for one only takes longer
 			if (const std::string Words(WordsOf(Node)); !Words.empty() && !GLang.empty())
 			{
 				if (const std::string* Text = TextFor(GLang, Model->NameText, "view." + Words, Words))

@@ -125,6 +125,7 @@ namespace Strata::Core::Auth
 			--GWaiting[Known != 0];
 			if (--GWaitingOf[Known] == 0)
 			{
+				// untested: none waiting counts as one that is not in the list
 				GWaitingOf.erase(Known);
 			}
 		}
@@ -173,10 +174,10 @@ namespace Strata::Core::Auth
 				std::lock_guard Turn(Tries->One);
 				Outcome = Check();
 			}
-			catch (...) // untested: a check throws only when the database fails under it
+			catch (...) // the hash could not run, or the database failed under it
 			{
-				CountLoginAttempt(Key, *Tries, EOutcome::Wrong); // untested: as above. A check that could not be made counts as one that failed
-				throw;                                           // untested: as above
+				CountLoginAttempt(Key, *Tries, EOutcome::Wrong); // a check that could not be made counts as one that failed
+				throw;
 			}
 			CountLoginAttempt(Key, *Tries, Outcome);
 			return Outcome;
@@ -439,10 +440,9 @@ namespace Strata::Core::Auth
 			{
 				return {};
 			}
-			const FValue Until = Known.Get("trusted_until");
+			const int64_t Until = Known.Get("trusted_until").AsDatetime().Micros; // 0: it is not
 			// untested (> as >=): to the microsecond
-			const bool bTrusted = !Until.IsNull() && Until.AsDatetime().Micros > Now;
-			return {Known.Id(), Known.Related("user_id").Id(), bTrusted ? Until.AsDatetime().Micros : 0};
+			return {Known.Id(), Known.Related("user_id").Id(), Until > Now ? Until : 0};
 		}
 		// The same, when it is this user who logged in there before: whom a name is close to is not enough.
 		FKnownBrowser KnownBrowserOf(std::string_view Device, st_id Uid)
@@ -622,7 +622,7 @@ namespace Strata::Core::Auth
 	std::vector<FOpenLogin> OpenLogins(st_id Uid, std::string_view Token)
 	{
 		FSystem SystemLogin;
-		if (Uid <= 1 || SystemLogin.Env["res.users"].Browse({Uid}).Exists().IsEmpty())
+		if (Uid <= 1)
 		{ // the system itself, and nobody at all
 			return {};
 		}
@@ -722,6 +722,7 @@ namespace Strata::Core::Auth
 			Out.Why = SameAsBefore;
 		}
 		// Their login ended with the password it was made with: only whoever came in by the one that counts now goes on.
+		// untested (without "Out.Why.empty()"): it is refused for either reason
 		if (Out.Why.empty() && (!StillRestsOn(RestsOn(User), SystemLogin.Env, Uid) || Row(SystemLogin.Env, Token, "session").IsEmpty()))
 		{
 			Out.Why = "this password was changed meanwhile: log in again";

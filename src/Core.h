@@ -577,6 +577,7 @@ namespace Strata::Core
 		// whether they still hold (IStore::ChangesNoted).
 		const std::string& NotedNow()
 		{
+			// untested (always so): the connection it has is the one it gets
 			if (!bInTx)
 			{
 				Store();

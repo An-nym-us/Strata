@@ -492,10 +492,7 @@ namespace Strata::Core
 			const std::pair<uint32_t, uint32_t> Key = FoundEntry->first;
 			const std::vector<st_id> Ids(FoundEntry->second.begin(), FoundEntry->second.end());
 			Env->Todo.erase(FoundEntry);
-			if (!Ids.empty())
-			{
-				Recompute(Env, Env->ModelRegistry->Models[Key.first].get(), Key.second, Ids);
-			}
+			Recompute(Env, Env->ModelRegistry->Models[Key.first].get(), Key.second, Ids);
 		}
 		if (!Env->Changes.empty())
 		{

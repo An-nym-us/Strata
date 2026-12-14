@@ -49,7 +49,7 @@ namespace Strata::Core::Crypto
 
 		[[noreturn]] void Fail(const char* What)
 		{
-			throw FError(std::string("the password functions failed: ") + What);
+			throw FFault(std::string("the password functions failed: ") + What); // not a refusal: the login is answered 500 and the reason goes to the log
 		}
 
 		// The pieces of a kept text between '$' signs; the first is empty.
@@ -283,12 +283,11 @@ namespace Strata::Core::Crypto
 	std::string Sealed(std::string_view Key, std::string_view Text)
 	{
 		unsigned char Digest[32];
-		size_t Length = 0;
-		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA256", nullptr, Key.data(), Key.size(), reinterpret_cast<const unsigned char*>(Text.data()), Text.size(), Digest, sizeof(Digest), &Length) || Length != sizeof(Digest))
+		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA256", nullptr, Key.data(), Key.size(), reinterpret_cast<const unsigned char*>(Text.data()), Text.size(), Digest, sizeof(Digest), nullptr))
 		{
-			Fail("HMAC-SHA-256");
+			Fail("HMAC-SHA-256"); // untested: every OpenSSL the server starts with has it
 		}
-		return Hex(std::string_view(reinterpret_cast<const char*>(Digest), Length));
+		return Hex(std::string_view(reinterpret_cast<const char*>(Digest), sizeof(Digest)));
 	}
 
 	namespace
@@ -297,10 +296,12 @@ namespace Strata::Core::Crypto
 		{
 			void operator()(EVP_PKEY* Key) const
 			{
+				// untested: what is left out gives memory back, which no test sees
 				EVP_PKEY_free(Key);
 			}
 			void operator()(EVP_MD_CTX* Context) const
 			{
+				// untested: what is left out gives memory back, which no test sees
 				EVP_MD_CTX_free(Context);
 			}
 		};
@@ -312,7 +313,9 @@ namespace Strata::Core::Crypto
 			const unsigned char* At = reinterpret_cast<const unsigned char*>(PublicKey.data());
 			FPublicKey Key(d2i_PUBKEY(nullptr, &At, static_cast<long>(PublicKey.size())));
 			char Curve[32] = {};
+			// untested (without "Key"): no key is of no kind
 			const bool bTaken = Key && (EVP_PKEY_is_a(Key.get(), "ED25519") ||
+			                            // untested (without "EVP_PKEY_is_a(Key.get(), "EC")"): no other kind has a curve of that name
 			                            (EVP_PKEY_is_a(Key.get(), "EC") && EVP_PKEY_get_group_name(Key.get(), Curve, sizeof(Curve), nullptr) == 1 && std::string_view(Curve) == "prime256v1") ||
 			                            (EVP_PKEY_is_a(Key.get(), "RSA") && EVP_PKEY_get_bits(Key.get()) >= 2048));
 			ERR_clear_error(); // a key that could not be read leaves its reason behind, which is nobody else's
@@ -330,7 +333,9 @@ namespace Strata::Core::Crypto
 		const FPublicKey Key = SigningKey(PublicKey);
 		const std::unique_ptr<EVP_MD_CTX, FKeyFree> Context(EVP_MD_CTX_new());
 		// Ed25519 makes the digest itself.
+		// untested (without "Key"): without one it does not begin
 		const bool bBegun = Key && EVP_DigestVerifyInit(Context.get(), nullptr, EVP_PKEY_is_a(Key.get(), "ED25519") ? nullptr : EVP_sha256(), nullptr, Key.get()) == 1;
+		// untested (without "bBegun"): what did not begin does not end well
 		const bool bRight = bBegun && EVP_DigestVerify(Context.get(), reinterpret_cast<const unsigned char*>(Signature.data()), Signature.size(), reinterpret_cast<const unsigned char*>(Text.data()), Text.size()) == 1;
 		ERR_clear_error();
 		return bRight;
@@ -343,10 +348,9 @@ namespace Strata::Core::Crypto
 		{
 			Counter[Index] = static_cast<unsigned char>(Step >> (56 - 8 * Index));
 		}
-		size_t Length = 0;
-		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA1", nullptr, Secret.data(), Secret.size(), Counter, sizeof(Counter), Digest, sizeof(Digest), &Length) || Length != sizeof(Digest))
+		if (!EVP_Q_mac(nullptr, "HMAC", nullptr, "SHA1", nullptr, Secret.data(), Secret.size(), Counter, sizeof(Counter), Digest, sizeof(Digest), nullptr))
 		{
-			Fail("HMAC-SHA1");
+			Fail("HMAC-SHA1"); // untested: every OpenSSL the server starts with has it
 		}
 		const size_t From = Digest[19] & 15u; // the last half byte says which four bytes make the number
 		const uint32_t Number = (uint32_t(Digest[From] & 127) << 24) | (uint32_t(Digest[From + 1]) << 16) | (uint32_t(Digest[From + 2]) << 8) | Digest[From + 3];

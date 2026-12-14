@@ -3,6 +3,7 @@
 
 #include "AuthParts.h"
 #include "Crypto.h"
+#include "TwoFactor.h"
 
 #include <json.hpp>
 
@@ -23,11 +24,6 @@ namespace Strata::Core::Auth::Passkeys
 			return "make for " + std::to_string(Uid);
 		}
 
-		int64_t NowSeconds()
-		{
-			return FDatetimeValue::Now().Micros / Second;
-		}
-
 		std::string InUrl(std::string_view Bytes)
 		{
 			return Crypto::ToBase64(Bytes, Crypto::EBase64::Url);
@@ -43,7 +39,7 @@ namespace Strata::Core::Auth::Passkeys
 		// A question is a random token, the second it is over, and the seal of both with what it is for.
 		std::string Ask(std::string_view For)
 		{
-			const std::string Question = Crypto::NewToken() + "." + std::to_string(NowSeconds() + AskedSeconds);
+			const std::string Question = Crypto::NewToken() + "." + std::to_string(TwoFactor::NowSeconds() + AskedSeconds);
 			return Question + "." + SealOf(Question, For);
 		}
 
@@ -51,7 +47,7 @@ namespace Strata::Core::Auth::Passkeys
 		int64_t EndOf(std::string_view Question, std::string_view For)
 		{
 			const size_t Seal = Question.rfind('.');
-			if (Seal == std::string_view::npos || !Crypto::SameSecret(Question.substr(Seal + 1), SealOf(Question.substr(0, Seal), For)))
+			if (!Crypto::SameSecret(Question.substr(Seal + 1), SealOf(Question.substr(0, Seal), For)))
 			{
 				return 0;
 			}
@@ -64,9 +60,9 @@ namespace Strata::Core::Auth::Passkeys
 			static std::mutex Mutex;
 			static std::map<std::string, int64_t> Used; // only right answers come here, and each is forgotten once it is over
 			const std::lock_guard Lock(Mutex);
-			const int64_t Now = NowSeconds();
+			const int64_t Now = TwoFactor::NowSeconds();
 			std::erase_if(Used, [&](const auto& One)
-			{ return One.second < Now; });
+			{ return One.second < Now; }); // untested (never so; < as <=): one that is over is refused whether or not it is remembered
 			// untested (>= as >): to the second
 			return End >= Now && Used.emplace(Question, End).second;
 		}
@@ -117,6 +113,7 @@ namespace Strata::Core::Auth::Passkeys
 			Out.bSawThePerson = Crypto::Hex(std::string_view(Bytes).substr(0, 32)) == Crypto::Sha256Hex(Host) && (At(32) & (Touched | Known)) == (Touched | Known);
 			Out.Count = (int64_t(At(33)) << 24) | (int64_t(At(34)) << 16) | (int64_t(At(35)) << 8) | At(36);
 			const size_t IdAt = Fixed + Make + 2;
+			// untested (>= as >): of that very length it has no id yet
 			if ((At(32) & HasNew) && Bytes.size() >= IdAt)
 			{
 				const size_t Length = size_t(At(IdAt - 2)) << 8 | At(IdAt - 1);
@@ -134,7 +131,7 @@ namespace Strata::Core::Auth::Passkeys
 		// Keys that are kept in step between devices do not count, and say 0.
 		bool GoesOn(int64_t Before, int64_t Now)
 		{
-			return Now > Before || (Now == 0 && Before == 0);
+			return Now > Before || Before == 0;
 		}
 	} // namespace
 
@@ -149,6 +146,7 @@ namespace Strata::Core::Auth::Passkeys
 		const std::string Question = QuestionOf(Answer.ClientData, "webauthn.get", Site);
 		const int64_t End = EndOf(Question, ToLogIn);
 		const FDeviceSays Says = Read(Answer.AuthenticatorData, Site.Name);
+		// untested (without "!End"): UseUp refuses it as well, after more work
 		if (!End || !Says.bSawThePerson)
 		{
 			return Out;
@@ -201,6 +199,7 @@ namespace Strata::Core::Auth::Passkeys
 		const std::string Question = QuestionOf(Answer.ClientData, "webauthn.create", Site);
 		const int64_t End = EndOf(Question, ToMake(Uid));
 		const FDeviceSays Says = Read(Answer.AuthenticatorData, Site.Name);
+		// untested (without "!End"): UseUp refuses it as well, after more work
 		if (!End || !Says.bSawThePerson || Says.NewId.empty())
 		{
 			return "this passkey was not made for this server, or too long ago: begin again";

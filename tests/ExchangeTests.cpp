@@ -31,6 +31,7 @@ STRATA_STATIC_APP(AppTexchange, "texchange", "1.0", "")
 		.Field("ticket", Binary())
 		.Field("secret", Char().Groups("base.group_system"))
 		.Field("best_id", Many2one("t.stop"))
+		.Field("about_id", Reference({{"t.city", "City"}}))
 		.Field("vault_id", Many2one("t.vault"))
 		.Field("active", Boolean().Default(true))
 		.Unique("code_uniq", {"code"}, "That code is taken");
@@ -734,6 +735,9 @@ static void ImportTests()
 		CHECK_EQ(World.Count(), 1);
 		const FJsonDoc Missing = World.Import({"name", "seats"}, FRows{{"", "3"}}); // found by saving it: about the line, not a cell
 		CHECK(Missing["saved"] == false && Missing["problems"][0]["column"].is_null());
+		// A link to a record of any kind is read when the line is saved: what is wrong with it is about that line alone, not the whole request.
+		const FJsonDoc About = World.Import({"name", "about_id"}, FRows{{"Good", "t.city," + std::to_string(World.Rome)}, {"Bad", "Rome"}}, "good");
+		CHECK(About["created"] == 1 && About["failed"] == FJsonDoc{1} && Has(About.dump(), "expects a model and a record id"));
 		for (const auto& [Fields, Status] : std::vector<std::pair<std::vector<std::string>, int>>{{{"name", "name"}, 422}, {{""}, 422}, {{"nothing"}, 400}, {{"secret"}, 400}, {{"ticket"}, 422}, {{"city_id/name"}, 400}, {{"name/id"}, 400}, {{".id/name"}, 400}, {{"stop_ids/city_id/name"}, 400}})
 		{
 			World.Import(Fields, FRows{{"x", "y"}}, "save", FJsonDoc::object(), Status);

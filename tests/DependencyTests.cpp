@@ -651,6 +651,24 @@ static void DependencyTests()
 #endif
 	});
 
+	Run("at start: opening the database mounts the library without the protections that its admin accepted", [&]
+	{
+#ifdef _WIN32
+		CHECK(Reopen());
+		Shut();
+		Core::MakeStore(Storage)->SaveApps(std::set<std::string>{"base", "contacts", "weak"});
+		std::string Why;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/weak" STRATA_LIB_EXT, Why));
+		CHECK(!Reopen(&Why) && Has(Why, "built without protections this server has"));
+		CHECK_EQ(Choose(Storage, "weak", "run anyway"), std::string());
+		CHECK(Reopen()); // with nothing asked in between: "apps check" mounts it too
+		CHECK(std::ranges::count(Host::Installed(), "weak") == 1);
+		Shut();
+#else
+		Skip("what a library is protected with is read on Windows only");
+#endif
+	});
+
 	Run("libraries on disk: built against another contacts, or needing a newer one", [&]
 	{
 		std::string Why;

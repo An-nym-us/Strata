@@ -122,6 +122,10 @@ static void AgentTests()
 		CHECK(Refuses(Use(Both.Key, "create_record", Message), "you may not create"));
 		const FMadeAgent Contacts = Made(Admin, AdminPw, FJsonDoc::array({Tick("contacts", true, true)})), Own = Made(Admin, AdminPw, FJsonDoc::array({Tick("base")}));
 		CHECK_EQ(ModelsOf(Contacts.Key), FStrings{"res.partner.tag"});
+		// What other models are only made from keeps no records, and is not listed.
+		const FStrings OfMail = ModelsOf(Made(Admin, AdminPw, FJsonDoc::array({Tick("mail")})).Key);
+		CHECK_EQ(std::count(OfMail.begin(), OfMail.end(), "mail.activity.type"), 1);
+		CHECK_EQ(std::count(OfMail.begin(), OfMail.end(), "mail.thread"), 0);
 		CHECK_EQ(ModelsOf(Own.Key), (FStrings{"res.company", "res.currency", "res.currency.rate", "res.partner", "res.partner.activity", "res.partner.message"}));
 		const FJsonDoc New = Use(Both.Key, "create_record", {{"model", "res.partner"}, {"values", {{"name", "by agent"}}}});
 		CHECK_EQ(StoredName("res.partner", New["id"].get<st_id>()), std::string("by agent"));
@@ -277,6 +281,13 @@ static void AgentTests()
 		CHECK(Refuses(Use(Agent.Key, "change_records", {{"model", "sale.order"}, {"ids", {"a long text"}}, {"values", FJsonDoc::object()}}), "\"ids\" is of type array of integer"));
 		CHECK(Refuses(Use(Agent.Key, "change_records", {{"model", "sale.order"}, {"ids", {World.Own}}, {"values", FJsonDoc::object()}, {"method", "confirm"}}), "\"method\" is not something change_records takes"));
 		CHECK(Refuses(Use(Agent.Key, "list_models", {{"model", "sale.order"}}), "is not something list_models takes"));
+		CHECK(Refuses(Use(Agent.Key, "describe_model", {{"model", 5}}), "\"model\" is of type string"));
+		CHECK(Refuses(Use(Agent.Key, "describe_model", {{"model", FJsonDoc::object()}}), "\"model\" is of type string"));
+		CHECK(Refuses(Use(Agent.Key, "create_record", {{"model", "sale.order"}, {"values", "name"}}), "\"values\" is of type object"));
+		CHECK(Refuses(Use(Agent.Key, "create_record", {{"model", "sale.order"}, {"values", 5}}), "\"values\" is of type object"));
+		CHECK(Refuses(Use(Agent.Key, "delete_records", {{"model", "sale.order"}, {"ids", World.Own}}), "\"ids\" is of type array of integer"));
+		CHECK(Refuses(Use(Agent.Key, "no_such_tool"), "there is no tool 'no_such_tool' for you"));
+		CHECK(Refuses(Use(Agent.Key, "list_models", FJsonDoc::array({1})), "\"arguments\" is an object"));
 		FJsonDoc Ids = FJsonDoc::array();
 		for (int Nth = 0; Nth < 201; ++Nth)
 		{
@@ -316,6 +327,21 @@ static void AgentTests()
 		CHECK(Listed["last_used"].is_string() && Listed["stopped"].is_null() && Listed["expiration_date"].is_null());
 	});
 
+	Run("agents: of what is no longer there for its person the list names what was changed, not what was looked at", []
+	{
+		const FLoginWorld World;
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		const FMadeAgent Agent = Made(Sal, SalPw, FJsonDoc::array({Tick("sale", true)}));
+		Use(Agent.Key, "search_records", {{"model", "sale.order"}, {"fields", {"name"}}});
+		Use(Agent.Key, "change_records", {{"model", "sale.order"}, {"ids", {World.Own}}, {"values", {{"name", "x"}}}});
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({World.Sal}), Env.Vals({{"group_ids", FValue::Ids({Env.Ref("base.group_user").Id()})}}));
+			Env.Commit();
+		});
+		CHECK_EQ(DidOf(Sal, Agent.Id), (FStrings{"change_records sale.order [" + std::to_string(World.Own) + "] name 1x1", "search_records  []  1x1"}));
+	});
+
 	Run("agents: nothing it sends fills, forges or empties the list of what it did", []
 	{
 		const FLoginWorld World;
@@ -349,6 +375,10 @@ static void AgentTests()
 		CHECK_EQ(DidOf(Sal, Agent.Id).front(), "refused change_records sale.order [" + Own + "] name 1x1");
 		CHECK(Use(Agent.Key, "change_records", {{"model", "sale.order"}, {"ids", {"a text", World.Other}}, {"values", {{"state", "x"}}}}).is_string());
 		CHECK_EQ(DidOf(Sal, Agent.Id).front(), std::string("refused change_records sale.order []  3x2")); // what the two do not share is left out
+		CHECK(Use(Agent.Key, "delete_records", {{"model", "sale.order"}, {"ids", "a text"}}).is_string());
+		CHECK_EQ(DidOf(Sal, Agent.Id).front(), std::string("refused delete_records sale.order []  1x2"));
+		CHECK(Use(Agent.Key, "delete_records", {{"model", "sale.order.line"}, {"ids", {"a text", World.OwnLine}}}).is_string());
+		CHECK_EQ(DidOf(Sal, Agent.Id).front(), "refused delete_records sale.order.line [" + std::to_string(World.OwnLine) + "]  2x1"); // a text among the ids is counted, not repeated
 		CHECK(Use(Agent.Key, "call_method", {{"model", "sale.order"}, {"ids", {World.Own}}, {"method", "all is well"}}).is_string());
 		CHECK_EQ(DidOf(Sal, Agent.Id).front(), "refused call_method sale.order [" + Own + "]  1x1");
 		// Its person is not told by it what there is that they may not see.
@@ -357,6 +387,8 @@ static void AgentTests()
 			CHECK(Use(Agent.Key, "describe_model", {{"model", Model}}).is_string());
 			CHECK(Has(DidOf(Sal, Agent.Id).front(), "refused describe_model  []"));
 		}
+		CHECK(Use(Agent.Key, "delete_records", {{"model", "res.groups.limit"}, {"ids", {1}}}).is_string());
+		CHECK_EQ(DidOf(Sal, Agent.Id).front(), std::string("refused delete_records  [1]  1x1"));
 		// The changes before those shown are asked for by the last of these.
 		const FJsonDoc Shown = AskAs(Sal, "POST", "/api/session/agents/did", {{"id", Agent.Id}}).Body;
 		CHECK(!Change({{"name", "more"}}).is_string());
@@ -377,6 +409,18 @@ static void AgentTests()
 		CHECK(Refuses(Use(Sale.Key, "read_records", Email), "partner_email"));
 		CHECK(!Has(Use(Sale.Key, "describe_model", {{"model", "sale.order"}}).dump(), "partner_email"));
 		CHECK(!Use(Both.Key, "read_records", Email).is_string());
+		// A person is shown what the order says of its customer, though they may open no contact.
+		AsSystem([&](FEnv& Env)
+		{
+			const st_id Role = Base::Create(Env["res.groups"], Env.Vals({{"name", "Orders"}})).Id();
+			Base::Create(Env["ir.model.access"], Env.Vals({{"name", "orders"}, {"model_id", FValue::Ref(Env.Ref("sale.model_sale_order").Id())}, {"group_id", FValue::Ref(Role)}, {"perm_read", true}}));
+			Base::Write(Env["res.partner"].Browse({World.Partner}), Env.Vals({{"email", "c@example.com"}}));
+			Base::Write(Env["res.users"].Browse({World.Nia}), Env.Vals({{"group_ids", FValue::Ids({Role})}}));
+			Env.Commit();
+		});
+		const Server::FHeaders Nia = LogIn("nia", NiaPw);
+		CHECK_EQ(AskAs(Nia, "POST", "/api/models/res.partner/search", {{"fields", {"name"}}}).Status, 404);
+		CHECK_EQ(AskAs(Nia, "POST", "/api/models/sale.order/read", {{"ids", {World.Own}}, {"fields", {"partner_email"}}}).Body["records"][0]["partner_email"], "c@example.com");
 		CHECK(!Has(Use(Both.Key, "describe_model", {{"model", "sale.order"}}).dump(), "\"apps\"")); // the administrator's agent is not told of apps
 		// The contact of a company or a user stays as it is; another one does not.
 		st_id Company = 0, User = 0;
@@ -396,6 +440,34 @@ static void AgentTests()
 		const Host::FEnvPtr Handle = Host::NewEnvAs(World.Sal);
 		Core::Owner(Handle.get())->Who.Agent = std::make_shared<Core::FAgentLimits>();
 		CHECK_ERROR("saved as a whole", FEnv(Handle.get()).Commit());
+		// What the system does within the agent's work is the system's: a method it called may keep a company's contact in order.
+		Base::Write(FEnv(Handle.get()).Sudo()["res.partner"].Browse({Company}), FEnv(Handle.get()).Vals({{"phone", "1"}}));
+	});
+
+	Run("agents: one works in every company of its person's, and is offered the kinds of records that are kept", []
+	{
+		const FLoginWorld World(true, {"sale", "tdoc"});
+		MultiCompany(true);
+		AsSystem([&](FEnv& Env)
+		{
+			const st_id West = Base::Create(Env["res.company"], Env.Vals({{"name", "West"}, {"currency_id", FValue::Ref(Env.Ref("base.USD").Id())}})).Id();
+			Base::Write(Env["res.users"].Browse({World.Sal}), Env.Vals({{"company_ids", FValue::Ids({World.Company, West})}}));
+			Base::Create(Env["sale.order"], Env.Vals({{"name", "O-west"}, {"partner_id", FValue::Ref(World.Partner)}, {"user_id", FValue::Ref(World.Sal)}, {"company_id", FValue::Ref(West)}}));
+			Env.Commit();
+		});
+		const FMadeAgent Agent = Made(LogIn("sal", SalPw), SalPw, FJsonDoc::array({Tick("sale")}));
+		const std::string Orders = Use(Agent.Key, "search_records", {{"model", "sale.order"}, {"fields", {"name"}}}).dump();
+		CHECK(Has(Orders, "O-own") && Has(Orders, "O-west"));
+		const auto Offered = Core::Auth::Agents::AppsFor(2);
+		const auto Holds = [&](const char* App)
+		{
+			std::vector<std::string> Out = Offered.at(App);
+			std::sort(Out.begin(), Out.end());
+			return Out;
+		};
+		CHECK_EQ(Holds("base"), (FStrings{"Companies", "Contact", "Currency", "Currency Rate"}));
+		CHECK_EQ(Holds("tdoc"), (FStrings{"Document", "Document Line", "t.mixed"}));
+		CHECK_EQ(Holds("sale"), (FStrings{"Sales order", "Sales order line"}));
 	});
 
 	Run("agents: stopped, it is over at once, and what it was doing is not kept", []
@@ -407,6 +479,7 @@ static void AgentTests()
 		const FMadeAgent First = Made(Sal, SalPw, FJsonDoc::array({Tick("sale", true, true)})), Second = Made(Sal, SalPw, FJsonDoc::array({Tick("sale", true, true)}));
 		CHECK_EQ(Stops(Nia, First.Id), 404);
 		CHECK_EQ(Stops(Nia, 987654), 404);
+		CHECK_EQ(Stops(Eva, 987654), 404);
 		CHECK_EQ(Send(First.Key, "ping").Status, 200);
 		CHECK_EQ(Stops(Sal, First.Id), 200);
 		CHECK_EQ(Send(First.Key, "ping").Status, 401);
@@ -414,11 +487,17 @@ static void AgentTests()
 		CHECK_EQ(Stops(Sal, First.Id), 200);  // again: it stays as it is
 		CHECK_EQ(Stops(Eva, Second.Id), 200); // who manages users stops anyone's
 		CHECK_EQ(Send(Second.Key, "ping").Status, 401);
+		AsSystem([&](FEnv& Env) // written down once for each, also when one was stopped twice
+		{ CHECK_EQ(Base::SearchCount(Env["res.users.history"], FDomain{{"user_id", ST_EQ, FValue::Ref(World.Sal)}, {"what", ST_EQ, "agent_stopped"}}), int64_t(2)); });
 		// The running ones come first, and the stopped ones stay, with what they did.
 		const FMadeAgent Third = Made(Sal, SalPw, FJsonDoc::array({Tick("sale", true, true)}));
 		const FJsonDoc Listed = AskAs(Sal, "GET", "/api/session/agents").Body["agents"];
 		CHECK(Listed.size() == 3 && Listed[0]["id"] == Third.Id && Listed[0]["stopped"].is_null() && Listed[1]["stopped"].is_string());
 		CHECK_EQ(AskAs(Eva, "POST", "/api/session/agents/of", {{"id", World.Sal}}).Body["agents"], Listed);
+		const FMadeAgent Newest = Made(Sal, SalPw, FJsonDoc::array({Tick("sale")}));
+		CHECK_EQ(Stops(Sal, Newest.Id), 200);
+		const FJsonDoc Again = AskAs(Sal, "GET", "/api/session/agents").Body["agents"];
+		CHECK(Again.size() == 4 && Again[0]["id"] == Third.Id && Again[1]["id"] == Newest.Id); // though a newer one was stopped
 		CHECK_EQ(AskAs(Nia, "POST", "/api/session/agents/of", {{"id", World.Sal}}).Status, 403);
 		// Stopped, or given other ticks, between its request and its end.
 		namespace Agents = Core::Auth::Agents;
@@ -529,7 +608,9 @@ static void AgentTests()
 			Made(Sal, SalPw, FJsonDoc::array({Tick("sale")}));
 		}
 		CHECK_EQ(Try("name", "the twentieth").Status, 200); // one is over, which does not count
+		const FJsonDoc Before = AskAs(Sal, "GET", "/api/session/agents").Body["agents"];
 		CHECK_EQ(CodeOf(Try("name", "one too many")), std::string("too_many_agents"));
+		CHECK_EQ(AskAs(Sal, "GET", "/api/session/agents").Body["agents"], Before);
 	});
 
 	Run("agents: an app that is taken away takes its tick along, and what was done there stays written down", []

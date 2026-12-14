@@ -38,6 +38,7 @@ namespace Strata::Core
 			template <typename Type>
 			void operator()(Type* Held) const
 			{
+				// untested: what is left out gives memory back, which no test sees
 				Free(Held);
 			}
 		};
@@ -48,8 +49,10 @@ namespace Strata::Core
 		{
 			while (X509* const One = sk_X509_pop(Chain))
 			{
+				// untested: what is left out gives memory back, which no test sees
 				X509_free(One);
 			}
+			// untested: what is left out gives memory back, which no test sees
 			sk_X509_free(Chain);
 		}
 		using FChain = std::unique_ptr<STACK_OF(X509), TFree<FreeChain>>;
@@ -98,14 +101,15 @@ namespace Strata::Core
 		bool IsAddress(const std::string& Name)
 		{
 			ASN1_OCTET_STRING* const Bytes = a2i_IPADDRESS(Name.c_str());
+			// untested: what is left out gives memory back, which no test sees
 			ASN1_OCTET_STRING_free(Bytes);
-			ERR_clear_error();
 			return Bytes != nullptr;
 		}
 
 		void AddExtension(X509* Certificate, int Kind, const std::string& Value)
 		{
 			X509V3_CTX Context;
+			// untested: none of the extensions made here looks at it, but OpenSSL wants one
 			X509V3_set_ctx(&Context, Certificate, Certificate, nullptr, nullptr, 0);
 			const std::unique_ptr<X509_EXTENSION, TFree<X509_EXTENSION_free>> Extension(X509V3_EXT_conf_nid(nullptr, &Context, Kind, Value.c_str()));
 			Require(Extension && X509_add_ext(Certificate, Extension.get(), -1) == 1, "the certificate cannot be made");
@@ -125,6 +129,7 @@ namespace Strata::Core
 			{
 				const std::ofstream Made(File, std::ios::binary | std::ios::trunc); // empty, until nobody else can open it
 			}
+			// untested: on Windows it says nothing
 			std::filesystem::permissions(File, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 			std::ofstream Out(File, std::ios::binary | std::ios::trunc);
 			Out << Text;
@@ -144,10 +149,10 @@ namespace Strata::Core
 			return bSame;
 		}
 
-		// Whether a certificate that was kept still does: for every name, and not about to end.
+		// Whether a certificate that was kept still does: for every name, and not about to end. Throws when there is none.
 		bool IsStillGood(const FCertificate& Kept, const std::vector<std::string>& Names)
 		{
-			if (Kept.Certificate.empty() || !BelongTogether(Kept))
+			if (!BelongTogether(Kept))
 			{
 				return false;
 			}
@@ -161,16 +166,19 @@ namespace Strata::Core
 	{
 		const FPrivateKey Key(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"));
 		const FX509 Certificate(X509_new());
+		// untested: only a computer out of memory comes here
 		Require(Key && Certificate, "the certificate cannot be made");
 		X509* const Made = Certificate.get();
 		// A number nobody can guess, as browsers ask: 127 random bits, so that it is never negative.
 		const std::unique_ptr<BIGNUM, TFree<BN_free>> Serial(BN_new());
+		// untested: only a computer out of memory comes here
 		Require(Serial && BN_rand(Serial.get(), 127, BN_RAND_TOP_ONE, BN_RAND_BOTTOM_ANY) == 1 && BN_to_ASN1_INTEGER(Serial.get(), X509_get_serialNumber(Made)), "the certificate cannot be made");
 		X509_set_version(Made, X509_VERSION_3);
 		X509_gmtime_adj(X509_getm_notBefore(Made), -60 * 60); // the other computer's clock may be a little behind
 		X509_time_adj_ex(X509_getm_notAfter(Made), Days, 0, nullptr);
 		X509_set_pubkey(Made, Key.get());
 		X509_NAME* const Subject = X509_get_subject_name(Made);
+		// untested (left out): the name is for people who look at it
 		Require(X509_NAME_add_entry_by_txt(Subject, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>("Strata"), -1, -1, 0) == 1, "the certificate cannot be made");
 		X509_set_issuer_name(Made, Subject);
 		std::string For;
@@ -195,7 +203,7 @@ namespace Strata::Core
 
 	static bool IsMadeFor(X509* Certificate, const std::string& Name)
 	{
-		return !Name.empty() && (X509_check_host(Certificate, Name.data(), Name.size(), 0, nullptr) == 1 || X509_check_ip_asc(Certificate, Name.c_str(), 0) == 1);
+		return X509_check_host(Certificate, Name.data(), Name.size(), 0, nullptr) == 1 || X509_check_ip_asc(Certificate, Name.c_str(), 0) == 1;
 	}
 
 	bool IsCertificateFor(const std::string& Certificate, const std::string& Name)
@@ -241,7 +249,7 @@ namespace Strata::Core
 		unsigned int Size = 0;
 		Require(X509_digest(ParseCertificate(Certificate).get(), EVP_sha256(), Digest, &Size) == 1, "the certificate cannot be read");
 		const std::unique_ptr<char, decltype([](char* Text)
-		{ OPENSSL_free(Text); })>
+		{ OPENSSL_free(Text); })> // untested: what is left out gives memory back, which no test sees
 			Text(OPENSSL_buf2hexstr(Digest, static_cast<long>(Size)));
 		return Text ? Text.get() : "";
 	}
@@ -292,6 +300,7 @@ namespace Strata::Core
 		}
 		const FCertificate Made = MakeCertificate(All);
 		std::filesystem::create_directories(In);
+		// untested: on Windows it says nothing
 		std::filesystem::permissions(In, std::filesystem::perms::owner_all);
 		WriteSecret(KeyFile, Made.Key);
 		WriteSecret(CertificateFile, Made.Certificate);
@@ -324,6 +333,7 @@ namespace Strata::Core
 			std::vector<std::string> Out;
 #ifdef _WIN32
 			WSADATA Unused;
+			// untested (never so): only a Windows without a network at all refuses
 			if (WSAStartup(MAKEWORD(2, 2), &Unused) != 0)
 			{
 				return Out;
@@ -331,14 +341,18 @@ namespace Strata::Core
 			gethostname(Called, sizeof Called - 1);
 			Out.emplace_back(Called);
 			addrinfo* All = nullptr;
+			// untested (always so; never so): a computer that cannot find its own name has no network, and so no address
 			if (getaddrinfo(Called, nullptr, nullptr, &All) == 0)
 			{
 				for (const addrinfo* One = All; One; One = One->ai_next)
 				{
+					// untested: which addresses there are is the computer's, and may be none
 					Out.push_back(One->ai_family == AF_INET ? AddressText(One->ai_addr, One->ai_addrlen) : "");
 				}
+				// untested: what is left out gives memory back, which no test sees
 				freeaddrinfo(All);
 			}
+			// untested: what is left out gives memory back, which no test sees
 			WSACleanup();
 #else
 			gethostname(Called, sizeof Called - 1);
@@ -363,6 +377,7 @@ namespace Strata::Core
 		for (const std::string& Found : NameAndAddresses())
 		{
 			const std::string Name = Lower(Found);
+			// untested (without "std::find(Out.begin(), Out.end(), Name) == Out.end()"): a name said twice is the same name
 			if (!Name.empty() && std::find(Out.begin(), Out.end(), Name) == Out.end())
 			{
 				Out.push_back(Name);

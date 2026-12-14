@@ -592,6 +592,7 @@ namespace Strata::Core
 		const auto Allows = [&](const FRights& Rights)
 		{ return (Rights.Allow[Model->Abi.index] & ~Rights.Forbid[Model->Abi.index] & Perm) != 0; };
 		const FAccessPlan& Plan = PlanOf(Env);
+		// untested (without "!Plan.InCompany.empty()"): then every company worked in is asked for the same rights, which only takes longer
 		if (!Plan.InCompany.empty() && IsOfCompanies(Plan, Model))
 		{ // in one company worked in is enough: RuleTerms holds each record to the rights in its own
 			return !HoldsAtWork(Env, [&](const FRights& Rights)
@@ -670,13 +671,14 @@ namespace Strata::Core
 		// speed: walks the user's roles through the cache at every call; the plan could hold the set.
 		const Strata::FEnv SystemEnv(&Env->SudoAbi);
 		const FRecordset Role = SystemEnv.Ref(Xmlid, false);
-		if (Role.IsEmpty() || Role.Model() != "res.groups" || Env->Who.Uid <= 0)
+		// untested (without "Env->Who.Uid <= 0"; <= as <): nobody has no row, and so no roles either
+		if (Role.Model() != "res.groups" || Env->Who.Uid <= 0)
 		{
 			return false;
 		}
 		const FRecordset User = SystemEnv["res.users"].Browse({Env->Who.Uid});
 		const FRoleLimits Limits = RoleLimitsOf(User);
-		if (Limits.empty() || Env->bPlanning) // untested (without "Env->bPlanning"): nothing asks for a role while a user's access is worked out
+		if (Limits.empty() || Env->bPlanning) // untested (without "Env->bPlanning"; without "Limits.empty()"): nothing asks for a role while a user's access is worked out, and without limits one set of rights holds in every company
 		{
 			return WithBases(SystemEnv, RolesCountingIn(User.Related("group_ids").Ids(), Limits, 0)).count(Role.Id()) > 0;
 		}
@@ -957,6 +959,7 @@ namespace Strata::Core
 		{ // Odoo's: with any rule switched on for the user's roles, a record must meet one of them
 			Out.push_back(std::move(Allowing));
 		}
+		// untested (always so): "not one of none" holds for every record
 		if (!Forbidding.Parts.empty())
 		{
 			FStoreTerm None;

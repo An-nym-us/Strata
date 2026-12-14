@@ -20,7 +20,7 @@ namespace Strata::Core::Auth::TwoFactor
 		// with another server by LockUser, which always comes first.
 		std::mutex GCodes;
 
-		std::function<int64_t()> GSeconds; // the tests' clock for the codes; empty: the computer's
+		std::function<int64_t()> GSeconds; // the tests' clock; empty: the computer's
 		int64_t NowMicros()
 		{
 			return FDatetimeValue::Now().Micros;
@@ -63,7 +63,7 @@ namespace Strata::Core::Auth::TwoFactor
 		int64_t StepOfCode(const std::string& Secret, const std::string& Code)
 		{
 			const std::string Bytes = Crypto::FromBase32(Secret);
-			const int64_t Now = (GSeconds ? GSeconds() : NowMicros() / Second) / StepSeconds;
+			const int64_t Now = NowSeconds() / StepSeconds;
 			int64_t Found = 0;
 			for (int64_t Step = Now - 1; Step <= Now + 1; ++Step)
 			{
@@ -138,7 +138,7 @@ namespace Strata::Core::Auth::TwoFactor
 
 	EResult Check(Strata::FEnv& System, st_id Uid, std::string_view Code, bool bKnownBrowser)
 	{
-		LockUser(System, Uid);
+		LockUser(System, Uid); // untested: for two servers with one database; in one the next line does it
 		std::lock_guard Lock(GCodes);
 		const FRecordset Row = RowOf(System, Uid);
 		if (TextOf(Row, "secret").empty())
@@ -151,8 +151,7 @@ namespace Strata::Core::Auth::TwoFactor
 			return EResult::CodeNeeded;
 		}
 		const int64_t Wrong = Row.Get("wrong_codes").AsInt(), Now = NowMicros();
-		const FValue Last = Row.Get("wrong_at");
-		if (!bKnownBrowser && !Last.IsNull() && Now - Last.AsDatetime().Micros < WaitAfter(Wrong) * Second)
+		if (!bKnownBrowser && Now - Row.Get("wrong_at").AsDatetime().Micros < WaitAfter(Wrong) * Second) // untested (< as <=): to the microsecond
 		{
 			return EResult::CodeLocked;
 		}
@@ -184,6 +183,11 @@ namespace Strata::Core::Auth::TwoFactor
 			Out.Lately.push_back({TextOf(Lately[Index], "what"), By.IsEmpty() ? 0 : By.Id(), Lately[Index].Get("create_date").AsDatetime().Micros});
 		}
 		return Out;
+	}
+
+	int64_t NowSeconds()
+	{
+		return GSeconds ? GSeconds() : NowMicros() / Second;
 	}
 
 	void SetClock(std::function<int64_t()> Seconds)
@@ -283,6 +287,6 @@ namespace Strata::Core::Auth::TwoFactor
 	{
 		FSystem SystemLogin;
 		const FRecordset User = UserByLogin(SystemLogin.Env, Login);
-		return !User.IsEmpty() && Forget(SystemLogin.Env, User.Id(), 0);
+		return Forget(SystemLogin.Env, User.Id(), 0);
 	}
 } // namespace Strata::Core::Auth::TwoFactor

@@ -153,6 +153,25 @@ STRATA_STATIC_APP(AppTdealdouble, "tdealdouble", "1.0", "tdeal")
 	});
 }
 
+// A kept field that comes to nothing, with how often it was worked out; and an app that has no part in it.
+static TMethod<void()> MakeSpare{"_t_make_spare"};
+static int GSpareWorkedOut = 0;
+STRATA_STATIC_APP(AppTspare, "tspare", "1.0", "")
+{
+	App.Model("t.spare").Field("base", Integer()).Field("spare", Integer().Compute(MakeSpare).Stored().Depends({"base"})).Method(MakeSpare, [](TCall<void()>& Self)
+	{
+		++GSpareWorkedOut;
+		for (const FRecordset One : FRecordset(Self))
+		{
+			One.Set("spare", FValue());
+		}
+	});
+}
+STRATA_STATIC_APP(AppTapart, "tapart", "1.0", "")
+{
+	App.Model("t.apart").Field("name", Char());
+}
+
 // Methods that read more than their fields say they depend on.
 static TMethod<void()> ReadOther{"_t_read_other"}, ReadTyped{"_t_read_typed"}, AddTyped{"_t_add_typed"}, ReadLine{"_t_read_line"}, ReadList{"_t_read_list"}, ReadAllowed{"_t_read_allowed"}, ReadAfter{"_t_read_after"};
 static TMethod<void()> ReadRoot{"_t_read_root"}, AddWorth{"_t_add_worth"}, MakeSeven{"_t_make_seven"}, MakeEight{"_t_make_eight"};
@@ -234,7 +253,7 @@ STRATA_STATIC_APP(AppTtoldd, "ttoldd", "1.0", "")
 		.AfterChange("_t_gives_number", {"name"});
 }
 
-static const FArea GArea("changes", {&AppTdeal, &AppTdealmore, &AppTdealdouble, &AppTforget, &AppTtolda, &AppTtoldb, &AppTtoldc, &AppTtoldd}, []
+static const FArea GArea("changes", {&AppTdeal, &AppTdealmore, &AppTdealdouble, &AppTspare, &AppTapart, &AppTforget, &AppTtolda, &AppTtoldb, &AppTtoldc, &AppTtoldd}, []
 {
 	Run("editable: a computed field that can be typed into keeps what it was given until what it is worked out from changes", []
 	{
@@ -382,6 +401,20 @@ static const FArea GArea("changes", {&AppTdeal, &AppTdealmore, &AppTdealdouble, 
 		CHECK(Install({"tdealdouble"}));
 		AsSystem([&](FEnv& Env)
 		{ CHECK_EQ(Env["t.deal"].Browse({Id}).Get("total").AsInt(), 44); });
+	});
+
+	Run("computed: installing an app works nothing out again for the records of the others", []
+	{
+		Begin({"tspare"});
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Create(Env["t.spare"], Env.Vals({{"base", 1}}));
+			Env.Commit();
+		});
+		const int Before = GSpareWorkedOut;
+		CHECK(Before > 0);
+		CHECK(Install({"tapart"}));
+		CHECK_EQ(GSpareWorkedOut, Before);
 	});
 
 	Run("editable: an app set up again when the server starts leaves what was typed over a worked-out value", []

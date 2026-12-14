@@ -291,6 +291,7 @@ namespace Strata::Core
 		const std::string& Noted = Env->NotedNow();
 		const auto Current = [&](const std::shared_ptr<const FAccessPlan>& Plan)
 		{
+			// untested (without "Env->bWroteAccess"): the plan would be worked out again at every question, to the same end
 			return Plan && Plan->ModelRegistry == Env->ModelRegistry.get() && (Env->bWroteAccess || (Plan->Generation == Generation && Plan->Noted == Noted));
 		};
 		if (Current(Env->Plan))

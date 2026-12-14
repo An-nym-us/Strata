@@ -4,6 +4,76 @@
 
 using namespace Strata;
 
+// Records whose company is told in every way there is. A depot's is its own, and no rule looks at it but to keep one
+// from being deleted.
+struct FTDepot : TModel<FTDepot>
+{
+	static constexpr auto _name = "t.depot";
+	static constexpr auto _description = "Depot";
+
+	FChar Name = Char("name");
+	FChar Remark = Char("remark");
+	FMany2one CompanyId = Many2one("company_id", "res.company");
+
+	FRecordRule Fixed = Rule("t_depot_fixed", NSLOCTEXT("TDepot", "Fixed", "Depots that are not fixed"), FDomain{{"name", ST_NE, "fixed"}}).Global().Perms(EPerm::Unlink);
+
+	STRATA_ONCHANGE("_onchange_depot_company", OnchangeCompany, "company_id")
+	void OnchangeCompany_Implementation()
+	{
+		Remark = "moved";
+	}
+};
+// A crate's is the one of the depot it is made of.
+struct FTCrate : TModel<FTCrate>
+{
+	static constexpr auto _name = "t.crate";
+	static constexpr auto _description = "Crate";
+	static constexpr std::pair _inherits{"t.depot", "depot_id"};
+
+	FMany2one DepotId = Many2one("depot_id", "t.depot");
+	FChar Label = Char("label");
+};
+// A stack's is worked out from its order and kept.
+struct FTStack : TModel<FTStack>
+{
+	static constexpr auto _name = "t.stack";
+	static constexpr auto _description = "Stack";
+
+	FChar Name = Char("name");
+	FMany2one OrderId = Many2one("order_id", "sale.order");
+	FMany2one CompanyId = Many2one("company_id", "res.company").Related("order_id.company_id").Store();
+};
+// A load's is not kept, so the rule for everybody tells it: what else that rule looks at does not, nor does a role's rule.
+struct FTLoad : TModel<FTLoad>
+{
+	static constexpr auto _name = "t.load";
+	static constexpr auto _description = "Load";
+
+	FChar Name = Char("name");
+	FInteger Size = Integer("size");
+	FMany2one KeeperId = Many2one("keeper_id", "res.users");
+	FMany2one OrderId = Many2one("order_id", "sale.order");
+	FMany2one ForId = Many2one("for_id", "res.company");
+	FMany2one CompanyId = Many2one("company_id", "res.company").Related("order_id.company_id");
+
+	FRecordRule Meant = Rule("t_load_for", NSLOCTEXT("TDepot", "Meant", "Loads for the companies worked in"), FDomain{{"for_id", ST_IN, Strata::UserCompanies}} || FDomain{{"name", ST_NE, "unseen"}}).OnFor({"base.group_user"});
+	FRecordRule Ours = Rule("t_load_ours", NSLOCTEXT("TDepot", "Ours", "Loads of the companies worked in"), FDomain{{"size", ST_EQ, int64_t(ST_ENVREF_COMPANIES)}} || FDomain{{"keeper_id", ST_EQ, Strata::UserId}} || FDomain{{"order_id.company_id", ST_IN, Strata::UserCompanies}}).Global();
+};
+// A seal has no company at all.
+struct FTSeal : TModel<FTSeal>
+{
+	static constexpr auto _name = "t.seal";
+	static constexpr auto _description = "Seal";
+
+	FChar Name = Char("name");
+
+	FRecordRule Closed = Rule("t_seal_closed", NSLOCTEXT("TDepot", "Closed", "Closed seals"), FDomain{{"name", ST_EQ, "closed"}}).ForbidFor({"sale.group_sale_manager"});
+};
+STRATA_STATIC_APP(AppTdepot, "tdepot", "1.0", "sale")
+{
+	App.Register<FTDepot, FTCrate, FTStack, FTLoad, FTSeal>();
+}
+
 namespace
 {
 	// Ann works in two companies of three. She may look at orders in all of them and is the sales manager in the first.
@@ -13,7 +83,8 @@ namespace
 		st_id Here = 0, There = 0, HereLine = 0, ThereLine = 0; // an order of the first company, and one of the second, with a line each
 		st_id OfHere = 0, OfBoth = 0, OfAll = 0;                // contacts: of the first company, of both, of every one
 
-		FLimitWorld()
+		explicit FLimitWorld(const FStrings& Apps = {"sale", "thide"})
+			: FLoginWorld(true, Apps)
 		{
 			MultiCompany(true);
 			AsSystem([&](FEnv& Env)
@@ -53,6 +124,21 @@ namespace
 			Core::WorkIn(Core::Owner(Handle.get()), In);
 			FEnv Env(Handle.get());
 			Body(Env);
+		}
+		// Lets both of Ann's roles look at these records, and the manager's do everything else with them.
+		void Give(const std::vector<const char*>& Models) const
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				for (const char* Model : Models)
+				{
+					for (const bool bAll : {false, true})
+					{
+						Base::Create(Env["ir.model.access"], Env.Vals({{"name", Model}, {"model_id", FValue::Ref(Env.Ref(Model).Id())}, {"group_id", FValue::Ref(bAll ? Manager : Viewer)}, {"perm_read", true}, {"perm_write", bAll}, {"perm_create", bAll}, {"perm_unlink", bAll}}));
+					}
+				}
+				Env.Commit();
+			});
 		}
 		// Changes the one line that limits Ann's role.
 		void Change(std::initializer_list<std::pair<std::string_view, FValue>> Vals) const
@@ -139,6 +225,99 @@ static void CompanyRoleTests()
 			CHECK_ACCESS("you may not write", Base::Write(Env["sale.order"].Browse({World.There}), Env.Vals({{"name", "x"}})));
 			CHECK_ACCESS("you may not create", Base::Create(Env["sale.order"], Env.Vals({{"name", "x"}})));
 		});
+	});
+
+	Run("company roles: a record is of the company its model says, in whatever way it says it", []
+	{
+		const FLimitWorld World({"sale", "thide", "tdepot"});
+		World.Give({"tdepot.model_t_depot", "tdepot.model_t_crate", "tdepot.model_t_stack", "tdepot.model_t_load", "thide.model_t_shared", "base.model_res_company", "sale.model_sale_order_activity"});
+		struct FPair
+		{
+			const char *Model, *Field;
+			st_id Ours = 0, Theirs = 0;
+		};
+		std::vector<FPair> Pairs;
+		st_id Fixed = 0, Activity = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			const auto Pair = [&](const char* Model, const char* Field, const std::function<FVals(bool)>& Values)
+			{ Pairs.push_back({Model, Field, Base::Create(Env[Model], Values(true)).Id(), Base::Create(Env[Model], Values(false)).Id()}); };
+			const auto Whose = [&](bool bOurs)
+			{ return FValue::Ref(bOurs ? World.Company : World.West); };
+			const auto Order = [&](bool bOurs)
+			{ return FValue::Ref(bOurs ? World.Here : World.There); };
+			Pair("t.depot", "name", [&](bool bOurs)
+			{ return Env.Vals({{"name", "depot"}, {"company_id", Whose(bOurs)}}); });
+			Pair("t.crate", "label", [&](bool bOurs)
+			{ return Env.Vals({{"name", "crate"}, {"company_id", Whose(bOurs)}}); });
+			Pair("t.stack", "name", [&](bool bOurs)
+			{ return Env.Vals({{"name", "stack"}, {"order_id", Order(bOurs)}}); });
+			Pair("t.load", "name", [&](bool bOurs)
+			{ return Env.Vals({{"name", "load"}, {"order_id", Order(bOurs)}, {"for_id", Whose(!bOurs)}}); });
+			Pair("t.shared", "name", [&](bool bOurs)
+			{ return Env.Vals({{"name", "shared"}, {"company_ids", FValue::Ids({bOurs ? World.Company : World.West})}}); });
+			Fixed = Base::Create(Env["t.depot"], Env.Vals({{"name", "fixed"}, {"company_id", Whose(true)}})).Id();
+			Activity = Base::Create(Env["sale.order.activity"], Env.Vals({{"res_id", FValue::Ref(World.Here)}, {"summary", "call"}, {"user_id", FValue::Ref(World.Ann)}})).Id();
+			Env.Commit();
+		});
+		World.AsAnn({}, [&](FEnv& Env)
+		{
+			const auto Writes = [&](const char* Model, const char* Field, st_id Id, const FValue& Value)
+			{ return May(Env, [&]
+			  { Base::Write(Env[Model].Browse({Id}), Env.Vals({{Field, Value}})); }); };
+			std::string Wrong;
+			for (const FPair& One : Pairs)
+			{
+				Wrong += Writes(One.Model, One.Field, One.Ours, "changed") ? "" : std::string(One.Model) + " of ours refused ";
+				Wrong += Writes(One.Model, One.Field, One.Theirs, "changed") ? std::string(One.Model) + " of theirs changed " : "";
+				CHECK_EQ(Env[One.Model].Browse({One.Ours, One.Theirs}).Exists().Num(), 2u); // looked at in both
+			}
+			CHECK_EQ(Wrong, std::string());
+			const FValue Dollars = FValue::Ref(Env.Ref("base.USD").Id());
+			CHECK(Writes("res.company", "currency_id", World.Company, Dollars) && !Writes("res.company", "currency_id", World.West, Dollars));
+			// What hangs on an order goes by the order, whatever rows its own model has.
+			CHECK(Writes("sale.order.activity", "summary", Activity, "write"));
+			// The system's part of somebody's work is held to nobody's roles.
+			CHECK(MayWrite(Env, "sale.order", World.Here) && !MayWrite(Env, "sale.order", World.There));
+			Base::Write(Env.Sudo()["sale.order"].Browse({World.There}), Env.Vals({{"name", "by the system"}}));
+			// A rule about deleting hides nothing and keeps nothing from being changed.
+			CHECK(Writes("t.depot", "remark", Fixed, "seen") && !May(Env, [&]
+			{ Base::Unlink(Env["t.depot"].Browse({Fixed})); }));
+			// A form is only asked when it is saved, also when what is filled in would move the record out of reach.
+			const FRecordset Ours = Env["t.depot"].Browse({Pairs[0].Ours});
+			CHECK_EQ(Base::Onchange(Ours, Env.Vals({{"company_id", FValue::Ref(World.West)}}), "company_id").Get("remark").AsStr(), std::string_view("moved"));
+			CHECK(!Writes("t.depot", "company_id", Pairs[0].Ours, FValue::Ref(World.West)));
+		});
+	});
+
+	Run("company roles: the rules of a role hold for what has no company wherever the role counts", []
+	{
+		const FLimitWorld World({"sale", "tdepot"});
+		World.Give({"tdepot.model_t_seal"});
+		st_id Open = 0, Closed = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Open = Base::Create(Env["t.seal"], Env.Vals({{"name", "open"}})).Id();
+			Closed = Base::Create(Env["t.seal"], Env.Vals({{"name", "closed"}})).Id();
+			Env.Commit();
+		});
+		const auto Seen = [&](const std::vector<st_id>& In)
+		{
+			std::vector<st_id> Out;
+			World.AsAnn(In, [&](FEnv& Env)
+			{ Out = Sorted(Base::Search(Env["t.seal"], FDomain()).Ids()); });
+			return Out;
+		};
+		CHECK_EQ(Seen({World.Company}), std::vector<st_id>{Open});
+		CHECK_EQ(Seen({World.West}), Sorted({Open, Closed}));
+		CHECK_EQ(Seen({}), std::vector<st_id>{Open});
+		// A rule that no app declares any more tells nobody's company either, and lets nothing through.
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Create(Env["ir.rule"], Env.Vals({{"name", "imported"}, {"model_id", FValue::Ref(Env.Ref("tdepot.model_t_seal").Id())}, {"global", true}}));
+			Env.Commit();
+		});
+		CHECK(Seen({World.Company}).empty() && Seen({World.West}).empty());
 	});
 
 	Run("company roles: what belongs to no company asks for the role in every company worked in, and what belongs to several in each of them", []
@@ -310,6 +489,10 @@ static void CompanyRoleTests()
 				{ Base::Write(Row, Env.Vals({{May, true}})); }));
 			}
 			CHECK_ERROR("it cannot count in some companies only", Limited(Managers, {World.West}));
+			CHECK_ERROR("it cannot count in some companies only", Env.Atomic([&] { // also when an administrator took away what the role is given here: it lets its person into the list of users
+				Base::Unlink(Base::Search(Env["ir.model.access"], FDomain{{"group_id", ST_EQ, FValue::Ref(Managers)}}));
+				Limited(Managers, {World.West});
+			}));
 			CHECK_ERROR("it cannot count in some companies only", Limited(Settings, {World.West}));
 			CHECK_ERROR("Say in which companies the role counts", Limited(World.Viewer, {}));
 			Limited(World.Viewer, {World.West});
@@ -333,6 +516,7 @@ static void CompanyRoleTests()
 			Limited(Chief, {World.West});
 			Limited(World.Viewer, {World.Far}); // both are limited: it counts in either's companies
 			const FRecordset Copy = Base::Copy(Env["res.users"].Browse({World.Ann}), Env.Vals({{"login", "ann2"}}));
+			CHECK(Copy.Related("partner_id").Id() != Env["res.users"].Browse({World.Ann}).Related("partner_id").Id()); // a contact of its own
 			CHECK_EQ(Copy.Related("role_limit_ids").Num(), 2u);
 			CHECK_EQ(Copy.Related("role_limit_ids").Mapped("company_ids").Num(), 2u);
 		});
@@ -365,7 +549,7 @@ static void CompanyRoleTests()
 				CHECK(!Env.HasGroup("sale.group_sale_manager") && !MayWrite(Env, "res.partner", World.OfAll));
 			}
 			const auto Scope = Env.WithCompany(Env["res.company"].Browse(nullptr, 0)); // for none
-			CHECK(Env.HasGroup("sale.group_sale_manager"));
+			CHECK(Env.HasGroup("sale.group_sale_manager") && Env.Company().IsEmpty());
 		});
 		// A setting of a company is that company's: the one ticked does not stand in for it.
 		st_id Keeper = 0;
@@ -493,5 +677,5 @@ static void CompanyRoleTests()
 	});
 }
 
-static const FArea GArea("company roles", {}, []
+static const FArea GArea("company roles", {&AppTdepot}, []
 { CompanyRoleTests(); });

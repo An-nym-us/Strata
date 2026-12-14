@@ -31,6 +31,7 @@ namespace Strata::Core
 		bool IsGivenToCopy(const FModelClass* Model, const FField& Field)
 		{
 			FStorePath Through;
+			// untested (without "!Model->IsLogField(static_cast<int>(Field.Slot))"): those the host adds are marked so; this is for an app that declares one itself
 			return Field.bCopy && !KeptField(Model, Field, Through).Computed() && !Model->IsLogField(static_cast<int>(Field.Slot)) && Field.Type != ST_F_ONE2MANY && !IsDelegateLink(Model, Field);
 		}
 

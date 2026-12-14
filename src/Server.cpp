@@ -296,7 +296,7 @@ namespace Strata::Server
 		// A body larger than this is only read from somebody who is logged in.
 		constexpr uint64_t MostFromStrangers = uint64_t(64) * 1024;
 		// How long a body may take to arrive: somebody who sends one letter at a time would hold a thread for days.
-		constexpr std::chrono::seconds SmallBodyTime{20}, LargeBodyTime{600};
+		constexpr std::chrono::minutes LargeBodyTime{10};
 
 		bool IsLarge(const httplib::Request& HttpRequest)
 		{
@@ -412,6 +412,28 @@ namespace Strata::Server
 			                                                                  : "the request could not be handled";
 		}
 
+		// Reads the body of a POST for as long as it may take to arrive, and answers.
+		void AnswerPost(const httplib::Request& HttpRequest, httplib::Response& HttpResponse, const httplib::ContentReader& Read, bool bEncrypted)
+		{
+			const auto Until = std::chrono::steady_clock::now() + (IsLarge(HttpRequest) ? std::chrono::milliseconds(LargeBodyTime) : GSmallBodyTime);
+			std::string Body;
+			bool bInTime = true;
+			const bool bWhole = Read([&](const char* Data, size_t Size)
+			{
+				Body.append(Data, Size);
+				bInTime = std::chrono::steady_clock::now() < Until; // untested (< as <=): differs only for a piece that arrives in the very tick the time ends
+				return bInTime;
+			});
+			if (bWhole)
+			{
+				SendReply(HttpResponse, Handle(HttpRequest.method, HttpRequest.path, Body, WhoOf(HttpRequest, bEncrypted)));
+			}
+			else if (!bInTime)
+			{
+				SendReply(HttpResponse, Problem(408, "the request took too long to arrive"));
+			}
+		}
+
 		// Everything the server does with a request, until Handle() has it and after.
 		void SetUpAnswers(httplib::Server& Http, const Core::FServedCertificate* Certificate)
 		{
@@ -423,6 +445,7 @@ namespace Strata::Server
 			{
 				return new httplib::ThreadPool(CPPHTTPLIB_THREAD_POOL_COUNT + 2 * Core::Auth::MostWaiting);
 			};
+			// untested: without it many idle connections only make others wait a while
 			Http.set_keep_alive_parking(true); // a connection nobody asks anything over holds no thread
 			Http.set_pre_routing_handler([Certificate, bEncrypted](const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
 			{
@@ -447,23 +470,7 @@ namespace Strata::Server
 			{ SendReply(HttpResponse, Handle(HttpRequest.method, HttpRequest.path, "", WhoOf(HttpRequest, bEncrypted))); });
 			Http.Post(".*", [bEncrypted](const httplib::Request& HttpRequest, httplib::Response& HttpResponse, const httplib::ContentReader& Read)
 			{
-				const auto Until = std::chrono::steady_clock::now() + (IsLarge(HttpRequest) ? LargeBodyTime : SmallBodyTime);
-				std::string Body;
-				bool bInTime = true;
-				const bool bWhole = Read([&](const char* Data, size_t Size)
-				{
-					Body.append(Data, Size);
-					bInTime = std::chrono::steady_clock::now() < Until;
-					return bInTime;
-				});
-				if (bWhole)
-				{
-					SendReply(HttpResponse, Handle(HttpRequest.method, HttpRequest.path, Body, WhoOf(HttpRequest, bEncrypted)));
-				}
-				else if (!bInTime)
-				{
-					SendReply(HttpResponse, Problem(408, "the request took too long to arrive"));
-				}
+				AnswerPost(HttpRequest, HttpResponse, Read, bEncrypted);
 			});
 			Http.set_error_handler([](const httplib::Request&, httplib::Response& HttpResponse)
 			{
@@ -551,6 +558,22 @@ namespace Strata::Server
 		}
 	}
 
+	void FServer::DoHourlyWork()
+	{
+		TryJob([](std::string&)
+		{
+			const FInside Inside;
+			Host::Vacuum(3600); // wizards' records that nobody needs any more
+		});
+		TryJob([this](std::string&)
+		{
+			if (RenewCertificate()) // untested (always so; never so): it is taken up either way, this only says so
+			{
+				std::printf("the certificate was renewed; its fingerprint (SHA-256) is now:\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
+			}
+		});
+	}
+
 	void FServer::StartJobs(int EverySeconds)
 	{
 		if (Impl->Jobs.joinable())
@@ -573,21 +596,10 @@ namespace Strata::Server
 					Host::RunDueJobs(Problems);
 				});
 				Waited += EverySeconds;
-				if (Waited >= 3600)
+				if (Waited >= GHourlyWorkAfter) // untested (>= as >): a minute later does not matter
 				{
 					Waited = 0;
-					TryJob([](std::string&)
-					{
-						const FInside Inside;
-						Host::Vacuum(3600); // wizards' records that nobody needs any more
-					});
-					TryJob([this](std::string&)
-					{
-						if (RenewCertificate())
-						{
-							std::printf("the certificate was renewed; its fingerprint (SHA-256) is now:\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
-						}
-					});
+					DoHourlyWork();
 				}
 				Lock.lock();
 			}
@@ -627,6 +639,7 @@ namespace Strata::Server
 	{
 		FReply Out;
 		httplib::Client Client((Trusted.empty() ? "http://" : "https://") + (Address.find(':') == std::string::npos ? Address : "[" + Address + "]") + ":" + std::to_string(Port));
+		// untested (always so): there is nothing to read in an empty text
 		if (!Trusted.empty())
 		{
 			Client.load_ca_cert_store(Trusted.data(), Trusted.size());

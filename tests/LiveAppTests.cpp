@@ -128,6 +128,20 @@ STRATA_STATIC_APP(AppTindex, "tindex", "1.0", "")
 	App.Extend("res.partner").Field("phone", Char().Index());
 }
 
+// The fixture "grown" at its next major version, and an app that was built against the one before.
+STRATA_STATIC_APP(AppNextGrown, "grown", "2.0", "")
+{
+}
+STRATA_STATIC_APP(AppTbuilt, "tbuilt", "1.0", "grown @1.0:00000000000000aa")
+{
+}
+
+// An app that shows who works in a company another way: those who have it as their own.
+STRATA_STATIC_APP(AppTstaff, "tstaff", "1.0", "")
+{
+	App.Extend("res.company").Field("user_ids", One2many("res.users", "company_id"));
+}
+
 // An app that keeps the list of apps from being written while a test says so.
 struct FKeepModule : TModel<FKeepModule>
 {
@@ -162,7 +176,25 @@ STRATA_STATIC_APP(AppTkeepOut, "tkeepout", "1.0", "")
 	App.Register<FKeepModule, FKeepCurrency>();
 }
 
-static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTadds, &AppTindex, &AppTkeepOut}, []
+// An app that counts how often it is told that the apps are set up. The headers have no word for that hook of
+// the interface, so this one is written as an app without them would be.
+static int GTimesReady = 0;
+static void STRATA_CALL CountReady(st_env*) noexcept
+{
+	++GTimesReady;
+}
+static int STRATA_CALL DefineTready(const st_host_api* Api, st_appdef* App) noexcept
+{
+	Api->def_hook(App, ST_HOOK_READY, &CountReady);
+	return 1;
+}
+static const st_app_info* STRATA_CALL AppTready()
+{
+	static const st_app_info Info = Detail::MakeInfo("tready", "1.0", "", "", &DefineTready);
+	return &Info;
+}
+
+static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &AppTadds, &AppTindex, &AppTstaff, &AppTkeepOut}, []
 {
 	const auto Look = []
 	{
@@ -179,6 +211,18 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		Folder.Put(File);
 		Look();
 		return Host::Upgrade({"grown"}, Why) ? std::string() : Why;
+	};
+	// The version of an app that runs, and the one that waits: "1.0 < 1.1".
+	const auto VersionOf = [](const std::string& Name)
+	{
+		for (const Host::FAppInfo& App : Host::Apps())
+		{
+			if (App.Name == Name)
+			{
+				return App.Version + (App.Newer.empty() ? "" : " < " + App.Newer);
+			}
+		}
+		return std::string();
 	};
 
 	Run("apps: an upgrade loses no value: not when it fails, and not before its steps have read it", [&]
@@ -365,17 +409,6 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 	Run("apps: an app is upgraded with those that need it and those its new version needs", [&]
 	{
 		const FFolder Folder;
-		const auto VersionOf = [](const std::string& Name)
-		{
-			for (const Host::FAppInfo& App : Host::Apps())
-			{
-				if (App.Name == Name)
-				{
-					return App.Version + (App.Newer.empty() ? "" : " < " + App.Newer);
-				}
-			}
-			return std::string();
-		};
 		std::string Why;
 		Folder.Put("grown-1.0");
 		Folder.Put("leaf-1.0");
@@ -394,6 +427,29 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		{ return App.Name == "grown"; }),
 		         1); // not once for each version
 	});
+	Run("apps: the lost library of a switched-off app is taken when it is back; a newer one waits for that app, and for none that is not installed", [&]
+	{
+		const std::string Storage = GPostgres.empty() ? std::string("memory:comesback") : FreshSchema("comesback");
+		const FFolder Folder;
+		std::string Why;
+		CHECK(Start(Storage) && Host::Close(Why));
+		Core::MakeStore(Storage)->SaveApps(std::set<std::string>{"base", "grown"});
+		FStrings Changed;
+		CHECK(Host::ChooseForApp(Storage, "grown", "off", Changed, Why));
+		CHECK(Start(Storage));
+		Folder.Put("grown-1.0");
+		CHECK_EQ(Look(), (FStrings{"grown"}));
+		CHECK_EQ(VersionOf("grown"), "1.0");
+		Folder.Put("grown-1.1");
+		Look();
+		CHECK_EQ(VersionOf("grown"), "1.0 < 1.1");
+		Folder.Put("leaf-1.0");
+		Look();
+		CHECK_EQ(VersionOf("leaf"), "1.0");
+		Folder.Put("leaf-1.1");
+		Look();
+		CHECK_EQ(VersionOf("leaf"), "1.1");
+	});
 	Run("apps: what a new version needs is upgraded first", [&]
 	{
 		const FFolder Folder;
@@ -410,6 +466,21 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		{
 			CHECK(App.Newer.empty());
 		}
+	});
+
+	Run("apps: every installed app is told when an install or a newer version has changed the apps", [&]
+	{
+		const FFolder Folder;
+		std::string Why;
+		CHECK(Host::RegisterStatic(&AppTready, Why));
+		Folder.Put("grown-1.0");
+		Look();
+		Begin({"tready"});
+		CHECK_EQ(GTimesReady, 1);
+		CHECK(Install({"grown"}));
+		CHECK_EQ(GTimesReady, 2);
+		CHECK_EQ(Grow(Folder, "grown-1.1"), std::string());
+		CHECK_EQ(GTimesReady, 3);
 	});
 
 	Run("apps: a hook that fails leaves the app as it was: not installed, or still there", [&]
@@ -439,6 +510,31 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK(Host::Uninstall("thooked", Why));
 		CHECK_EQ(HookRan(ST_HOOK_UNINSTALL), 1);
 		CHECK_EQ(Host::Installed(), Before);
+	});
+
+	Run("apps: a new major version is refused while an app is installed that was built against the one before", [&]
+	{
+		const FFolder Folder;
+		std::string Why;
+		Folder.Put("grown-1.0");
+		Look();
+		CHECK(Host::RegisterStatic(&AppTbuilt, Why));
+		Begin({"tbuilt"}); // grown comes along
+		CHECK(Host::RegisterStatic(&AppNextGrown, Why));
+		CHECK_EQ(VersionOf("grown"), "1.0 < 2.0");
+		CHECK(!Host::Upgrade({"grown"}, Why) && Has(Why, "app 'tbuilt' was built against grown 1.0") && Has(Why, "grown 2.0 is mounted: a new major version"));
+		CHECK_EQ(VersionOf("grown"), "1.0 < 2.0");
+		CHECK_EQ(Create("grown.thing", R"({"name": "one"})").Status, 200); // the version there was goes on
+	});
+
+	Run("apps: an app may make the users of a company a list of another kind, for which the company's table has no column", []
+	{
+		Begin({"tstaff"}); // changes of what rights are worked out from are noted by column: this one has none to name
+		AsSystem([](FEnv& Env)
+		{
+			const std::vector<st_id> Staff = Env.Ref("base.main_company").Related("user_ids").Ids();
+			CHECK(std::find(Staff.begin(), Staff.end(), Env.Ref("base.user_admin").Id()) != Staff.end());
+		});
 	});
 
 	Run("apps: an uninstall that fails gives back every table, column and link; one that does not leaves none", [&]
@@ -479,6 +575,7 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 			  { return One.ends_with(Ending); }); };
 			CHECK(Counted("USING btree (name)") == 1 && Counted("USING gin (name gin_trgm_ops)") == 1); // the text index needs PostgreSQL's pg_trgm, which comes with it
 			CHECK(Counted("USING btree (email)") == 0 && Counted("USING gin (email gin_trgm_ops)") == 1);
+			CHECK(Counted("USING btree (create_uid)") == 0 && Counted("USING btree (write_uid)") == 0); // who made a record and changed it is looked after without an index and a check that every new row would pay for
 		}
 		AsSystem([&](FEnv& Env)
 		{
@@ -575,9 +672,9 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		const auto Lib = [&](const char* Name, const std::string& Bytes)
 		{ Put(std::string(Name) + STRATA_LIB_EXT, Bytes); };
 		Put("readme.txt", "not for the server");
-		Lib("empty", "");
+		Lib("empty-x1", "");
 		Lib("text-", "hello");
-		Lib("plain", std::string(4096, '\0'));
+		Lib("plain-1.0", std::string(4096, '\0'));
 #ifdef _WIN32
 		// The library the server would refuse for its missing protections, spoiled in each of the three
 		// places that say what it is: now it is refused for being no library.
@@ -603,6 +700,13 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 #ifdef _WIN32
 		CHECK_EQ(Errors.size(), 6u);
 #endif
+		// Each is said for the app its file is named after: without what follows the last '-', where that is a version.
+		std::set<std::string> Named;
+		for (const Host::FAppProblem& One : Host::CheckMountedApps())
+		{
+			Named.insert(One.App);
+		}
+		CHECK(Named.count("plain") && Named.count("text-") && Named.count("empty-x1"));
 		// The folder a second time is the same folder: nothing is read, and said, twice.
 		FStrings Twice, Thrice;
 		Host::MountDir(Folder.Path.string(), Twice);
@@ -733,9 +837,15 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		Folder.Put("grown-1.0");
 		CHECK_EQ(Host::LookAgain(Errors), FStrings{});
 		CHECK(Errors.empty() && Host::Refused().empty()); // an older file beside a newer one is nothing to worry about
+		std::ofstream(Folder.Path / (std::string("grown-1.0") + STRATA_LIB_EXT), std::ios::binary) << "no library any more";
+		CHECK_EQ(Host::LookAgain(Errors), FStrings{});
+		CHECK(Errors.empty()); // it was read once, and is not read again
 		Folder.Put("grown-1.1", u8"again");
 		CHECK_EQ(Host::LookAgain(Errors), FStrings{});
 		CHECK(Errors.size() == 1 && Has(Errors[0], "an app named 'grown' is already mounted"));
+		const std::vector<Host::FAppProblem> Problems = Host::CheckMountedApps();
+		CHECK(std::none_of(Problems.begin(), Problems.end(), [](const Host::FAppProblem& One)
+		{ return One.App == "grown"; })); // the app is there: a second file of it would keep no database shut
 		Errors.clear();
 		Folder.Put("grown-1.2");
 		CHECK_EQ(Host::LookAgain(Errors), (FStrings{"grown"}));
@@ -812,6 +922,45 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK(Answered.load() >= 24);
 	});
 
+	Run("apps: a library refused for its protections can be accepted while its file is there, and nothing is said of the apps that run", [&]
+	{
+		const FFolder Folder;
+		Begin({"sale"});
+		const auto Said = []
+		{
+			FStrings Out;
+			std::vector<Host::FAppProblem> Problems;
+			std::string ErrorText;
+			CHECK(Host::CheckApps("", Problems, ErrorText));
+			for (const Host::FAppProblem& One : Problems)
+			{
+				Out.push_back(One.Text);
+			}
+			return Out;
+		};
+		CHECK_EQ(Said(), FStrings{}); // they have every protection: nobody had to accept them
+#ifdef _WIN32
+		// Its file is not in a folder that is looked through, but it is there.
+		std::string Why;
+		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/weak" STRATA_LIB_EXT, Why));
+		Look();
+		const std::vector<Host::FRefused> Kept = Host::Refused();
+		CHECK(Kept.size() == 1 && Kept[0].Name == "weak" && Kept[0].bWeak);
+		// One whose file went away is forgotten.
+		Folder.Put("weak", u8"lost");
+		Look();
+		CHECK_EQ(Host::Refused().size(), size_t(2));
+		CHECK(FileSystem::remove(Folder.Path / (std::string("lost") + STRATA_LIB_EXT)));
+		Look();
+		CHECK(!Host::RunWeak("lost", Why) && Has(Why, "there is no library 'lost' that was refused"));
+		// One that was refused under the name of an app that runs says nothing of that app.
+		Folder.Put("weak", u8"contacts");
+		Look();
+		CHECK_EQ(Host::Refused().size(), size_t(2));
+		CHECK_EQ(Said(), FStrings{});
+#endif
+	});
+
 	Run("apps: a library built without the protections runs only when the administrator says so, for what it lacks today", []
 	{
 #ifdef _WIN32
@@ -836,7 +985,10 @@ static const FArea GArea("live apps", {&AppThooked, &AppTserved, &AppTcoin, &App
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/weak/run_anyway", FJsonDoc::object()).Body, "weak")["state"], "uninstalled");
 		AsSystem([](FEnv& Env)
 		{ CHECK_EQ(Base::Search(Env["ir.config_parameter"], FDomain{{"key", ST_EQ, "strata.apps.weak"}}).Get("value").AsStr().substr(0, 31), std::string_view("run without: control-flow guard")); });
+		CHECK(Host::Refused().empty()); // it is mounted now, and refused no more
 		CHECK_EQ(AppIn(AskAs(Root, "POST", "/api/apps/weak/install", FJsonDoc::object()).Body, "weak")["state"], "installed");
+		FileSystem::rename(Folder.Path / (std::string("weak") + STRATA_LIB_EXT), Folder.Path / "aside"); // it runs on without its file, and what was accepted is still said
+		CHECK_EQ(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Body["found"], FJsonDoc::array());
 		std::vector<Host::FAppProblem> Problems;
 		std::string ErrorText;
 		CHECK(Host::CheckApps("", Problems, ErrorText));

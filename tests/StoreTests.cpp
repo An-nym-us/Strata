@@ -69,10 +69,6 @@ namespace
 			return Rows(*Store, Table);
 		}
 	};
-	bool OnPostgres()
-	{
-		return !GPostgres.empty();
-	}
 } // namespace
 
 static const FArea GArea("storage", {}, []
@@ -123,6 +119,22 @@ static const FArea GArea("storage", {}, []
 		World.Store->Begin();
 		CHECK_EQ(World.Rows(World.Left), (FStrings{"stored, twice", "sent>" + std::to_string(Later)}));
 		CHECK_EQ(World.Rows(World.Right), (FStrings{"later>" + std::to_string(Waits), "waits now"}));
+		World.Store->Commit();
+	});
+
+	Run("storage: a row that waits is linked to one that goes out after it, to one before it and to one that is stored already", [&]
+	{
+		FStoreWorld World;
+		World.Store->Begin();
+		const st_id First = World.Add(World.Left, "first"), Second = World.Add(World.Right, "second");
+		World.Store->UpdateRows(World.Left, {"other_id"}, {First}, {{FStoreWorld::Link(Second)}});
+		const st_id Third = World.Add(World.Left, "third"), Fourth = World.Add(World.Right, "fourth"), Fifth = World.Add(World.Left, "fifth");
+		World.Store->UpdateRows(World.Right, {"other_id"}, {Fourth}, {{FStoreWorld::Link(Third)}});
+		World.Store->UpdateRows(World.Left, {"other_id"}, {Fifth}, {{FStoreWorld::Link(Second)}});
+		World.Store->Commit();
+		World.Store->Begin();
+		CHECK_EQ(World.Rows(World.Left), (FStrings{"first>" + std::to_string(Second), "third", "fifth>" + std::to_string(Second)}));
+		CHECK_EQ(World.Rows(World.Right), (FStrings{"second", "fourth>" + std::to_string(Third)}));
 		World.Store->Commit();
 	});
 
@@ -294,6 +306,19 @@ static const FArea GArea("storage", {}, []
 		CHECK(std::adjacent_find(Made.begin(), Made.end(), std::greater_equal<>()) == Made.end());
 	});
 
+	Run("storage: a transaction that makes one row uses up a few ids, however many such there were before it", [&]
+	{
+		FStoreWorld World;
+		std::vector<st_id> Made;
+		for (int Count = 0; Count < 12; ++Count)
+		{
+			World.Store->Begin();
+			Made.push_back(World.Add(World.Left, "row"));
+			World.Store->Commit();
+		}
+		CHECK(Made.back() > Made.front() && Made.back() - Made.front() < 200);
+	});
+
 	Run("storage: a rule is kept whichever way a row comes, says what it says now, and goes when it is no longer asked for", [&]
 	{
 		FStoreWorld World;
@@ -349,6 +374,71 @@ static const FArea GArea("storage", {}, []
 			}());
 			World.Store->Rollback();
 		}
+
+		// A rule may list the values there can be, and those there cannot.
+		FStoreTerm Listed, Spared;
+		Listed.Column = Spared.Column = "size";
+		Listed.OperatorCode = ST_IN;
+		Listed.Ids = {5, 6, 7, 8};
+		Spared.OperatorCode = ST_NOT_IN;
+		Spared.Ids = {8};
+		World.Store->EnsureConstraints(World.Left, {{"t_listed", {}, {Listed, Spared}}});
+		CHECK_EQ(Put(7), std::string());
+		CHECK(Has(Put(8), "\"t_listed\""));
+		CHECK(Has(Put(9), "\"t_listed\""));
+
+		if (OnPostgres())
+		{ // a rule somebody else made stays, though nobody here asks for it, until one of ours has its name
+			RunByHand(World.Where, "ALTER TABLE left_row ADD CONSTRAINT by_hand CHECK (size <> 4)");
+			World.Store->EnsureConstraints(World.Left, {});
+			CHECK_EQ(Put(8), std::string());
+			CHECK(Has(Put(4), "\"by_hand\""));
+			World.Store->EnsureConstraints(World.Left, {{"by_hand", {}, {Small}}});
+			CHECK_EQ(Put(4), std::string());
+			CHECK(Has(Put(20), "\"by_hand\""));
+			// One that says the same already is left alone: making it again would wait for whoever works on the table, for good.
+			const std::unique_ptr<IStore> Other = World.Store->Connect();
+			Other->Begin();
+			Other->Insert(World.Left, FStoreWorld::Row("being made"));
+			World.Store->EnsureConstraints(World.Left, {{"by_hand", {}, {Small}}});
+			Other->Commit();
+		}
+	});
+
+	Run("storage: rows that wait in a transaction something went wrong in are refused with the database's reason, few and many", [&]
+	{
+		if (!OnPostgres())
+		{
+			return Skip("in memory no row waits, and nothing that goes wrong ends a transaction");
+		}
+		FStoreWorld World;
+		World.Store->Begin();
+		World.Add(World.Left, "stored");
+		World.Store->Commit();
+		for (const int Count : {2, 300})
+		{ // the many go another way (COPY), whose own complaint that it never began would hide the reason
+			World.Store->Begin();
+			World.Store->BeginBatch();
+			for (int At = 0; At < Count; ++At)
+			{
+				World.Add(World.Left, "waits");
+			}
+			CHECK_ERROR("ending a savepoint", World.Store->Release("nowhere"));
+			std::string Said;
+			try
+			{
+				World.Store->EndBatch(true);
+			}
+			catch (const Strata::FError& Wrong)
+			{
+				Said = Wrong.what();
+			}
+			CHECK(Has(Said, "inserting records") && !Has(Said, "COPY"));
+			World.Store->Rollback();
+		}
+		World.Store->Begin();
+		CHECK_EQ(World.Rows(World.Left), FStrings{"stored"});
+		World.Store->Commit();
 	});
 
 	Run("storage: every committed change of a watched table is noted, whoever makes it; of another column, or taken back, it is not", [&]
@@ -405,7 +495,12 @@ static const FArea GArea("storage", {}, []
 		CHECK(Noted([&]
 		{ Other->Remove(World.Left, {A}); }));
 		// What is watched may change: the same again leaves it, other columns take the place of the ones before.
-		World.Store->EnsureWatched({{World.Left, {"name"}}});
+		Other->Begin();
+		Other->Insert(World.Right, FStoreWorld::Row("being made"));
+		Other->Insert(World.Left, FStoreWorld::Row("being made")); // having either noted anew would wait for this to end, for good
+		World.Store->EnsureWatched({{World.Left, {"name"}}, {World.Right, {}}});
+		Other->Commit();
+		Last = Told();
 		World.Store->EnsureWatched({{World.Left, {"size"}}});
 		CHECK(Noted([&]
 		{ A = Other->Insert(World.Left, FStoreWorld::Row("f")); }));

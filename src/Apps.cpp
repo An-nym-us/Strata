@@ -529,10 +529,7 @@ namespace Strata::Host
 			const std::vector<st_id> Ids = Store.Search("ir_config_parameter", {Term}, {});
 			if (Value.empty())
 			{
-				if (!Ids.empty())
-				{
-					Store.Remove("ir_config_parameter", Ids);
-				}
+				Store.Remove("ir_config_parameter", Ids);
 			}
 			else if (!Ids.empty())
 			{

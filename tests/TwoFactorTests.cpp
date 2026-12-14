@@ -189,6 +189,9 @@ static void TwoFactorTests()
 		Waiting = Ask(Nia, "/begin", {{"password", NiaPw}}).Body["secret"];
 		const auto Began = [&](int64_t Seconds)
 		{ PutTwoFactor(World.Nia, "waiting_since", FValue(FDatetimeValue{FDatetimeValue::Now().Micros - Seconds * 1000000})); };
+		const std::string Ended = TokenOf(LogIn("nia", NiaPw));
+		Core::Auth::Logout(Ended); // the login it would go on in is over
+		CHECK(Core::Auth::TwoFactor::Confirm(World.Nia, Ended, Shown(Waiting)).Result == Core::Auth::EResult::BeginAgain);
 		Began(Core::Auth::TwoFactor::SetUpSeconds + 1);
 		CHECK_EQ(CodeOf(Ask(Nia, "/confirm", {{"code", Shown(Waiting)}})), std::string("begin_again"));
 		Began(Core::Auth::TwoFactor::SetUpSeconds - 30);
@@ -379,7 +382,8 @@ static void TwoFactorTests()
 		FLoginWorld World;
 		const Server::FHeaders Sal = LogIn("sal", SalPw), Nia = LogIn("nia", NiaPw), Eva = LogIn("eva", EvaPw);
 		const FPhone Phone(Sal, SalPw);
-		CHECK_EQ(Ask(Nia, "/off", {{"password", NiaPw}, {"id", World.Sal}}).Status, 403);
+		const FRemote Another = Ask(Nia, "/off", {{"password", NiaPw}, {"id", World.Sal}});
+		CHECK(Another.Status == 403 && Has(Another.Error(), "switches another user's two-factor login off"));
 		CHECK_EQ(Ask(Nia, "/of", {{"id", World.Sal}}).Status, 403);
 		CHECK_EQ(CodeOf(Ask(Eva, "/off", {{"password", SalPw}, {"id", World.Sal}})), std::string("wrong_password")); // eva's own is wanted
 		CHECK_EQ(CodeOf(Ask(Sal, "/off", {{"password", "a guess"}})), std::string("wrong_password"));

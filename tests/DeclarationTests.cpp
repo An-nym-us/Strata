@@ -60,7 +60,8 @@ STRATA_STATIC_APP(AppTdecm, "tdecm", "1.0", "")
 {
 	App.Model("t.base_note").Abstract().Description("Note").Table("t_notes_of_all").Field("body", Char());
 	App.Model("t.noted").Abstract().Field("note_ids", One2many("t.base_note", "res_id").OwnTable());
-	App.Model("t.thing").Description("Thing").Field("name", Char().Tracking(false)).Field("size", Char().Tracking());
+	App.Model("t.remarked").Abstract().Field("remark", Char()); // has no such list: who takes it does not bring one
+	App.Model("t.thing").Inherit("t.remarked").Description("Thing").Field("name", Char().Tracking(false)).Field("size", Char().Tracking());
 	App.Model("t.gadget").Inherit("t.noted").Field("name", Char());
 	App.Model("t.middle").Abstract().Inherit("t.noted");
 	// Declared twice by one app; and followed ones that are worked out: kept, not kept, and not for everyone.
@@ -243,6 +244,7 @@ STRATA_STATIC_APP(AppTdraw, "tdraw", "1.0", "mail")
 	App.Model("t.period").Field("start", Char()).Field("start_date", Datetime().Compute(Nothing)).Field("date", Datetime()).Field("stop", Date()).Field("date_end", Datetime()).Method(Nothing, [](TCall<void()>&) {});
 	App.Model("t.day").Field("date", Date()).Field("stop", Datetime());
 	App.Model("t.span").Field("start_date", Date()).Field("end_date", Date());
+	App.Model("t.begun").Field("start_date", Date()); // begins, and nothing says when it ends
 	App.Model("t.measured")
 		.Field("name", Char())
 		.Field("count", Integer())
@@ -395,7 +397,10 @@ static void DeclarationTests()
 		CHECK_EQ(Arch("t.day", "calendar"), std::string(R"(<calendar date_start="date"/>)"));
 		CHECK_ERROR("has no gantt view", Arch("t.day", "gantt"));
 		CHECK_EQ(Arch("t.span", "gantt"), std::string(R"(<gantt date_start="start_date" date_stop="end_date"/>)"));
+		CHECK_EQ(Arch("t.begun", "calendar"), std::string(R"(<calendar date_start="start_date"/>)"));
+		CHECK_ERROR("has no gantt view", Arch("t.begun", "gantt"));
 		CHECK_ERROR("has no calendar view", Arch("t.talks", "calendar"));
+		CHECK_ERROR("has no kanban view", Arch("t.period", "kanban")); // a board is drawn by somebody, whatever dates there are
 		// Records with "active" that is no switch are not archived by it.
 		Base::Create(Env["t.active_word"], Env.Vals({{"name", "here"}}));
 		Base::Create(Env["t.active_made"], Env.Vals({{"name", "here"}}));
@@ -436,6 +441,7 @@ static void DeclarationTests()
 		CHECK(Has(Total("name=\"day\" type=\"row\" interval=\"age\""), "interval=\"age\""));
 		CHECK(Has(Total("name=\"count\" type=\"row\" interval=\"day\""), "interval=\"day\""));
 		CHECK(Has(Total("name=\"count\" type=\"sum\""), "it is \"measure\", \"row\" or \"col\""));
+		CHECK_EQ(Save("<list><field name=\"name\" type=\"measure\"/></list>"), std::string()); // only a chart and a pivot add up
 		const auto Time = [&](const std::string& Says)
 		{ return Save("<calendar " + Says + "/>"); };
 		for (const char* Good : {"date_start=\"at\" date_stop=\"until\" all_day=\"yes\" color=\"kind\"", "date_start=\"day\" color=\"count\" date_delay=\"count\"", "date_start=\"day\" color=\"currency_id\" date_delay=\"weight\"", "date_start=\"at\" progress=\"weight\"",
@@ -444,6 +450,7 @@ static void DeclarationTests()
 			CHECK_EQ(Time(Good), std::string());
 		}
 		CHECK(Has(Time("date_start=\"made_day\""), "is not a stored date"));
+		CHECK(Has(Time("date_start=\"name\""), "is not a stored date")); // the first field there is: it is there, and no date
 		CHECK(Has(Time("date_start=\"day\" date_delay=\"made\""), "is not a stored number"));
 		CHECK(Has(Time("date_start=\"day\" all_day=\"made_yes\""), "is not a stored yes or no"));
 		CHECK(Has(Time("date_start=\"day\" color=\"weight\""), "is not a whole number, a choice"));

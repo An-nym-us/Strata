@@ -13,10 +13,15 @@ static const TMethod<void()> MakeSamples{"_make_samples"};
 // An app that finds tasks by the one they stand below, whoever asks.
 static TMethod<void()> NotBelow{"_t_not_below"};
 static TMethod<FValue(int64_t, FValue)> SearchBelow{"_t_search_below"};
+static TMethod<FValue(int64_t, FValue)> SearchWithin{"_t_search_within"};
 STRATA_STATIC_APP(AppTbelow, "tbelow", "1.0", "project")
 {
 	App.Extend("project.task").Field("t_below", Integer().Compute(NotBelow).Search("_t_search_below")).Method(NotBelow, [](TCall<void()>&) {}).Method(SearchBelow, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue Top)
 	{ return Self.Env().Hold(FDomain{{"id", ST_CHILD_OF, Top.AsInt()}}); });
+	// Places, one within another, that only administrators may look at; a task says where it is, and is found by that.
+	App.Model("t.place").Field("name", Char()).Field("parent_id", Many2one("t.place"));
+	App.Extend("project.task").Field("t_place_id", Many2one("t.place")).Field("t_within", Integer().Compute(NotBelow).Search("_t_search_within")).Method(SearchWithin, [](TCall<FValue(int64_t, FValue)>& Self, int64_t, FValue Top)
+	{ return Self.Env().Hold(FDomain{{"t_place_id", ST_CHILD_OF, Top.AsInt()}}); });
 }
 
 struct FProjectWorld
@@ -114,6 +119,20 @@ static void AccessTests()
 			const Host::FEnvPtr Handle = Host::NewEnvAs(World.Ben);
 			const FEnv Env(Handle.get());
 			CHECK_EQ(Sorted(Base::Search(Env["project.task"], FDomain{{"t_below", ST_EQ, static_cast<int64_t>(Top)}}).Ids()), Sorted({World.BensTask, World.BensOwn}));
+			// Also of a tree nobody may look at but the app. Ben's own words get no answer from it.
+			int64_t House = 0;
+			AsSystem([&](FEnv& System)
+			{
+				const FRecordset Outer = Base::Create(System["t.place"], System.Vals({{"name", "house"}}));
+				const FRecordset Inner = Base::Create(System["t.place"], System.Vals({{"name", "room"}, {"parent_id", FValue::Ref(Outer.Id())}}));
+				Base::Write(System["project.task"].Browse({World.BensOwn}), System.Vals({{"t_place_id", FValue::Ref(Inner.Id())}}));
+				House = Outer.Id();
+				System.Commit();
+			});
+			const Host::FEnvPtr Later = Host::NewEnvAs(World.Ben);
+			const FEnv Now(Later.get());
+			CHECK_EQ(Base::Search(Now["project.task"], FDomain{{"t_within", ST_EQ, House}}).Ids(), std::vector<st_id>{World.BensOwn});
+			CHECK_ACCESS("t.place", Base::Search(Now["project.task"], FDomain{{"t_place_id", ST_CHILD_OF, FValue::Ref(House)}}));
 		}
 		CHECK_EQ(Finds(World.Ann, "id", ST_CHILD_OF, Top), Sorted({Top, Middle, World.BensTask})); // what is ben's own is not hers to see
 		AsSystem([&](FEnv& Env) {                                                                  // a hidden one in the middle: what is below it is not told to stand below the one above
@@ -136,7 +155,7 @@ static void AccessTests()
 		AsSystem([&](FEnv& SystemEnv)
 		{
 			const auto Archived = SystemEnv.WithContext({{"active_test", false}}); // the system user is archived
-			CHECK(SystemEnv["project.task"].Browse({FProjectWorld::Task(SystemEnv, "the system's", 0)}).Mapped("user_ids").IsEmpty());
+			CHECK(Base::Create(SystemEnv["project.task"], SystemEnv.Vals({{"name", "the system's"}})).Mapped("user_ids").IsEmpty());
 		});
 	});
 }

@@ -624,7 +624,7 @@ namespace Strata::Core
 						continue;
 					}
 					// write_uid is a link, but always to the user doing the work, who exists: no rule can refuse it.
-					bLater = bLater && (static_cast<int>(Slot) == Model->WriteUidSlot || IsCertain(Env, Field, Value)); // untested (never so; without "static_cast<int>(Slot) == Model->WriteUidSlot"): the change then goes out by itself, only slower
+					bLater = bLater && (static_cast<int>(Slot) == Model->WriteUidSlot || IsCertain(Env, Field, Value)); // untested (never so; without "static_cast<int>(Slot) == Model->WriteUidSlot"; without "IsCertain(Env, Field, Value)"): the change then goes out by itself, only slower
 					Later.emplace_back(Slot, &Value);
 				}
 				if (!bLater)

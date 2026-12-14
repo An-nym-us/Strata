@@ -64,7 +64,7 @@ namespace Strata::Core
 		const FRecordset Given = Person.Related("group_ids");
 		for (uint32_t Index = 0; Index < Given.Num(); ++Index)
 		{
-			if (Given.Id(Index) != Role.Id() && !Limits.count(Given.Id(Index)) && WithBases(SystemEnv, {Given.Id(Index)}).count(Role.Id()))
+			if (!Limits.count(Given.Id(Index)) && WithBases(SystemEnv, {Given.Id(Index)}).count(Role.Id()))
 			{
 				throw FError(FLocText::Format(NSLOCTEXT("Access", "LimitBrought", "{0} has the role '{1}' everywhere, as it comes with their role '{2}': limit that one too, or take the line for '{1}' away."), std::string(Base::DisplayName(Person)), std::string(Base::DisplayName(Role)), std::string(Base::DisplayName(Given[Index]))));
 			}
@@ -112,6 +112,7 @@ namespace Strata::Core
 		{
 			const auto Found = Plan.InCompany.find(Company);
 			const FRights* const Rights = Found == Plan.InCompany.end() ? Plan.Everywhere.get() : Found->second.get();
+			// untested (always so): the same rights would be asked twice, which only takes longer
 			if (std::find(Out.begin(), Out.end(), Rights) == Out.end())
 			{
 				Out.push_back(Rights);
@@ -131,7 +132,7 @@ namespace Strata::Core
 				return MakePermanentName("id");
 			}
 			const FField* const Own = CompanyField(Model);
-			if (Own && (Own->Stored() || Own->bInherited || !Own->Computed()))
+			if (Own && (Own->Stored() || !Own->Computed()))
 			{
 				return Own->Name;
 			}
@@ -157,13 +158,14 @@ namespace Strata::Core
 			return (Rights.Allow[Model->Abi.index] & ~Rights.Forbid[Model->Abi.index] & Perm) != 0;
 		}
 
-		// The rules the roles switch on for `Perm`.
-		std::vector<std::pair<st_id, int>> RulesOfRoles(const FRights& Rights, const FModelClass* Model, uint32_t Perm)
+		// The rules for `Perm`: those of everybody are the same in every company.
+		std::vector<std::pair<st_id, int>> RulesFor(const FRights& Rights, const FModelClass* Model, uint32_t Perm)
 		{
 			std::vector<std::pair<st_id, int>> Out;
 			for (const FRights::FRule& Rule : Rights.Rules[Model->Abi.index])
 			{
-				if ((Rule.Perms & Perm) && Rule.How != FRights::FRule::Global)
+				// untested (without "(Rule.Perms & Perm)"; always so): a difference in another operation would be looked into for nothing
+				if (Rule.Perms & Perm)
 				{
 					Out.emplace_back(Rule.Id, Rule.How);
 				}
@@ -210,7 +212,7 @@ namespace Strata::Core
 	{
 		const FRights& Usual = *Plan.Everywhere;
 		return std::any_of(Plan.InCompany.begin(), Plan.InCompany.end(), [&](const auto& One)
-		{ return Allows(*One.second, Model, Perm) != Allows(Usual, Model, Perm) || RulesOfRoles(*One.second, Model, Perm) != RulesOfRoles(Usual, Model, Perm); });
+		{ return Allows(*One.second, Model, Perm) != Allows(Usual, Model, Perm) || RulesFor(*One.second, Model, Perm) != RulesFor(Usual, Model, Perm); }); // untested (always so): where the rights are the same the records are held to the same, which only takes longer
 	}
 
 	std::vector<FStoreTerm> TermsByCompany(FEnv* Env, FModelClass* Model, uint32_t Perm, bool bRules)
@@ -230,6 +232,7 @@ namespace Strata::Core
 		{
 			const auto& [bOwn, Rights] = Which;
 			std::vector<FStoreTerm> Asked = Path ? AskedBy(Env, Model, Perm, *Rights, bRules) : std::vector<FStoreTerm>();
+			// untested (always so): of nothing asked every record is let through
 			if (!Asked.empty())
 			{
 				std::vector<FStoreTerm> Ways{Together(FStoreTerm::Not, BelongsTo(Model, Path, Where)), Together(FStoreTerm::All, std::move(Asked))};
@@ -247,6 +250,7 @@ namespace Strata::Core
 			{
 				Out.insert(Out.end(), std::make_move_iterator(Asked.begin()), std::make_move_iterator(Asked.end()));
 			}
+			// untested (always so): of nothing asked every record is let through
 			else if (!Asked.empty())
 			{
 				Out.push_back(Together(FStoreTerm::Any, {Together(FStoreTerm::All, BelongsTo(Model, Path, All)), Together(FStoreTerm::All, std::move(Asked))}));

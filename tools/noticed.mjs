@@ -6,6 +6,7 @@
 //   --tests                                  with --whole: also the tests that notice no break at all
 //   --open                                   only what no test noticed the last time, and what is new: while
 //                                            working through them (the check itself asks about every one)
+//   --list                                   only says what would be tried (with --open: what no test noticed so far), and builds nothing
 //   --keep <file>                            also writes what was found there, as JSON
 //
 // Every way to break those lines (tools/breaks.mjs) is built in at once, in a copy of the project
@@ -354,6 +355,10 @@ const keyOf = (one) => [one.file, one.what, one.text].join('|')
 const before = new Map(existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')) : [])
 const all = process.argv.includes('--open') ? chosen.filter((one) => !before.has(keyOf(one))) : chosen
 const excuse = (excused ? `, ${excused} set aside by a written reason` : '') + (onLinux ? `, ${onLinux} in code that is only built on Linux, not tried` : '')
+if (process.argv.includes('--list')) {
+  all.forEach((one) => console.log(`${one.file}:${one.line} ${one.what}: ${one.text.trim().slice(0, 170)}`))
+  process.exit(0)
+}
 if (!all.length) {
   say(`noticed: nothing to break in the changed lines${excuse}`)
   process.exit(0)
@@ -399,7 +404,9 @@ if (broken.length) {
 // others pass by (the tests written for it), in memory before PostgreSQL.
 // What is known is written down as it is found, so that a run that is stopped was not for nothing.
 const keepNotes = () => writeFileSync(last, JSON.stringify([...before]))
-const MOST = { memory: 5, postgres: 2 } // tests asked about one break by itself, besides those written with the change
+// How many tests are asked about one break by itself. Those written with the change come first, but not all of them:
+// after a big change that is most tests there are, and what is left is asked of every test anyway, many breaks at once.
+const MOST = { written: 8, memory: 5, postgres: 2 }
 const touched = whole ? new Set() : touchedTests(since)
 const byFile = Map.groupBy(breaks, (one) => one.file)
 // How much a test is about a stretch of code: what few other tests pass by counts for more than what all of them do.
@@ -413,8 +420,15 @@ const likely = (one, test) => {
   const near = (noticers.get(one.file) || []).filter((each) => each.name === test.name).map((each) => Math.abs(each.line - one.line))
   return Math.min(100, ...near) // farther away it says nothing
 }
+// Every five minutes it says where it stands and how many times a test was run: a hundred breaks that nothing notices can
+// take an hour, and a run that does far too much work has to show.
+let asks = 0
+let stand = () => ''
+const everyFive = setInterval(() => say(`  ${stand()}, ${asks} test runs, ${minutes()}`), 300_000)
+everyFive.unref()
 // One that ran out of time or died may only have met a busy computer: it is asked once more, with time to spare.
 const failsWith = async (test, some) => {
+  asks += 1
   const env = { ...base, ...test.store.env, STRATA_BREAK: some.map((one) => one.id).join(',') }
   const first = await runTest(program, test.at, [], env, test.ms * 8 + 15000)
   return (first.crashed ? await runTest(program, test.at, [], env, test.ms * 20 + 60000) : first).failed > 0
@@ -425,6 +439,7 @@ const noticedBy = (one, test) => {
   noticers.set(one.file, [...(noticers.get(one.file) || []), { line: one.line, name: test.name }])
 }
 let done = 0
+stand = () => `${done} of ${breaks.length} tried`
 await inParallel(
   breaks.map((one) => async () => {
     const all = tries.filter((test) => test.breaks.has(one.id))
@@ -433,7 +448,7 @@ await inParallel(
     const ranked = (whole && all.some((test) => !test.place) ? all.filter((test) => !test.place) : all).map((test) => ({ test, near: likely(one, test), worth: worth(around, test) })).sort((a, b) => a.near - b.near || a.test.place - b.test.place || b.worth - a.worth).map(({ test }) => test)
     const written = ranked.filter((test) => touched.has(test.name))
     const others = ranked.filter((test) => !touched.has(test.name))
-    const reached = [...written, ...others.filter((test) => !test.place).slice(0, MOST.memory), ...others.filter((test) => test.place).slice(0, MOST.postgres)]
+    const reached = [...written.slice(0, MOST.written), ...others.filter((test) => !test.place).slice(0, MOST.memory), ...others.filter((test) => test.place).slice(0, MOST.postgres)]
     one.reached = new Set(ranked.map((test) => test.name)).size
     one.noticed = []
     for (const test of reached) {
@@ -479,10 +494,19 @@ const layersOf = (some) => {
   }
   return layers
 }
+// What goes on from here was noticed by nobody in this run, whatever an earlier one wrote down.
+open(breaks).forEach((one) => before.delete(keyOf(one)))
+keepNotes()
+// The sweeps over every model take minutes on PostgreSQL, and looking for the one break in halves runs them again and again:
+// they are asked in memory only. At worst a break is said to be unnoticed that one of them would have noticed.
+const LONGEST = 60_000
+const sweeps = tries.filter((test) => test.place && test.ms > LONGEST)
+say(`  ${sweeps.length} tests of more than a minute on PostgreSQL are left out of that`)
 let asked = 0
+stand = () => `${asked} of ${tries.length} tests asked`
 await inParallel(
   // The quick ones first, so that little is left for the slow.
-  tries.filter((test) => !whole || !test.place).sort((a, b) => a.ms - b.ms).map((test) => async () => {
+  tries.filter((test) => (!whole || !test.place) && !sweeps.includes(test)).sort((a, b) => a.ms - b.ms).map((test) => async () => {
     for (const layer of layersOf(breaks.filter((one) => test.breaks.has(one.id)))) {
       await ask(test, layer)
     }
@@ -497,6 +521,7 @@ await inParallel(
 // Asked together, one break can still hide another (a step left out that leads to it): what is left is asked by
 // itself of the 25 quickest tests that pass by.
 const rest = open(breaks)
+stand = () => `${open(rest).length} of ${rest.length} still open`
 say(`  ${rest.length} are asked one by one, ${minutes()}`)
 await inParallel(
   rest.flatMap((one) => tries.filter((test) => test.breaks.has(one.id) && (!whole || !test.place)).sort((a, b) => a.ms - b.ms).slice(0, 25).map((test) => async () => {

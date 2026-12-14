@@ -115,9 +115,10 @@ namespace Strata::Server
 		int Port() const;
 		// Before Start(): also serve the web client's built pages (client/dist) at "/".
 		bool ServeClient(const std::string& Folder, std::string& ErrorText);
-		// Runs the scheduled jobs (ir.cron) that are due every so often, and once an
-		// hour clears out wizards' records. Stops with the server.
+		// Runs the scheduled jobs (ir.cron) that are due every so often, and the hourly work. Stops with the server.
 		void StartJobs(int EverySeconds = 60);
+		// Clears out wizards' records and looks for a newer certificate, now.
+		void DoHourlyWork();
 		void Wait();        // returns once the server has stopped
 		void Stop();        // stops it and waits until it has
 		void RequestStop(); // only asks it to stop: for a signal handler, while another thread is in Wait()

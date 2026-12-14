@@ -1,5 +1,5 @@
 // What a user may do and see, tried through every way in to a record.
-#include "Harness.h"
+#include "LoginWorld.h"
 
 using namespace Strata;
 
@@ -83,6 +83,61 @@ struct FSalesWorld
 
 static void EnforcementTests()
 {
+	Run("access: the database notes every change of what rights are worked out from, and of a user or a company only what counts", []
+	{
+		FLoginWorld World;
+		const auto Told = []
+		{
+			std::string Out;
+			AsSystem([&](FEnv& Env)
+			{ Out = Core::Owner(Env.Raw())->NotedNow(); });
+			return Out;
+		};
+		if (!OnPostgres())
+		{ // in memory there is nobody else to hear of
+			CHECK(Told().empty());
+			return;
+		}
+		std::string Last = Told();
+		const auto Noted = [&](const char* Model, st_id Id, const char* Field, const FValue& Value)
+		{
+			AsSystem([&](FEnv& Env)
+			{
+				Base::Write(Env[Model].Browse({Id}), Env.Vals({{Field, Value}}));
+				Env.Commit();
+			});
+			return std::exchange(Last, Told()) != Last;
+		};
+		st_id Role = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Role = Base::Create(Env["res.groups"], Env.Vals({{"name", "A role"}})).Id();
+			Env.Commit();
+		});
+		Last = Told();
+		CHECK(Noted("res.groups", Role, "name", "Another name")); // a role's table counts as a whole
+		AsSystem([](FEnv& Env)
+		{
+			Env.SetSetting("group_company_branches", true);
+			Env.Commit();
+		});
+		CHECK(std::exchange(Last, Told()) != Last);
+		CHECK(Noted("res.users", World.Nia, "active", false));
+		CHECK(Noted("res.users", World.Nia, "active", true));
+		CHECK(Noted("res.users", World.Nia, "group_ids", FValue::Ids({Role})));
+		CHECK(!Noted("res.users", World.Nia, "login", "nia-too"));
+		CHECK(!Noted("res.company", World.Company, "name", "Another name"));
+		CHECK(!Noted("res.partner", World.Partner, "name", "Another name"));
+		// Past the models, as a database program does it: a role given a number, which is no field of it, and a role built on another, which is a row in their links alone.
+		PutRaw("res_groups", Role, "id", Role);
+		CHECK(std::exchange(Last, Told()) != Last);
+		AsSystem([&](FEnv& Env)
+		{
+			Core::Owner(Env.Raw())->Store().RelAdd({"res_groups_implied_rel", "gid", "hid"}, Role, {Env.Ref("base.group_user").Id()});
+			Env.Commit();
+		});
+		CHECK(std::exchange(Last, Told()) != Last);
+	});
 
 	// Runs `Body` as that user, or as the system, in an environment of its own.
 	const auto As = [](st_id Uid, const std::function<void(FEnv&)>& Body)
@@ -220,6 +275,19 @@ static void EnforcementTests()
 	{
 		const FSalesWorld World = Build("hidden");
 		CHECK_EQ(Finds(World.Sal), Sorted({World.Own, World.Nobody})); // their own, and nobody's
+		// An order shows its customer's address also to whom may look at orders and not at contacts (as in Odoo).
+		st_id Clerk = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.partner"].Browse({World.Partner}), Env.Vals({{"email", "customer@example.com"}}));
+			Clerk = MakeUser(Env, "clerk", {MakeRole(Env, World, "Orders alone", {}, "allow", "perm_read")}, World.CompanyA, {World.CompanyA});
+			Env.Commit();
+		});
+		As(Clerk, [&](FEnv& Env)
+		{
+			CHECK_ACCESS("(res.partner)", Env["res.partner"].Browse({World.Partner}).Get("name"));
+			CHECK_EQ(Env["sale.order"].Browse({World.Own}).Get("partner_email").AsStr(), std::string_view("customer@example.com"));
+		});
 		CHECK_EQ(Finds(World.Sam), Sorted({World.Other, World.Nobody}));
 		CHECK_EQ(Finds(World.Lea), Sorted({World.Own, World.Other, World.Nobody})); // all of company A
 		CHECK_EQ(Finds(World.Max), Sorted({World.Own, World.Other, World.Nobody}));
@@ -592,6 +660,15 @@ static void EnforcementTests()
 		CHECK_ACCESS("(ir.cron)", Base::Search(Sal["ir.cron"], FDomain()));
 		As(World.Sam, [&](FEnv& Env)
 		{ CHECK_ACCESS("you may not read", Base::Search(Env["sale.order"], FDomain())); }); // an archived user may do nothing
+		// A record an open request has looked at is out of its reach as soon as it is out of its person's: it reads no more of it.
+		const FRecordset Own = Sal["sale.order"].Browse({World.Own});
+		CHECK_EQ(Own.Get("name").AsStr(), std::string_view("O-own"));
+		AsSystem([&](FEnv& Env)
+		{
+			Base::Write(Env["res.users"].Browse({World.Sal}), Env.Vals({{"company_id", FValue::Ref(World.CompanyB)}, {"company_ids", FValue::Ids({World.CompanyB})}}));
+			Env.Commit();
+		});
+		CHECK_ACCESS(OutOfReach, Own.Related("line_ids"));
 	});
 
 	Run("access: the database decides: rights changed there by anyone else count from the next request on, a role taken away, a right given, a user archived", [&]
@@ -629,6 +706,17 @@ static void EnforcementTests()
 		{ Other.Update(Users->Table, {World.Max}, {{"active", Core::FVal::OfInt(0)}}); });
 		As(World.Max, [&](FEnv& Env)
 		{ CHECK_ACCESS("you may not read", Base::Search(Env["sale.order"], FDomain())); });
+		// Also where it is the first thing asked in a piece of work: whom a record may be given to.
+		const std::vector<st_id> AllDocumentsRole{World.AllDocs};
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Order = Env["sale.order"].Browse({World.Own});
+			CHECK_EQ(Order.AllowedFor(World.Lea).Num(), 1u);
+			Env.Commit();
+			Elsewhere([&](Core::IStore& Other)
+			{ Other.RelRemove(Held, {World.Lea}, &AllDocumentsRole); });
+			CHECK(Order.AllowedFor(World.Lea).IsEmpty());
+		});
 	});
 
 	Run("access: sudo reads what the rules hide and carries into links and methods; stored values are worked out over everything; what goes with a record goes (B12, B13, B14)", [&]

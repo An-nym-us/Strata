@@ -82,12 +82,7 @@ namespace Strata::Core::Sheets
 		// A date or a moment as the number Excel keeps: days, and the time as a part of one.
 		std::optional<double> SerialOf(const FCell& Cell)
 		{
-			if (Cell.Kind == FCell::EKind::Date)
-			{
-				FDateValue Day;
-				return FDateValue::Parse(Cell.Text, Day) && Day.Days > Epoch ? std::optional<double>(static_cast<double>(Day.Days - Epoch)) : std::nullopt;
-			}
-			FDatetimeValue At;
+			FDatetimeValue At; // of a date alone its midnight, which is a whole number of days
 			return FDatetimeValue::Parse(Cell.Text, At) && At.Micros > Epoch * DayMicros ? std::optional<double>(static_cast<double>(At.Micros - Epoch * DayMicros) / static_cast<double>(DayMicros)) : std::nullopt;
 		}
 

@@ -64,6 +64,7 @@ namespace Strata::Core::Auth::TwoFactor
 	// The same from the console, for who has neither phone nor codes and nobody to ask. False when it was not on.
 	bool TurnOffAtConsole(std::string_view Login);
 
-	// For tests: the seconds since 1970 that codes are counted by.
+	// The seconds since 1970 that codes, and the questions passkeys answer, are counted by. For tests: whose clock that is.
+	int64_t NowSeconds();
 	void SetClock(std::function<int64_t()> Seconds);
 } // namespace Strata::Core::Auth::TwoFactor

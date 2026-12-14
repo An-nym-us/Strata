@@ -316,6 +316,7 @@ namespace Strata::Server::Session
 				case Auth::EResult::Ok:
 					break;
 			}
+			// untested (without "Made.Who.bMustChange"): no other password is as short
 			if (Made.Who.bMustChange && TextOf(Asked.Given, "password").size() < Auth::MinPassword && !IsFromHere(Asked.In))
 			{ // the password a new database begins with, which everybody knows: no other could be so short
 				Auth::Logout(Made.Token);

@@ -424,7 +424,7 @@ namespace Strata::Core
 				FCache* Cache = CacheOf(Record.cache);
 				FModelClass* Model = Cache->ModelClass;
 				const int Slot = Model->Find(FieldName);
-				if (Record.n != 1 || Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Model->Fields[static_cast<size_t>(Slot)].Stored() || Model->Fields[static_cast<size_t>(Slot)].bInherited ||
+				if (Record.n != 1 || Slot < 0 || Model->Fields[static_cast<size_t>(Slot)].Type != ST_F_INT || !Model->Fields[static_cast<size_t>(Slot)].Stored() ||
 				    Model->Fields[static_cast<size_t>(Slot)].Computed())
 				{
 					throw FError("increment takes one record and a stored whole-number field of its model");
@@ -870,16 +870,12 @@ namespace Strata::Core
 				}
 				FCache* const Cache = CacheOf(Records.cache);
 				RequireRight(Env, Cache->ModelClass, Perm);
-				std::vector<st_id> Saved;
+				std::vector<st_id> Ids;
 				for (uint32_t Index = 0; Index < Records.n; ++Index)
 				{
-					const st_id Id = Records.cache->ids[Records.rows[Index]];
-					if (Id > 0) // a record not saved yet has no rule to meet
-					{
-						Saved.push_back(Id);
-					}
+					Ids.push_back(Records.cache->ids[Records.rows[Index]]);
 				}
-				RequireRows(Env, Cache->ModelClass, Perm, Saved);
+				RequireRows(Env, Cache->ModelClass, Perm, Ids);
 				return 1;
 			}
 			catch (const std::exception& Exception)

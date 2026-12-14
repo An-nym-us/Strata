@@ -1,10 +1,25 @@
 // Passwords, tokens and base64 held to values worked out elsewhere.
 #include "Harness.h"
 
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
+
 using namespace Strata;
 
 // Passwords and tokens: OpenSSL's algorithms held to values worked out elsewhere
 // (RFC 9106's own test vector; Python's hashlib for Odoo's format).
+static std::string PublicPart(EVP_PKEY* Key)
+{
+	unsigned char* Bytes = nullptr;
+	const int Length = i2d_PUBKEY(Key, &Bytes);
+	const std::string Out(reinterpret_cast<const char*>(Bytes), static_cast<size_t>(Length));
+	OPENSSL_free(Bytes);
+	EVP_PKEY_free(Key);
+	return Out;
+}
+
 static void CryptoTests()
 {
 	using namespace Strata::Core;
@@ -13,6 +28,17 @@ static void CryptoTests()
 		std::string ErrorText;
 		CHECK(Crypto::SelfTest(ErrorText) && ErrorText.empty());
 		CHECK_EQ(Crypto::Sha256Hex("strata"), std::string("82ba7e1f6f4171d3648bb4f785ca31992efe32df6e024acb5bccd297feb2f263"));
+	});
+	Run("passwords: signing keys are taken of three kinds alone, and what is refused leaves no word behind for the next one", []
+	{
+		const std::string Curve = PublicPart(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"));
+		CHECK(Crypto::IsSigningKey(Curve) && Crypto::IsSigningKey(PublicPart(EVP_PKEY_Q_keygen(nullptr, nullptr, "ED25519"))) && Crypto::IsSigningKey(PublicPart(EVP_RSA_gen(2048))));
+		CHECK(!Crypto::IsSigningKey(PublicPart(EVP_PKEY_Q_keygen(nullptr, nullptr, "RSA-PSS"))) && !Crypto::IsSigningKey(PublicPart(EVP_PKEY_Q_keygen(nullptr, nullptr, "X25519"))));
+		ERR_clear_error();
+		CHECK(!Crypto::IsSigningKey("no key") && ERR_peek_error() == 0);
+		CHECK(!Crypto::IsSignedBy("no key", "text", "signature") && ERR_peek_error() == 0);
+		CHECK(!Crypto::IsSignedBy(Curve, "text", "no signature") && ERR_peek_error() == 0);
+		CHECK(!Crypto::IsSignedBy(PublicPart(EVP_RSA_gen(2048)), "text", std::string(256, 'x')) && ERR_peek_error() == 0);
 	});
 	Run("startup: an OpenSSL of more than a year ago is warned about", []
 	{

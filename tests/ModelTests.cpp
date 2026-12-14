@@ -319,6 +319,20 @@ STRATA_STATIC_APP(AppTbadrule, "tbadrule", "1.0", "")
 {
 	App.Model("t.badrule").Field("name", Char()).Unique("nope_uniq", {"nope"}, "never");
 }
+// Checks that look further than the record itself, or at what is not kept with it.
+STRATA_STATIC_APP(AppTbadcheck, "tbadcheck", "1.0", "")
+{
+	App.Model("t.badcheck").Field("name", Char()).Field("parent_id", Many2one("t.badcheck")).Check("far", FDomain{{"parent_id.name", ST_EQ, "x"}}, "never");
+}
+STRATA_STATIC_APP(AppTbadkept, "tbadkept", "1.0", "")
+{
+	App.Model("t.badkept").Field("name", Char()).Field("parent_id", Many2one("t.badkept")).Field("far", Related("parent_id.name")).Check("kept", FDomain{{"far", ST_EQ, "x"}}, "never");
+}
+// Another app says a rule of t.task anew, and adds one without words.
+STRATA_STATIC_APP(AppTtypesmore, "ttypesmore", "1.0", "ttypes")
+{
+	App.Extend("t.task").Check("priority_range", FDomain{{"priority", ST_LE, 20}}, "The priority goes up to 20").Check("wordless", FDomain{{"priority", ST_NE, 13}}, "");
+}
 STRATA_STATIC_APP(AppTbaddefault, "tbaddefault", "1.0", "")
 {
 	App.Model("t.baddefault").Field("name", Char().DefaultFrom("_default_nowhere"));
@@ -1185,6 +1199,36 @@ static void FieldTests()
 		REFUSED("/api/models/t.task/write", ("{\"ids\": [" + std::to_string(Rule.Id()) + "], \"values\": {\"priority\": 99}}").c_str(), 422, "The priority goes from 0 to 10");
 		std::string Why;
 		CHECK(!Install({"tbadrule"}, &Why) && Has(Why, "rule 'nope_uniq' of model 't.badrule' names the field 'nope', which the model does not have"));
+		CHECK(!Install({"tbadcheck"}, &Why) && Has(Why, "rule 'far' of model 't.badcheck' can only look at the record's own fields"));
+		CHECK(!Install({"tbadkept"}, &Why) && Has(Why, "rule 'kept' of model 't.badkept' names the field 'far', which is not stored with the record"));
+	});
+
+	Run("rules: one that a later app declares by the same name takes the place of the earlier one", [&]
+	{
+		Begin({"ttypes", "ttypesmore"});
+		auto Handle = Host::NewEnv();
+		FEnv Env(Handle.get());
+		FTTask Tasks = Cast<FTTask>(Env["t.task"]);
+		CHECK_EQ(Tasks.Create({{"name", "High"}, {"priority", 11}}).Priority.Get(), 11);
+		CHECK_ERROR("The priority goes up to 20", Env.Atomic([&]
+		{ Tasks.Create({{"name", "Higher"}, {"priority", 21}}); }));
+		// Each app's words are its own to translate; a rule that says nothing gives a translator nothing.
+		const auto Words = [](const char* App)
+		{
+			FStrings Out;
+			for (const Host::FTextInfo& Text : Host::ModelTexts(App))
+			{
+				if (Text.Key.starts_with("rule."))
+				{
+					Out.push_back(Text.Key + ": " + Text.Source);
+				}
+			}
+			return Out;
+		};
+		CHECK_EQ(Words("ttypesmore"), FStrings{"rule.priority_range: The priority goes up to 20"});
+		const FStrings First = Words("ttypes");
+		CHECK(std::find(First.begin(), First.end(), "rule.priority_range: The priority goes from 0 to 10") != First.end());
+		CHECK(std::find(First.begin(), First.end(), "rule.priority_range: The priority goes up to 20") == First.end());
 	});
 
 	Run("remote: dates, bytes and JSON documents travel as JSON has them", [&]
@@ -1268,7 +1312,7 @@ static void FieldTests()
 	});
 }
 
-static const FArea GArea("models", {&AppTbadinverse, &AppTbadcurrency, &AppTbadlist, &AppTtypes, &AppTbadtypes, &AppTdoc, &AppTbadrule, &AppTbaddefault}, []
+static const FArea GArea("models", {&AppTbadinverse, &AppTbadcurrency, &AppTbadlist, &AppTtypes, &AppTbadtypes, &AppTdoc, &AppTbadrule, &AppTbadcheck, &AppTbadkept, &AppTtypesmore, &AppTbaddefault}, []
 {
 	ModelTests();
 	FieldTests();

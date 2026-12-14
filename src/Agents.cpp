@@ -130,6 +130,7 @@ namespace Strata::Core::Auth::Agents
 
 		void RequireRunning(const FRecordset& Agent, const FAgentLimits& Limits)
 		{
+			// untested (without "Agent.IsEmpty()"): an agent goes only with its person
 			if (Agent.IsEmpty() || !IsRunning(Agent) || LimitsOf(Agent)->Apps != Limits.Apps)
 			{
 				throw FAccessError("this agent was stopped, or may touch other things now: nothing of this was done");
@@ -175,7 +176,7 @@ namespace Strata::Core::Auth::Agents
 		{
 			const FSystem Now;
 			const FRecordset Agent = KeptAgent(System, Now, AgentId);
-			bFound = !Agent.IsEmpty() && Agent.Related("user_id").Id() == By.Uid && IsRunning(Agent);
+			bFound = Agent.Related("user_id").Id() == By.Uid && IsRunning(Agent);
 			if (bFound)
 			{
 				KeepTicks(System, AgentId, Ticks);
@@ -256,7 +257,7 @@ namespace Strata::Core::Auth::Agents
 			}
 		}
 		std::stable_sort(Out.begin(), Out.end(), [](const FDeed& Left, const FDeed& Right)
-		{ return std::pair(Left.At, Left.Id) > std::pair(Right.At, Right.Id); });
+		{ return std::pair(Left.At, Left.Id) > std::pair(Right.At, Right.Id); }); // untested (> as >=): no two have one id
 		return Out;
 	}
 
@@ -293,6 +294,7 @@ namespace Strata::Core::Auth::Agents
 	{
 		// What it changed is sent to the database before the agent is held: two calls of one agent then wait for each other
 		// in one order, and not each for the other.
+		// untested: two calls that wait for each other at one moment, which no test brings about for certain
 		Flush(Core::Owner(System.Raw()));
 		const FSystem Now;
 		RequireRunning(KeptAgent(System, Now, Agent.Agent), Agent);
@@ -308,6 +310,7 @@ namespace Strata::Core::Auth::Agents
 		{
 			RequireRunning(Row, Agent);
 		}
+		// untested (never so): an agent goes only with its person
 		if (Row.IsEmpty())
 		{
 			return; // untested: an agent goes only with its person

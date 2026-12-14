@@ -593,7 +593,8 @@ namespace Strata::Core
 						What = "CHECK (" + (Sql.empty() ? std::string("TRUE") : Sql) + ")";
 					}
 					const auto Was = Have.find(Rule.Name);
-					if (Was != Have.end() && Was->second == Ours + What) // untested (never so): the same rule is then made again
+					const std::string Said = Was == Have.end() ? std::string() : Was->second;
+					if (Said == Ours + What)
 					{
 						continue;
 					}
@@ -833,7 +834,8 @@ namespace Strata::Core
 					for (const auto& [OtherTable, Others] : HeldAt)
 					{
 						const auto Linked = Value.Type == ST_REF ? Others.find(Value.IntValue) : Others.end();
-						if (Linked != Others.end() && Linked->second.first > At->second.first)
+						const size_t LinkedGroup = Linked == Others.end() ? 0 : Linked->second.first;
+						if (LinkedGroup > At->second.first) // untested (always so; > as >=): the rows are then sent and changed in the database, which is only slower
 						{
 							return false;
 						}
@@ -974,7 +976,7 @@ namespace Strata::Core
 				}
 				Wire::Put(Data, int16_t(-1)); // untested: PostgreSQL takes the end of the data for the end as well
 				const FQueryResult Ready(PQexec(ServerConnection, ("COPY " + QuotedName(Group.Table) + " (" + NamesOf(Group) + ") FROM STDIN (FORMAT binary)").c_str()));
-				if (PQresultStatus(Ready.get()) != PGRES_COPY_IN) // untested (never so): the next step fails then, with other words
+				if (PQresultStatus(Ready.get()) != PGRES_COPY_IN)
 				{
 					Check(Ready, "inserting records");
 				}

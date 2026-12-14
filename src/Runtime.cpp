@@ -930,8 +930,8 @@ namespace Strata::Core
 	// The app a library holds, as its file is named, for one that cannot be read: "sale-1.3" is sale.
 	static std::string AppOfFile(const std::string& File)
 	{
-		const size_t Cut = File.rfind('-');
-		const bool bVersion = Cut != std::string::npos && Cut + 1 < File.size() && File.find_first_not_of("0123456789.", Cut + 1) == std::string::npos;
+		const size_t Cut = File.rfind('-'); // npos without one: the whole name is taken then, whatever is in it
+		const bool bVersion = Cut + 1 < File.size() && File.find_first_not_of("0123456789.", Cut + 1) == std::string::npos;
 		return bVersion ? File.substr(0, Cut) : File;
 	}
 

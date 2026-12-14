@@ -195,6 +195,20 @@ FStrings StoredIndexes(const std::string& Storage, const std::string& Table)
 	return AskOfTable(Storage, Table, "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname");
 }
 
+// Runs a statement in storage written the way FreshSchema writes it, as somebody with a database program would.
+void RunByHand([[maybe_unused]] const std::string& Storage, [[maybe_unused]] const std::string& Statement)
+{
+#ifdef STRATA_HAVE_POSTGRES
+	const size_t From = Storage.find('[') + 1;
+	const std::string Schema = Storage.substr(From, Storage.find(']') - From);
+	PGconn* Connection = PQconnectdb(GPostgres.c_str());
+	PGresult* Done = PQexec(Connection, ("SET search_path TO \"" + Schema + "\"; " + Statement).c_str());
+	CHECK(PQresultStatus(Done) == PGRES_COMMAND_OK);
+	PQclear(Done);
+	PQfinish(Connection);
+#endif
+}
+
 int main(int argc, char** argv)
 {
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it

@@ -1,6 +1,9 @@
 // Logins, sessions, passwords and API keys: who gets in, what ends a session, what slows a guesser.
 #include "AuthParts.h"
 #include "LoginWorld.h"
+
+#include <Passkeys.h>
+
 #include "TwoFactor.h"
 
 using namespace Strata;
@@ -300,6 +303,27 @@ static void LoginTests()
 		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() > 0.5); // a second from when the guess before it began
 	});
 
+	Run("logins: a password that could not be checked is no refusal: nobody gets in, the log says why, and the next try works", [&]
+	{
+		FLoginWorld World;
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		std::ostringstream Log;
+		std::streambuf* const Usual = std::cerr.rdbuf(Log.rdbuf());
+		Core::Crypto::InjectFault(Core::Crypto::EFault::NoArgon2id); // as when the computer has no memory left for the hash
+		const Server::FReply Failed = In("eva", EvaPw);
+		Core::Crypto::InjectFault(Core::Crypto::EFault::None); // before any CHECK, so that a failure here reaches nothing else
+		std::cerr.rdbuf(Usual);
+		CHECK_EQ(Failed.Status, 500);
+		CHECK_EQ(CookieSet(Failed, "session_id"), std::string());
+		CHECK(!Has(Failed.Body, "password functions") && !Has(Failed.Body, "Argon2id"));
+		CHECK(Has(Log.str(), "the password functions failed: "));
+		CHECK_EQ(AskAs(Sal, "GET", "/api").Status, 200);
+		CHECK(World.Waits.empty());
+		CHECK_EQ(In("eva", EvaPw).Status, 200);
+		CHECK(World.Waits == (std::vector<double>{1})); // it counted as a wrong one: not a way to guess for nothing
+		CHECK_EQ(In("eva", EvaPw).Status, 200);
+		CHECK_EQ(World.Waits.size(), 1u); // and it is over: nobody waits behind it any more
+	});
 	Run("logins: guesses at other logins, however many, make room for none whose quarter of an hour still runs", [&]
 	{
 		FLoginWorld World;
@@ -567,16 +591,16 @@ static void LoginTests()
 		std::mutex Mutex;
 		std::condition_variable Go;
 		bool bOpen = false;
-		std::atomic<int> Sleeping{0};
+		std::atomic<int> Sleeping{0}, Passes{0};
 		int Expected = 0;
 		Core::Auth::SetClock([]
 		{ return 5000.0; },
 		                     [&](double)
 		{
 			std::unique_lock Lock(Mutex);
-			++Sleeping;
+			const bool bFirst = ++Sleeping == 1;
 			Go.wait(Lock, [&]
-			{ return bOpen; });
+			{ return bOpen || (bFirst && Passes > 0); });
 		});
 		CHECK_EQ(MakeKey(), 422); // from here on they wait
 		CHECK_EQ(GuessAs(Nia), 422);
@@ -601,6 +625,25 @@ static void LoginTests()
 			CHECK_EQ(GuessAtLogin(), 503); // at the login of a browser of theirs as well
 			CHECK_EQ(AskAs(Eva, "POST", "/api/session/password", FJsonDoc{{"old", EvaPw}, {"new", "another good one"}}).Status, 503);
 			CHECK_EQ(AskAs(Eva, "POST", "/api/session/password/give", FJsonDoc{{"id", World.Sal}, {"new", "something long"}, {"password", EvaPw}}).Status, 503);
+			// One of the two is through: there is room for one, and for no more.
+			{
+				std::lock_guard Lock(Mutex);
+				Passes = 1;
+			}
+			Go.notify_all();
+			Threads[0].join();
+			Threads.erase(Threads.begin());
+			std::atomic<int> Answered = 0;
+			for (int Nth = 0; Nth < 2; ++Nth)
+			{
+				Threads.emplace_back([&]
+				{ Answered += GuessAs(Eva) == 503; });
+			}
+			for (int Tries = 0; Tries < 4000 && Answered < 1 && Sleeping < Expected + 2; ++Tries)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			CHECK_EQ(Answered.load(), 1);
 		}
 		{
 			std::lock_guard Lock(Mutex);
@@ -805,6 +848,12 @@ static void LoginTests()
 			const FRemote Nowhere = Of(Eva, {{"id", Id}});
 			CHECK(Nowhere.Status == 200 && Nowhere.Body == FJsonDoc::array());
 		}
+		// A new password makes it another login, which is where the one before was.
+		Server::FHeaders Changing = Fresh;
+		Changing.insert(Changing.end(), {{"User-Agent", "Firefox/145.0"}, {Server::RemoteAddress, "10.0.0.7"}});
+		CHECK_EQ(Server::Handle("POST", "/api/session/password", FJsonDoc{{"old", NiaPw}, {"new", "another of nia's"}}.dump(), Changing).Status, 200);
+		CHECK_EQ(Core::Auth::OpenLogins(World.Nia, "")[0].Address, std::string("10.0.0.7"));
+		CHECK(Has(AskAs(Eva, "GET", "/api/session/nothing").Error(), "there are: agents, agents/change, "));
 	});
 
 	Run("logins: one under way when the password changes does not outlive it", [&]
@@ -910,6 +959,9 @@ static void LoginTests()
 		// A password somebody was given works from anywhere, also before they chose their own.
 		CHECK(Core::Auth::GivePassword({World.Eva, TokenOf(LogIn("eva", EvaPw))}, EvaPw, World.Nia, "given to nia").Result == Core::Auth::EResult::Ok);
 		CHECK_EQ(In("nia", "given to nia", {{"Remote-Address", "10.0.0.1"}}).Status, 200);
+		const std::string Shortest(Core::Auth::MinPassword, 'q'); // as short as one may be
+		CHECK(Core::Auth::GivePassword({World.Eva, TokenOf(LogIn("eva", EvaPw))}, EvaPw, World.Nia, Shortest).Result == Core::Auth::EResult::Ok);
+		CHECK_EQ(In("nia", Shortest.c_str(), {{"Remote-Address", "10.0.0.1"}}).Status, 200);
 		const Server::FHeaders Root = With(CookieSet(From("::1", "admin"), "session_id"));
 		CHECK_EQ(Server::Handle("POST", "/api/session/password", FJsonDoc{{"new", AdminPw}}.dump(), Root).Status, 200);
 		CHECK_EQ(From("192.168.1.20", AdminPw).Status, 200);
@@ -970,6 +1022,44 @@ static void LoginTests()
 		CHECK(!LogIn("nia", "given again").empty());
 	});
 
+	Run("logins: a password that was changed while it was being checked is the old one, whatever it was given for", [&]
+	{
+		FLoginWorld World;
+		// `Try` is under way, its password found right, when the user's password becomes another and their logins end.
+		const auto Late = [&](const std::function<void()>& Try)
+		{
+			Core::Auth::PasswordChecks();
+			std::thread Trying;
+			AsSystem([&](FEnv& Env)
+			{
+				Core::Auth::LockUser(Env, World.Sal);
+				Trying = std::thread(Try);
+				std::this_thread::sleep_for(std::chrono::milliseconds(700)); // a check takes a tenth of that
+				Base::Write(Env["res.users"].Browse({World.Sal}), Env.Vals({{"password", "another horse"}}));
+				Base::Unlink(Base::Search(Env["res.users.session"], FDomain{{"user_id", ST_EQ, FValue::Ref(World.Sal)}}));
+				Env.Commit();
+			});
+			Trying.join();
+			CHECK(Core::Auth::PasswordChecks() > 0);
+			CHECK(LogIn("sal", SalPw).empty() && !LogIn("sal", "another horse").empty());
+			std::string Why;
+			CHECK(Core::Auth::SetPassword("sal", SalPw, Why));
+		};
+		Late([]
+		{
+			const Server::FReply Reply = In("sal", SalPw);
+			CHECK(Reply.Status == 401 && Reply.Header("Set-Cookie").empty());
+		});
+		const std::string Token = TokenOf(LogIn("sal", SalPw));
+		Late([&]
+		{ CHECK(Core::Auth::ChangePassword({World.Sal, Token}, SalPw, "a third horse").Result == Core::Auth::EResult::Wrong); });
+		// One who was to choose a password is told so too, and chooses none.
+		CHECK(Core::Auth::GivePassword({World.Eva, TokenOf(LogIn("eva", EvaPw))}, EvaPw, World.Sal, "given by eva").Result == Core::Auth::EResult::Ok);
+		const std::string First = TokenOf(LogIn("sal", "given by eva"));
+		Late([&]
+		{ CHECK(Core::Auth::ChooseFirstPassword(World.Sal, First, "chosen too late").Result == Core::Auth::EResult::Refused); });
+	});
+
 	Run("logins: ending one waits for what is being done with its user, and two who manage users do not wait for each other", [&]
 	{
 		FLoginWorld World;
@@ -995,6 +1085,20 @@ static void LoginTests()
 		{ Core::Auth::Logout(Token); });
 		Waits([](const std::string& Token)
 		{ Core::Auth::NoteWhere(Token, "Firefox/1", "10.0.0.7"); });
+		Waits([](const std::string&)
+		{ CHECK(!Core::Auth::TwoFactor::TurnOffAtConsole("sal")); });
+		Waits([](const std::string&)
+		{ CHECK(!LogIn("sal", SalPw).empty()); });
+		// Somebody's passkey is taken away by whoever manages users: both are kept, the one of the lower number first.
+		st_id Passkey = 0;
+		AsSystem([&](FEnv& Env)
+		{
+			Passkey = Base::Create(Env["res.users.passkey"], Env.Vals({{"user_id", FValue::Ref(World.Sal)}, {"name", "phone"}, {"credential_id", "x"}, {"public_key", "y"}, {"host", "localhost"}})).Id();
+			Env.Commit();
+		});
+		const std::string Manager = TokenOf(LogIn("admin", AdminPw));
+		Waits([&](const std::string&)
+		{ CHECK(Core::Auth::Passkeys::Remove({2, Manager, true}, AdminPw, Passkey) == Core::Auth::EResult::Ok); });
 		Waits([&](const std::string& Token)
 		{ Core::Auth::EndOtherLogins(World.Sal, Token); });
 		Waits([&](const std::string& Token)

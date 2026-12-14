@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
@@ -31,6 +32,12 @@ namespace Strata::Server
 	using namespace Strata::Core;
 
 	using FJson = nlohmann::ordered_json; // keeps fields in the order they were declared
+
+	// How long a body that is not large may take to arrive. Only the tests give another time.
+	inline std::chrono::milliseconds GSmallBodyTime{20000};
+
+	// How many seconds FServer::StartJobs lets pass between two rounds of the hourly work. Only the tests give another number.
+	inline int64_t GHourlyWorkAfter = 3600;
 
 	struct FProblem
 	{ // a request that cannot be carried out, and the status to answer with

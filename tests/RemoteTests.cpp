@@ -3,8 +3,11 @@
 #include "LoginWorld.h"
 
 #include <Certificate.h>
+#include <ServerParts.h>
 
+#include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 using namespace Strata;
 
@@ -79,6 +82,11 @@ STRATA_STATIC_APP(AppTremote, "tremote", "1.0", "")
 		throw FUserError("it cannot be done now");
 	}).Method(RemoteKeys::Break, [](TCall<bool()>&) -> bool
 	{ throw std::out_of_range("vector subscript out of range"); });
+}
+// A wizard, whose records are not kept for good.
+STRATA_STATIC_APP(AppTstep, "tstep", "1.0", "")
+{
+	App.Model("t.step").Transient().Field("name", Char());
 }
 
 static void RemoteTests()
@@ -591,6 +599,155 @@ static void RemoteTests()
 	});
 }
 
+// Sends exactly these pieces to a server on this computer, some time between them, and then either leaves or reads what is
+// answered: for requests no client would make.
+static std::string SentAsWritten(int Port, const std::vector<std::string>& Pieces, std::chrono::milliseconds Between = {}, bool bLeaves = false)
+{
+	BIO* const Connection = BIO_new_connect(("127.0.0.1:" + std::to_string(Port)).c_str());
+	CHECK_EQ(BIO_do_connect(Connection), 1L);
+	for (const std::string& Piece : Pieces)
+	{
+		BIO_write(Connection, Piece.data(), static_cast<int>(Piece.size()));
+		std::this_thread::sleep_for(Between);
+	}
+	std::string Out;
+	char Part[4096];
+	for (int Size = 1; !bLeaves && Size > 0;)
+	{
+		Size = BIO_read(Connection, Part, sizeof(Part));
+		Out.append(Part, Size > 0 ? static_cast<size_t>(Size) : 0);
+	}
+	BIO_free_all(Connection);
+	return Out;
+}
+
+static void UnusualRequestTests()
+{
+	Run("remote: a request that is badly written, comes too slowly or only in part is not carried out", []
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		Server::FServer Server;
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
+		const int Port = Server.Port();
+		CHECK(!Server.Start("127.0.0.1", 0, ErrorText) && Server.Port() == Port); // it is running
+		// The server is asked for by a name that is this computer's, written the way addresses are.
+		const auto Under = [&](const char* Name)
+		{ return Server::Request("127.0.0.1", Port, "GET", "/api/session", "", {{"Host", Name}}).Status; };
+		for (const char* Own : {"localhost", "LOCALHOST:8711", "127.0.0.1:1", "[::1]", "[::1]:8711"})
+		{
+			CHECK_EQ(Under(Own), 401);
+		}
+		for (const char* Other : {"[::1", "[::1]8711", "localhost:", "localhost:abc", "localhost:123456", "localhost:80:80"})
+		{
+			CHECK_EQ(Under(Other), 403);
+		}
+		const Server::FReply Plain = Server::Request("127.0.0.1", Port, "GET", "/api/session");
+		CHECK(Plain.Header("Access-Control-Allow-Origin").empty() && Plain.Header("Vary").empty()); // no page asked
+		CHECK(Has(Server::Request("127.0.0.1", Port, "GET", "/api/session", "", {{"Transfer-Encoding", "chunked"}}).Body, "only a POST request has a body"));
+		// What nothing answers is told in the same words as everything else.
+		const std::string Nothing = SentAsWritten(Port, {"DELETE /api HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"});
+		CHECK(Has(Nothing, " 404 ") && Has(Nothing, "the interface is under /api"));
+
+		std::string Head = "POST /api/models/res.partner/create HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n";
+		for (const auto& [Name, Value] : LogIn("sal", SalPw))
+		{
+			Head += Name + ": " + Value + "\r\n";
+		}
+		const auto Made = [&](const char* Name, size_t Length)
+		{
+			const std::string Body = FJsonDoc{{"values", {{"name", Name}}}}.dump();
+			return std::vector<std::string>{Head + "Content-Length: " + std::to_string(Length ? Length : Body.size()) + "\r\n\r\n" + Body.substr(0, 5), Body.substr(5)};
+		};
+		const auto Contacts = [](const char* Name)
+		{
+			int64_t Out = 0;
+			AsSystem([&](FEnv& Env)
+			{ Out = Base::SearchCount(Env["res.partner"], FDomain{{"name", ST_EQ, Name}}); });
+			return Out;
+		};
+		CHECK(Has(SentAsWritten(Port, Made("In two pieces", 0)), " 200 ") && Contacts("In two pieces") == 1);
+		// What arrived reads well, but there was to be more: the one who sent it is gone.
+		SentAsWritten(Port, Made("Cut off", 100), {}, true);
+		// One who stays and sends no more (the server waits five seconds for the next piece): that is unfinished, not slow.
+		const std::string Unfinished = SentAsWritten(Port, Made("Unfinished", 100));
+		CHECK(Has(Unfinished, " 400 ") && !Has(Unfinished, "took too long to arrive"));
+		CHECK_EQ(Contacts("Unfinished"), int64_t(0));
+		// Longer than it may take.
+		Server::GSmallBodyTime = std::chrono::milliseconds(100);
+		const std::string Late = SentAsWritten(Port, Made("Too slow", 0), std::chrono::milliseconds(400));
+		CHECK(Has(Late, " 408 ") && Has(Late, "took too long to arrive"));
+		Server.Stop();
+		CHECK_EQ(Contacts("Cut off"), int64_t(0));
+		CHECK_EQ(Contacts("Too slow"), int64_t(0));
+	});
+
+	Run("remote: the server runs the jobs that are due, and once an hour clears away what wizards left and looks for a newer certificate", []
+	{
+		const FLoginWorld World(true, {"sale", "tstep"});
+		std::string ErrorText;
+		const Core::FCertificate Old = Core::MakeCertificate({"127.0.0.1"}), New = Core::MakeCertificate({"127.0.0.1"});
+		Server::FServer Server;
+		CHECK(Server.Encrypt(Old.Certificate, Old.Key, ErrorText));
+		bool bThere = false;
+		Server.RenewCertificateFrom([&]() -> std::pair<std::string, std::string>
+		{
+			if (!bThere)
+			{
+				throw FError("there is none");
+			}
+			return {New.Certificate, New.Key};
+		});
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
+		const auto Left = []
+		{
+			int64_t Out = 0;
+			AsSystem([&](FEnv& Env)
+			{ Out = Base::SearchCount(Env["t.step"], FDomain()); });
+			return Out;
+		};
+		AsSystem([](FEnv& Env)
+		{
+			Base::Create(Env["t.step"], Env.Vals());
+			Env.Commit();
+		});
+		Server.DoHourlyWork(); // a certificate that cannot be had stops nothing
+		CHECK_EQ(Left(), int64_t(1));
+		AsSystem([&](FEnv& Env)
+		{ PutRaw("t_step", Base::Search(Env["t.step"], FDomain()).Id(), "create_date", FValue(FDatetimeValue{FDatetimeValue::Now().Micros - int64_t(3700) * 1000000})); });
+		bThere = true;
+		Server.DoHourlyWork();
+		CHECK_EQ(Left(), int64_t(0));
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session", "", {}, "application/json", New.Certificate).Status, 401);
+		Server.Stop();
+	});
+
+	Run("remote: the hourly work comes by itself, and only once its time has passed again", []
+	{
+		Begin({});
+		std::mutex Guard;
+		std::condition_variable Looked;
+		std::vector<std::chrono::steady_clock::time_point> Looks; // when the server looked for a newer certificate
+		Server::FServer Server;
+		Server.RenewCertificateFrom([&]() -> std::pair<std::string, std::string>
+		{
+			const std::lock_guard Lock(Guard);
+			Looks.push_back(std::chrono::steady_clock::now());
+			Looked.notify_all();
+			throw FError("there is none");
+		});
+		Server::GHourlyWorkAfter = 3; // seconds, and a turn each second
+		Server.StartJobs(1);
+		{
+			std::unique_lock Lock(Guard);
+			CHECK(Looked.wait_for(Lock, std::chrono::seconds(60), [&]
+			{ return Looks.size() >= 2; }));
+			CHECK(Looks.size() >= 2 && Looks[1] - Looks[0] > std::chrono::milliseconds(2900)); // not at every turn
+		}
+		Server.Stop();
+	});
+}
+
 static void ClientPagesTest()
 {
 	Run("the web client's pages are served next to /api", [&]
@@ -653,6 +810,44 @@ static int CertificatesShown(Core::FServedCertificate& Served)
 	return Count;
 }
 
+// A certificate read, for what the server's own functions do not say of it.
+static std::unique_ptr<X509, decltype(&X509_free)> CertificateIn(const std::string& Text)
+{
+	BIO* const Memory = BIO_new_mem_buf(Text.data(), static_cast<int>(Text.size()));
+	X509* const Out = PEM_read_bio_X509(Memory, nullptr, nullptr, nullptr);
+	BIO_free(Memory);
+	return {Out, X509_free};
+}
+// The same certificate signed by an office that gives out certificates, and the office's own, which whoever trusts it has.
+static std::pair<std::string, std::string> SignedByAnOffice(const std::string& Text)
+{
+	const auto Written = [](X509* Certificate)
+	{
+		BIO* const Memory = BIO_new(BIO_s_mem());
+		PEM_write_bio_X509(Memory, Certificate);
+		char* Bytes = nullptr;
+		const long Size = BIO_get_mem_data(Memory, &Bytes);
+		const std::string Out(Bytes, static_cast<size_t>(Size));
+		BIO_free(Memory);
+		return Out;
+	};
+	EVP_PKEY* const Key = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256");
+	const std::unique_ptr<X509, decltype(&X509_free)> Office(X509_new(), X509_free);
+	X509_NAME* const Name = X509_get_subject_name(Office.get());
+	X509_NAME_add_entry_by_txt(Name, "CN", MBSTRING_UTF8, reinterpret_cast<const unsigned char*>("An office"), -1, -1, 0);
+	X509_set_issuer_name(Office.get(), Name);
+	ASN1_INTEGER_set(X509_get_serialNumber(Office.get()), 1);
+	X509_gmtime_adj(X509_getm_notBefore(Office.get()), -60);
+	X509_gmtime_adj(X509_getm_notAfter(Office.get()), 3600);
+	X509_set_pubkey(Office.get(), Key);
+	X509_sign(Office.get(), Key, EVP_sha256());
+	const auto Certificate = CertificateIn(Text);
+	X509_set_issuer_name(Certificate.get(), Name);
+	X509_sign(Certificate.get(), Key, EVP_sha256());
+	EVP_PKEY_free(Key);
+	return {Written(Certificate.get()), Written(Office.get())};
+}
+
 static void EncryptedTests()
 {
 	using Core::FCertificate;
@@ -670,7 +865,13 @@ static void EncryptedTests()
 		{
 			CHECK(!Core::IsCertificateFor(Made.Certificate, Name));
 		}
-		CHECK(Core::IsOwnCertificate(Made.Certificate));
+		CHECK(Core::IsOwnCertificate(Made.Certificate) && !Core::IsOwnCertificate(SignedByAnOffice(Made.Certificate).first));
+		// It is for showing who this server is, and good for nothing else: whoever trusts it trusts nothing signed with it.
+		const auto Read = CertificateIn(Made.Certificate);
+		CHECK_EQ(X509_get_version(Read.get()), X509_VERSION_3); // the only one that may say which names it is for
+		CHECK_EQ(X509_get_version(Read.get()), long(X509_VERSION_3));
+		CHECK(X509_check_ca(Read.get()) == 0 && X509_get_ext_by_NID(Read.get(), NID_basic_constraints, -1) >= 0);
+		CHECK(X509_get_key_usage(Read.get()) == KU_DIGITAL_SIGNATURE && X509_get_extended_key_usage(Read.get()) == XKU_SSL_SERVER);
 		CHECK_EQ(Core::CertificateFingerprint(Made.Certificate).size(), size_t(32 * 3 - 1));
 		CHECK_ERROR("not a name or an address", Core::MakeCertificate({"a.example,IP:10.0.0.1"}));
 		CHECK_ERROR("cannot be read", Core::IsCertificateFor("no certificate", "localhost"));
@@ -709,8 +910,10 @@ static void EncryptedTests()
 			return Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate == Old.Certificate;
 		};
 		CHECK(Kept(Core::RenewDays + 1) && !Kept(Core::RenewDays - 1) && !Kept(-1));
-		Put("strata.key", First.Key); // another one's key, and then no certificate at all: both are made again
-		CHECK(Core::IsCertificateFor(Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate, "localhost"));
+		// Another one's key, and then no certificate at all: both are made again.
+		CHECK(Kept(Core::RenewDays + 1));
+		Put("strata.key", First.Key);
+		CHECK(Core::OwnCertificate(Folder.string(), {"localhost"}).Key != First.Key);
 		Put("strata.crt", "nothing");
 		CHECK(Core::IsCertificateFor(Core::OwnCertificate(Folder.string(), {"localhost"}).Certificate, "localhost"));
 
@@ -719,13 +922,27 @@ static void EncryptedTests()
 		CHECK_ERROR("nothing to read in", Core::ReadCertificate(File, KeyFile + ".no"));
 		CHECK_ERROR("nothing to read in", Core::ReadCertificate(File + ".no", KeyFile));
 		Put("strata.key", First.Key);
+		ERR_clear_error();
 		CHECK_ERROR("is not the one the certificate in", Core::ReadCertificate(File, KeyFile));
+		// What OpenSSL said of something refused is not left for the next connection to stumble over.
+		CHECK_EQ(ERR_peek_error(), 0ul);
+		CHECK_ERROR("cannot be read", Core::IsOwnCertificate("no certificate"));
+		CHECK_EQ(ERR_peek_error(), 0ul);
+		Core::FServedCertificate().Take(Made);
+		CHECK_EQ(ERR_peek_error(), 0ul);
+		Core::MakeCertificate({"localhost"});
+		CHECK_EQ(ERR_peek_error(), 0ul);
 		Put("strata.key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n");
 		CHECK_ERROR("not protected by a password", Core::ReadCertificate(File, KeyFile)); // and nobody is asked for one
+		CHECK_EQ(ERR_peek_error(), 0ul);
+		fs::create_directories(Folder / "strata.key.new"); // something is in the way
+		CHECK_ERROR("cannot write", Core::OwnCertificate(Folder.string(), {"localhost"}));
 		fs::remove_all(Folder);
 
 		const std::vector<std::string> Own = Core::NamesOfThisComputer();
 		CHECK(Own.size() > 3 && Own[0] == "localhost"); // and what it is called
+		char Called[256] = "";
+		CHECK(gethostname(Called, sizeof(Called)) != 0 || Own[3] == Core::Lower(Called));
 		CHECK(Core::IsCertificateFor(Core::MakeCertificate(Own).Certificate, Own[3]));
 		CHECK(!Core::OwnCertificateFolder().empty());
 	});
@@ -807,7 +1024,7 @@ static void EncryptedTests()
 	{
 		FLoginWorld World;
 		std::string ErrorText;
-		const FCertificate Old = Core::MakeCertificate({"127.0.0.1"}), New = Core::MakeCertificate({"127.0.0.1"});
+		const Core::FCertificate Old = Core::MakeCertificate({"127.0.0.1"}), New = Core::MakeCertificate({"127.0.0.1"});
 		std::pair<std::string, std::string> Found{Old.Certificate, Old.Key};
 		Server::FServer Server;
 		CHECK(Server.Encrypt(Old.Certificate, Old.Key, ErrorText) && !Server.RenewCertificate()); // nowhere to look
@@ -826,6 +1043,19 @@ static void EncryptedTests()
 		Server.Stop();
 	});
 
+	Run("encrypted: with a certificate of an office's, browsers are told to come encrypted only", []
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		const FCertificate Own = Core::MakeCertificate({"127.0.0.1"});
+		const auto [Given, Office] = SignedByAnOffice(Own.Certificate);
+		Server::FServer Server;
+		CHECK(Server.Encrypt(Given, Own.Key, ErrorText) && Server.Start("127.0.0.1", 0, ErrorText));
+		const Server::FReply Reply = Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session", "", {}, "application/json", Office);
+		CHECK(Reply.Status == 401 && Has(Reply.Header("Strict-Transport-Security"), "max-age="));
+		Server.Stop();
+	});
+
 	Run("encrypted: a certificate is shown together with those it was signed by", []
 	{
 		const FCertificate Own = Core::MakeCertificate({"localhost"}), Above = Core::MakeCertificate({"above.example"}), Top = Core::MakeCertificate({"top.example"});
@@ -838,9 +1068,10 @@ static void EncryptedTests()
 	});
 }
 
-static const FArea GArea("remote", {&AppTremote}, []
+static const FArea GArea("remote", {&AppTremote, &AppTstep}, []
 {
 	RemoteTests();
+	UnusualRequestTests();
 	ClientPagesTest();
 	EncryptedTests();
 });

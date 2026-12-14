@@ -1,7 +1,9 @@
 // Passkeys: what a device answers, what is taken of it and what is not, and who may take a passkey away.
+#include "AuthParts.h"
 #include "LoginWorld.h"
 
 #include <Passkeys.h>
+#include <TwoFactor.h>
 
 #include <openssl/evp.h>
 #include <openssl/x509.h>
@@ -38,6 +40,7 @@ namespace
 		unsigned char Marks = 5; // touched, and the person known
 		uint32_t Uses = 0;
 		FJsonDoc More = FJsonDoc::object(); // added to what the browser says
+		bool bSaysFrame = true;             // whether the page was in another one's: older browsers do not say
 
 		explicit FDevice(EVP_PKEY* Kind = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"))
 			: Key(Kind)
@@ -79,10 +82,14 @@ namespace
 			return bNew ? Out + std::string(16, '\0') + static_cast<char>(Id.size() >> 8) + static_cast<char>(Id.size()) + Id + "the key, as the device writes it" : Out;
 		}
 		// The whole answer to a question, as a browser sends it.
-		FJsonDoc Answer(const std::string& Challenge, bool bNew) const
+		FJsonDoc Answer(const std::string& Challenge, bool bNew, const char* From = nullptr) const
 		{
-			FJsonDoc Said{{"type", bNew ? "webauthn.create" : "webauthn.get"}, {"challenge", Challenge}, {"origin", Origin}, {"crossOrigin", false}};
+			FJsonDoc Said{{"type", bNew ? "webauthn.create" : "webauthn.get"}, {"challenge", Challenge}, {"origin", From ? std::string(From) : Origin}, {"crossOrigin", false}};
 			Said.update(More);
+			if (!bSaysFrame)
+			{
+				Said.erase("crossOrigin");
+			}
 			const std::string Client = Said.dump(), Bytes = Says(bNew);
 			FJsonDoc Out{{"id", InUrl(Id)}, {"client_data", InUrl(Client)}, {"authenticator_data", InUrl(Bytes)}};
 			Out[bNew ? "public_key" : "signature"] = InUrl(bNew ? PublicKey() : Sign(Bytes + Core::Crypto::Sha256(Client)));
@@ -156,6 +163,8 @@ static void PasskeyTests()
 			CHECK(Refused());
 		}
 		Phone.More = FJsonDoc::object();
+		Phone.bSaysFrame = false;
+		CHECK_EQ(Phone.LogIn().Status, 200);
 		// What the device says: the server's name, and that it knew the person.
 		Phone.Host = "evil.example";
 		CHECK(Refused());
@@ -194,6 +203,24 @@ static void PasskeyTests()
 		CHECK_EQ(Ask(Nia, "", New).Status, 422);
 		CHECK_EQ(Ask(Sal, "", New).Status, 200);
 		CHECK_EQ(Ask(Sal, "", New).Status, 422); // and once
+		const FJsonDoc Kept = AskAs(Sal, "GET", "/api/session/passkeys").Body;
+		CHECK_EQ(Ask(Sal, "/remove", {{"password", SalPw}, {"id", Kept.back()["id"]}}).Status, 200);
+		CHECK(Has(Ask(Sal, "", New).Error(), "begin again")); // also when the passkey it made is gone
+		// Nor is one good that was asked long ago.
+		const auto Later = [](int64_t Seconds)
+		{ Core::Auth::TwoFactor::SetClock([Then = FDatetimeValue::Now().Micros / 1000000 + Seconds]
+		  { return Then; }); };
+		const std::string AskedSoon = Question(), AskedLate = Question();
+		FJsonDoc Late = FDevice().Answer(Ask(Sal, "/begin", {{"password", SalPw}}).Body["challenge"], true);
+		Late["name"] = "Late";
+		Later(Core::Auth::Passkeys::AskedSeconds - 30);
+		const int Soon = Ask(At({}), "/login", Phone.Answer(AskedSoon, false)).Status;
+		Later(Core::Auth::Passkeys::AskedSeconds + 5);
+		const FRemote TooLate = Ask(At({}), "/login", Phone.Answer(AskedLate, false)), TooLateToo = Ask(Sal, "", Late);
+		Core::Auth::TwoFactor::SetClock(nullptr);
+		CHECK_EQ(Soon, 200);
+		CHECK_EQ(CodeOf(TooLate), std::string("wrong_passkey"));
+		CHECK(Has(TooLateToo.Error(), "begin again"));
 		// The name it was made for is the only one it works under.
 		const Server::FHeaders Elsewhere = At({}, "other.example.com");
 		Phone.Host = "other.example.com";
@@ -216,6 +243,23 @@ static void PasskeyTests()
 		{
 			Phone.Origin = Origin;
 			CHECK_EQ(Phone.LogIn(At({}, "localhost")).Status, 401);
+		}
+		// With encryption it has an address of its own, and then another port is another server here as well.
+		const Server::FHeaders Encrypted{{"Host-Name", "localhost"}, {"Page-Address", "https://localhost:8443"}};
+		Phone.Origin = "https://localhost:9999";
+		CHECK_EQ(Phone.LogIn(Encrypted).Status, 401);
+		Phone.Origin = "https://localhost:8443";
+		CHECK_EQ(Phone.LogIn(Encrypted).Status, 200);
+		// Under any other name a page has to be encrypted: there is none that is right.
+		Server::FHeaders Open = LogIn("sal", SalPw);
+		Open.emplace_back("Host-Name", Site);
+		Open.emplace_back("Page-Address", "");
+		const FDevice Tablet;
+		for (const char* Origin : {"", "http://localhost", "https://localhost", "http://erp.example.com"})
+		{
+			FJsonDoc Body = Tablet.Answer(Ask(Open, "/begin", {{"password", SalPw}}).Body.value("challenge", std::string()), true, Origin);
+			Body["name"] = "Tablet";
+			CHECK_EQ(Ask(Open, "", Body).Status, 422);
 		}
 	});
 
@@ -242,10 +286,13 @@ static void PasskeyTests()
 		CHECK_EQ(Keeping(Next, "name", ""), 422);
 		CHECK_EQ(Keeping(Next, "authenticator_data", InUrl(Next.Says(false))), 422); // no new passkey in it
 		CHECK_EQ(Keeping(Next, "authenticator_data", InUrl(Next.Says(true).substr(0, 37 + 18 + 31))), 422);
+		std::string Unmarked = Next.Says(true);
+		Unmarked[32] = 5; // all of one is there, but the device does not say that it made one
+		CHECK_EQ(Keeping(Next, "authenticator_data", InUrl(Unmarked)), 422);
 		CHECK_EQ(Keeping(Next, "authenticator_data", InUrl(Next.Says(true).substr(0, 37 + 17))), 422);
 		Next.Marks = 1;
 		CHECK_EQ(Next.Make(Sal, SalPw).Status, 422);
-		CHECK_EQ(Phone.Make(Nia, NiaPw).Status, 422); // somebody's already
+		CHECK(Has(Phone.Make(Nia, NiaPw).Error(), "take one away first")); // somebody's already
 		CHECK_EQ(AskAs(Sal, "GET", "/api/session/passkeys").Body.size(), size_t(3));
 		for (size_t Count = 3; Count < Core::Auth::Passkeys::MostPasskeys; ++Count)
 		{
@@ -332,6 +379,7 @@ static void PasskeyTests()
 		{ return Ask(Who, "/remove", {{"password", Password}, {"id", Id}}); };
 		CHECK_EQ(CodeOf(Remove(Sal, "a guess", First)), std::string("wrong_password"));
 		CHECK_EQ(Ask(Sal, "/remove", {{"password", SalPw}}).Status, 422);
+		CHECK_EQ(Remove(Eva, EvaPw, 999999).Status, 404);
 		const FRemote Strangers = Remove(Nia, NiaPw, First), None = Remove(Nia, NiaPw, 999999);
 		CHECK(Strangers.Status == 404 && None.Status == 404 && Strangers.Error() == None.Error());
 		CHECK_EQ(Phone.LogIn().Status, 200);
@@ -375,6 +423,34 @@ static void PasskeyTests()
 		});
 		CHECK(CodeOf(AskAs(Here, "GET", "/api")) == "two_factor_required" && AskAs(ByLaptop, "GET", "/api").Status == 200); // its second step went with the passkey
 		CHECK_EQ(Ask(ByLaptop, "/remove", {{"password", SalPw}, {"id", Both[1]["id"]}}).Status, 200);                       // it opened no other login
+	});
+
+	Run("passkeys: one lets nobody in who was shut out, or whose passkey was taken away, at that very moment", []
+	{
+		FLoginWorld World;
+		const Server::FHeaders Sal = At(LogIn("sal", SalPw));
+		const auto Meanwhile = [&](const std::function<void(FEnv&)>& Change)
+		{
+			FDevice Phone;
+			CHECK_EQ(Phone.Make(Sal, SalPw).Status, 200);
+			FRemote Reply;
+			std::thread Entering;
+			AsSystem([&](FEnv& Env)
+			{
+				Core::Auth::LockUser(Env, World.Sal);
+				Entering = std::thread([&]
+				{ Reply = Phone.LogIn(); });
+				std::this_thread::sleep_for(std::chrono::milliseconds(300));
+				Change(Env);
+				Env.Commit();
+			});
+			Entering.join();
+			CHECK_EQ(CodeOf(Reply), std::string("wrong_passkey"));
+		};
+		Meanwhile([&](FEnv& Env)
+		{ Base::Unlink(Base::Search(Env["res.users.passkey"], FDomain{{"user_id", ST_EQ, FValue::Ref(World.Sal)}})); });
+		Meanwhile([&](FEnv& Env)
+		{ Base::Write(Env["res.users"].Browse({World.Sal}), Env.Vals({{"active", false}})); });
 	});
 
 	Run("passkeys: none is made in a session that was ended meanwhile", []

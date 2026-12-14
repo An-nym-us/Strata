@@ -215,6 +215,10 @@ inline std::string Storage(const char* Name)
 {
 	return GPostgres.empty() ? std::string("memory") : FreshSchema(Name);
 }
+inline bool OnPostgres()
+{
+	return !GPostgres.empty();
+}
 // Switches multi-company on or off, as the Settings role would (off in a new database).
 inline void MultiCompany(bool bOn)
 {
@@ -234,6 +238,7 @@ inline void Begin(const FStrings& Apps)
 }
 FStrings StoredColumns(const std::string& Storage, const std::string& Table);
 FStrings StoredIndexes(const std::string& Storage, const std::string& Table);
+void RunByHand(const std::string& Storage, const std::string& Statement);
 
 inline FStrings NamesOf(Strata::FRecordset Records)
 {

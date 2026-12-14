@@ -1072,7 +1072,7 @@ namespace Strata::Core
 	{
 		for (const auto& Model : Env.ModelRegistry->Models)
 		{
-			if (Model->bAbstract || !HasPart(*Model, App))
+			if (!HasPart(*Model, App))
 			{
 				continue;
 			}
@@ -1091,10 +1091,7 @@ namespace Strata::Core
 				{
 					// access: none, an upgrade settles a changed stored field for every record
 					const std::vector<st_id> Ids = Env.Store().Search(Model->Table, {}, {});
-					if (!Ids.empty())
-					{
-						Env.Todo[{Model->Abi.index, Slot}].insert(Ids.begin(), Ids.end());
-					}
+					Env.Todo[{Model->Abi.index, Slot}].insert(Ids.begin(), Ids.end());
 				}
 			}
 		}

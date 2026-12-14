@@ -9,8 +9,9 @@
 // left behind, and cannot hide a fault by leaving something itself. One that crashes or hangs takes
 // nothing down with it. Prints what failed and "<n> checks, <m> failed", and fails when anything did.
 import { spawn, spawnSync } from 'node:child_process'
-import { cpus } from 'node:os'
-import { dirname } from 'node:path'
+import { mkdirSync, rmSync } from 'node:fs'
+import { cpus, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const limit = 900_000 // milliseconds one test may take (in the sanitizers' builds, many at a time, a minute's work takes ten)
@@ -28,14 +29,37 @@ export function listTests(program, args = []) {
 // Every run of a test has a name, so that what it left in the database can be told from the others'.
 let runs = 0
 
+// A computer without memory left starts no program, or one that ends at once with one of these: that says nothing
+// about the test, so it is started again when there may be some.
+const NO_MEMORY = new Set([0xc0000017, 0xc000012d, 0xc0000142])
+export async function runTest(...asked) {
+  for (let tries = 0; ; tries += 1) {
+    const result = await runOnce(...asked).catch((problem) => ({ problem }))
+    if ((!result.problem && !NO_MEMORY.has(result.code)) || tries >= 40) {
+      if (result.problem) {
+        throw result.problem
+      }
+      return result
+    }
+    await new Promise((wait) => setTimeout(wait, 15_000))
+  }
+}
+
 // Runs test number `at`; gives { at, checks, failed, crashed, out, ms }. One that did not come to its end could not
-// drop its tables: that is done for it, or the database swells until every test is slow.
-export function runTest(program, at, args = [], env = process.env, most = limit) {
+// drop its tables: that is done for it, or the database swells until every test is slow. It gets a folder of its own for
+// what it puts into files, which is gone with it however it ended.
+function runOnce(program, at, args = [], env = process.env, most = limit) {
   return new Promise((done) => {
     const began = Date.now()
     let out = ''
     const name = `${began}x${process.pid}x${(runs += 1)}`
-    const child = spawn(program, ['--only', String(at), ...args], { cwd: dirname(program), env: { ...env, STRATA_TEST_RUN: name } })
+    const folder = join(tmpdir(), `strata-test-${name}`)
+    mkdirSync(folder)
+    const end = (result) => {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+      done(result)
+    }
+    const child = spawn(program, ['--only', String(at), ...args], { cwd: dirname(program), env: { ...env, STRATA_TEST_RUN: name, TMP: folder, TEMP: folder, TMPDIR: folder } })
     const clock = setTimeout(() => child.kill(), most)
     child.stdout.on('data', (piece) => (out += piece))
     child.stderr.on('data', (piece) => (out += piece))
@@ -46,9 +70,9 @@ export function runTest(program, at, args = [], env = process.env, most = limit)
       const sum = /(\d+) checks, (\d+) failed/.exec(out)
       const result = { at, checks: sum ? Number(sum[1]) : 0, failed: sum ? Number(sum[2]) : 1, crashed: !sum, hung: !sum && ms >= most, code, out, ms }
       if (sum || !env.STRATA_TEST_POSTGRES) {
-        done(result)
+        end(result)
       } else {
-        spawn(program, ['--clean', name], { cwd: dirname(program), env, stdio: 'ignore' }).on('error', () => done(result)).on('close', () => done(result))
+        spawn(program, ['--clean', name], { cwd: dirname(program), env, stdio: 'ignore' }).on('error', () => end(result)).on('close', () => end(result))
       }
     })
   })

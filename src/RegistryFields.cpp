@@ -462,10 +462,7 @@ namespace Strata::Core
 			Model->MonetarySlots.clear();
 			for (const FField& Field : Model->Fields)
 			{
-				if (Field.bHasDefault)
-				{
-					Model->Defaults[Field.Slot] = Field.DefaultValue;
-				}
+				Model->Defaults[Field.Slot] = Field.DefaultValue;
 				if (Field.Type == ST_F_MONETARY && !Field.bInherited && (!Field.Computed() || Field.bOverwritable) && Model->Find(Field.CurrencyName) >= 0)
 				{
 					Model->MonetarySlots.push_back(Field.Slot);

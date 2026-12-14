@@ -142,10 +142,8 @@ static const FArea GArea("answers", {&AppTanswer}, []
 		}
 		CHECK_EQ(Meanwhile, 200);
 		CHECK_EQ(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Status, 200); // the count of those inside is right
-		// Code that checks a password without being a request is in nobody's way.
-		Core::Auth::SetClock([&]
-		{ return World.Time; }, [&](double Wait)
-		{ World.Time += Wait; });
+		// Code that checks a password without being a request is in nobody's way, neither while it waits nor afterwards.
+		Meanwhile = 0;
 		for (int Tries = 0; Tries < 8; ++Tries)
 		{
 			try
@@ -156,6 +154,7 @@ static const FArea GArea("answers", {&AppTanswer}, []
 			{ // wrong, as it should be
 			}
 		}
+		CHECK_EQ(Meanwhile, 200);
 		CHECK_EQ(AskAs(Root, "POST", "/api/apps/look", FJsonDoc::object()).Status, 200);
 		Server::SetGatePatience(Server::GatePatience);
 		// A path without an app is none of these.
@@ -213,6 +212,8 @@ static const FArea GArea("answers", {&AppTanswer}, []
 		CHECK_EQ(Put({1, 0}), std::string("4* 5 "));
 		Set({{0, 1}, {3, 8}}); // the second stands above by its grade: no number changes that, and none is needed
 		CHECK_EQ(Put({0, 1}), std::string("1 8 "));
+		Set({{0, 5}, {0, 7}, {0, 6}}); // the second goes above the third and is level with the first then, which stands above it already
+		CHECK_EQ(Put({0, 1, 2}), std::string("5 5* 6 "));
 		// A number somebody may not see keeps no order for them.
 		const FRemote Secret = AskAs(Sal, "POST", "/api/models/t.row/resequence", {{"ids", {Rows[0]}}, {"field", "secret_order"}});
 		CHECK(Secret.Status == 400 && Has(Secret.Error(), "keeps no order in a whole number field 'secret_order'"));

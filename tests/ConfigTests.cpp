@@ -393,9 +393,10 @@ static void ConfigTests()
 		Else.Rollback();
 		// Taken back as a whole, it never was.
 		Env.SetSetting("t_limit", 8);
-		CHECK_EQ(Limit(Env), int64_t(8));
+		Env.SetSetting("t_rows", 70);
+		CHECK(Limit(Env) == 8 && Rows(Env) == 70);
 		Env.Rollback();
-		CHECK(Limit(Env) == 6 && Limit(Else) == 6);
+		CHECK(Limit(Env) == 6 && Rows(Env) == 60 && Limit(Else) == 6);
 		Else.Rollback();
 		// A value that is taken away: the next one stands in, at once.
 		const FEnv SystemEnv = Env.Sudo();

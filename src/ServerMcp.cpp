@@ -213,15 +213,16 @@ namespace Strata::Server
 			for (const auto& [Name, Value] : Values.items())
 			{
 				const st_name Known = Core::FindPermanentName(Name);
-				if (Known && Model->Find(Known) >= 0)
+				if (Model->Find(Known) >= 0)
 				{
 					Out.Fields += (Out.Fields.empty() ? "" : ", ") + Name;
 				}
 			}
-			if (Given.contains("ids") && Given["ids"].is_array())
+			const FJson Ids = Given.value("ids", FJson::array());
+			if (Ids.is_array())
 			{
-				Out.Records = static_cast<int64_t>(Given["ids"].size());
-				Out.Ids = Tool.Needs == ST_PERM_READ ? std::string() : IdsText(Given["ids"]); // what is only looked at is counted
+				Out.Records = static_cast<int64_t>(Ids.size());
+				Out.Ids = Tool.Needs == ST_PERM_READ ? std::string() : IdsText(Ids); // what is only looked at is counted
 			}
 			return Out;
 		}

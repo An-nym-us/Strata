@@ -528,6 +528,7 @@ namespace Strata::Core
 				bInTx = false;
 				std::erase_if(Shared->Locked, [this](const auto& One)
 				{ return One.second == this; });
+				// untested: who waits looks for themselves as well, only later
 				Shared->Unlocked.notify_all();
 			}
 			void LockRow(const std::string& Table, st_id Id) override
@@ -538,8 +539,10 @@ namespace Strata::Core
 					const IStore* const Now = Shared->Locked[{Table, Id}];
 					return !Now || Now == this;
 				});
+				// untested: a test would wait the thirty seconds
 				if (!bFree)
 				{
+					// untested: a test would wait the thirty seconds
 					throw FError("this record is being changed by somebody else: try again");
 				}
 				Shared->Locked[{Table, Id}] = this;

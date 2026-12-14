@@ -61,6 +61,14 @@ STRATA_STATIC_APP(AppTedge, "tedge", "1.0", "sale")
 	}).Onchange("_t_tag_it", {"name"});
 	App.Model("t.edge_line").Field("edge_id", Many2one("t.edge").Required().OnDelete(Restrict)).Field("name", Char());
 	App.Model("t.edge_heir").Delegate("t.edge", "base_id").Field("base_id", Many2one("t.edge").Required().OnDelete(Cascade)).Field("own", Integer());
+	// Its default_get speaks of lists that are not its own to start: one the other record keeps, and one that is worked out.
+	App.Model("t.edge_decided").Delegate("t.edge", "base_id").Field("base_id", Many2one("t.edge").Required().OnDelete(Cascade)).Field("own_made_ids", Many2many("t.edge_tag").Compute(MakeNothing)).Method(MakeNothing, [](TCall<void()>&) {}).Method(Base::DefaultGet, [](TCall<FVals()>& Self)
+	{
+		FVals Vals = Self.Super();
+		Vals.Set("tag_ids", FValue::Ids({1}));
+		Vals.Set("own_made_ids", FValue::Ids({1}));
+		return Vals;
+	});
 	// Trees, and what is called parent_id and makes none: a text, a link elsewhere, one worked out, one kept on another record.
 	App.Model("t.tree").Field("parent_id", Many2one("t.tree")).Field("name", Char()).Field("code", Char().Index());
 	App.Model("t.tree_text").Field("parent_id", Char());
@@ -69,6 +77,7 @@ STRATA_STATIC_APP(AppTedge, "tedge", "1.0", "sale")
 	App.Model("t.tree_root").Field("parent_id", Many2one("t.tree_heir")).Field("name", Char());
 	App.Model("t.tree_heir").Delegate("t.tree_root", "root_id").Field("root_id", Many2one("t.tree_root").Required().OnDelete(Cascade));
 	App.Model("t.bare").LogAccess(false).Field("name", Char());
+	App.Model("t.jotted").Field("name", Char()).Field("jot", Char().Stored(false));
 	// Kept on two others at once.
 	App.Model("t.engine").Field("power", Integer());
 	App.Model("t.body").Field("colour", Char());
@@ -428,6 +437,11 @@ static const FArea GArea("edges", {&AppTedge, &AppTbox, &AppTboxruled, &AppTtree
 		CHECK_EQ(TagsOf("t.decides", Env.Vals()), std::vector<st_id>{Tag});
 		CHECK_EQ(TagsOf("t.decides", Env.Vals({{"tag_ids", FValue::Ids({Other})}})), std::vector<st_id>{Other}); // what is given wins
 		CHECK_EQ(TagsOf("t.decides", Env.Vals({{"tag_ids", FValue()}})), std::vector<st_id>{});                  // also when it is nothing
+
+		// A list the other record keeps, or one that is worked out, is not for it to start.
+		const FRecordset Made = Base::Create(Env["t.edge_decided"], Env.Vals());
+		Env.Commit();
+		CHECK(Made.Related("tag_ids").IsEmpty());
 	});
 
 	Run("records: counting up takes one record and a whole number of its own that is kept", []
@@ -445,6 +459,27 @@ static const FArea GArea("edges", {&AppTedge, &AppTbox, &AppTboxruled, &AppTtree
 		}
 		CHECK_ERROR("increment takes one record and a stored whole-number field", Edges.Browse({One.Id(), Other.Id()}).Increment("size"));
 		CHECK_ERROR("increment takes one record and a stored whole-number field", Base::Create(Env["t.edge_heir"], Env.Vals({{"own", 1}})).Increment("size"));
+	});
+
+	Run("records: a field that is not kept holds what it is given for the work at hand, and no table is asked for it", []
+	{
+		Begin({"tedge"});
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Jotted = Base::Create(Env["t.jotted"], Env.Vals({{"name", "kept"}, {"jot", "not kept"}}));
+			CHECK_EQ(Jotted.Get("jot").AsStr(), std::string_view("not kept"));
+			Env.Commit();
+			Base::Write(Jotted, Env.Vals({{"name", "kept too"}, {"jot", "nor this"}}));
+			CHECK_EQ(Jotted.Get("jot").AsStr(), std::string_view("nor this"));
+			Env.Commit();
+		});
+		AsSystem([&](FEnv& Env)
+		{
+			const FRecordset Found = Base::Search(Env["t.jotted"], FDomain{{"name", ST_EQ, "kept too"}});
+			CHECK_EQ(Found.Num(), 1u);
+			CHECK(Found.Get("jot").IsNull());
+			CHECK_ERROR("it is not stored", Base::Search(Env["t.jotted"], FDomain{{"jot", ST_EQ, "x"}}));
+		});
 	});
 
 	Run("records: groups by parts of a date, of a moment, and by links", []
@@ -578,6 +613,15 @@ static const FArea GArea("edges", {&AppTedge, &AppTbox, &AppTboxruled, &AppTtree
 		CHECK_EQ(FEnv(Handle.get())["sale.order"].Browse({World.Own}).AllowedFor(World.Sal).Num(), 1u);
 	});
 
+	Run("access: deleting no records at all is refused to nobody", []
+	{
+		const FLoginWorld World;
+		const auto Handle = Host::NewEnvAs(World.Nia);
+		const FRecordset Lines = FEnv(Handle.get())["sale.order.line"];
+		CHECK(Base::Unlink(Lines));
+		CHECK_ACCESS("you may not unlink", Base::Unlink(Lines.Browse({World.OwnLine})));
+	});
+
 	Run("records: a number kept aside does not say who changed the record, and a model may keep nobody's name", []
 	{
 		FLoginWorld World(true, {"tedge"});
@@ -589,6 +633,10 @@ static const FArea GArea("edges", {&AppTedge, &AppTbox, &AppTboxruled, &AppTtree
 			const FRecordset Bare = Base::Create(Env["t.bare"], Env.Vals({{"name", "a"}}));
 			Base::Write(Bare, Env.Vals({{"name", "b"}}));
 			Env.Commit();
+			CHECK_EQ(std::string(Bare.Get("name").AsStr()), std::string("b"));
+			Env.Commit();
+			Base::Write(Bare, Env.Vals({{"name", "c"}})); // the first thing of the next piece of work, which is taken back
+			Env.Rollback();
 			CHECK_EQ(std::string(Bare.Get("name").AsStr()), std::string("b"));
 		});
 		const auto Handle = Host::NewEnvAs(World.Sal);
