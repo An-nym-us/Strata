@@ -75,6 +75,11 @@ namespace Strata::Core::Auth
 		return {};
 	}
 
+	void MakeNobodysPassword()
+	{
+		NobodysPassword();
+	}
+
 	uint64_t PasswordChecks()
 	{
 		return GChecks.exchange(0);

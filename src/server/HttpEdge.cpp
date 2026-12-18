@@ -50,6 +50,20 @@ namespace Strata::Server
 			return bBrackets ? Address.substr(1, End - 1) : Address.substr(0, End);
 		}
 
+		// Whether a request says itself that another server passed it on: each of these is added by proxies and tunnels
+		// (Cloudflare's among them) and by no browser.
+		bool IsPassedOn(const httplib::Request& HttpRequest)
+		{
+			for (const char* Name : {"X-Forwarded-For", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Via", "CF-Connecting-IP", "CF-Ray"})
+			{
+				if (HttpRequest.has_header(Name))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
 		// Whether a name in an address is this computer's: "acme.localhost" is too, in every browser, whatever anybody's DNS says.
 		bool IsLocalName(const std::string& Name)
 		{
@@ -341,11 +355,11 @@ namespace Strata::Server
 				FHeaders In;
 				if (Secret.empty())
 				{
-					In = {{RemoteAddress, HttpRequest.remote_addr}, {EncryptedConnection, IsEncrypted() ? "1" : ""}, {HostName, Lower(NameOfAuthority(HttpRequest.get_header_value("Host")))}, {PageAddress, IsEncrypted() ? PageOf(HttpRequest.get_header_value("Host")) : ""}, {PassedOn, HttpRequest.has_header("X-Forwarded-For") || HttpRequest.has_header("Forwarded") ? "1" : ""}};
+					In = {{RemoteAddress, HttpRequest.remote_addr}, {EncryptedConnection, IsEncrypted() ? "1" : ""}, {HostName, Lower(NameOfAuthority(HttpRequest.get_header_value("Host")))}, {PageAddress, IsEncrypted() ? PageOf(HttpRequest.get_header_value("Host")) : ""}, {PassedOn, IsPassedOn(HttpRequest) ? "1" : ""}};
 				}
 				else
 				{ // the front door's word for it
-					for (const char* Name : {RemoteAddress, EncryptedConnection, HostName, PageAddress})
+					for (const char* Name : {RemoteAddress, EncryptedConnection, HostName, PageAddress, PassedOn})
 					{
 						In.emplace_back(Name, HttpRequest.get_header_value(Name));
 					}

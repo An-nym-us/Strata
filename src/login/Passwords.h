@@ -33,6 +33,11 @@ namespace Strata::Core::Auth
 	// no such user or the password is not acceptable.
 	bool SetPassword(std::string_view Login, std::string_view New, std::string& ErrorText);
 
+	// Makes the kept password nobody has, which unknown logins are checked against, before anyone logs in. Made at the
+	// first login that needs it, that login ran the hash twice: after every start one login could be told by the clock
+	// to be unknown or without a password (problem 374). The server calls this before it listens.
+	void MakeNobodysPassword();
+
 	// For tests: how many password checks (real or dummy) ran since the last call.
 	uint64_t PasswordChecks();
 } // namespace Strata::Core::Auth

@@ -32,8 +32,14 @@ namespace Strata::Server::Session
 
 	bool FSentHeaders::IsFromHere() const
 	{
+		// review: fable: a server in front of this one (a proxy, a tunnel such as Cloudflare's) makes every request come from
+		// this computer's own address. So "here" also asks that the request names this computer and that it does not say
+		// another server passed it on; behind such a server nobody is here, the owner at the keyboard included.
 		const std::string From = Of("remote-address");
-		return From.empty() || From == "::1" || From.rfind("127.", 0) == 0 || From.rfind("::ffff:127.", 0) == 0;
+		const std::string Name = Of("host-name");
+		const bool bOwnAddress = From.empty() || From == "::1" || From.rfind("127.", 0) == 0 || From.rfind("::ffff:127.", 0) == 0;
+		const bool bOwnName = Name.empty() || Name == "localhost" || Name == "127.0.0.1" || Name == "::1" || Name.ends_with(".localhost");
+		return bOwnAddress && bOwnName && Of("passed-on").empty();
 	}
 
 	std::string FSentHeaders::SessionToken() const

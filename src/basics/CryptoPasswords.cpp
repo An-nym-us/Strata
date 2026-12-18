@@ -92,6 +92,7 @@ namespace Strata::Core::Crypto
 		std::counting_semaphore<Argon2idAtOnce> GArgon2idTurns(Argon2idAtOnce);
 		std::atomic<int> GArgon2idRunning{0};
 		std::atomic<int> GArgon2idMost{0};
+		std::atomic<uint64_t> GArgon2idRuns{0};
 		std::atomic<EFault> GFault{EFault::None};
 
 		// One of the Argon2idAtOnce turns, held while it lives: an Argon2id run waits here
@@ -101,6 +102,7 @@ namespace Strata::Core::Crypto
 			FArgon2idTurn()
 			{
 				GArgon2idTurns.acquire();
+				++GArgon2idRuns;
 				const int Now = ++GArgon2idRunning;
 				int Most = GArgon2idMost.load();
 				while (Now > Most && !GArgon2idMost.compare_exchange_weak(Most, Now))
@@ -185,6 +187,11 @@ namespace Strata::Core::Crypto
 	int Argon2idMostAtOnce()
 	{
 		return GArgon2idMost.exchange(GArgon2idRunning.load());
+	}
+
+	uint64_t Argon2idRuns()
+	{
+		return GArgon2idRuns.exchange(0);
 	}
 
 	void InjectFault(EFault Fault)

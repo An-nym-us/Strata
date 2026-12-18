@@ -9,6 +9,7 @@
 #include "basics/Text.h"
 #include "live/Presence.h"
 #include "login/LoginSlowdown.h"
+#include "login/Passwords.h"
 #include "mounting/Runtime.h"
 #include "server/Certificate.h"
 #include "server/Gate.h"
@@ -258,6 +259,7 @@ namespace Strata::Server
 			ErrorText = "the server does not start: " + ErrorText;
 			return false;
 		}
+		Core::Auth::MakeNobodysPassword(); // no login pays for it: every refusal takes one run of the hash, the first one too
 		httplib::Server& Http = *Impl->Http;
 		SetUpAnswers(Http, FEdgeSetup{Impl->Certificate.get(), Impl->Answers, Impl->Secret, [this]
 		{ RenewCertificate(); }});

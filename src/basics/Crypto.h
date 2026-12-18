@@ -91,6 +91,8 @@ namespace Strata::Core::Crypto
 	// The most Argon2id runs seen going at the same time since the last call, which starts
 	// the count again. For tests.
 	int Argon2idMostAtOnce();
+	// How many Argon2id runs began since the last call, which starts the count again. For tests.
+	uint64_t Argon2idRuns();
 
 	// A fault a test puts into Argon2id, to see that what depends on it stops: NoArgon2id
 	// acts as an OpenSSL without it, WrongArgon2id changes the first byte of every result.

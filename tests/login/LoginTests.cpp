@@ -221,6 +221,19 @@ static void LoginTests()
 		CHECK_EQ(AskAs(With(Fourth), "GET", "/api").Status, 401);
 	});
 
+	Run("logins: the first unknown login after a start runs the hash once, as every later one (problem 374)", [&]
+	{
+		FLoginWorld World;
+		std::string ErrorText;
+		Server::FServer Started;
+		CHECK(Started.Start("127.0.0.1", 0, ErrorText));
+		Core::Crypto::Argon2idRuns();
+		CHECK_EQ(In("nobody-here", "x").Status, 401);
+		CHECK_EQ(Core::Crypto::Argon2idRuns(), uint64_t(1)); // twice told an unknown login from a wrong password, once after every start
+		CHECK_EQ(In("nia", "not it").Status, 401);
+		CHECK_EQ(Core::Crypto::Argon2idRuns(), uint64_t(1));
+	});
+
 	Run("logins: an unknown login and a wrong password read and cost the same, and the system, an empty password and a user without one never get in (L4, L5)", [&]
 	{
 		FLoginWorld World;
@@ -1001,6 +1014,17 @@ static void LoginTests()
 		CHECK_EQ(Address(), "10.0.0.99");
 	});
 
+	Run("logins: a login with a zero byte in it is refused at the door, on every storage", [&]
+	{
+		FLoginWorld World;
+		// PostgreSQL is handed texts that end at their first zero byte: "eva\0anything" would be looked up as "eva" there,
+		// while the wait after wrong passwords would count it as a login of its own, so guessing would never be slowed.
+		// The request's reader refuses a zero byte before anything is looked up.
+		const std::string Cut = std::string("eva") + '\0' + "anything";
+		CHECK_EQ(In(Cut, EvaPw).Status, 422);
+		CHECK_EQ(In("eva", EvaPw).Status, 200);
+	});
+
 	Run("logins: the password a new database begins with opens nothing to another computer", [&]
 	{
 		FLoginWorld World(false);
@@ -1014,10 +1038,21 @@ static void LoginTests()
 		}
 		AsSystem([&](FEnv& Env)
 		{ CHECK_EQ(Base::SearchCount(Env["res.users.session"], FDomain{{"kind", ST_EQ, "session"}}), int64_t(0)); });
+		// A server in front of this one (a tunnel, a proxy) makes every request come from this computer: nobody is here then.
+		for (const Server::FHeaders& Behind : {Server::FHeaders{{"Remote-Address", "127.0.0.1"}, {"Host-Name", "demo.example.com"}}, Server::FHeaders{{"Remote-Address", "127.0.0.1"}, {"Host-Name", "localhost"}, {"Passed-On", "1"}},
+		                                       Server::FHeaders{{"Remote-Address", "::1"}, {"Host-Name", "127.0.0.1.example.com"}}})
+		{
+			const Server::FReply Refused = In("admin", "admin", Behind);
+			CHECK_EQ(Refused.Status, 403);
+			CHECK(Has(Refused.Body, "first_password") && Refused.Header("Set-Cookie").empty());
+		}
+		AsSystem([&](FEnv& Env)
+		{ CHECK_EQ(Base::SearchCount(Env["res.users.session"], FDomain{{"kind", ST_EQ, "session"}}), int64_t(0)); });
 		for (const char* Address : {"127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1"})
 		{
 			CHECK_EQ(From(Address, "admin").Status, 200);
 		}
+		CHECK_EQ(In("admin", "admin", {{"Remote-Address", "127.0.0.1"}, {"Host-Name", "strata.localhost"}}).Status, 200);
 		// A password somebody was given works from anywhere, also before they chose their own.
 		CHECK(Core::Auth::GivePassword({World.Eva, TokenOf(LogIn("eva", EvaPw))}, EvaPw, World.Nia, "given to nia").Result == Core::Auth::EResult::Ok);
 		CHECK_EQ(In("nia", "given to nia", {{"Remote-Address", "10.0.0.1"}}).Status, 200);
