@@ -24,6 +24,7 @@ namespace Strata::Server
 			Sent.emplace(Key, Value);
 		}
 		const httplib::Result Result = Method == "GET"       ? Client.Get(Path, Sent)
+		                               : Method == "HEAD"    ? Client.Head(Path, Sent)
 		                               : Method == "OPTIONS" ? Client.Options(Path, Sent)
 		                                                     : Client.Post(Path, Sent, Body, ContentType);
 		if (!Result)

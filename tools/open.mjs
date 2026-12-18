@@ -9,11 +9,12 @@
 // words such as "fixed" in the prose were once read as it, and were wrong. Fixed ones are taken out (git has them), so how
 // many problems there ever were is the last number used, which the section says.
 // A comment in the code that starts `// review:` is listed too: a hard part a stronger model is to go through.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isCpp, isScript, projectFiles, read, root } from './lib.mjs'
+import { isCpp, isScript, needNotes, notes, projectFiles, read, readNote } from './lib.mjs'
 
-const text = readFileSync(join(root, 'ROADMAP.md'), 'utf8').replace(/\r\n/g, '\n')
+needNotes('open')
+const text = readNote('ROADMAP.md')
 const lines = text.split('\n')
 
 // The tick boxes that are not ticked, under the heading they stand under; an item's further lines belong to it.
@@ -90,7 +91,7 @@ if (process.argv.includes('--check')) {
   const said = []
   let have = ''
   try {
-    have = readFileSync(join(root, 'OPEN.md'), 'utf8').replace(/\r\n/g, '\n')
+    have = readNote('OPEN.md')
   } catch {
     have = ''
   }
@@ -106,5 +107,5 @@ if (process.argv.includes('--check')) {
   console.log(said.join('\n'))
   process.exit(said.length ? 1 : 0)
 }
-writeFileSync(join(root, 'OPEN.md'), made)
+writeFileSync(join(notes, 'OPEN.md'), made)
 console.log(`OPEN.md: ${count} items of work, ${open.length} problems open of ${everSeen}`)

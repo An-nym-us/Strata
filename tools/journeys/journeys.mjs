@@ -8,6 +8,7 @@ import { followOthers } from './live-journeys.mjs'
 import { emailWithCustomer } from './mail-journeys.mjs'
 import { pickListRows } from './picking-journeys.mjs'
 import { printDocuments } from './print-journeys.mjs'
+import { makeWebsitePage } from './website-journeys.mjs'
 
 // Every action the user's menus open, with the names on the way there.
 export const actionsOf = (menus, way = []) =>
@@ -448,7 +449,7 @@ async function seeAppChanges({ page, until }) {
 }
 
 const withContacts = (journey) => Object.defineProperty((given) => journey({ ...given, contacts: actionsOf(given.menus).find((one) => /contacts/i.test(one.way)) }), 'name', { value: journey.name })
-export const journeys = [makeContact, withContacts(addPicture), withContacts(addFiles), withContacts(importInBackground), withContacts(runBoundAction), ownPicture, wrongCertificate, typeInList, goAround, linkAnyRecord, writeComment, emailWithCustomer, answerTicket, printDocuments, dragCard, searchList, customFilter, leaveChanged, followOthers, longList, seeAppChanges, pickListRows]
+export const journeys = [makeContact, withContacts(addPicture), withContacts(addFiles), withContacts(importInBackground), withContacts(runBoundAction), ownPicture, wrongCertificate, typeInList, goAround, linkAnyRecord, writeComment, emailWithCustomer, answerTicket, printDocuments, dragCard, searchList, customFilter, leaveChanged, followOthers, longList, seeAppChanges, pickListRows, makeWebsitePage]
 
 // What somebody with no more than the role for tasks does as well.
 export const ordinaryJourneys = [ownPicture, goAround, linkAnyRecord, writeComment, dragCard, searchList, customFilter]

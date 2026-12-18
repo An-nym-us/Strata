@@ -140,6 +140,13 @@ namespace Strata::Core
 		uint32_t Kind;
 		st_hook_fn FunctionPointer;
 	};
+	// An HTTP route an app answers itself: a path prefix and who may call it.
+	struct FRouteDef
+	{
+		std::string Prefix;
+		uint32_t Access = 0; // st_route_access
+		st_route_fn FunctionPointer = nullptr;
+	};
 	struct FSubDef
 	{
 		st_name Event;
@@ -163,6 +170,7 @@ namespace Strata::Core
 		std::deque<FModelDef> Models;
 		std::vector<FServiceDef> Services;
 		std::vector<FHookDef> Hooks;
+		std::vector<FRouteDef> Routes;
 		std::vector<FSubDef> Subs;
 		// What it ships besides code; the bytes live in the app's library.
 		struct FFile

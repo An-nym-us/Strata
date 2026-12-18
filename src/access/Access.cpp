@@ -154,9 +154,9 @@ namespace Strata::Core
 			return false;
 		}
 		const FRecordset User = SystemEnv["res.users"].Browse({Env->Who.Uid}).Exists();
-		// An archived user holds no role, as the plan gives them no rights (S14); the system user is archived only so that it
-		// never logs in, and keeps its roles.
-		if (User.IsEmpty() || (!User.Get("active").AsBool() && User.Id() != SystemEnv.Ref("base.user_root", false).Id()))
+		// An archived user holds no role, as the plan gives them no rights (S14); the system user and the public user are
+		// archived only so that nobody logs in as them, and keep their roles.
+		if (User.IsEmpty() || (!User.Get("active").AsBool() && User.Id() != SystemEnv.Ref("base.user_root", false).Id() && !IsPublicUser(SystemEnv, User)))
 		{
 			return false;
 		}

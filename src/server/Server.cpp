@@ -15,6 +15,7 @@
 #include "server/Gate.h"
 #include "server/HttpEdge.h"
 #include "server/ServerActions.h"
+#include "server/ServerAppRoutes.h"
 #include "server/ServerApps.h"
 #include "server/ServerCertificate.h"
 #include "server/ServerFiles.h"
@@ -71,45 +72,9 @@ namespace Strata::Server
 	}
 
 	// The answer to one request, or what went wrong with it thrown.
-	static FReply Answer(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
+	static FReply AnswerSignedIn(const Core::Auth::FWho& Who, const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In,
+	                             const std::vector<std::string>& Parts, std::optional<FInside>& Inside)
 	{
-		if (Path.rfind(FilesPath, 0) != 0 && Core::NestedDeeperThan(Body, Core::DeepestJson))
-		{ // the functions that read a request call themselves once per level (values inside commands inside values)
-			return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
-		}
-		// Every request is somebody's. Only the session routes can be reached without
-		// being logged in, and a user who must choose a new password reaches nothing else.
-		const std::vector<std::string> Parts = SplitPath(Path);
-		Core::Auth::Slowdown().TellOfWaits(&FInside::WaitOutside);
-		std::optional<FInside> Inside(std::in_place);
-		if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
-		{
-			return Session::Route(Method, Parts, Body, In);
-		}
-		if (!Parts.empty() && Parts[0] == "open")
-		{
-			return AnswerOpenPage(Method, Parts, Body);
-		}
-		if (Parts.empty() || Parts[0] != "api")
-		{
-			return Problem(404, "nothing lives here; the interface is under /api");
-		}
-		if (Parts.size() == 2 && Parts[1] == "mcp")
-		{ // an agent's key is good here and nowhere else, and nothing else is good here
-			return AnswerAgent(Method, Body, In);
-		}
-		const bool bOnlyLooks = Parts.size() == 2 && Parts[1] == "live"; // a screen left open: its login ends as if it were closed
-		std::optional<Live::FTurns::FTurn> Turn;
-		if (bOnlyLooks && !Turn.emplace(Live::Looks()).IsMine())
-		{
-			return Reply(FJson{{"later", true}, {"wait", Live::FPace::Soonest}});
-		}
-		const Core::Auth::FWho Who = Session::Identify(In, !bOnlyLooks && !Session::IsAskedByItself(In));
-		if (!Who.Uid || Who.bMustChange || Who.bMustSetUp)
-		{
-			return !Who.Uid ? Session::LoginFirst() : Who.bMustChange ? Session::ChangeFirst()
-			                                                          : Session::SetUpFirst();
-		}
 		const bool bApps = Parts.size() > 2 && Parts[1] == "apps";
 		if (bApps)
 		{ // it goes in by itself, and then waits until nobody is inside
@@ -127,6 +92,57 @@ namespace Strata::Server
 		}
 		Session::Renew(Out, Who, In);
 		return Out;
+	}
+
+	// The answer to one request, or what went wrong with it thrown.
+	static FReply Answer(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)
+	{
+		if (Path.rfind(FilesPath, 0) != 0 && Core::NestedDeeperThan(Body, Core::DeepestJson))
+		{ // the functions that read a request call themselves once per level (values inside commands inside values)
+			return Problem(400, "the request body is nested more than " + std::to_string(Core::DeepestJson) + " deep");
+		}
+		// Every request is somebody's. Only the session routes can be reached without
+		// being logged in, and a user who must choose a new password reaches nothing else.
+		const std::vector<std::string> Parts = SplitPath(Path);
+		Core::Auth::Slowdown().TellOfWaits(&FInside::WaitOutside);
+		std::optional<FInside> Inside(std::in_place);
+		if (Parts.size() >= 2 && Parts[0] == "api" && Parts[1] == "session")
+		{
+			return Session::Route(Method, Parts, Body, In);
+		}
+		if (std::optional<FReply> AppReply = AnswerPublicAppRoute(Method, Path, Body))
+		{
+			return *AppReply;
+		}
+		if (!Parts.empty() && Parts[0] == "open")
+		{
+			return AnswerOpenPage(Method, Parts, Body);
+		}
+		if (Parts.empty() || (Parts[0] != "api" && !HasUserAppRoute(Path)))
+		{
+			return Problem(404, "nothing lives here; the interface is under /api");
+		}
+		if (Parts.size() == 2 && Parts[1] == "mcp")
+		{ // an agent's key is good here and nowhere else, and nothing else is good here
+			return AnswerAgent(Method, Body, In);
+		}
+		const bool bOnlyLooks = Parts.size() == 2 && Parts[1] == "live"; // a screen left open: its login ends as if it were closed
+		std::optional<Live::FTurns::FTurn> Turn;
+		if (bOnlyLooks && !Turn.emplace(Live::Looks()).IsMine())
+		{
+			return Reply(FJson{{"later", true}, {"wait", Live::FPace::Soonest}});
+		}
+		const Core::Auth::FWho Who = Session::Identify(In, !bOnlyLooks && !Session::IsAskedByItself(In));
+		if (std::optional<FReply> Refused = Session::RefusedBeforeAnything(Who, In))
+		{
+			return std::move(*Refused);
+		}
+		if (std::optional<FReply> AppReply = AnswerUserAppRoute(Who, Method, Path, Body))
+		{
+			Session::Renew(*AppReply, Who, In);
+			return *AppReply;
+		}
+		return AnswerSignedIn(Who, Method, Path, Body, In, Parts, Inside);
 	}
 
 	FReply Handle(const std::string& Method, const std::string& Path, const std::string& Body, const FHeaders& In)

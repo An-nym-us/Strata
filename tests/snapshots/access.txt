@@ -213,10 +213,25 @@ right   resource.calendar: base.group_user allow read
 right   sale.order.line: sale.group_sale_salesman allow read write create unlink
 right   sale.order: sale.group_sale_manager allow read write create unlink
 right   sale.order: sale.group_sale_salesman allow read write create
+right   studio.change_set: base.group_system allow read
+right   studio.draft_revision: base.group_system allow read
+right   studio.entity: base.group_system allow read
+right   studio.event: base.group_system allow read
+right   studio.preview: base.group_system allow read
+right   studio.published_revision: base.group_public allow read
+right   studio.published_revision: base.group_system allow read
+right   studio.setting: base.group_system allow read
+right   website.asset: base.group_public allow read
+right   website.asset: base.group_system allow read
+right   website.page: base.group_public allow read
+right   website.page: base.group_system allow read
+right   website: base.group_public allow read
+right   website: base.group_system allow read
 role    base.group_allow_export includes [] held by [base.user_admin]
 role    base.group_allow_import includes [] held by []
 role    base.group_erp_manager includes [base.group_partner_manager, base.group_user] held by []
 role    base.group_partner_manager includes [base.group_user] held by [base.user_admin]
+role    base.group_public includes [] held by []
 role    base.group_system includes [base.group_allow_import, base.group_erp_manager] held by [base.user_admin]
 role    base.group_user includes [] held by []
 role    helpdesk.group_helpdesk_manager includes [helpdesk.group_helpdesk_user] held by [base.user_admin]
@@ -285,6 +300,19 @@ rule    sale.order: sale.sale_order_comp_rule for [] read write create unlink wh
 rule    sale.order: sale.sale_order_confirmed for [] write unlink where [('state', '=', 'sale')]
 rule    sale.order: sale.sale_order_personal_rule for [sale.group_sale_salesman] read write create unlink where ['|', ('user_id', '=', user.id), ('user_id', '=', False)]
 rule    sale.order: sale.sale_order_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []
+rule    studio.change_set: studio.studio_change_set_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    studio.draft_revision: studio.studio_draft_revision_company_rule for [] read write create unlink where [('change_set_id.company_id', 'in', company_ids)]
+rule    studio.entity: studio.studio_entity_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    studio.event: studio.studio_event_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    studio.preview: studio.studio_preview_company_rule for [] read write create unlink where [('change_set_id.company_id', 'in', company_ids)]
+rule    studio.published_revision: studio.studio_published_revision_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    studio.published_revision: studio.studio_published_revision_public_rule for [base.group_public] read write create unlink where [('is_current', '=', True)]
+rule    website.asset: website.website_asset_company_rule for [] read write create unlink where [('website_id.company_id', 'in', company_ids)]
+rule    website.asset: website.website_asset_public_rule for [base.group_public] read write create unlink where [('website_id.status', '=', 'active')]
+rule    website.page: website.website_page_company_rule for [] read write create unlink where [('website_id.company_id', 'in', company_ids)]
+rule    website.page: website.website_page_public_rule for [base.group_public] read write create unlink where [('current_published_revision_id', '!=', 0), ('website_id.status', '=', 'active')]
+rule    website: website.website_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    website: website.website_public_rule for [base.group_public] read write create unlink where [('status', '=', 'active')]
 shown   a part of base.view_company_form to [base.group_company_branches]
 shown   a part of base.view_company_list to [base.group_company_branches]
 shown   a part of base.view_groups_form to [base.group_multi_company]

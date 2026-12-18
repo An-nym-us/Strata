@@ -885,7 +885,7 @@ test('the panel template draws every answer shape with the drawn components, as 
   const source = readFileSync(new URL('../src/debug/DebugPanel.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /\bv-html\b|\binnerHTML\b|\bfetch\s*\(|\bXMLHttpRequest\b/)
   assert.match(source, /import \{ debugRecord, debugScreen, saveDebugView \} from '\.\/debug-api\.js'/)
-  assert.match(source, /<dialog-box :title="entry\.label" wide :busy="saving" @close="requestClose">/)
+  assert.match(source, /<dialog-box :title="entry\.label" wide tall :busy="saving" @close="requestClose">/)
   assert.match(source, /<p v-if="refused" class="debug-unavailable">\{\{ t\('Not available'\) \}\}<\/p>/)
   assert.match(source, /<debug-table :columns="fieldsColumns" :rows="fieldsRows"><\/debug-table>/)
   assert.match(source, /<record-facts :record="factsRecord" :fields="factsFields"><\/record-facts>/)

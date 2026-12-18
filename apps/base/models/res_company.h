@@ -223,7 +223,7 @@ namespace Strata
 		}
 
 		// A company given without its contact gets a new one with its name, and whoever makes a
-		// company works in it from then on, as in Odoo. All in one step: a refused company leaves
+		// company works in it from then on, as in Odoo, and so does the public user. All in one step: a refused company leaves
 		// no contact behind.
 		STRATA_METHOD("create", OnCreate)
 		FRecordset OnCreate_Implementation(FSuper Super, FVals Vals)
@@ -245,6 +245,14 @@ namespace Strata
 				if (!Env().IsSudo())
 				{
 					Base::Write(Env().User(), Env().Vals({{"company_ids", FValue::Link(Made)}}));
+				}
+				// The public user works in every company, those made later too: their published pages are for everyone.
+				// access: the system adds the company; the public user is changed in nothing else (KeepPublicUser).
+				const FEnv System = Env().Sudo();
+				const FRecordset Public = System.Ref("base.user_public", false);
+				if (!Public.IsEmpty())
+				{
+					Base::Write(Public, System.Vals({{"company_ids", FValue::Link(Made)}}));
 				}
 				KeepTicked(Made);
 			});

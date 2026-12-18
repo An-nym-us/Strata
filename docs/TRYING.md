@@ -395,3 +395,16 @@ A few names used throughout:
 - **Live Screens** is off: there are no faces and no saved-by banner. Turning it back on needs a reload.
 - The only other viewer is the same login as you: it never shows. The other person has not opened the saved record yet, has no right to read it, or is not someone you may see. A new record shows nothing to them either.
 - Their tab is hidden or their phone is asleep, so they stop checking. A face you saw can outlast that by about 12 seconds.
+
+## Details kept from the roadmap
+
+- **Notices** (Settings, Notices, `ir.notice`): a job that fails for good, a scheduled action that comes round while its last run
+  still runs, a request the server cannot carry out (one per kind, counted), a certificate that ends within 30 days. Each goes to
+  the bell of whoever holds Settings, and by mail to "Notices go to" (Settings, Email).
+- **What an app changes** (Apps, Changes on an app; administrators only): the other apps' models it extends, each method it
+  overrides with every app's version in running order, and the screens of other apps it changes, each with the element it
+  is anchored on. A change whose element is not there is refused when the app is installed.
+- **Deleting very many records:** more than "Records deleted in one go" (10,000) are hidden for everybody at once and removed
+  by a job, lot by lot, which can be stopped and goes on after a restart, on any server. It cannot be undone. Until the job has
+  run, a unique value stays taken and totals kept on other records still count the hidden ones.
+- **Certificates by themselves (ACME)** are tested against Pebble (`STRATA_PEBBLE`), never against Let's Encrypt.

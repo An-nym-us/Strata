@@ -255,6 +255,23 @@ void DropConnections(const std::string& Storage)
 	PQfinish(Connection);
 }
 
+bool SomeoneWaitsForALock(const std::string& Storage)
+{
+	const size_t From = Storage.find('['), To = Storage.find(']');
+	if (Storage.rfind("postgres[", 0) != 0 || To == std::string::npos)
+	{
+		return false;
+	}
+	const std::string Named = "strata:" + Storage.substr(From + 1, To - From - 1);
+	const char* Values[] = {Named.c_str()};
+	PGconn* Connection = PQconnectdb(GPostgres.c_str());
+	PGresult* Waiting = PQexecParams(Connection, "SELECT 1 FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'", 1, nullptr, Values, nullptr, nullptr, 0);
+	const bool bWaits = PQntuples(Waiting) > 0;
+	PQclear(Waiting);
+	PQfinish(Connection);
+	return bWaits;
+}
+
 // What PostgreSQL itself says of a table, one text a line, in storage written the way FreshSchema writes it; empty
 // for any other storage. `Question` has the schema as $1 and the table as $2.
 static FStrings AskOfTable(const std::string& Storage, const std::string& Table, const char* Question)

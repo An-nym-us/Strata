@@ -280,6 +280,12 @@
   font: inherit;
 }
 
+/* A text box grows only downwards, and never past the form it sits in (dragged wider, it went over the chatter). */
+textarea {
+  max-width: 100%;
+  resize: vertical;
+}
+
 /* Every drop-down shows the same small chevron, as far in from the right edge as its text is from the left. */
 select,
 select.f-input {

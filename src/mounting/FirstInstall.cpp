@@ -77,4 +77,19 @@ namespace Strata::Core
 		     AppEnv.Vals({{"login", "admin"}, {"password", "admin"}, {"must_change_password", true}, {"group_ids", FValue::Ids({AppEnv.Ref("base.group_system").Id(), AppEnv.Ref("base.group_partner_manager").Id(), AppEnv.Ref("base.group_allow_export").Id()})}}));
 	}
 
+	void PublicUser(FEnv& Env)
+	{
+		const Strata::FEnv AppEnv(&Env.Abi);
+		if (!AppEnv.Ref("base.user_public", false).IsEmpty())
+		{
+			return;
+		}
+		const st_id Company = AppEnv.Ref("base.main_company").Id();
+		const FRecordset Contact = Base::Create(AppEnv["res.partner"], AppEnv.Vals({{"name", "Public user"}, {"active", false}}));
+		FIrModelData::Assign(AppEnv, "base.partner_public", Contact);
+		// Every company, now and later (all_companies): each company's published pages are for everyone.
+		const FRecordset Made = Base::Create(AppEnv["res.users"], AppEnv.Vals({{"name", "Public user"}, {"login", "__public__"}, {"active", false}, {"partner_id", FValue::Ref(Contact.Id())}, {"company_id", FValue::Ref(Company)}, {"company_ids", FValue::Ids(Base::Search(AppEnv["res.company"], FDomain()).Ids())}, {"all_companies", true}, {"share", true}, {"group_ids", FValue::Ids({AppEnv.Ref("base.group_public").Id()})}}));
+		FIrModelData::Assign(AppEnv, "base.user_public", Made);
+	}
+
 } // namespace Strata::Core

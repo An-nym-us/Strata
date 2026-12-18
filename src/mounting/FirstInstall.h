@@ -15,4 +15,8 @@ namespace Strata::Core
 	// base.user_admin, password "admin" to be changed at the first login), when NeedsBaseUsers.
 	// Records made before there is one name no one as their maker (uid 0).
 	void BaseUsers(FEnv& Env);
+	// review: fable: the public user (base.user_public, Odoo's): whoever is not logged in works as this user, archived, with
+	// no password and only the Public role, so it never logs in and reads only what record rules let the public read. Made
+	// when base is set up and missing, in a new database and in one from before it existed alike.
+	void PublicUser(FEnv& Env);
 } // namespace Strata::Core

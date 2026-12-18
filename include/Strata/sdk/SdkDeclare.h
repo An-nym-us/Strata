@@ -4,6 +4,7 @@
 #pragma once
 
 #include "SdkBoundary.h"
+#include "SdkRoutes.h"
 
 namespace Strata
 {
@@ -598,6 +599,14 @@ namespace Strata
 			GApi->def_hook(Definition, ST_HOOK_INSTALL, &Detail::THookTramp<F>::FunctionPointer);
 			return *this;
 		}
+		// Runs every time the database is opened, with every installed app's models there. Use it to register
+		// code-owned contributions (such as block types) that must exist on every server start too.
+		template <class F>
+		FApp& OnReady(F)
+		{
+			GApi->def_hook(Definition, ST_HOOK_READY, &Detail::THookTramp<F>::FunctionPointer);
+			return *this;
+		}
 		template <class F>
 		FApp& OnUninstall(F)
 		{
@@ -618,6 +627,14 @@ namespace Strata
 		FApp& Migrate(std::string_view Version, F)
 		{
 			GApi->def_migration(Definition, Version.data(), Version.size(), &Detail::THookTramp<F>::FunctionPointer);
+			return *this;
+		}
+		// An HTTP route this app answers under `Prefix` (starting with "/"). `Access` is ST_ROUTE_USER or
+		// ST_ROUTE_PUBLIC. The handler is a stateless (captureless) callable: (FEnv, const FRouteRequest&, FRouteReply&).
+		template <class F>
+		FApp& Route(std::string_view Prefix, uint32_t Access, F)
+		{
+			GApi->def_route(Definition, Prefix.data(), Prefix.size(), Access, &Detail::TRouteTramp<F>::FunctionPointer);
 			return *this;
 		}
 		// A file of records to load when the app is installed or upgraded. The build

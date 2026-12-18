@@ -65,7 +65,7 @@ import { dirname, join } from 'node:path'
 
 import { probe } from './breaks.mjs'
 import { interfaceProblems } from './interface.mjs'
-import { clangFormat, cppSymbols, crypticNames, fuzzInput, isCpp, isScript, filesLike, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
+import { clangFormat, cppSymbols, crypticNames, fuzzInput, isCpp, isScript, filesLike, projectFiles, purposeOf, hasNotes, read, readNote, root, studio } from './lib.mjs'
 import { partProblems } from './parts.mjs'
 import { pinnedProblems } from './pinned.mjs'
 import { handWrittenMemory, storeMethodProblems, storeReadMethods, STORE_READ_METHODS, unmarkedReads } from './rules.mjs'
@@ -133,7 +133,7 @@ report('pinned', pinnedProblems())
 {
   const problems = []
   const readme = read('README.md')
-  const roadmap = read('ROADMAP.md')
+  const roadmap = hasNotes ? readNote('ROADMAP.md') : ''
   const version = /#define STRATA_ABI_VERSION (\d+)u/.exec(read('include/Strata/Abi.h'))
   if (!version) {
     problems.push('include/Strata/Abi.h: STRATA_ABI_VERSION was not found')
@@ -142,7 +142,7 @@ report('pinned', pinnedProblems())
   }
   // Sections that hold what the project's owner decided or asked for: an edit must never drop them.
   for (const heading of ['## Security', '## After phase 8', '## Decisions', '## Phase 9', '## Phase 10']) {
-    if (!roadmap.split('\n').some((line) => line.startsWith(heading))) {
+    if (hasNotes && !roadmap.split('\n').some((line) => line.startsWith(heading))) {
       problems.push(`ROADMAP.md has lost its "${heading}" section`)
     }
   }

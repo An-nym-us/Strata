@@ -87,7 +87,7 @@ function withPostgresOnPath() {
   const pgRoot = process.env.STRATA_PG_ROOT
   return pgRoot ? { ...process.env, PATH: `${join(pgRoot, 'bin')}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}` } : process.env
 }
-const server = spawn(program('strata'), ['serve', join(built, 'apps'), '--db', `postgres[strata_test_${run}_walk]:${database}`, '--secrets', join(profile, 'secrets'), '--install', 'contacts,sale,loyalty,project_demo,helpdesk', '--client', join(root, 'client', 'dist'), '--files', join(profile, 'files'), '--port', String(port)], { cwd: built, stdio: ['ignore', 'ignore', 'inherit'], env: withPostgresOnPath() }) // why it did not start, if it did not
+const server = spawn(program('strata'), ['serve', join(built, 'apps'), '--db', `postgres[strata_test_${run}_walk]:${database}`, '--secrets', join(profile, 'secrets'), '--install', 'contacts,sale,loyalty,project_demo,helpdesk,studio,website', '--client', join(root, 'client', 'dist'), '--files', join(profile, 'files'), '--port', String(port)], { cwd: built, stdio: ['ignore', 'ignore', 'inherit'], env: withPostgresOnPath() }) // why it did not start, if it did not
 running.push(server)
 
 // A request as a program makes it, with the session cookie in `who`.

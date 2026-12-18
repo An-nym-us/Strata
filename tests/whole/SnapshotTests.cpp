@@ -12,7 +12,7 @@ using namespace Strata;
 namespace
 {
 	// The apps that are shipped; the snapshots are of a database that has them all.
-	const FStrings Shipped{"contacts", "sale", "loyalty", "project", "resource", "helpdesk"};
+	const FStrings Shipped{"contacts", "sale", "loyalty", "project", "resource", "helpdesk", "studio", "website"};
 
 	// The external id of a record, or its name in quotes where it has none.
 	std::string IdOf(FEnv& Env, const FRecordset& Record)

@@ -119,6 +119,7 @@ namespace Strata::Core
 		std::vector<st_id> Companies; // the companies they may work in
 		int64_t LoginDays = 0;        // how long their login lasts unused: the fewest days a role of theirs says (0: none does)
 		bool bDecidesAccess = false;  // whether a role of theirs may change who may do what
+		bool bPublic = false;         // the public user, whom everybody not logged in works as (IsPublicUser)
 		// What the roles give that count in every company.
 		std::shared_ptr<const FRights> Everywhere;
 		// Where a role of theirs counts in chosen companies only (res.groups.limit): what they hold in each company

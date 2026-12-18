@@ -193,7 +193,10 @@ async function main() {
     failed += result.failed
     if (result.crashed) {
       console.log(`  FAIL ${chosen[index].name}: ${result.hung ? `did not finish in ${limit / 1000} seconds` : `crashed (exit ${result.code})`}`)
-      console.log(result.out.split(/\r?\n/).filter(Boolean).slice(-14).join('\n'))
+      const lines = result.out.split(/\r?\n/).filter(Boolean)
+      // A sanitizer ends with its table of shadow bytes: what it found is said at its top and in its summary.
+      const found = lines.filter((line) => /ERROR: \w+Sanitizer|^SUMMARY: \w+Sanitizer|runtime error:/.test(line))
+      console.log((found.length ? found : lines.slice(-14)).join('\n'))
     } else if (testFailed(result)) {
       if (result.failed) {
         console.log(result.out.split(/\r?\n/).filter((line) => /FAIL/.test(line)).join('\n'))

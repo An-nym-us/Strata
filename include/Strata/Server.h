@@ -68,6 +68,9 @@ namespace Strata::Server
 	// Sent as "1" with what a window asks by itself, once a minute or when others saved something: nobody did anything, so
 	// the login does not last longer for it.
 	inline constexpr const char* AskedByItself = "Asked-By-Itself";
+	// The user a page was showing when it asked: one logged in as somebody else since, in another tab of the same browser, is
+	// refused (409, user_changed) before anything is done, and the page loads again as them.
+	inline constexpr const char* AskedForUser = "Asked-For-User";
 	// And among them, whether the request came over an encrypted connection ("1"): the cookies are then marked for such alone.
 	inline constexpr const char* EncryptedConnection = "Encrypted-Connection";
 

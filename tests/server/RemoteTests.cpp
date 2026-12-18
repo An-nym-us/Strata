@@ -1038,6 +1038,15 @@ static void ClientPagesTest()
 		CHECK(Has(Page.Header("Content-Security-Policy"), "script-src 'self';") && Has(Page.Header("Content-Security-Policy"), "frame-ancestors 'none'"));
 		CHECK(Has(Page.Header("Content-Security-Policy"), "frame-src 'self' blob:")); // the Print Station prints a PDF it made itself
 		CHECK(Page.Header("X-Frame-Options") == "DENY" && Page.Header("X-Content-Type-Options") == "nosniff" && Page.Header("Referrer-Policy") == "no-referrer");
+		// Asked with HEAD, as scanners ask, the page says the same rules (httplib's file handler sees GET only).
+		const Server::FReply Head = Server::Request("127.0.0.1", Server.Port(), "HEAD", "/");
+		CHECK(Head.Status == 200 && Head.Header("Content-Security-Policy") == Page.Header("Content-Security-Policy") && Head.Header("X-Frame-Options") == "DENY" &&
+		      Head.Header("Referrer-Policy") == "no-referrer");
+		// Asked whether its copy is still good, the answer "not modified" says the same rules (httplib answers it before the
+		// file handler).
+		const Server::FReply Same = Server::Request("127.0.0.1", Server.Port(), "GET", "/", "", {{"If-None-Match", Page.Header("ETag")}});
+		CHECK(Same.Status == 304 && Same.Header("Content-Security-Policy") == Page.Header("Content-Security-Policy") && Same.Header("X-Frame-Options") == "DENY" &&
+		      Same.Header("X-Content-Type-Options") == "nosniff" && Same.Header("Referrer-Policy") == "no-referrer");
 		const Server::FReply Script = Server::Request("127.0.0.1", Server.Port(), "GET", "/assets/app.js");
 		CHECK(Script.Status == 200 && Script.Body == "console.log('strata')" && Script.Header("Cache-Control").empty());
 		const Server::FReply Info = Server::Request("127.0.0.1", Server.Port(), "GET", "/api", "", AdminHeaders());

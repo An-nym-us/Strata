@@ -60,6 +60,41 @@ static void LoginTests()
 		CHECK_EQ(On(Nia, "sale.order", "search").Status, 404); // allowed nothing on it: for her it is not there
 	});
 
+	Run("logins: a tab still showing somebody else, after another person logged in in the same browser, is refused before anything is done (problem 364)", [&]
+	{
+		FLoginWorld World;
+		const Server::FHeaders Sal = LogIn("sal", SalPw);
+		const auto ShowingAs = [&](st_id Uid)
+		{
+			Server::FHeaders Headers = Sal;
+			Headers.emplace_back(Server::AskedForUser, std::to_string(Uid));
+			return Headers;
+		};
+		const auto Ghosts = [&]
+		{
+			int64_t Count = 0;
+			AsSystem([&](FEnv& Env)
+			{ Count = static_cast<int64_t>(Base::Search(Env["res.partner"], FDomain{{"name", ST_EQ, "Ghost"}}).Num()); });
+			return Count;
+		};
+		const FJsonDoc Ghost{{"values", {{"name", "Ghost"}}}};
+		CHECK_EQ(AskAs(Sal, "GET", "/api/session").Status, 200); // a page that names nobody, as an API client
+		const FRemote Refused = On(ShowingAs(World.Sal + 1), "res.partner", "create", Ghost);
+		CHECK(Refused.Status == 409 && CodeOf(Refused) == "user_changed");
+		CHECK_EQ(Ghosts(), 0); // nothing of what the refused tab sent landed on sal
+		CHECK_EQ(CodeOf(AskAs(ShowingAs(World.Sal + 1), "GET", "/api/session/apikeys")), std::string("user_changed"));
+		CHECK_EQ(AskAs(ShowingAs(World.Sal), "GET", "/api/session/apikeys").Status, 200);
+		CHECK_EQ(AskAs(ShowingAs(World.Sal + 1), "GET", "/api/session").Status, 409); // loaded again, the page asks naming nobody
+		CHECK_EQ(CodeOf(AskAs(ShowingAs(0), "POST", "/api/models/sale.order/count", FJsonDoc::object())), std::string("user_changed"));
+		CHECK_EQ(On(ShowingAs(World.Sal), "res.partner", "create", Ghost).Status, 200);
+		CHECK_EQ(Ghosts(), 1);
+		// The header comes through the server's front, as a browser sends it.
+		Server::FServer Server;
+		std::string ErrorText;
+		CHECK(Server.Start("127.0.0.1", 0, ErrorText));
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session/apikeys", "", ShowingAs(World.Sal + 1)).Status, 409);
+		CHECK_EQ(Server::Request("127.0.0.1", Server.Port(), "GET", "/api/session/apikeys", "", ShowingAs(World.Sal)).Status, 200);
+	});
 	Run("logins: admin starts as admin/admin, reaches nothing until the password is changed, and the change ends every other session (L8)", [&]
 	{
 		FLoginWorld World(false);
@@ -311,10 +346,10 @@ static void LoginTests()
 		CHECK(World.Waits.empty());
 		// Without the tests' clock the wait is a real one.
 		Core::Auth::Slowdown().SetClock(nullptr, nullptr);
+		const auto Began = std::chrono::steady_clock::now(); // before the first guess: a busy computer only makes the two longer
 		CHECK_EQ(In("sal", "a guess").Status, 401);
-		const auto Began = std::chrono::steady_clock::now();
 		CHECK_EQ(In("sal", "a guess").Status, 401);
-		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() > 0.5); // a second from when the guess before it began
+		CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - Began).count() > 0.5); // the second waits a second from when the first began
 	});
 
 	Run("logins: a password that could not be checked is no refusal: nobody gets in, the log says why, and the next try works", [&]
@@ -683,6 +718,7 @@ static void LoginTests()
 		CHECK_EQ(MakeKey(), 422); // from here on they wait
 		CHECK_EQ(GuessAs(Nia), 422);
 		CHECK_EQ(GuessAtLogin(), 401);
+		std::atomic<int> Answered = 0; // out here: a guess still waiting when the block below ends counts in when let go
 		std::vector<std::thread> Threads;
 		const auto Waits = [&](const Server::FHeaders& Who)
 		{
@@ -709,7 +745,6 @@ static void LoginTests()
 			Go.notify_all();
 			Threads[0].join();
 			Threads.erase(Threads.begin());
-			std::atomic<int> Answered = 0;
 			for (int Nth = 0; Nth < 2; ++Nth)
 			{
 				Threads.emplace_back([&]

@@ -35,6 +35,29 @@ namespace Strata::Core
 			}
 		}
 
+		// review: fable: the public user stays as base made it (Odoo refuses the same): archived, without a password or a
+		// login of anyone's choosing, and with the Public role alone. Whoever is not logged in works as it, so a role given
+		// to it would be given to every stranger. Only the system changes it, and nobody deletes it.
+		void KeepPublicUser(const FRecordset& Users, const FVals* Vals)
+		{
+			const FRecordset Public = Users.Env().Sudo().Ref("base.user_public", false);
+			if (Public.IsEmpty() || !Users.Contains(Public.Id()) || IsSuperuser(Users.RawEnv()))
+			{
+				return;
+			}
+			if (!Vals)
+			{
+				throw FError("the public user (base.user_public) cannot be deleted: whoever is not logged in works as it");
+			}
+			for (const char* Kept : {"password", "login", "group_ids", "active", "share"})
+			{
+				if (Vals->Has(Kept))
+				{
+					throw FError("the public user (base.user_public) is changed by the system only: whoever is not logged in works as it");
+				}
+			}
+		}
+
 		// A password given to a user is kept as its hash, never as itself (Odoo's _set_password):
 		// whoever writes `password`, from any app, writes the password.
 		void KeepPasswordHashed(FVals& Vals)
@@ -95,6 +118,7 @@ namespace Strata::Core
 		bool WriteUsers(TCall<bool(FVals)>& Self, FVals Vals)
 		{
 			KeepSystemUser(Self, &Vals);
+			KeepPublicUser(Self, &Vals);
 			if (!Vals.Has("password") || Self.Num() <= 1)
 			{
 				KeepPasswordHashed(Vals);
@@ -127,6 +151,7 @@ namespace Strata::Core
 			.Method(Base::Unlink, [](TCall<bool()>& Self)
 		{
 			KeepSystemUser(Self, nullptr);
+			KeepPublicUser(Self, nullptr);
 			const Strata::FEnv Env = Self.Env();
 			const std::vector<st_id> CompaniesWithPeople = Env.IsSudo() ? std::vector<st_id>() : FResCompany::CompaniesWithPeople(Env.Sudo(), FResUsers::CompaniesOf(FRecordset(Self)));
 			const bool bDone = Self.Super();

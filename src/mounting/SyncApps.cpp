@@ -146,6 +146,10 @@ namespace Strata::Core
 			{
 				BaseUsers(Env); // the uid is 1 again from here
 			}
+			if (App.Name == "base")
+			{
+				PublicUser(Env);
+			}
 			SaveRow(App, Had);
 			// Its own row says whether it was ever set up to the end: an app listed as installed whose
 			// setting-up was cut short (the server stopped half way) is set up as a new one.

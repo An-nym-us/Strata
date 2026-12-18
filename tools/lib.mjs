@@ -10,6 +10,21 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
 
+// The owner's notes: the plan, the open list, the problems, the research and the index. They are kept beside the project,
+// out of git (the owner, 2026-12-19): STRATA_NOTES names the folder, or it is Strata-notes next to the project's own.
+export const notes = process.env.STRATA_NOTES || join(root, '..', 'Strata-notes')
+export const hasNotes = existsSync(join(notes, 'ROADMAP.md'))
+export const readNote = (file) => readFileSync(join(notes, file), 'utf8').replace(/\r\n/g, '\n')
+
+// A tool that only keeps the notes current has nothing to do where there are none (a fresh clone, CI): it says so and
+// ends well.
+export function needNotes(tool) {
+  if (!hasNotes) {
+    console.log(`${tool}: skipped, there are no notes at ${notes} (STRATA_NOTES names them)`)
+    process.exit(0)
+  }
+}
+
 // A text as it goes inside a PowerShell single-quoted string: each apostrophe is doubled, so a path
 // can hold one without ending the string or changing the command.
 export function powerShellLiteral(text) {

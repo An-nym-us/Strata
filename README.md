@@ -3,8 +3,8 @@
 Odoo's app system in C++. Apps declare models, fields, methods and screens; the server builds its model classes from the apps that are
 installed. Apps are separate libraries, mounted at run time. A running server has exactly one database, with one set of installed apps.
 
-Every function and type an app may use is in [REFERENCE.md](REFERENCE.md). Whoever works on Strata itself starts with
-[CLAUDE.md](CLAUDE.md), [INDEX.md](INDEX.md) and [PLAN.md](PLAN.md); what is not built yet is in [OPEN.md](OPEN.md).
+Every function and type an app may use is in the headers of [include/Strata](include/Strata). Whoever works on Strata itself
+starts with [CLAUDE.md](CLAUDE.md).
 
 For trying what phase two added on the demo, see [docs/TRYING.md](docs/TRYING.md).
 
@@ -946,7 +946,7 @@ What may still ask for a new build:
 
 What is not promised: the source of the headers (an app that is built again may have to change a line), the host's own code
 (`Host.h`, `Server.h`, `src/`), and the wording of messages. [CHANGES.md](CHANGES.md) says what each interface added,
-[REFERENCE.md](REFERENCE.md) lists everything an app may use.
+The headers of [include/Strata](include/Strata) are everything an app may use.
 
 ```mermaid
 flowchart LR
@@ -1323,7 +1323,7 @@ namespaces, `b` before booleans, braces on their own line around every block, ta
 
 ## Not built yet
 
-[OPEN.md](OPEN.md) has the whole list. Most missed: actions other than "open these records"; translated field values, number and date formats per language; making a role on
+Most missed: actions other than "open these records"; translated field values, number and date formats per language; making a role on
 screen; letters with their own look; a limit on pooled connections; the Linux build (written for, not tested).
 
 ## License

@@ -33,7 +33,7 @@ const Home = await loadComponent({
   '../server/api.js': moduleOf('export const session = globalThis.__home.session'),
   '../shared/motion.js': moduleOf('export function staggerOf(at) { return at }'),
   '../shared/store.js': moduleOf(`
-    export const state = { get menus() { return globalThis.__home.menus } }
+    export const state = { get menus() { return globalThis.__home.menus }, get installed() { return globalThis.__home.installed || [] } }
     export function menuRoute(menu) { return { name: 'app-' + menu.id } }
   `),
   '../shared/texts.js': moduleOf('export function t(text) { return text }'),
@@ -144,4 +144,20 @@ test('the Search button calls openSearch and touch is the only thing that shows 
   assert.match(bar, /\.home-search-button \{\s*display: none;\s*\}/)
   const phone = readFileSync(new URL('../src/styles/phone.css', import.meta.url), 'utf8')
   assert.match(phone, /:root\.is-touch \.home-search-button \{\s*display: flex;[\s\S]*?min-height: 44px;/)
+})
+
+test('an administrator sees the Studio tile only while the website app is installed', async () => {
+  const tiles = async (installed) => {
+    globalThis.__home.installed = installed
+    const { app, state } = await openHome()
+    globalThis.__home.session.user = { is_admin: true, settings: null }
+    await nextTick()
+    const names = state.all.map((one) => one.menu.name)
+    app.unmount()
+    return names
+  }
+  assert.deepEqual(await tiles([]), ['Sales', 'Apps'])
+  assert.deepEqual(await tiles(['studio']), ['Sales', 'Apps'])
+  assert.deepEqual(await tiles(['studio', 'website']), ['Sales', 'Studio', 'Apps'])
+  globalThis.__home.installed = []
 })

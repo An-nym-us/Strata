@@ -253,7 +253,7 @@ export default {
 </script>
 
 <template>
-<dialog-box :title="entry.label" wide :busy="saving" @close="requestClose">
+<dialog-box :title="entry.label" wide tall :busy="saving" @close="requestClose">
   <div class="debug-panel">
     <p v-if="refused" class="debug-unavailable">{{ t('Not available') }}</p>
     <p v-else-if="problem" class="debug-problem" role="alert">{{ problem }}</p>

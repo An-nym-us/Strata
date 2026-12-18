@@ -435,6 +435,47 @@ extern "C"
 
 	typedef void(STRATA_CALL* st_event_fn)(st_env*, void* user, const st_value* args, uint32_t nargs);
 
+	/* ---- HTTP routes an app answers itself ---- */
+
+	enum st_route_access
+	{
+		ST_ROUTE_USER = 1,  /* a signed-in user; the environment works for that user */
+		ST_ROUTE_PUBLIC = 2 /* anyone; the environment is the system's, for published data only */
+	};
+
+	/* What was asked for. All texts live while the handler runs. */
+	typedef struct st_route_request
+	{
+		const char* method;
+		uint64_t method_len;
+		const char* path;
+		uint64_t path_len;
+		const char* body;
+		uint64_t body_len;
+	} st_route_request;
+
+	typedef struct st_route_header
+	{
+		const char* name;
+		uint64_t name_len;
+		const char* value;
+		uint64_t value_len;
+	} st_route_header;
+
+	/* What the handler answers. The host copies every text before the environment is closed. */
+	typedef struct st_route_reply
+	{
+		int status;
+		const char* content_type;
+		uint64_t content_type_len;
+		const char* body;
+		uint64_t body_len;
+		const st_route_header* headers;
+		uint32_t header_count;
+	} st_route_reply;
+
+	typedef void(STRATA_CALL* st_route_fn)(st_env* env, const st_route_request* request, st_route_reply* reply);
+
 	/* ---- the host's function table, handed to every app ---- */
 
 	typedef struct st_host_api
@@ -568,6 +609,16 @@ extern "C"
 		/* The ids of those of `records` that the user `uid` may do `perm` (one st_perm) to, by that user's
 		   own rights and record rules, whoever the environment works for. 0: see get_error. */
 		int(STRATA_CALL* user_may)(st_env* env, st_id uid, st_rs records, uint32_t perm, const st_id** ids, uint32_t* count);
+
+		/* Registers a route of this app: `prefix` (starting with "/") matches the beginning of the request path.
+		   The first installed app whose prefix matches answers. A user route is only reached after a login;
+		   a public route is called before one and works in the system's environment. The handler must not commit:
+		   the host commits when it answers below 400, and rolls back otherwise. */
+		void(STRATA_CALL* def_route)(st_appdef* app, const char* prefix, uint64_t prefix_len, uint32_t access, st_route_fn fn);
+
+		/* SHA-256 of the bytes as 64 lower-case hexadecimal characters; the text lives until the next call on
+		   this thread. A generic tool for apps that need a stable digest (never for passwords or secrets). */
+		st_str(STRATA_CALL* sha256_hex)(const char* text, uint64_t len);
 	} st_host_api;
 
 	/* ---- what an app library exposes ---- */

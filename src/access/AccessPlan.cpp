@@ -238,7 +238,7 @@ namespace Strata::Core
 
 		// Works a user's access out from the tables, under sudo: their own row, what their roles
 		// allow and forbid, the access rows that hold for everyone, and the rules that hold for them.
-		// A user that is gone or archived is allowed nothing.
+		// A user that is gone or archived is allowed nothing; the public user alone is archived and has its role's rights.
 		std::shared_ptr<FAccessPlan> BuildPlan(FEnv* Env)
 		{
 			// speed: about fifteen searches, and more per role held, each time an access table changes
@@ -250,13 +250,15 @@ namespace Strata::Core
 			const FContextScope Usual = SystemEnv.WithContext({{"active_test", true}});
 			const st_id Uid = Env->Who.Uid;
 			const FRecordset User = Uid > 0 ? SystemEnv["res.users"].Browse({Uid}).Exists() : SystemEnv["res.users"];
-			if (User.IsEmpty() || !User.Get("active").AsBool())
+			// The public user is archived and still reads what its role allows (IsPublicUser).
+			if (User.IsEmpty() || (!User.Get("active").AsBool() && !IsPublicUser(SystemEnv, User)))
 			{
 				return Plan;
 			}
 			Plan->Partner = User.Related("partner_id").IsEmpty() ? 0 : User.Related("partner_id").Id();
 			Plan->Company = User.Related("company_id").IsEmpty() ? 0 : User.Related("company_id").Id();
 			Plan->Companies = User.Related("company_ids").Ids();
+			Plan->bPublic = IsPublicUser(SystemEnv, User);
 			if (Plan->Company && !Plan->MayWorkIn(Plan->Company))
 			{
 				Plan->Companies.push_back(Plan->Company);

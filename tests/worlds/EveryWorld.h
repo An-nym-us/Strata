@@ -187,6 +187,14 @@ namespace Everything
 		{
 			throw FError("the models it needs need each other");
 		}
+		if (Model == "studio.setting") // one row only (unique "singleton"): the one there is, or the first
+		{
+			const FRecordset One = Base::Search(Env[Model], FDomain().Limit(1));
+			if (!One.IsEmpty())
+			{
+				return One.Id();
+			}
+		}
 		FVals Vals = Env.Vals({});
 		// What a model asks beyond its fields' own declarations. Add a line when a new model needs one.
 		static const std::map<std::string, std::vector<std::pair<std::string, std::string>>> Special = {

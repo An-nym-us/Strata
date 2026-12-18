@@ -364,7 +364,7 @@ namespace Strata::Server
 						In.emplace_back(Name, HttpRequest.get_header_value(Name));
 					}
 				}
-				for (const char* Name : {"Cookie", "Authorization", "User-Agent", "If-None-Match", AskedByItself})
+				for (const char* Name : {"Cookie", "Authorization", "User-Agent", "If-None-Match", AskedByItself, AskedForUser})
 				{ // one that was not sent is empty: none of them means anything empty
 					In.emplace_back(Name, HttpRequest.get_header_value(Name));
 				}
@@ -466,6 +466,16 @@ namespace Strata::Server
 			return Edge.AnswerFromHeaders(HttpRequest, HttpResponse) ? FResult::Handled : FResult::Unhandled;
 		});
 		Http.set_file_request_handler(GuardPage);
+		// httplib calls the file handler for a GET that sends the file only: a HEAD of a page (what scanners ask), and a 304
+		// to a browser that asked whether its copy is still good, would say none of the page's rules (the tester's F11).
+		// review: opus: every page answer, GET or HEAD, sent or not modified, carries GuardPage's headers.
+		Http.set_post_routing_handler([](const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
+		{
+			if (!HttpRequest.path.starts_with("/api") && !HttpResponse.has_header("Content-Security-Policy"))
+			{
+				GuardPage(HttpRequest, HttpResponse);
+			}
+		});
 		Http.Get(".*", [Edge](const httplib::Request& HttpRequest, httplib::Response& HttpResponse)
 		{ Edge.AnswerGet(HttpRequest, HttpResponse); });
 		Http.Post(".*", [Edge, TakeUpGiven = Setup.TakeUpGiven](const httplib::Request& HttpRequest, httplib::Response& HttpResponse, const httplib::ContentReader& Read)

@@ -125,7 +125,7 @@ static void UserTests()
 		CHECK_EQ(std::string(Env.Ref("base.user_admin").Get("password").AsStr()), Changed); // made in code: an upgrade leaves it alone
 		CHECK(!Env.Ref("base.user_admin").Get("must_change_password").AsBool());
 		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User")); // from base's file: follows it
-		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived()).Num(), 2u);                        // no second system user
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived()).Num(), 3u);                        // the system, the administrator, the public user: no second of any
 	});
 
 	Run("an upgrade gives the administrator the roles it brings, except any that could take something away", [&]
@@ -268,7 +268,8 @@ static void UserTests()
 			Skip("the memory storage has one transaction at a time");
 			return;
 		}
-		CHECK(Start(Storage("twoadmins")));
+		const std::string Where = Storage("twoadmins");
+		CHECK(Start(Where));
 		const st_id Admin = 2;
 		st_id Bea = 0;
 		{
@@ -298,10 +299,11 @@ static void UserTests()
 				Env.Rollback();
 			}
 		});
-		std::this_thread::sleep_for(std::chrono::milliseconds(500)); // only so that Bea is most likely waiting by now
+		CHECK(Becomes([&]
+		{ return SomeoneWaitsForALock(Where); })); // Bea is surely waiting, however slow the computer
 		AdminEnv.Commit();
 		BeaWorks.join();
-		CHECK(Has(Second, "This would leave nobody to administer the database"));
+		CHECK_EQ(Has(Second, "This would leave nobody to administer the database") ? std::string("refused") : Second, std::string("refused"));
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
 		CHECK(Env["res.users"].Browse({Admin}).Get("active").AsBool());
@@ -588,8 +590,8 @@ static void UserTests()
 		}
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK_EQ(Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})).Get("create_uid").AsInt(), int64_t(1)); // a user who is there
-		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2}));
+		CHECK_EQ(Base::Create(Env["res.partner"], Env.Vals({{"name", "Ada"}})).Get("create_uid").AsInt(), int64_t(1));         // a user who is there
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2, 3})); // the public user stays too
 	});
 
 	Run("an app's external ids are written by the app only, so its roles and rows stay its own", [&]
@@ -765,7 +767,7 @@ static void UserTests()
 		CHECK_EQ(ErrorText, std::string());
 		auto Handle = Host::NewEnv();
 		FEnv Env(Handle.get());
-		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2}));
+		CHECK_EQ(Base::Search(Env["res.users"], FDomain{}.WithArchived().OrderBy("id")).Ids(), (std::vector<st_id>{1, 2, 3})); // the system, admin and the public user
 		CHECK_EQ(std::string(Env.Ref("base.group_user").Get("name").AsStr()), std::string("Internal User"));
 	});
 

@@ -242,6 +242,9 @@ std::string FreshSchema(const char* Name);
 // Ends every connection the program has to storage written the way FreshSchema writes it, as a
 // PostgreSQL that restarts does; nothing for any other storage.
 void DropConnections(const std::string& Storage);
+// Whether a connection of the program to storage written the way FreshSchema writes it is waiting for a lock that another
+// holds, as PostgreSQL says: a test that needs one transaction to wait for another asks this, not the clock.
+bool SomeoneWaitsForALock(const std::string& Storage);
 // Compares a text with the one kept in tests/snapshots/<Name>.txt, line by line: lines that are new or gone fail the test.
 // Run to accept what is there now, it is written instead.
 void CompareSnapshot(const char* Name, const std::string& Now);
