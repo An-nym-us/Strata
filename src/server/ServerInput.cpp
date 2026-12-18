@@ -1,0 +1,632 @@
+// What a client sent, turned into values: every name looked up, every value converted to its field's type.
+#include "server/ServerInput.h"
+#include "access/Access.h"
+#include "basics/OutsideJson.h"
+#include "basics/Crypto.h"
+#include "models/Registry.h"
+
+#include <algorithm>
+
+namespace Strata::Server
+{
+
+	namespace
+	{
+		// The most record ids one list of a request may name: each one takes a row in memory, and the memory limit is off
+		// unless it is set. More are reached by conditions, which the database works through.
+		constexpr size_t MostIdsInRequest = 1000000;
+
+		void RequireFewEnoughIds(const FJson& List, const std::string& What)
+		{
+			if (List.size() > MostIdsInRequest)
+			{
+				RefuseRequest(400, What + " names at most " + std::to_string(MostIdsInRequest) + " records; reach more with search conditions");
+			}
+		}
+
+		// A record a request links to must be one its user may read: a link is not a way to reach
+		// a record the rules hide, nor to learn that it exists (the refusal reads as for a missing one).
+		void RequireLinkable(FRequest& ClientRequest, FModelClass* Target, const st_id* Ids, uint32_t Count)
+		{
+			if (!Target || Target->bFiles)
+			{
+				return; // a file is given to a record by whoever added it, which is asked when the record is saved (SettleFiles)
+			}
+			Core::RequireRight(ClientRequest.Env(), Target, ST_PERM_READ);
+			Core::RequireRows(ClientRequest.Env(), Target, ST_PERM_READ, std::vector<st_id>(Ids, Ids + Count));
+		}
+
+		st_value IdList(FRequest& ClientRequest, const FJson& Json, const std::string& What, uint32_t Type = ST_IDS)
+		{
+			if (!Json.is_array())
+			{
+				RefuseRequest(400, What + " expects a list of record ids");
+			}
+			RequireFewEnoughIds(Json, What);
+			std::vector<st_id>& List = ClientRequest.NewIds();
+			for (const FJson& Item : Json)
+			{
+				if (!Item.is_number_integer())
+				{
+					RefuseRequest(400, What + " expects a list of record ids");
+				}
+				List.push_back(Item.get<int64_t>());
+			}
+			return FValue::Ids(List.data(), static_cast<uint32_t>(List.size()), Type).Raw;
+		}
+
+		// One change of a list of records: [4, id] and the like.
+		st_command CommandFrom(FRequest& ClientRequest, const Core::FField& Field, const FJson& Item, const std::string& What)
+		{
+			const std::string Shape = What + " takes a list of record ids, or commands: [0, 0, {values}] creates, [1, id, {values}] updates, [2, id] deletes, [3, id] takes out, "
+			                                 "[4, id] puts in, [5] empties, [6, 0, [ids]] replaces";
+			if (!Item.is_array() || Item.empty() || !Item[0].is_number_integer())
+			{
+				RefuseRequest(400, Shape);
+			}
+			st_command Command{};
+			const int64_t OperatorCode = Item[0].get<int64_t>();
+			Command.op = static_cast<uint32_t>(OperatorCode);
+			const bool bHasId = Item.size() >= 2 && Item[1].is_number_integer() && Item[1].get<int64_t>() > 0;
+			const bool bHasValues = Item.size() == 3 && Item[2].is_object();
+			if (Field.LinkedModel->bFiles && OperatorCode <= ST_CMD_DELETE)
+			{
+				RefuseRequest(400, What + " holds files: put them in with [4, id] and take them out with [3, id]");
+			}
+			const bool bWhole = OperatorCode == ST_CMD_CREATE ? bHasValues : OperatorCode == ST_CMD_UPDATE                                                               ? bHasId && bHasValues
+			                                                             : OperatorCode == ST_CMD_DELETE || OperatorCode == ST_CMD_UNLINK || OperatorCode == ST_CMD_LINK ? bHasId
+			                                                             : OperatorCode == ST_CMD_SET                                                                    ? Item.size() == 3
+			                                                                                                                                                             : OperatorCode == ST_CMD_CLEAR;
+			if (!bWhole)
+			{
+				RefuseRequest(400, Shape);
+			}
+			if (OperatorCode == ST_CMD_SET)
+			{
+				const st_value List = IdList(ClientRequest, Item[2], What);
+				Command.ids = List.u.ids;
+				Command.n = List.len;
+				RequireLinkable(ClientRequest, Field.LinkedModel, List.u.ids, List.len);
+			}
+			else if (OperatorCode != ST_CMD_CREATE && OperatorCode != ST_CMD_CLEAR)
+			{
+				Command.id = Item[1].get<int64_t>();
+				RequireLinkable(ClientRequest, Field.LinkedModel, &Command.id, 1);
+			}
+			if (OperatorCode == ST_CMD_CREATE || OperatorCode == ST_CMD_UPDATE)
+			{
+				Command.vals = ValsFrom(ClientRequest, Field.LinkedModel, Item[2], What).Raw();
+			}
+			return Command;
+		}
+
+		// Changes to the records of a to-many field, written as Odoo writes them. Every record they name is one the user
+		// may read: what a form is told while it is filled in is worked out from them, before any right to write is asked.
+		// The model it links to is there: the registry refuses a to-many field to a model no installed app defines.
+		st_value CommandList(FRequest& ClientRequest, const Core::FField& Field, const FJson& Json, const std::string& What)
+		{
+			auto* Commands = static_cast<st_command*>(ClientRequest.Env()->Arena.Alloc(sizeof(st_command) * Json.size()));
+			uint32_t Count = 0;
+			for (const FJson& Item : Json)
+			{
+				Commands[Count++] = CommandFrom(ClientRequest, Field, Item, What);
+			}
+			st_value Value{};
+			Value.type = ST_COMMANDS;
+			Value.len = Count;
+			Value.u.p = Commands;
+			return Value;
+		}
+
+		// A reference: "res.partner,5", or the {"model": ..., "id": ...} that reading the field gives.
+		st_value ReferredFrom(FRequest& ClientRequest, const Core::FField& Field, const FJson& Json, const std::string& What)
+		{
+			Core::FReferred To;
+			const auto Part = [&](const char* Name)
+			{ return Json.is_object() ? Json.value(Name, FJson()) : FJson(); };
+			if (const FJson Model = Part("model"), Id = Part("id"); Model.is_string() && Id.is_number_integer())
+			{
+				To.Model = Model.get<std::string>();
+				To.Id = Id.get<int64_t>();
+			}
+			else if (!Json.is_string() || !Core::FReferred::Parse(Json.get_ref<const std::string&>(), To))
+			{
+				RefuseRequest(400, What + " expects a model and a record id: {\"model\": \"res.partner\", \"id\": 5}");
+			}
+			Core::RequireReferable(ClientRequest.Env(), Field, To);
+			const st_blob* Kept = ClientRequest.Env()->Blob(To.Text());
+			return FValue(std::string_view(Kept->data, Kept->len)).Raw;
+		}
+
+		// Records for a list: all of them, what to add or remove, or Odoo's commands.
+		st_value ListFrom(FRequest& ClientRequest, const Core::FField& Field, const FJson& Json, const std::string& What)
+		{
+			if (Json.is_object())
+			{
+				if (Json.size() == 1 && Json.contains("add"))
+				{
+					const st_value List = IdList(ClientRequest, Json["add"], What, ST_IDS_ADD);
+					RequireLinkable(ClientRequest, TargetOf(ClientRequest, Field), List.u.ids, List.len);
+					return List;
+				}
+				if (Json.size() == 1 && Json.contains("remove"))
+				{
+					return IdList(ClientRequest, Json["remove"], What, ST_IDS_REMOVE);
+				}
+				RefuseRequest(400, What + " expects a list of record ids, or {\"add\": [...]} or {\"remove\": [...]}");
+			}
+			if (Json.is_array() && !Json.empty() && Json[0].is_array())
+			{
+				return CommandList(ClientRequest, Field, Json, What);
+			}
+			const st_value List = IdList(ClientRequest, Json, What);
+			RequireLinkable(ClientRequest, TargetOf(ClientRequest, Field), List.u.ids, List.len);
+			return List;
+		}
+
+		// A link: a record id, or the {"id": ..., "name": ...} that reading the field gives.
+		st_value LinkFrom(FRequest& ClientRequest, const Core::FField& Field, const FJson& Json, const std::string& What)
+		{
+			const FJson& Id = Json.is_object() && Json.contains("id") ? Json["id"] : Json;
+			if (!Id.is_number_integer())
+			{
+				RefuseRequest(400, What + " expects a record id");
+			}
+			const st_id Linked = Id.get<int64_t>();
+			if (Linked <= 0)
+			{
+				return st_value{};
+			}
+			RequireLinkable(ClientRequest, TargetOf(ClientRequest, Field), &Linked, 1);
+			return FValue::Ref(Linked).Raw;
+		}
+
+		std::string BytesFrom(const FJson& Json, const std::string& What)
+		{
+			std::string Bytes;
+			if (!Json.is_string() || !Core::Crypto::FromBase64(Json.get_ref<const std::string&>(), Core::Crypto::EBase64::Standard, Bytes))
+			{
+				RefuseRequest(400, What + " expects its bytes as base64 text");
+			}
+			return Bytes;
+		}
+
+		// A value for one field, as create and write take it.
+		st_value ForField(FRequest& ClientRequest, const FModelClass* Model, const Core::FField& Field, const FJson& Json)
+		{
+			const std::string What = "field '" + Model->NameText + "." + NameToText(Field.Name) + "'";
+			if (Json.is_null())
+			{
+				return st_value{};
+			}
+			const auto Keep = [&](const std::string& Bytes)
+			{
+				const st_blob* Kept = ClientRequest.Env()->Blob(Bytes);
+				return std::string_view(Kept->data, Kept->len);
+			};
+			switch (Field.Type)
+			{
+				case ST_F_ONE2MANY:
+				case ST_F_MANY2MANY:
+					return ListFrom(ClientRequest, Field, Json, What);
+				case ST_F_BOOL:
+					return BooleanFrom(Json, What);
+				case ST_F_INT:
+					return WholeNumberFrom(Json, What);
+				case ST_F_FLOAT:
+				case ST_F_MONETARY:
+					return NumberFrom(Json, What);
+				case ST_F_DATE:
+					return TextFrom(Json, What, "a date, like \"2026-12-31\"");
+				case ST_F_DATETIME:
+					return TextFrom(Json, What, "a date and time, like \"2026-12-31 23:59:59\"");
+				case ST_F_BINARY:
+					return FValue::Bytes(Keep(BytesFrom(Json, What))).Raw;
+				case ST_F_JSON: // any JSON, given as itself and not as text holding it
+					return FValue(Keep(Json.dump())).Raw;
+				case ST_F_MANY2ONE:
+					return LinkFrom(ClientRequest, Field, Json, What);
+				case ST_F_REFERENCE:
+					return ReferredFrom(ClientRequest, Field, Json, What);
+				default:
+					return TextFrom(Json, What);
+			}
+		}
+
+		// A search path names a field, "id", or a walk through links ("line_ids.price").
+		// It is checked here so that only names the models really have are ever kept. Gives the last field (none for "id").
+		const Core::FField* CheckPath(FRequest& ClientRequest, const FModelClass* Model, std::string_view Path)
+		{
+			for (int Depth = 0;; ++Depth)
+			{
+				if (Depth == 8)
+				{
+					RefuseRequest(400, "a search path goes through at most 8 fields");
+				}
+				const size_t DotAt = Path.find('.');
+				const std::string_view Head = Path.substr(0, DotAt);
+				if (Head == "id" && DotAt == std::string_view::npos)
+				{
+					return nullptr;
+				}
+				const Core::FField& Field = FieldOf(Model, Head);
+				if (DotAt == std::string_view::npos)
+				{
+					return &Field;
+				}
+				Model = TargetOf(ClientRequest, Field);
+				if (!Model)
+				{
+					RefuseRequest(400, "'" + NameForMessage(Head) + "' does not lead to other records, so nothing can follow it in a search path");
+				}
+				Path = Path.substr(DotAt + 1);
+			}
+		}
+
+		st_op OpFrom(const FJson& Json)
+		{
+			const std::string& Text = Json.get_ref<const std::string&>();
+			for (const auto& [Name, OperatorCode] : OpNames)
+			{
+				if (Text == Name)
+				{
+					return OperatorCode;
+				}
+			}
+			RefuseRequest(400, "'" + NameForMessage(Text) + "' is not a search operator; use =, !=, <, <=, >, >=, like, not like, ilike, not ilike, =like, =ilike, in, not in, child_of, parent_of, any or not any");
+		}
+
+		std::vector<st_id> IdsFrom(const FJson& In, bool bRequired)
+		{
+			std::vector<st_id> Ids;
+			if (!In.contains("ids"))
+			{
+				if (bRequired)
+				{
+					RefuseRequest(400, "\"ids\" is missing: the list of record ids this applies to");
+				}
+				return Ids;
+			}
+			const FJson& Json = In["ids"];
+			if (!Json.is_array())
+			{
+				RefuseRequest(400, "\"ids\" is a list of record ids");
+			}
+			RequireFewEnoughIds(Json, "\"ids\"");
+			for (const FJson& Item : Json)
+			{
+				if (!Item.is_number_integer() || Item.get<int64_t>() <= 0)
+				{
+					RefuseRequest(400, "\"ids\" is a list of record ids");
+				}
+				Ids.push_back(Item.get<int64_t>());
+			}
+			return Ids;
+		}
+
+		// Reads search conditions, as Odoo writes them, into a domain one after the other.
+		class FConditionReader
+		{
+		public:
+			FConditionReader(FRequest& InRequest, const FModelClass* InModel, FDomain& InDomain, int InDepth = 0)
+				: ClientRequest(InRequest), Model(InModel), Domain(InDomain), Depth(InDepth)
+			{
+			}
+
+			// "|" and "&" apply to the next two conditions, "!" to the next one.
+			void Take(const FJson& Item)
+			{
+				if (Owed == 0)
+				{
+					Owed = 1;
+				}
+				if (Item.is_string())
+				{
+					TakeSign(Item.get_ref<const std::string&>());
+					return;
+				}
+				--Owed;
+				if (!Item.is_array() || Item.size() != 3 || !Item[0].is_string() || !Item[1].is_string())
+				{
+					RefuseRequest(400, "a search condition is [field, operator, value], like [\"name\", \"=\", \"Ada\"]");
+				}
+				const std::string& Path = Item[0].get_ref<const std::string&>();
+				const Core::FField* Last = CheckPath(ClientRequest, Model, Path);
+				const st_op OperatorCode = OpFrom(Item[1]);
+				if (OperatorCode == ST_ANY || OperatorCode == ST_NOT_ANY)
+				{
+					TakeLinked(Path, Last, OperatorCode == ST_NOT_ANY, Item[2]);
+					return;
+				}
+				TakeCondition(Path, OperatorCode, Item[2]);
+			}
+
+			void RequireComplete() const
+			{
+				if (Owed != 0)
+				{
+					RefuseRequest(400, "the search conditions are incomplete: a \"|\", \"&\" or \"!\" has nothing after it to apply to");
+				}
+			}
+
+		private:
+			void TakeSign(const std::string& Sign)
+			{
+				if (Sign != "|" && Sign != "&" && Sign != "!")
+				{
+					RefuseRequest(400, "between search conditions only \"|\" (or), \"&\" (and) and \"!\" (not) may stand, each before what it applies to");
+				}
+				Domain.Operator(Sign == "|" ? ST_OR : (Sign == "&" ? ST_AND : ST_NOT));
+				Owed += Sign == "!" ? 0 : 1;
+			}
+
+			void TakeCondition(const std::string& Path, st_op OperatorCode, const FJson& Given)
+			{
+				const std::string What = "the value searched for in '" + NameForMessage(Path) + "'";
+				const bool bLists = OperatorCode == ST_IN || OperatorCode == ST_NOT_IN;
+				bool bValues = false; // a list of texts or other values, rather than of record ids
+				for (size_t Index = 0; bLists && Given.is_array() && Index < Given.size(); ++Index)
+				{
+					bValues = bValues || !Given[Index].is_number_integer(); // untested (always so): numbers searched for one by one find the same
+				}
+				if (bValues)
+				{
+					TakeOneOf(Path, OperatorCode == ST_NOT_IN, Given, What);
+					return;
+				}
+				// One id may stand for a list of one, as Odoo has it: ["user_ids", "in", 7].
+				const bool bIds = bLists ? !Given.is_number_integer() : ((OperatorCode == ST_CHILD_OF || OperatorCode == ST_PARENT_OF) && Given.is_array());
+				Domain.WhereNamed(MakeRequestName(Path), OperatorCode, FValue(bIds ? IdList(ClientRequest, Given, What) : ValueOfAnyType(ClientRequest, Given, What)));
+			}
+
+			// "Some record the path leads to meets these conditions" (or none does), read on the model it leads to.
+			void TakeLinked(const std::string& Path, const Core::FField* Last, bool bNone, const FJson& Given)
+			{
+				const FModelClass* const Linked = Last ? TargetOf(ClientRequest, *Last) : nullptr;
+				if (!Linked)
+				{
+					RefuseRequest(400, "'" + NameForMessage(Path) + "' does not lead to other records, so \"any\" cannot be used on it");
+				}
+				if (!Given.is_array())
+				{
+					RefuseRequest(400, "after \"any\" come search conditions on the records it leads to, a list like [[\"name\", \"=\", \"Ada\"]]");
+				}
+				if (Depth == 8)
+				{
+					RefuseRequest(400, "search conditions go through \"any\" at most 8 times within one another");
+				}
+				FDomain Conditions;
+				FConditionReader Reader(ClientRequest, Linked, Conditions, Depth + 1);
+				for (const FJson& Item : Given)
+				{
+					Reader.Take(Item);
+				}
+				Reader.RequireComplete();
+				Domain.WhereLinkedNamed(MakeRequestName(Path), bNone, Conditions);
+			}
+
+			// One of these values: the same as so many "=" joined by "|".
+			void TakeOneOf(const std::string& Path, bool bNone, const FJson& Values, const std::string& What)
+			{
+				if (bNone)
+				{
+					Domain.Operator(ST_NOT);
+				}
+				for (size_t Index = 1; Index < Values.size(); ++Index)
+				{
+					Domain.Operator(ST_OR);
+				}
+				for (const FJson& One : Values)
+				{
+					Domain.WhereNamed(MakeRequestName(Path), ST_EQ, FValue(ValueOfAnyType(ClientRequest, One, What)));
+				}
+			}
+
+			FRequest& ClientRequest;
+			const FModelClass* const Model;
+			FDomain& Domain;
+			const int Depth;  // how many "any" this reader stands within
+			int64_t Owed = 0; // conditions still to come for the "|", "&" and "!" read so far
+		};
+
+	} // namespace
+
+	FJson ParseBody(const std::string& Body)
+	{
+		if (Body.find_first_not_of(" \t\r\n") == std::string::npos)
+		{
+			return FJson::object();
+		}
+		FJson In;
+		try
+		{
+			In = Core::ReadOutsideJson(Body, true);
+		}
+		catch (const FJson::parse_error& Exception)
+		{
+			RefuseRequest(400, "the request body is not valid JSON (the problem is at character " + std::to_string(Exception.byte) + ")");
+		}
+		if (!In.is_object())
+		{
+			RefuseRequest(400, "the request body must be a JSON object, like {\"ids\": [1]}");
+		}
+		return In;
+	}
+
+	std::optional<int64_t> NumberUnder(const FJson& In, const char* Key, int64_t Most, const char* Expected)
+	{
+		if (!In.contains(Key))
+		{
+			return std::nullopt;
+		}
+		const FJson& Item = In[Key];
+		if (!Item.is_number_integer() || Item.get<int64_t>() < 0 || Item.get<int64_t>() > Most)
+		{
+			RefuseRequest(400, Expected);
+		}
+		return Item.get<int64_t>();
+	}
+
+	st_value BooleanFrom(const FJson& Json, const std::string& What)
+	{
+		if (!Json.is_boolean())
+		{
+			RefuseRequest(400, What + " expects true or false");
+		}
+		return FValue(Json.get<bool>()).Raw;
+	}
+
+	st_value WholeNumberFrom(const FJson& Json, const std::string& What)
+	{
+		if (!Json.is_number_integer())
+		{
+			RefuseRequest(400, What + " expects a whole number");
+		}
+		return FValue(Json.get<int64_t>()).Raw;
+	}
+
+	st_value NumberFrom(const FJson& Json, const std::string& What)
+	{
+		if (!Json.is_number())
+		{
+			RefuseRequest(400, What + " expects a number");
+		}
+		return FValue(Json.get<double>()).Raw;
+	}
+
+	st_value TextFrom(const FJson& Json, const std::string& What, const char* Expected)
+	{
+		if (!Json.is_string())
+		{
+			RefuseRequest(400, What + " expects " + Expected);
+		}
+		return FValue(std::string_view(Json.get_ref<const std::string&>())).Raw;
+	}
+
+	st_value ValueOfAnyType(FRequest& ClientRequest, const FJson& Json, const std::string& What)
+	{
+		switch (Json.type())
+		{
+			case FJson::value_t::null:
+				return st_value{};
+			case FJson::value_t::boolean:
+				return FValue(Json.get<bool>()).Raw;
+			case FJson::value_t::number_integer:
+			case FJson::value_t::number_unsigned:
+				return FValue(Json.get<int64_t>()).Raw;
+			case FJson::value_t::number_float:
+				return FValue(Json.get<double>()).Raw;
+			case FJson::value_t::string:
+				return TextFrom(Json, What);
+			case FJson::value_t::array:
+				return IdList(ClientRequest, Json, What);
+			case FJson::value_t::object:
+			case FJson::value_t::binary:
+			case FJson::value_t::discarded:
+				break;
+		}
+		RefuseRequest(400, What + " cannot be an object");
+	}
+
+	// Refuses a value for a read-only field: those are an app's own code's to set (the owner, night 1).
+	// Every value a client sends to be saved comes through here: created, written, copied, imported,
+	// given to a method, or on a line of a list. A worked-out field has a refusal of its own, and what
+	// a client says of who made or changed a record is left aside without a word, both in the core.
+	static void RequireSettable(const FRequest& ClientRequest, const FModelClass* Model, const Core::FField& Field)
+	{
+		if (!ClientRequest.IsForm() && (Field.Flags & ST_FF_READONLY) && !Field.Computed() && !Model->IsKeptByHost(static_cast<int>(Field.Slot)))
+		{
+			throw FError("'" + Field.Label + "' on " + Model->Description + " is read-only: it cannot be set from outside");
+		}
+	}
+
+	FVals ValsFrom(FRequest& ClientRequest, const FModelClass* Model, const FJson& Json, const std::string& What)
+	{
+		if (!Json.is_object())
+		{
+			RefuseRequest(400, What + " must be an object of field names and values, like {\"name\": \"Ada\"}");
+		}
+		FVals Vals(GApi->vals_new(ClientRequest.Env()->Raw()));
+		for (auto FoundEntry = Json.begin(); FoundEntry != Json.end(); ++FoundEntry)
+		{
+			const Core::FField& Field = FieldOf(Model, FoundEntry.key());
+			RequireSettable(ClientRequest, Model, Field);
+			GApi->vals_set(Vals.Raw(), Field.Name, ForField(ClientRequest, Model, Field, FoundEntry.value()));
+		}
+		return Vals;
+	}
+
+	FDomain& DomainFrom(FRequest& ClientRequest, const FModelClass* Model, const FJson& Json, uint32_t Limit)
+	{
+		FDomain& Domain = ClientRequest.NewDomain();
+		if (!Json.is_null())
+		{
+			if (!Json.is_array())
+			{
+				RefuseRequest(400, "search conditions are a list, like [[\"name\", \"=\", \"Ada\"]]");
+			}
+			FConditionReader Conditions(ClientRequest, Model, Domain);
+			for (const FJson& Item : Json)
+			{
+				Conditions.Take(Item);
+			}
+			Conditions.RequireComplete();
+		}
+		Domain.Limit(Limit);
+		return Domain;
+	}
+
+	FDomain& DomainUnder(FRequest& ClientRequest, const FModelClass* Model, const FJson& In, uint32_t Limit)
+	{
+		static const FJson Everything; // no conditions
+		FDomain& Domain = DomainFrom(ClientRequest, Model, In.contains("domain") ? In["domain"] : Everything, Limit);
+		if (In.contains("active_test") && In["active_test"] == false) // untested (without "In.contains("active_test")"): what is not there is not false either
+		{
+			Domain.WithArchived();
+		}
+		return Domain;
+	}
+
+	void OrderFrom(FDomain& Domain, const FJson& In)
+	{
+		if (In.contains("order"))
+		{
+			if (!In["order"].is_string())
+			{
+				RefuseRequest(400, "\"order\" is text, like \"name desc, id\"");
+			}
+			try
+			{
+				Domain.OrderBy(In["order"].get_ref<const std::string&>(), &MakeRequestName);
+			}
+			catch (const FError& Exception)
+			{
+				RefuseRequest(400, Exception.what());
+			}
+		}
+	}
+
+	FRecordset RecordsFrom(FRequest& ClientRequest, FModelClass* Model, const FJson& In, bool bRequired)
+	{
+		const std::vector<st_id> Ids = IdsFrom(In, bRequired);
+		return FRecordset(ClientRequest.Env()->Raw(), Browse(ClientRequest.Env(), ClientRequest.Env()->Cache(Model), Ids.data(), static_cast<uint32_t>(Ids.size())));
+	}
+
+	void RefuseUnknownKeys(const FJson& In, std::initializer_list<const char*> Known, const char* Action)
+	{
+		for (auto FoundEntry = In.begin(); FoundEntry != In.end(); ++FoundEntry)
+		{
+			if (std::none_of(Known.begin(), Known.end(), [&](const char* Key)
+			{ return FoundEntry.key() == Key; }))
+			{
+				std::string List;
+				for (const char* Key : Known)
+				{
+					List += (List.empty() ? "" : ", ") + std::string("\"") + Key + "\"";
+				}
+				RefuseRequest(400, "'" + NameForMessage(FoundEntry.key()) + "' is not understood by " + Action + ", which takes " + List);
+			}
+		}
+	}
+
+} // namespace Strata::Server

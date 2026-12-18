@@ -3,10 +3,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { formatValue, precisionOf } from '../src/format.js'
-import { formatDate, formatMoment, formatNumber, fromBox, momentOf, setFormats, toBox, usualWays, wallOf } from '../src/moments.js'
-import { marked, matchingSettings, settingsPages } from '../src/settings.js'
-import { parseXml } from '../src/xml.js'
+import { formatValue, hoursFrom, hoursText, precisionOf } from '../src/shared/format.js'
+import { formatDate, formatMoment, formatNumber, fromBox, momentOf, setFormats, toBox, usualWays, wallOf } from '../src/server/moments.js'
+import { appIconsByName, marked, matchingSettings, settingsPages } from '../src/settings/settings.js'
+import { parseXml } from '../src/views/xml.js'
 
 const chicago = (more = {}) => setFormats({ tz: 'America/Chicago', date_format: 'mdy', time_format: '12', number_format: 'comma_dot', ...more })
 
@@ -136,4 +136,46 @@ test('the search box narrows the settings by name, explanation and block, whatev
   assert.deepEqual(marked('Plain', ''), [{ text: 'Plain' }])
   assert.deepEqual(marked('', 'x'), [])
   assert.deepEqual(marked(null, ''), [])
+})
+
+test('the Settings screen shows a link button to a screen as a setting, and no empty ones', () => {
+  const arch = parseXml(`<form class="oe_form_configuration">
+    <app name="mail" string="Email">
+      <block title="Email screens">
+        <setting id="mail_servers"><button type="action" name="17" string="Mail Servers"/></setting>
+        <setting id="mail_providers"><button type="action" name="19" string="Mail Providers"/></setting>
+        <setting id="no_target"><button type="action" string="Lost"/></setting>
+        <setting id="not_theirs"><field name="missing"/></setting>
+      </block>
+      <block title="Nothing"><setting><field name="missing"/></setting></block>
+    </app>
+  </form>`)
+  const pages = settingsPages(arch, {})
+  assert.deepEqual(pages.map((page) => [page.name, page.label]), [['mail', 'Email']])
+  assert.deepEqual(pages[0].blocks.map((block) => block.title), ['Email screens'])
+  assert.deepEqual(pages[0].blocks[0].settings.map((setting) => [setting.key, setting.label, setting.actions, setting.nodes]), [
+    ['mail_servers', 'Mail Servers', [{ id: '17', label: 'Mail Servers' }], []],
+    ['mail_providers', 'Mail Providers', [{ id: '19', label: 'Mail Providers' }], []],
+  ])
+  assert.deepEqual(matchingSettings(pages, 'providers').map((page) => page.blocks[0].settings.map((setting) => setting.key)), [['mail_providers']])
+})
+
+test('the Settings screen knows each app section by its app name, and its app picture by that name', () => {
+  const pages = settingsPages(parseXml('<form><app name="mail" string="Email"><block title="Email"><setting><field name="multi"/></setting></block></app></form>'), FIELDS)
+  assert.deepEqual(pages.map((page) => [page.name, page.label]), [['mail', 'Email']])
+  assert.deepEqual(appIconsByName([{ name: 'mail', icon: 'data:image/svg+xml;base64,AA' }, { name: 'sale' }, null]), { mail: 'data:image/svg+xml;base64,AA' })
+  assert.deepEqual(appIconsByName(null), {})
+})
+
+test('hours are shown as a time, and read back from what people type', () => {
+  for (const [hours, text] of [[8, '8:00'], [8.5, '8:30'], [0, '0:00'], [0.25, '0:15'], [7.999, '8:00'], [-1.5, '-1:30'], [120, '120:00']]) {
+    assert.equal(hoursText(hours), text)
+  }
+  assert.equal(hoursText(null), '')
+  for (const [text, hours] of [['8:30', 8.5], ['8h30', 8.5], ['8h', 8], ['8', 8], ['8.5', 8.5], ['8,25', 8.25], [' 0:15 ', 0.25], ['-1:30', -1.5]]) {
+    assert.equal(hoursFrom(text), hours)
+  }
+  for (const text of ['', 'soon', '8:75', '8:30:10', ':30', '1e3']) {
+    assert.equal(hoursFrom(text), null, text)
+  }
 })

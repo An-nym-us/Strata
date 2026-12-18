@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- What a company works until it says otherwise, as in Odoo: Monday to Friday, eight to twelve and one to five. -->
+    <record id="resource_calendar_std" model="resource.calendar">
+        <field name="name">Standard 40 hours/week</field>
+        <field name="attendance_ids" eval="[
+            Command.create({'dayofweek': '0', 'hour_from': 8.0, 'hour_to': 12.0}),
+            Command.create({'dayofweek': '0', 'hour_from': 13.0, 'hour_to': 17.0}),
+            Command.create({'dayofweek': '1', 'hour_from': 8.0, 'hour_to': 12.0}),
+            Command.create({'dayofweek': '1', 'hour_from': 13.0, 'hour_to': 17.0}),
+            Command.create({'dayofweek': '2', 'hour_from': 8.0, 'hour_to': 12.0}),
+            Command.create({'dayofweek': '2', 'hour_from': 13.0, 'hour_to': 17.0}),
+            Command.create({'dayofweek': '3', 'hour_from': 8.0, 'hour_to': 12.0}),
+            Command.create({'dayofweek': '3', 'hour_from': 13.0, 'hour_to': 17.0}),
+            Command.create({'dayofweek': '4', 'hour_from': 8.0, 'hour_to': 12.0}),
+            Command.create({'dayofweek': '4', 'hour_from': 13.0, 'hour_to': 17.0})]"/>
+    </record>
+    <record id="base.main_company" model="res.company">
+        <field name="resource_calendar_id" ref="resource_calendar_std"/>
+    </record>
+</odoo>

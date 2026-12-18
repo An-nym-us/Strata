@@ -5,6 +5,5 @@ using namespace Strata;
 
 STRATA_APP()
 {
-	// untested: the tests have the app built in, and mount other libraries
 	App.Register<FProjectTags, FProjectTaskType, FProject, FProjectTask>();
 }

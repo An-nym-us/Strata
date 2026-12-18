@@ -1,0 +1,8 @@
+# The files that may hold memory by hand (new, delete, malloc, free), and why: everything else uses smart pointers and
+# containers (the owner, 2026-12-13: "Smart pointers are friends"). The memory check refuses any other.
+include/Strata/Model.h the field declarations hand their specs to the declaring class, which frees them
+include/Strata/sdk/ModelBasics.h a model's prototype and its specs cross the app boundary as plain pointers
+include/Strata/sdk/SdkBoundary.h a service is made and freed by the app that knows its type, across the boundary
+src/basics/Text.h Windows' _dupenv_s gives memory to be freed with free
+src/mounting/OpenDatabase.cpp an environment crosses the app boundary as st_env and is freed by FEnvDeleter
+src/server/HttpEdge.cpp cpp-httplib takes its pool of threads as a plain pointer and frees it itself

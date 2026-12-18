@@ -1,0 +1,3 @@
+UID FETCH
+* 1 FETCH (UID 5 FLAGS (\Seen) BODY[] "quoted \" body")
+% BAD what

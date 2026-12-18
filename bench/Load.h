@@ -1,12 +1,39 @@
-// What the benchmarks on PostgreSQL share: filling a model with rows.
+// What the benchmarks on PostgreSQL share: opening a schema of their own there, and filling a model with rows.
 #pragma once
 
 #include <Strata/Host.h>
 #include <Strata/Model.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
+
+// A name for the schema a run works in: the prefix and the second it began.
+inline std::string SchemaOfThisRun(const std::string& Prefix)
+{
+	return Prefix + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+// Opens the schema in the database of `Settings` with these apps, and installs the one wanted with those it needs. Says why
+// when it cannot.
+inline bool OpenWithApps(const std::string& Settings, const std::string& Schema, const std::vector<st_entry_fn>& Apps, const std::string& Wanted)
+{
+	std::string ErrorText;
+	bool bOk = true;
+	for (const st_entry_fn Entry : Apps)
+	{
+		bOk = bOk && Strata::Host::RegisterStatic(Entry, ErrorText);
+	}
+	bOk = bOk && Strata::Host::Open("postgres[" + Schema + "]:" + Settings, ErrorText) && Strata::Host::Install({Wanted}, ErrorText);
+	if (!bOk)
+	{
+		std::printf("could not start: %s\n", ErrorText.c_str());
+	}
+	return bOk;
+}
 
 // Makes the records numbered From up to Rows, 10,000 to a call. Each call has an environment and a
 // transaction of its own: an environment keeps what it has made until it goes away.

@@ -9,3 +9,9 @@ dist/
 tests/fuzz/corpus/
 # This computer's own programs: local/pgsql is the PostgreSQL the Visual Studio presets build with.
 local/
+# The settings of a server on this computer: they hold its database password.
+strata.conf
+monitor/monitor.conf
+# its keys and password files, named in monitor.conf.example
+monitor/*.key
+monitor/*password*

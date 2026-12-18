@@ -1,0 +1,1305 @@
+# Texts of the app 'helpdesk'. Written by `strata gather`.
+# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: app.json
+msgctxt "app.helpdesk,summary"
+msgid "Tickets from customers, the teams that answer them, time promises and ratings"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,Good"
+msgid "Satisfied"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,Okay"
+msgid "Okay"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,Bad"
+msgid "Dissatisfied"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,RateTitle"
+msgid "How did we do?"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,RateComment"
+msgid "Is there anything you would like to add?"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,RateSend"
+msgid "Send"
+msgstr ""
+
+#: Helpdesk.cpp
+msgctxt "Helpdesk,RateThanks"
+msgid "Thank you for telling us."
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleSla"
+msgid "Promises of the teams of the user's companies"
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleSlaVisible"
+msgid "Promises of the teams the user sees"
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleSlaAll"
+msgid "Every promise"
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleStatusCompany"
+msgid "How tickets of the user's companies stand"
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleStatusVisible"
+msgid "How the tickets stand that the user sees"
+msgstr ""
+
+#: HelpdeskSla.h
+msgctxt "Helpdesk,RuleStatusAll"
+msgid "How every ticket stands"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,OtherText"
+msgid "That text is for other records than tickets."
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTagCompany"
+msgid "Who takes which tag, in teams of the user's companies"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTagVisible"
+msgid "Who takes which tag, in the teams the user sees"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTagAll"
+msgid "Who takes which tag, in every team"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTeamCompany"
+msgid "Teams of the companies the user works in"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTeamVisible"
+msgid "Teams open to every Help Desk user, and those the user is a member of"
+msgstr ""
+
+#: HelpdeskTeam.h
+msgctxt "Helpdesk,RuleTeamAll"
+msgid "Every team"
+msgstr ""
+
+#: HelpdeskTicket.h
+msgctxt "Helpdesk,RuleTicketCompany"
+msgid "Tickets of the companies the user works in"
+msgstr ""
+
+#: HelpdeskTicket.h
+msgctxt "Helpdesk,RuleTicketVisible"
+msgid "Tickets of the teams the user sees, and those assigned to them"
+msgstr ""
+
+#: HelpdeskTicket.h
+msgctxt "Helpdesk,RuleTicketAll"
+msgid "Every ticket of every team"
+msgstr ""
+
+#: model helpdesk.tag
+msgctxt "helpdesk.tag,model"
+msgid "Ticket Tags"
+msgstr ""
+
+#: model helpdesk.tag
+msgctxt "helpdesk.tag,field.name"
+msgid "Name"
+msgstr ""
+
+#: model helpdesk.tag
+msgctxt "helpdesk.tag,field.color"
+msgid "Color"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,model"
+msgid "Ticket Stage"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.name"
+msgid "Name"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.sequence"
+msgid "Sequence"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.fold"
+msgid "Folded in Kanban"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,help.fold"
+msgid "Tickets in this stage are closed, and its column starts folded."
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.active"
+msgid "Active"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.team_ids"
+msgid "Teams"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.template_id"
+msgid "Email to the customer"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,help.template_id"
+msgid "Sent by itself when a ticket comes into this stage."
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,field.asks_rating"
+msgid "Asks for a rating"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,help.asks_rating"
+msgid "The email ends with three faces the customer chooses from. It is only sent for teams with customer ratings, and only until the customer has answered."
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,model"
+msgid "Who takes a Tag"
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,rule.tag_team_unique"
+msgid "This tag is there already: add the people to it."
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,field.team_id"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,field.tag_id"
+msgid "Tag"
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,field.user_ids"
+msgid "Taken by"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,model"
+msgid "Helpdesk Team"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,rule.check_auto_close_day"
+msgid "A ticket is silent for one day at the least."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.name"
+msgid "Name"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.description"
+msgid "Description"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.active"
+msgid "Active"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.sequence"
+msgid "Sequence"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.color"
+msgid "Color"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.company_id"
+msgid "Company"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.privacy_visibility"
+msgid "Visibility"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.privacy_visibility"
+msgid "Who sees the team and its tickets. Whoever a ticket is assigned to always sees that ticket."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,selection.privacy_visibility.invited_internal"
+msgid "Members of the team only"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,selection.privacy_visibility.internal"
+msgid "Every Help Desk user"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.member_ids"
+msgid "Members"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.member_ids"
+msgid "Who works in the team. Empty: everybody who uses the Help Desk."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.stage_ids"
+msgid "Stages"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.stage_ids"
+msgid "A new team starts with the stages the app came with."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.ticket_ids"
+msgid "Tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.auto_assignment"
+msgid "Hand out new tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.assign_method"
+msgid "How"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,selection.assign_method.randomly"
+msgid "Everybody gets as many tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,selection.assign_method.balanced"
+msgid "Everybody has as many open tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,selection.assign_method.tags"
+msgid "By tag"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.tag_assignment_ids"
+msgid "Who takes which tag"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.alias_name"
+msgid "Email Address"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.alias_name"
+msgid "Each email to this address becomes a ticket, such as support@example.com. Its letters have to reach the mailbox Strata fetches from."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.alias_id"
+msgid "Alias"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.resource_calendar_id"
+msgid "Working Hours"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.resource_calendar_id"
+msgid "The hours that count for the team's promises and times. Empty: every hour of every day."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.use_sla"
+msgid "Time Promises"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.use_sla"
+msgid "Tickets must reach a stage within so many working hours."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.sla_ids"
+msgid "Promises"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.use_rating"
+msgid "Customer Ratings"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.auto_close_ticket"
+msgid "Close silent tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.auto_close_day"
+msgid "After days without a word"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.from_stage_ids"
+msgid "In stages"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.from_stage_ids"
+msgid "Empty: every stage that is not closed."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.to_stage_id"
+msgid "Move to"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.to_stage_id"
+msgid "Empty: the first closed stage."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.open_ticket_count"
+msgid "Open"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.unassigned_tickets"
+msgid "Unassigned"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.urgent_ticket"
+msgid "Urgent"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.sla_failed"
+msgid "Late"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.ticket_closed"
+msgid "Closed in 7 days"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.success_rate"
+msgid "Promises kept (%)"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.success_rate"
+msgid "Of the promises that ended in the last 30 days."
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,field.rating_percentage"
+msgid "Satisfied (%)"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,help.rating_percentage"
+msgid "Of the ratings of the last 30 days."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,model"
+msgid "Time Promise"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,rule.check_time"
+msgid "A promise leaves some time to keep it."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.name"
+msgid "Name"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.active"
+msgid "Active"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.team_id"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.priority"
+msgid "Priority"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.priority"
+msgid "For tickets of this priority."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,selection.priority.0"
+msgid "Low priority"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,selection.priority.1"
+msgid "Medium priority"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,selection.priority.2"
+msgid "High priority"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,selection.priority.3"
+msgid "Urgent"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.tag_ids"
+msgid "Tags"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.tag_ids"
+msgid "For tickets with one of these tags. Empty: with any or none."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.partner_ids"
+msgid "Customers"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.partner_ids"
+msgid "For tickets of these customers. Empty: of anybody."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.stage_id"
+msgid "Reach Stage"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.stage_id"
+msgid "The stage a ticket reaches in time, or one after it."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.time"
+msgid "Within"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.time"
+msgid "Working hours from the moment the ticket came."
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,field.exclude_stage_ids"
+msgid "Except in"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,help.exclude_stage_ids"
+msgid "The time a ticket spends in these stages does not count, such as while the customer is asked something."
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,model"
+msgid "Ticket and Promise"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,rule.ticket_sla_unique"
+msgid "A ticket stands once with each promise."
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.ticket_id"
+msgid "Ticket"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.sla_id"
+msgid "Promise"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.team_id"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.user_id"
+msgid "Assigned to"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.deadline"
+msgid "Until"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.reached_datetime"
+msgid "Reached"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,help.reached_datetime"
+msgid "When the ticket came to the stage."
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.status"
+msgid "Status"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,selection.status.ongoing"
+msgid "In Progress"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,selection.status.reached"
+msgid "Kept"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,selection.status.failed"
+msgid "Broken"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.paused_hours"
+msgid "Hours not counted"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,field.paused_since"
+msgid "Not counting since"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,model"
+msgid "Helpdesk Ticket"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.name"
+msgid "Subject"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.ticket_ref"
+msgid "Number"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.description"
+msgid "Description"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.active"
+msgid "Active"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.team_id"
+msgid "Helpdesk Team"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.company_id"
+msgid "Company"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.user_id"
+msgid "Assigned to"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.stage_id"
+msgid "Stage"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.priority"
+msgid "Priority"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.priority.0"
+msgid "Low priority"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.priority.1"
+msgid "Medium priority"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.priority.2"
+msgid "High priority"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.priority.3"
+msgid "Urgent"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.tag_ids"
+msgid "Tags"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.color"
+msgid "Color"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.partner_id"
+msgid "Customer"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.partner_name"
+msgid "Customer Name"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.partner_email"
+msgid "Customer Email"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.opened_on"
+msgid "Came on"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.assign_date"
+msgid "First assigned"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.first_response_date"
+msgid "First answered"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.close_date"
+msgid "Closed on"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.date_last_stage_update"
+msgid "In this stage since"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.assign_hours"
+msgid "Hours to assign"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.first_response_hours"
+msgid "Hours to first answer"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.close_hours"
+msgid "Hours to close"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.sla_status_ids"
+msgid "Promises"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.sla_deadline"
+msgid "Promised until"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,help.sla_deadline"
+msgid "The earliest moment one of the team's open promises ends."
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.sla_state"
+msgid "Promise"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.sla_state.ongoing"
+msgid "In Time"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.sla_state.reached"
+msgid "Kept"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.sla_state.failed"
+msgid "Late"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.rating"
+msgid "Rating"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.rating.good"
+msgid "Satisfied"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.rating.okay"
+msgid "Okay"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,selection.rating.bad"
+msgid "Dissatisfied"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.rating_text"
+msgid "What they said"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,field.rating_date"
+msgid "Rated on"
+msgstr ""
+
+#: model helpdesk.team.message
+msgctxt "helpdesk.team.message,model"
+msgid "Message"
+msgstr ""
+
+#: model helpdesk.team.message
+msgctxt "helpdesk.team.message,field.res_id"
+msgid "Helpdesk Team"
+msgstr ""
+
+#: model helpdesk.ticket.message
+msgctxt "helpdesk.ticket.message,model"
+msgid "Message"
+msgstr ""
+
+#: model helpdesk.ticket.message
+msgctxt "helpdesk.ticket.message,field.res_id"
+msgid "Helpdesk Ticket"
+msgstr ""
+
+#: model helpdesk.ticket.activity
+msgctxt "helpdesk.ticket.activity,model"
+msgid "Activity"
+msgstr ""
+
+#: model helpdesk.ticket.activity
+msgctxt "helpdesk.ticket.activity,field.res_id"
+msgid "Helpdesk Ticket"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.My Tickets"
+msgid "My Tickets"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Unassigned"
+msgid "Unassigned"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Open"
+msgid "Open"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Closed"
+msgid "Closed"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Urgent"
+msgid "Urgent"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Late"
+msgid "Late"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Dissatisfied"
+msgid "Dissatisfied"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Archived"
+msgid "Archived"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Stage"
+msgid "Stage"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Team"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Assigned to"
+msgid "Assigned to"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Priority"
+msgid "Priority"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Customer"
+msgid "Customer"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Rating"
+msgid "Rating"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Came on"
+msgid "Came on"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Ticket"
+msgid "Ticket"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Assign to me"
+msgid "Assign to me"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.What is it about?"
+msgid "What is it about?"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Description"
+msgid "Description"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Time Promises"
+msgid "Time Promises"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Times"
+msgid "Times"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Working Hours"
+msgid "Working Hours"
+msgstr ""
+
+#: model helpdesk.ticket
+msgctxt "helpdesk.ticket,view.Tickets"
+msgid "Tickets"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Broken"
+msgid "Broken"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Kept"
+msgid "Kept"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Status"
+msgid "Status"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Team"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Promise"
+msgid "Promise"
+msgstr ""
+
+#: model helpdesk.sla.status
+msgctxt "helpdesk.sla.status,view.Time Promises"
+msgid "Time Promises"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_ticket_action_team"
+msgid "Tickets"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_ticket_action_main_my"
+msgid "My Tickets"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_ticket_action_main_tree"
+msgid "All Tickets"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_ticket_action_tiles"
+msgid "Tickets"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_ticket_analysis_action"
+msgid "Ticket Analysis"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_sla_report_analysis_action"
+msgid "Time Promises"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_rating_action"
+msgid "Customer Ratings"
+msgstr ""
+
+#: model helpdesk.tag
+msgctxt "helpdesk.tag,view.Tags"
+msgid "Tags"
+msgstr ""
+
+#: model helpdesk.stage
+msgctxt "helpdesk.stage,view.Ticket Stage"
+msgid "Ticket Stage"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,view.Time Promise"
+msgid "Time Promise"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,view.Urgent tickets are solved the same day"
+msgid "Urgent tickets are solved the same day"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,view.For Tickets"
+msgid "For Tickets"
+msgstr ""
+
+#: model helpdesk.sla
+msgctxt "helpdesk.sla,view.Promise"
+msgid "Promise"
+msgstr ""
+
+#: model helpdesk.tag.assignment
+msgctxt "helpdesk.tag.assignment,view.Who takes a Tag"
+msgid "Who takes a Tag"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.My Teams"
+msgid "My Teams"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Archived"
+msgid "Archived"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.My open tickets"
+msgid "My open tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Unassigned"
+msgid "Unassigned"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Urgent"
+msgid "Urgent"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Late"
+msgid "Late"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Hours to close, 30 days"
+msgid "Hours to close, 30 days"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Satisfied, 30 days"
+msgid "Satisfied, 30 days"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Settings"
+msgid "Settings"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.open"
+msgid "open"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.unassigned"
+msgid "unassigned"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.urgent"
+msgid "urgent"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.late"
+msgid "late"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.closed in 7 days"
+msgid "closed in 7 days"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Helpdesk Team"
+msgid "Helpdesk Team"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Customer Care"
+msgid "Customer Care"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Team"
+msgid "Team"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Emails"
+msgid "Emails"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.support@example.com"
+msgid "support@example.com"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Handing out"
+msgid "Handing out"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Customer Ratings"
+msgid "Customer Ratings"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Stages"
+msgid "Stages"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Who takes which tag"
+msgid "Who takes which tag"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Time Promises"
+msgid "Time Promises"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Silent Tickets"
+msgid "Silent Tickets"
+msgstr ""
+
+#: model helpdesk.team
+msgctxt "helpdesk.team,view.Description"
+msgid "Description"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_team_dashboard_action_main"
+msgid "Helpdesk Overview"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_team_action"
+msgid "Helpdesk Teams"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_stage_action"
+msgid "Stages"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_sla_action"
+msgid "Time Promises"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,helpdesk.helpdesk_tag_action"
+msgid "Tags"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.menu_helpdesk_root"
+msgid "Helpdesk"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_menu_team_dashboard"
+msgid "Overview"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_menu_main"
+msgid "Tickets"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_menu_my"
+msgid "My Tickets"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_menu_all"
+msgid "All Tickets"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_report_menu_main"
+msgid "Reporting"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_report_menu"
+msgid "Ticket Analysis"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_report_menu_sla_analysis"
+msgid "Time Promises"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_ticket_report_menu_ratings"
+msgid "Customer Ratings"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_menu_config"
+msgid "Configuration"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_team_menu"
+msgid "Helpdesk Teams"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_stage_menu"
+msgid "Stages"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_sla_menu_main"
+msgid "Time Promises"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,helpdesk.helpdesk_tag_menu"
+msgid "Tags"
+msgstr ""

@@ -1,0 +1,3 @@
+POST /api/rpc
+
+{"jsonrpc": "2.0", "id": 2, "method": "model", "params": {"name": "fuzz.thing"}}

@@ -1,0 +1,5 @@
+SELECT
+* 1 EXISTS
+* OK [UIDVALIDITY 7] same
+* OK [UIDNEXT 99999999999] next
+% OK [READ-WRITE] selected

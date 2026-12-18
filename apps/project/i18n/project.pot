@@ -320,6 +320,11 @@ msgid "Tags"
 msgstr ""
 
 #: model project.task
+msgctxt "project.task,field.displayed_image_id"
+msgid "Cover Image"
+msgstr ""
+
+#: model project.task
 msgctxt "project.task,field.partner_id"
 msgid "Customer"
 msgstr ""
@@ -677,4 +682,9 @@ msgstr ""
 #: model ir.ui.menu
 msgctxt "ir.ui.menu,project.menu_project_tags_act"
 msgid "Tags"
+msgstr ""
+
+#: model project.task
+msgctxt "project.task,view.Task Sheet"
+msgid "Task Sheet"
 msgstr ""

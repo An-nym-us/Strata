@@ -1,6 +1,59 @@
+field   fetchmail.server.edition is never sent
+field   fetchmail.server.next_number is never sent
+field   fetchmail.server.permission_id is never sent
+field   fetchmail.server.sealed is never sent
+field   helpdesk.team.alias_id is never sent
+field   helpdesk.team.message.changes is never sent
+field   helpdesk.team.message.named is never sent
+field   helpdesk.ticket.message.changes is never sent
+field   helpdesk.ticket.message.named is never sent
+field   ir.acme.account.sealed_key is never sent
+field   ir.attachment.going.store_key is never sent
+field   ir.attachment.small_key is never sent
+field   ir.attachment.store_key is never sent
+field   ir.certificate.sealed_key is never sent
+field   ir.job.as_system is never sent
+field   ir.job.companies is never sent
+field   ir.job.cron_id for [base.group_system]
+field   ir.job.given is never sent
+field   ir.job.lang is never sent
+field   ir.job.listens for [base.group_system]
+field   ir.job.method_name for [base.group_system]
+field   ir.job.model_name for [base.group_system]
+field   ir.job.record_ids is never sent
+field   ir.job.seen_at is never sent
+field   ir.job.takes is never sent
+field   ir.mail_server.permission_id is never sent
+field   ir.mail_server.smtp_sealed is never sent
+field   ir.notice.message.changes is never sent
+field   ir.notice.message.named is never sent
+field   ir.open.link.key_hash is never sent
 field   ir.setting.secret_value is never sent
+field   mail.alias.alias_defaults is never sent
+field   mail.mail.body is never sent
+field   mail.mail.message_id is never sent
+field   mail.mail.message_ref is never sent
+field   mail.mail.page is never sent
+field   mail.mail.reason is never sent
+field   mail.mail.references is never sent
+field   mail.mail.res_id is never sent
+field   mail.mail.res_model is never sent
+field   mail.mail.subject is never sent
+field   mail.mail.takes is never sent
+field   mail.mail.to_stranger is never sent
+field   mail.mailbox.permission_id is never sent
+field   mail.mailbox.sealed is never sent
 field   mail.message.changes is never sent
 field   mail.message.named is never sent
+field   mail.permission.access is never sent
+field   mail.permission.asked is never sent
+field   mail.permission.refresh is never sent
+field   mail.permission.until is never sent
+field   mail.permission.verifier is never sent
+field   mail.provider.sealed is never sent
+field   mail.received.message_ref is never sent
+field   mail.received.res_id is never sent
+field   mail.received.res_model is never sent
 field   project.project.message.changes is never sent
 field   project.project.message.named is never sent
 field   project.task.message.changes is never sent
@@ -15,13 +68,39 @@ field   res.users.company_id for [base.group_erp_manager]
 field   res.users.passkey.credential_id is never sent
 field   res.users.passkey.public_key is never sent
 field   res.users.password is never sent
+field   res.users.password_link.key_hash is never sent
 field   res.users.session.token_hash is never sent
 field   res.users.twofactor.backup_codes is never sent
 field   res.users.twofactor.secret is never sent
 field   res.users.twofactor.waiting_secret is never sent
 field   sale.order.message.changes is never sent
 field   sale.order.message.named is never sent
+model   helpdesk.sla.status is written by its own methods alone, whatever the rights say
+model   helpdesk.team.message is for whoever may open, or change, the record in its res_id
+model   helpdesk.team.message is written by its own methods alone, whatever the rights say
+model   helpdesk.ticket.activity is for whoever may open, or change, the record in its res_id
+model   helpdesk.ticket.message is for whoever may open, or change, the record in its res_id
+model   helpdesk.ticket.message is written by its own methods alone, whatever the rights say
+model   ir.acme.account is written by its own methods alone, whatever the rights say
+model   ir.acme.challenge is written by its own methods alone, whatever the rights say
+model   ir.attachment is written by its own methods alone, whatever the rights say
+model   ir.attachment.going is written by its own methods alone, whatever the rights say
+model   ir.config_parameter has no rows of rights: Settings may do everything on it
+model   ir.cron has no rows of rights: Settings may do everything on it
+model   ir.cron.trigger has no rows of rights: Settings may do everything on it
+model   ir.deletion is written by its own methods alone, whatever the rights say
+model   ir.deletion.record is written by its own methods alone, whatever the rights say
+model   ir.job.activity is for whoever may open, or change, the record in its res_id
+model   ir.model.data has no rows of rights: Settings may do everything on it
+model   ir.module.module has no rows of rights: Settings may do everything on it
+model   ir.notice.message is for whoever may open, or change, the record in its res_id
+model   ir.notice.message is written by its own methods alone, whatever the rights say
+model   ir.open.link is written by its own methods alone, whatever the rights say
+model   ir.ui.view has no rows of rights: Settings may do everything on it
+model   mail.mail is written by its own methods alone, whatever the rights say
+model   mail.mailbox is written by its own methods alone, whatever the rights say
 model   mail.notification is written by its own methods alone, whatever the rights say
+model   mail.permission is written by its own methods alone, whatever the rights say
 model   project.project.activity is for whoever may open, or change, the record in its res_id
 model   project.project.message is for whoever may open, or change, the record in its res_id
 model   project.project.message is written by its own methods alone, whatever the rights say
@@ -31,14 +110,43 @@ model   project.task.message is written by its own methods alone, whatever the r
 model   res.partner.activity is for whoever may open, or change, the record in its res_id
 model   res.partner.message is for whoever may open, or change, the record in its res_id
 model   res.partner.message is written by its own methods alone, whatever the rights say
+model   res.users.apikeys has no rows of rights: Settings may do everything on it
+model   res.users.password_link has no rows of rights: Settings may do everything on it
+model   res.users.session has no rows of rights: Settings may do everything on it
 model   sale.order.activity is for whoever may open, or change, the record in its res_id
 model   sale.order.message is for whoever may open, or change, the record in its res_id
 model   sale.order.message is written by its own methods alone, whatever the rights say
+right   fetchmail.server: base.group_system allow read write create unlink
+right   helpdesk.sla.status: helpdesk.group_helpdesk_user allow read
+right   helpdesk.sla: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.sla: helpdesk.group_helpdesk_user allow read
+right   helpdesk.stage: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.stage: helpdesk.group_helpdesk_user allow read
+right   helpdesk.tag.assignment: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.tag.assignment: helpdesk.group_helpdesk_user allow read
+right   helpdesk.tag: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.tag: helpdesk.group_helpdesk_user allow read
+right   helpdesk.team: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.team: helpdesk.group_helpdesk_user allow read
+right   helpdesk.ticket: helpdesk.group_helpdesk_manager allow read write create unlink
+right   helpdesk.ticket: helpdesk.group_helpdesk_user allow read write create
+right   ir.actions.act_url: base.group_system allow read write create unlink
 right   ir.actions.act_window: base.group_system allow read write create unlink
+right   ir.actions.client: base.group_system allow read write create unlink
+right   ir.actions.server: base.group_system allow read write create unlink
+right   ir.certificate: base.group_system allow read
+right   ir.filters: base.group_user allow read write create unlink
+right   ir.job: base.group_user allow read
+right   ir.mail_server: base.group_system allow read write create unlink
 right   ir.model.access: base.group_erp_manager allow read
 right   ir.model.access: base.group_system allow read write create unlink
 right   ir.model: base.group_erp_manager allow read
 right   ir.model: base.group_system allow read write create unlink
+right   ir.notice: base.group_system allow read write unlink
+right   ir.printer.job: base.group_system allow read unlink
+right   ir.printer.job: base.group_user allow read
+right   ir.printer: base.group_system allow read write create unlink
+right   ir.printer: base.group_user allow read
 right   ir.rule: base.group_erp_manager allow read
 right   ir.rule: base.group_system allow read write create unlink
 right   ir.sequence: base.group_system allow read write create unlink
@@ -49,16 +157,30 @@ right   loyalty.card: loyalty.group_loyalty_manager allow read write create unli
 right   loyalty.card: loyalty.group_loyalty_user allow read write create
 right   mail.activity.type: base.group_system allow read write create unlink
 right   mail.activity.type: base.group_user allow read
+right   mail.alias: base.group_system allow read write create unlink
+right   mail.mail: base.group_system allow read write unlink
+right   mail.mailbox: base.group_user allow read
 right   mail.notification: base.group_user allow read
+right   mail.provider: base.group_system allow read write create unlink
+right   mail.received: base.group_system allow read write
+right   mail.received: mail.group_mail_sorter allow read write
+right   mail.template.other: base.group_system allow read write create unlink
+right   mail.template: base.group_system allow read write create unlink
 right   project.project: project.group_project_manager allow read write create unlink
 right   project.project: project.group_project_user allow read
 right   project.tags: project.group_project_manager allow read write create unlink
 right   project.tags: project.group_project_user allow read
 right   project.task.type: project.group_project_user allow read write create unlink
 right   project.task: project.group_project_user allow read write create unlink
+right   res.company.background: base.group_system allow read write create unlink
+right   res.company.background: base.group_user allow read
 right   res.company: base.group_erp_manager allow read write create unlink
 right   res.company: base.group_user allow read
 right   res.config.settings: base.group_system allow read write
+right   res.country.state: base.group_system allow read write create unlink
+right   res.country.state: base.group_user allow read
+right   res.country: base.group_system allow read write create unlink
+right   res.country: base.group_user allow read
 right   res.currency.rate: base.group_system allow read write create unlink
 right   res.currency.rate: base.group_user allow read
 right   res.currency: base.group_system allow read write create unlink
@@ -82,39 +204,80 @@ right   res.users.settings: base.group_user allow read write
 right   res.users.twofactor: base.group_system allow read
 right   res.users: base.group_erp_manager allow read write create unlink
 right   res.users: base.group_user allow read
+right   resource.calendar.attendance: base.group_system allow read write create unlink
+right   resource.calendar.attendance: base.group_user allow read
+right   resource.calendar.leaves: base.group_system allow read write create unlink
+right   resource.calendar.leaves: base.group_user allow read
+right   resource.calendar: base.group_system allow read write create unlink
+right   resource.calendar: base.group_user allow read
 right   sale.order.line: sale.group_sale_salesman allow read write create unlink
 right   sale.order: sale.group_sale_manager allow read write create unlink
 right   sale.order: sale.group_sale_salesman allow read write create
 role    base.group_allow_export includes [] held by [base.user_admin]
+role    base.group_allow_import includes [] held by []
 role    base.group_erp_manager includes [base.group_partner_manager, base.group_user] held by []
 role    base.group_partner_manager includes [base.group_user] held by [base.user_admin]
-role    base.group_system includes [base.group_erp_manager] held by [base.user_admin]
+role    base.group_system includes [base.group_allow_import, base.group_erp_manager] held by [base.user_admin]
 role    base.group_user includes [] held by []
+role    helpdesk.group_helpdesk_manager includes [helpdesk.group_helpdesk_user] held by [base.user_admin]
+role    helpdesk.group_helpdesk_user includes [base.group_user] held by []
 role    loyalty.group_loyalty_manager includes [loyalty.group_loyalty_user] held by [base.user_admin]
 role    loyalty.group_loyalty_user includes [base.group_user] held by []
+role    mail.group_mail_sorter includes [base.group_user] held by []
 role    project.group_project_manager includes [project.group_project_user] held by [base.user_admin]
 role    project.group_project_user includes [base.group_user] held by []
 role    sale.group_sale_manager includes [sale.group_sale_salesman_all_leads] held by [base.user_admin]
 role    sale.group_sale_salesman includes [base.group_user] held by []
 role    sale.group_sale_salesman_all_leads includes [sale.group_sale_salesman] held by []
+rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_comp_rule for [] read write create unlink where [('team_id.company_id', 'in', company_ids)]
+rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
+rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', '|', ('team_id.privacy_visibility', '=', 'internal'), ('team_id.member_ids', '=', user.id), ('user_id', '=', user.id)]
+rule    helpdesk.sla: helpdesk.helpdesk_sla_comp_rule for [] read write create unlink where [('team_id.company_id', 'in', company_ids)]
+rule    helpdesk.sla: helpdesk.helpdesk_sla_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
+rule    helpdesk.sla: helpdesk.helpdesk_sla_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', ('team_id.privacy_visibility', '=', 'internal'), ('team_id.member_ids', '=', user.id)]
+rule    helpdesk.tag.assignment: helpdesk.helpdesk_tag_assignment_comp_rule for [] read write create unlink where [('team_id.company_id', 'in', company_ids)]
+rule    helpdesk.tag.assignment: helpdesk.helpdesk_tag_assignment_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
+rule    helpdesk.tag.assignment: helpdesk.helpdesk_tag_assignment_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', ('team_id.privacy_visibility', '=', 'internal'), ('team_id.member_ids', '=', user.id)]
+rule    helpdesk.team: helpdesk.helpdesk_team_comp_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    helpdesk.team: helpdesk.helpdesk_team_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
+rule    helpdesk.team: helpdesk.helpdesk_team_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', ('privacy_visibility', '=', 'internal'), ('member_ids', '=', user.id)]
+rule    helpdesk.ticket: helpdesk.helpdesk_ticket_comp_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    helpdesk.ticket: helpdesk.helpdesk_ticket_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
+rule    helpdesk.ticket: helpdesk.helpdesk_ticket_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', '|', ('team_id.privacy_visibility', '=', 'internal'), ('team_id.member_ids', '=', user.id), ('user_id', '=', user.id)]
+rule    ir.filters: base.ir_filters_all_rule for [base.group_system] read write create unlink where []
+rule    ir.filters: base.ir_filters_own_rule for [base.group_user] read write create unlink where [('user_id', '=', user.id)]
+rule    ir.job: base.ir_job_own_rule for [base.group_user] read write create unlink where [('user_id', '=', user.id)]
+rule    ir.job: base.ir_job_see_all for [base.group_system] read write create unlink where []
+rule    ir.printer.job: base.ir_printer_job_all_rule for [base.group_system] read write create unlink where []
+rule    ir.printer.job: base.ir_printer_job_own_rule for [base.group_user] read write create unlink where ['|', ('create_uid', '=', user.id), ('printer_id.station_user_id', '=', user.id)]
+rule    ir.printer: base.ir_printer_all_rule for [base.group_system] read write create unlink where []
+rule    ir.printer: base.ir_printer_company_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
+rule    ir.printer: base.ir_printer_used_rule for [base.group_user] read write create unlink where ['|', '|', ('user_ids', '=', False), ('user_ids', '=', user.id), ('station_user_id', '=', user.id)]
 rule    ir.sequence: base.ir_sequence_rule_company for [base.group_user] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'parent_of', company_ids)]
 rule    ir.sequence: base.ir_sequence_rule_system for [base.group_system] read write create unlink where []
 rule    ir.setting: base.ir_setting_company_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]
 rule    loyalty.card: loyalty.loyalty_card_all_rule for [loyalty.group_loyalty_manager] read write create unlink where []
 rule    loyalty.card: loyalty.loyalty_card_own_rule for [loyalty.group_loyalty_user] read write create unlink where [('create_uid', '=', user.id)]
+rule    mail.mailbox: mail.mail_mailbox_own_rule for [base.group_user] read write create unlink where [('user_id', '=', user.id)]
 rule    mail.notification: mail.mail_notification_none_rule for [] read write create unlink where [('id', '=', 0)]
+rule    mail.permission: mail.mail_permission_none_rule for [] read write create unlink where [('id', '=', 0)]
+rule    mail.received: mail.mail_received_sort_rule for [] read write create unlink where ['|', '|', ('state', '=', 'unsorted'), ('state', '=', 'aside'), ('sorter_id', '=', user.id)]
 rule    project.project: project.project_comp_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]
 rule    project.project: project.project_project_manager_rule for [project.group_project_manager] read write create unlink where []
 rule    project.project: project.project_public_members_rule for [project.group_project_user] read write create unlink where ['|', ('privacy_visibility', '=', 'employees'), ('member_ids', '=', user.id)]
 rule    project.task: project.project_manager_all_project_tasks_rule for [project.group_project_manager] read write create unlink where [('project_id', '!=', False)]
 rule    project.task: project.task_comp_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]
 rule    project.task: project.task_visibility_rule for [project.group_project_user] read write create unlink where ['|', '|', ('project_id.privacy_visibility', '=', 'employees'), ('project_id.member_ids', '=', user.id), ('user_ids', '=', user.id)]
+rule    res.company.background: base.res_company_background_rule for [] read write create unlink where [('company_id', 'in', company_ids)]
 rule    res.company: base.res_company_rule_employee for [base.group_user] read write create unlink where [('id', 'in', company_ids)]
 rule    res.company: base.res_company_rule_erp_manager for [base.group_erp_manager] read write create unlink where []
 rule    res.currency.rate: base.res_currency_rate_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'parent_of', company_ids)]
 rule    res.partner: base.res_partner_rule for [] read write create unlink where ['|', ('company_ids', '=', False), ('company_ids', 'parent_of', company_ids)]
 rule    res.users: base.res_users_rule_employee for [base.group_user] read write create unlink where [('company_ids', 'in', company_ids)]
 rule    res.users: base.res_users_rule_erp_manager for [base.group_erp_manager] read write create unlink where []
+rule    resource.calendar.attendance: resource.resource_calendar_attendance_comp_rule for [] read write create unlink where ['|', ('calendar_id.company_id', '=', False), ('calendar_id.company_id', 'in', company_ids)]
+rule    resource.calendar.leaves: resource.resource_calendar_leaves_comp_rule for [] read write create unlink where ['|', ('calendar_id.company_id', '=', False), ('calendar_id.company_id', 'in', company_ids)]
+rule    resource.calendar: resource.resource_calendar_comp_rule for [] read write create unlink where ['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]
 rule    sale.order.line: sale.sale_order_line_comp_rule for [] read write create unlink where [('order_id.company_id', 'in', company_ids)]
 rule    sale.order.line: sale.sale_order_line_personal_rule for [sale.group_sale_salesman] read write create unlink where ['|', ('order_id.user_id', '=', user.id), ('order_id.user_id', '=', False)]
 rule    sale.order.line: sale.sale_order_line_see_all for [sale.group_sale_salesman_all_leads] read write create unlink where []
@@ -125,16 +288,34 @@ rule    sale.order: sale.sale_order_see_all for [sale.group_sale_salesman_all_le
 shown   a part of base.view_company_form to [base.group_company_branches]
 shown   a part of base.view_company_list to [base.group_company_branches]
 shown   a part of base.view_groups_form to [base.group_multi_company]
+shown   a part of base.view_ir_printer_form to [base.group_multi_company]
+shown   a part of base.view_ir_printer_list to [base.group_multi_company]
+shown   a part of base.view_res_company_background_form to [base.group_multi_company]
+shown   a part of base.view_res_company_background_list to [base.group_multi_company]
 shown   a part of base.view_users_form to [base.group_multi_company]
 shown   a part of base.view_users_list to [base.group_multi_company]
 shown   a part of contacts.view_partner_form to [base.group_multi_company]
+shown   a part of helpdesk.helpdesk_team_view_form to [base.group_multi_company]
+shown   a part of helpdesk.helpdesk_team_view_tree to [base.group_multi_company]
 shown   a part of project.edit_project to [base.group_multi_company]
 shown   a part of project.view_project to [base.group_multi_company]
+shown   a part of resource.resource_calendar_form to [base.group_multi_company]
+shown   a part of resource.resource_calendar_list to [base.group_multi_company]
 shown   a part of sale.view_order_form to [base.group_multi_company]
 shown   a part of sale.view_partner_list_sale to [sale.group_sale_salesman]
+shown   base.menu_action_country to [base.group_system]
+shown   base.menu_action_jobs to [base.group_system]
+shown   base.menu_action_notices to [base.group_system]
+shown   base.menu_action_printer_jobs to [base.group_system]
+shown   base.menu_action_printers to [base.group_system]
+shown   base.menu_action_res_company_background to [base.group_system]
 shown   base.menu_administration to [base.group_erp_manager]
 shown   base.menu_config to [base.group_system]
 shown   contacts.menu_contacts_config to [base.group_system]
+shown   helpdesk.helpdesk_menu_config to [helpdesk.group_helpdesk_manager]
+shown   helpdesk.menu_helpdesk_root to [helpdesk.group_helpdesk_user]
+shown   mail.menu_mail_received_root to [base.group_system, mail.group_mail_sorter]
 shown   project.menu_main_pm to [project.group_project_user]
 shown   project.menu_project_config to [project.group_project_manager]
+shown   resource.menu_resource_calendar to [base.group_system]
 shown   sale.menu_sale_root to [sale.group_sale_salesman]

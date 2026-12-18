@@ -1,0 +1,979 @@
+light: page 1 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+light: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+light: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+light: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+light: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+light: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+light: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+light: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+light: page 1 write 32.0 180.4 18.0 #1f4f78 bold "Quotation S1"
+light: page 1 write 32.0 205.1 8.0 #6b7380 bold "Date"
+light: page 1 write 32.0 217.9 9.5 #21262e "1 May"
+light: page 1 write 116.0 205.1 8.0 #6b7380 bold "Until"
+light: page 1 write 116.0 217.9 9.5 #21262e "2 May"
+light: page 1 write 200.0 205.1 8.0 #6b7380 bold "By"
+light: page 1 write 200.0 217.9 9.5 #21262e "Ada"
+light: page 1 write 284.0 205.1 8.0 #6b7380 bold "Way"
+light: page 1 write 284.0 217.9 9.5 #21262e "a ship that"
+light: page 1 write 284.0 231.2 9.5 #21262e "goes around the"
+light: page 1 write 284.0 244.5 9.5 #21262e "cape and comes"
+light: page 1 write 284.0 257.8 9.5 #21262e "back"
+light: page 1 write 32.0 283.5 8.0 #6b7380 bold "Fifth"
+light: page 1 write 32.0 296.3 9.5 #21262e "below"
+light: page 2 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+light: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+light: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+light: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+light: page 2 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+light: page 2 write 39.0 115.5 8.5 #1f4f78 bold "What"
+light: page 2 write 339.8 115.5 8.5 #1f4f78 bold "Price"
+light: page 2 line 32.0 123.5 368.0 123.5 1.2 #1f4f78 
+light: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+light: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+light: page 2 line 32.0 144.8 368.0 144.8 0.4 #d3d6dd 
+light: page 2 write 39.0 158.8 9.5 #21262e "Row 1"
+light: page 2 write 327.8 158.8 9.5 #21262e "1000.00"
+light: page 2 line 32.0 166.1 368.0 166.1 0.4 #d3d6dd 
+light: page 2 write 39.0 180.1 9.5 #21262e "Row 2"
+light: page 2 write 327.8 180.1 9.5 #21262e "2000.00"
+light: page 2 line 32.0 187.4 368.0 187.4 0.4 #d3d6dd 
+light: page 2 write 39.0 201.4 9.5 #21262e "Row 3"
+light: page 2 write 327.8 201.4 9.5 #21262e "3000.00"
+light: page 2 line 32.0 208.7 368.0 208.7 0.4 #d3d6dd 
+light: page 2 write 39.0 222.7 9.5 #21262e "Row 4"
+light: page 2 write 327.8 222.7 9.5 #21262e "4000.00"
+light: page 2 line 32.0 230.0 368.0 230.0 0.4 #d3d6dd 
+light: page 2 write 39.0 244.0 9.5 #21262e "Row 5"
+light: page 2 write 327.8 244.0 9.5 #21262e "5000.00"
+light: page 2 line 32.0 251.3 368.0 251.3 0.4 #d3d6dd 
+light: page 2 write 39.0 265.3 9.5 #21262e "Row 6"
+light: page 2 write 327.8 265.3 9.5 #21262e "6000.00"
+light: page 2 line 32.0 272.6 368.0 272.6 0.4 #d3d6dd 
+light: page 2 write 39.0 286.6 9.5 #21262e "Row 7"
+light: page 2 write 327.8 286.6 9.5 #21262e "7000.00"
+light: page 2 line 32.0 293.9 368.0 293.9 0.4 #d3d6dd 
+light: page 2 write 39.0 307.9 9.5 #21262e "Row 8"
+light: page 2 write 327.8 307.9 9.5 #21262e "8000.00"
+light: page 2 line 32.0 315.2 368.0 315.2 0.4 #d3d6dd 
+light: page 3 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+light: page 3 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+light: page 3 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+light: page 3 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+light: page 3 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+light: page 3 write 223.8 114.6 9.5 #21262e "Extra"
+light: page 3 write 342.0 114.6 9.5 #21262e "5.00"
+light: page 3 line 216.8 120.9 368.0 120.9 1.0 #1f4f78 
+light: page 3 write 223.8 135.4 11.0 #1f4f78 bold "Total"
+light: page 3 write 328.0 135.4 11.0 #1f4f78 bold "105.00"
+light: page 3 write 32.0 168.3 9.5 #1f4f78 bold "Terms"
+light: page 3 write 32.0 183.6 9.5 #21262e "Half now,"
+light: page 3 write 32.0 196.9 9.5 #21262e "half later."
+light: page 3 write 32.0 220.2 9.5 #21262e "Thank you."
+light: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+light: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 3"
+light: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+light: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+light: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+light: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 3"
+light: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+light: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+light: page 3 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+light: page 3 write 328.0 394.8 8.0 #6b7380 "Page 3 / 3"
+light: page 3 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+light: page 3 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale light: page 1 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale light: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale light: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale light: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale light: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+pale light: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+pale light: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+pale light: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+pale light: page 1 write 32.0 180.4 18.0 #e6e699 bold "Quotation S1"
+pale light: page 1 write 32.0 205.1 8.0 #6b7380 bold "Date"
+pale light: page 1 write 32.0 217.9 9.5 #21262e "1 May"
+pale light: page 1 write 116.0 205.1 8.0 #6b7380 bold "Until"
+pale light: page 1 write 116.0 217.9 9.5 #21262e "2 May"
+pale light: page 1 write 200.0 205.1 8.0 #6b7380 bold "By"
+pale light: page 1 write 200.0 217.9 9.5 #21262e "Ada"
+pale light: page 1 write 284.0 205.1 8.0 #6b7380 bold "Way"
+pale light: page 1 write 284.0 217.9 9.5 #21262e "a ship that"
+pale light: page 1 write 284.0 231.2 9.5 #21262e "goes around the"
+pale light: page 1 write 284.0 244.5 9.5 #21262e "cape and comes"
+pale light: page 1 write 284.0 257.8 9.5 #21262e "back"
+pale light: page 1 write 32.0 283.5 8.0 #6b7380 bold "Fifth"
+pale light: page 1 write 32.0 296.3 9.5 #21262e "below"
+pale light: page 2 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale light: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale light: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale light: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale light: page 2 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+pale light: page 2 write 39.0 115.5 8.5 #e6e699 bold "What"
+pale light: page 2 write 339.8 115.5 8.5 #e6e699 bold "Price"
+pale light: page 2 line 32.0 123.5 368.0 123.5 1.2 #e6e699 
+pale light: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+pale light: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+pale light: page 2 line 32.0 144.8 368.0 144.8 0.4 #d3d6dd 
+pale light: page 2 write 223.8 169.8 9.5 #21262e "Extra"
+pale light: page 2 write 342.0 169.8 9.5 #21262e "5.00"
+pale light: page 2 line 216.8 176.1 368.0 176.1 1.0 #e6e699 
+pale light: page 2 write 223.8 190.7 11.0 #e6e699 bold "Total"
+pale light: page 2 write 328.0 190.7 11.0 #e6e699 bold "105.00"
+pale light: page 2 write 32.0 223.5 9.5 #e6e699 bold "Terms"
+pale light: page 2 write 32.0 238.8 9.5 #21262e "Half now,"
+pale light: page 2 write 32.0 252.1 9.5 #21262e "half later."
+pale light: page 2 write 32.0 275.4 9.5 #21262e "Thank you."
+pale light: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale light: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 2"
+pale light: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale light: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale light: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale light: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 2"
+pale light: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale light: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+boxed: page 1 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+boxed: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+boxed: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+boxed: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+boxed: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+boxed: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+boxed: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+boxed: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+boxed: page 1 line 218.9 95.6 368.0 95.6 0.6 #b5bbc6 
+boxed: page 1 line 218.9 147.5 368.0 147.5 0.6 #b5bbc6 
+boxed: page 1 line 218.9 95.6 218.9 147.5 0.6 #b5bbc6 
+boxed: page 1 line 368.0 95.6 368.0 147.5 0.6 #b5bbc6 
+boxed: page 1 write 32.0 180.4 18.0 #1f4f78 bold "Quotation S1"
+boxed: page 1 write 38.0 205.1 8.0 #6b7380 bold "Date"
+boxed: page 1 write 38.0 217.9 9.5 #21262e "1 May"
+boxed: page 1 write 122.0 205.1 8.0 #6b7380 bold "Until"
+boxed: page 1 write 122.0 217.9 9.5 #21262e "2 May"
+boxed: page 1 write 206.0 205.1 8.0 #6b7380 bold "By"
+boxed: page 1 write 206.0 217.9 9.5 #21262e "Ada"
+boxed: page 1 write 290.0 205.1 8.0 #6b7380 bold "Way"
+boxed: page 1 write 290.0 217.9 9.5 #21262e "a ship that"
+boxed: page 1 write 290.0 231.2 9.5 #21262e "goes around the"
+boxed: page 1 write 290.0 244.5 9.5 #21262e "cape and comes"
+boxed: page 1 write 290.0 257.8 9.5 #21262e "back"
+boxed: page 1 line 32.0 191.7 368.0 191.7 0.6 #b5bbc6 
+boxed: page 1 line 32.0 266.1 368.0 266.1 0.6 #b5bbc6 
+boxed: page 1 line 32.0 191.7 32.0 266.1 0.6 #b5bbc6 
+boxed: page 1 line 368.0 191.7 368.0 266.1 0.6 #b5bbc6 
+boxed: page 1 write 38.0 283.5 8.0 #6b7380 bold "Fifth"
+boxed: page 1 write 38.0 296.3 9.5 #21262e "below"
+boxed: page 1 line 32.0 270.1 368.0 270.1 0.6 #b5bbc6 
+boxed: page 1 line 32.0 304.6 368.0 304.6 0.6 #b5bbc6 
+boxed: page 1 line 32.0 270.1 32.0 304.6 0.6 #b5bbc6 
+boxed: page 1 line 368.0 270.1 368.0 304.6 0.6 #b5bbc6 
+boxed: page 2 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+boxed: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+boxed: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+boxed: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+boxed: page 2 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+boxed: page 2 fill 32.0 101.6 336.0 21.9 #1f4f78 
+boxed: page 2 write 39.0 115.5 8.5 #ffffff bold "What"
+boxed: page 2 write 339.8 115.5 8.5 #ffffff bold "Price"
+boxed: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+boxed: page 2 line 320.8 123.5 320.8 144.8 0.6 #b5bbc6 
+boxed: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+boxed: page 2 line 32.0 123.5 368.0 123.5 0.6 #b5bbc6 
+boxed: page 2 line 32.0 144.8 368.0 144.8 0.6 #b5bbc6 
+boxed: page 2 line 32.0 123.5 32.0 144.8 0.6 #b5bbc6 
+boxed: page 2 line 368.0 123.5 368.0 144.8 0.6 #b5bbc6 
+boxed: page 2 write 39.0 158.8 9.5 #21262e "Row 1"
+boxed: page 2 line 320.8 144.8 320.8 166.1 0.6 #b5bbc6 
+boxed: page 2 write 327.8 158.8 9.5 #21262e "1000.00"
+boxed: page 2 line 32.0 144.8 368.0 144.8 0.6 #b5bbc6 
+boxed: page 2 line 32.0 166.1 368.0 166.1 0.6 #b5bbc6 
+boxed: page 2 line 32.0 144.8 32.0 166.1 0.6 #b5bbc6 
+boxed: page 2 line 368.0 144.8 368.0 166.1 0.6 #b5bbc6 
+boxed: page 2 write 39.0 180.1 9.5 #21262e "Row 2"
+boxed: page 2 line 320.8 166.1 320.8 187.4 0.6 #b5bbc6 
+boxed: page 2 write 327.8 180.1 9.5 #21262e "2000.00"
+boxed: page 2 line 32.0 166.1 368.0 166.1 0.6 #b5bbc6 
+boxed: page 2 line 32.0 187.4 368.0 187.4 0.6 #b5bbc6 
+boxed: page 2 line 32.0 166.1 32.0 187.4 0.6 #b5bbc6 
+boxed: page 2 line 368.0 166.1 368.0 187.4 0.6 #b5bbc6 
+boxed: page 2 write 39.0 201.4 9.5 #21262e "Row 3"
+boxed: page 2 line 320.8 187.4 320.8 208.7 0.6 #b5bbc6 
+boxed: page 2 write 327.8 201.4 9.5 #21262e "3000.00"
+boxed: page 2 line 32.0 187.4 368.0 187.4 0.6 #b5bbc6 
+boxed: page 2 line 32.0 208.7 368.0 208.7 0.6 #b5bbc6 
+boxed: page 2 line 32.0 187.4 32.0 208.7 0.6 #b5bbc6 
+boxed: page 2 line 368.0 187.4 368.0 208.7 0.6 #b5bbc6 
+boxed: page 2 write 39.0 222.7 9.5 #21262e "Row 4"
+boxed: page 2 line 320.8 208.7 320.8 230.0 0.6 #b5bbc6 
+boxed: page 2 write 327.8 222.7 9.5 #21262e "4000.00"
+boxed: page 2 line 32.0 208.7 368.0 208.7 0.6 #b5bbc6 
+boxed: page 2 line 32.0 230.0 368.0 230.0 0.6 #b5bbc6 
+boxed: page 2 line 32.0 208.7 32.0 230.0 0.6 #b5bbc6 
+boxed: page 2 line 368.0 208.7 368.0 230.0 0.6 #b5bbc6 
+boxed: page 2 write 39.0 244.0 9.5 #21262e "Row 5"
+boxed: page 2 line 320.8 230.0 320.8 251.3 0.6 #b5bbc6 
+boxed: page 2 write 327.8 244.0 9.5 #21262e "5000.00"
+boxed: page 2 line 32.0 230.0 368.0 230.0 0.6 #b5bbc6 
+boxed: page 2 line 32.0 251.3 368.0 251.3 0.6 #b5bbc6 
+boxed: page 2 line 32.0 230.0 32.0 251.3 0.6 #b5bbc6 
+boxed: page 2 line 368.0 230.0 368.0 251.3 0.6 #b5bbc6 
+boxed: page 2 write 39.0 265.3 9.5 #21262e "Row 6"
+boxed: page 2 line 320.8 251.3 320.8 272.6 0.6 #b5bbc6 
+boxed: page 2 write 327.8 265.3 9.5 #21262e "6000.00"
+boxed: page 2 line 32.0 251.3 368.0 251.3 0.6 #b5bbc6 
+boxed: page 2 line 32.0 272.6 368.0 272.6 0.6 #b5bbc6 
+boxed: page 2 line 32.0 251.3 32.0 272.6 0.6 #b5bbc6 
+boxed: page 2 line 368.0 251.3 368.0 272.6 0.6 #b5bbc6 
+boxed: page 2 write 39.0 286.6 9.5 #21262e "Row 7"
+boxed: page 2 line 320.8 272.6 320.8 293.9 0.6 #b5bbc6 
+boxed: page 2 write 327.8 286.6 9.5 #21262e "7000.00"
+boxed: page 2 line 32.0 272.6 368.0 272.6 0.6 #b5bbc6 
+boxed: page 2 line 32.0 293.9 368.0 293.9 0.6 #b5bbc6 
+boxed: page 2 line 32.0 272.6 32.0 293.9 0.6 #b5bbc6 
+boxed: page 2 line 368.0 272.6 368.0 293.9 0.6 #b5bbc6 
+boxed: page 2 write 39.0 307.9 9.5 #21262e "Row 8"
+boxed: page 2 line 320.8 293.9 320.8 315.2 0.6 #b5bbc6 
+boxed: page 2 write 327.8 307.9 9.5 #21262e "8000.00"
+boxed: page 2 line 32.0 293.9 368.0 293.9 0.6 #b5bbc6 
+boxed: page 2 line 32.0 315.2 368.0 315.2 0.6 #b5bbc6 
+boxed: page 2 line 32.0 293.9 32.0 315.2 0.6 #b5bbc6 
+boxed: page 2 line 368.0 293.9 368.0 315.2 0.6 #b5bbc6 
+boxed: page 3 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+boxed: page 3 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+boxed: page 3 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+boxed: page 3 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+boxed: page 3 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+boxed: page 3 write 223.8 114.6 9.5 #21262e "Extra"
+boxed: page 3 write 342.0 114.6 9.5 #21262e "5.00"
+boxed: page 3 line 216.8 120.9 368.0 120.9 1.0 #1f4f78 
+boxed: page 3 write 223.8 135.4 11.0 #1f4f78 bold "Total"
+boxed: page 3 write 328.0 135.4 11.0 #1f4f78 bold "105.00"
+boxed: page 3 write 32.0 168.3 9.5 #1f4f78 bold "Terms"
+boxed: page 3 write 32.0 183.6 9.5 #21262e "Half now,"
+boxed: page 3 write 32.0 196.9 9.5 #21262e "half later."
+boxed: page 3 write 32.0 220.2 9.5 #21262e "Thank you."
+boxed: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+boxed: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 3"
+boxed: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+boxed: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+boxed: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+boxed: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 3"
+boxed: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+boxed: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+boxed: page 3 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+boxed: page 3 write 328.0 394.8 8.0 #6b7380 "Page 3 / 3"
+boxed: page 3 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+boxed: page 3 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale boxed: page 1 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale boxed: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale boxed: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale boxed: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale boxed: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+pale boxed: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+pale boxed: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+pale boxed: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+pale boxed: page 1 line 218.9 95.6 368.0 95.6 0.6 #b5bbc6 
+pale boxed: page 1 line 218.9 147.5 368.0 147.5 0.6 #b5bbc6 
+pale boxed: page 1 line 218.9 95.6 218.9 147.5 0.6 #b5bbc6 
+pale boxed: page 1 line 368.0 95.6 368.0 147.5 0.6 #b5bbc6 
+pale boxed: page 1 write 32.0 180.4 18.0 #e6e699 bold "Quotation S1"
+pale boxed: page 1 write 38.0 205.1 8.0 #6b7380 bold "Date"
+pale boxed: page 1 write 38.0 217.9 9.5 #21262e "1 May"
+pale boxed: page 1 write 122.0 205.1 8.0 #6b7380 bold "Until"
+pale boxed: page 1 write 122.0 217.9 9.5 #21262e "2 May"
+pale boxed: page 1 write 206.0 205.1 8.0 #6b7380 bold "By"
+pale boxed: page 1 write 206.0 217.9 9.5 #21262e "Ada"
+pale boxed: page 1 write 290.0 205.1 8.0 #6b7380 bold "Way"
+pale boxed: page 1 write 290.0 217.9 9.5 #21262e "a ship that"
+pale boxed: page 1 write 290.0 231.2 9.5 #21262e "goes around the"
+pale boxed: page 1 write 290.0 244.5 9.5 #21262e "cape and comes"
+pale boxed: page 1 write 290.0 257.8 9.5 #21262e "back"
+pale boxed: page 1 line 32.0 191.7 368.0 191.7 0.6 #b5bbc6 
+pale boxed: page 1 line 32.0 266.1 368.0 266.1 0.6 #b5bbc6 
+pale boxed: page 1 line 32.0 191.7 32.0 266.1 0.6 #b5bbc6 
+pale boxed: page 1 line 368.0 191.7 368.0 266.1 0.6 #b5bbc6 
+pale boxed: page 1 write 38.0 283.5 8.0 #6b7380 bold "Fifth"
+pale boxed: page 1 write 38.0 296.3 9.5 #21262e "below"
+pale boxed: page 1 line 32.0 270.1 368.0 270.1 0.6 #b5bbc6 
+pale boxed: page 1 line 32.0 304.6 368.0 304.6 0.6 #b5bbc6 
+pale boxed: page 1 line 32.0 270.1 32.0 304.6 0.6 #b5bbc6 
+pale boxed: page 1 line 368.0 270.1 368.0 304.6 0.6 #b5bbc6 
+pale boxed: page 2 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale boxed: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale boxed: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale boxed: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale boxed: page 2 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+pale boxed: page 2 fill 32.0 101.6 336.0 21.9 #e6e699 
+pale boxed: page 2 write 39.0 115.5 8.5 #21262e bold "What"
+pale boxed: page 2 write 339.8 115.5 8.5 #21262e bold "Price"
+pale boxed: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+pale boxed: page 2 line 332.8 123.5 332.8 144.8 0.6 #b5bbc6 
+pale boxed: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+pale boxed: page 2 line 32.0 123.5 368.0 123.5 0.6 #b5bbc6 
+pale boxed: page 2 line 32.0 144.8 368.0 144.8 0.6 #b5bbc6 
+pale boxed: page 2 line 32.0 123.5 32.0 144.8 0.6 #b5bbc6 
+pale boxed: page 2 line 368.0 123.5 368.0 144.8 0.6 #b5bbc6 
+pale boxed: page 2 write 223.8 169.8 9.5 #21262e "Extra"
+pale boxed: page 2 write 342.0 169.8 9.5 #21262e "5.00"
+pale boxed: page 2 line 216.8 176.1 368.0 176.1 1.0 #e6e699 
+pale boxed: page 2 write 223.8 190.7 11.0 #e6e699 bold "Total"
+pale boxed: page 2 write 328.0 190.7 11.0 #e6e699 bold "105.00"
+pale boxed: page 2 write 32.0 223.5 9.5 #e6e699 bold "Terms"
+pale boxed: page 2 write 32.0 238.8 9.5 #21262e "Half now,"
+pale boxed: page 2 write 32.0 252.1 9.5 #21262e "half later."
+pale boxed: page 2 write 32.0 275.4 9.5 #21262e "Thank you."
+pale boxed: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale boxed: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 2"
+pale boxed: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale boxed: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale boxed: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale boxed: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 2"
+pale boxed: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale boxed: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+bold: page 1 fill 0.0 0.0 400.0 83.6 #1f4f78 
+bold: page 1 write 32.0 42.4 16.0 #ffffff bold "Northwind"
+bold: page 1 write 32.0 56.4 8.0 #ffffff "Boats since 1904"
+bold: page 1 write 308.0 34.0 8.0 #ffffff "12 Harbour Road"
+bold: page 1 write 296.0 45.2 8.0 #ffffff "Portland, OR 97201"
+bold: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+bold: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+bold: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+bold: page 1 write 32.0 186.7 24.0 #1f4f78 bold "Quotation S1"
+bold: page 1 write 32.0 213.5 8.0 #1f4f78 bold "Date"
+bold: page 1 write 32.0 226.3 9.5 #21262e "1 May"
+bold: page 1 write 116.0 213.5 8.0 #1f4f78 bold "Until"
+bold: page 1 write 116.0 226.3 9.5 #21262e "2 May"
+bold: page 1 write 200.0 213.5 8.0 #1f4f78 bold "By"
+bold: page 1 write 200.0 226.3 9.5 #21262e "Ada"
+bold: page 1 write 284.0 213.5 8.0 #1f4f78 bold "Way"
+bold: page 1 write 284.0 226.3 9.5 #21262e "a ship that"
+bold: page 1 write 284.0 239.6 9.5 #21262e "goes around the"
+bold: page 1 write 284.0 252.9 9.5 #21262e "cape and comes"
+bold: page 1 write 284.0 266.2 9.5 #21262e "back"
+bold: page 1 write 32.0 291.9 8.0 #1f4f78 bold "Fifth"
+bold: page 1 write 32.0 304.7 9.5 #21262e "below"
+bold: page 2 fill 0.0 0.0 400.0 83.6 #1f4f78 
+bold: page 2 write 32.0 42.4 16.0 #ffffff bold "Northwind"
+bold: page 2 write 32.0 56.4 8.0 #ffffff "Boats since 1904"
+bold: page 2 write 308.0 34.0 8.0 #ffffff "12 Harbour Road"
+bold: page 2 write 296.0 45.2 8.0 #ffffff "Portland, OR 97201"
+bold: page 2 fill 32.0 101.6 336.0 21.9 #1f4f78 
+bold: page 2 write 39.0 115.5 8.5 #ffffff bold "What"
+bold: page 2 write 339.8 115.5 8.5 #ffffff bold "Price"
+bold: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+bold: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+bold: page 2 line 32.0 144.8 368.0 144.8 0.4 #d3d6dd 
+bold: page 2 write 39.0 158.8 9.5 #21262e "Row 1"
+bold: page 2 write 327.8 158.8 9.5 #21262e "1000.00"
+bold: page 2 line 32.0 166.1 368.0 166.1 0.4 #d3d6dd 
+bold: page 2 write 39.0 180.1 9.5 #21262e "Row 2"
+bold: page 2 write 327.8 180.1 9.5 #21262e "2000.00"
+bold: page 2 line 32.0 187.4 368.0 187.4 0.4 #d3d6dd 
+bold: page 2 write 39.0 201.4 9.5 #21262e "Row 3"
+bold: page 2 write 327.8 201.4 9.5 #21262e "3000.00"
+bold: page 2 line 32.0 208.7 368.0 208.7 0.4 #d3d6dd 
+bold: page 2 write 39.0 222.7 9.5 #21262e "Row 4"
+bold: page 2 write 327.8 222.7 9.5 #21262e "4000.00"
+bold: page 2 line 32.0 230.0 368.0 230.0 0.4 #d3d6dd 
+bold: page 2 write 39.0 244.0 9.5 #21262e "Row 5"
+bold: page 2 write 327.8 244.0 9.5 #21262e "5000.00"
+bold: page 2 line 32.0 251.3 368.0 251.3 0.4 #d3d6dd 
+bold: page 2 write 39.0 265.3 9.5 #21262e "Row 6"
+bold: page 2 write 327.8 265.3 9.5 #21262e "6000.00"
+bold: page 2 line 32.0 272.6 368.0 272.6 0.4 #d3d6dd 
+bold: page 2 write 39.0 286.6 9.5 #21262e "Row 7"
+bold: page 2 write 327.8 286.6 9.5 #21262e "7000.00"
+bold: page 2 line 32.0 293.9 368.0 293.9 0.4 #d3d6dd 
+bold: page 2 write 39.0 307.9 9.5 #21262e "Row 8"
+bold: page 2 write 327.8 307.9 9.5 #21262e "8000.00"
+bold: page 2 line 32.0 315.2 368.0 315.2 0.4 #d3d6dd 
+bold: page 3 fill 0.0 0.0 400.0 83.6 #1f4f78 
+bold: page 3 write 32.0 42.4 16.0 #ffffff bold "Northwind"
+bold: page 3 write 32.0 56.4 8.0 #ffffff "Boats since 1904"
+bold: page 3 write 308.0 34.0 8.0 #ffffff "12 Harbour Road"
+bold: page 3 write 296.0 45.2 8.0 #ffffff "Portland, OR 97201"
+bold: page 3 write 223.8 114.6 9.5 #21262e "Extra"
+bold: page 3 write 342.0 114.6 9.5 #21262e "5.00"
+bold: page 3 fill 216.8 120.9 151.2 21.4 #1f4f78 
+bold: page 3 write 223.8 135.4 11.0 #ffffff bold "Total"
+bold: page 3 write 328.0 135.4 11.0 #ffffff bold "105.00"
+bold: page 3 write 32.0 168.3 9.5 #1f4f78 bold "Terms"
+bold: page 3 write 32.0 183.6 9.5 #21262e "Half now,"
+bold: page 3 write 32.0 196.9 9.5 #21262e "half later."
+bold: page 3 write 32.0 220.2 9.5 #21262e "Thank you."
+bold: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+bold: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 3"
+bold: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+bold: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+bold: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+bold: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 3"
+bold: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+bold: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+bold: page 3 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+bold: page 3 write 328.0 394.8 8.0 #6b7380 "Page 3 / 3"
+bold: page 3 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+bold: page 3 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale bold: page 1 fill 0.0 0.0 400.0 83.6 #e6e699 
+pale bold: page 1 write 32.0 42.4 16.0 #21262e bold "Northwind"
+pale bold: page 1 write 32.0 56.4 8.0 #21262e "Boats since 1904"
+pale bold: page 1 write 308.0 34.0 8.0 #21262e "12 Harbour Road"
+pale bold: page 1 write 296.0 45.2 8.0 #21262e "Portland, OR 97201"
+pale bold: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+pale bold: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+pale bold: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+pale bold: page 1 write 32.0 186.7 24.0 #e6e699 bold "Quotation S1"
+pale bold: page 1 write 32.0 213.5 8.0 #e6e699 bold "Date"
+pale bold: page 1 write 32.0 226.3 9.5 #21262e "1 May"
+pale bold: page 1 write 116.0 213.5 8.0 #e6e699 bold "Until"
+pale bold: page 1 write 116.0 226.3 9.5 #21262e "2 May"
+pale bold: page 1 write 200.0 213.5 8.0 #e6e699 bold "By"
+pale bold: page 1 write 200.0 226.3 9.5 #21262e "Ada"
+pale bold: page 1 write 284.0 213.5 8.0 #e6e699 bold "Way"
+pale bold: page 1 write 284.0 226.3 9.5 #21262e "a ship that"
+pale bold: page 1 write 284.0 239.6 9.5 #21262e "goes around the"
+pale bold: page 1 write 284.0 252.9 9.5 #21262e "cape and comes"
+pale bold: page 1 write 284.0 266.2 9.5 #21262e "back"
+pale bold: page 1 write 32.0 291.9 8.0 #e6e699 bold "Fifth"
+pale bold: page 1 write 32.0 304.7 9.5 #21262e "below"
+pale bold: page 2 fill 0.0 0.0 400.0 83.6 #e6e699 
+pale bold: page 2 write 32.0 42.4 16.0 #21262e bold "Northwind"
+pale bold: page 2 write 32.0 56.4 8.0 #21262e "Boats since 1904"
+pale bold: page 2 write 308.0 34.0 8.0 #21262e "12 Harbour Road"
+pale bold: page 2 write 296.0 45.2 8.0 #21262e "Portland, OR 97201"
+pale bold: page 2 fill 32.0 101.6 336.0 21.9 #e6e699 
+pale bold: page 2 write 39.0 115.5 8.5 #21262e bold "What"
+pale bold: page 2 write 339.8 115.5 8.5 #21262e bold "Price"
+pale bold: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+pale bold: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+pale bold: page 2 line 32.0 144.8 368.0 144.8 0.4 #d3d6dd 
+pale bold: page 2 write 223.8 169.8 9.5 #21262e "Extra"
+pale bold: page 2 write 342.0 169.8 9.5 #21262e "5.00"
+pale bold: page 2 fill 216.8 176.1 151.2 21.4 #e6e699 
+pale bold: page 2 write 223.8 190.7 11.0 #21262e bold "Total"
+pale bold: page 2 write 328.0 190.7 11.0 #21262e bold "105.00"
+pale bold: page 2 write 32.0 223.5 9.5 #e6e699 bold "Terms"
+pale bold: page 2 write 32.0 238.8 9.5 #21262e "Half now,"
+pale bold: page 2 write 32.0 252.1 9.5 #21262e "half later."
+pale bold: page 2 write 32.0 275.4 9.5 #21262e "Thank you."
+pale bold: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale bold: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 2"
+pale bold: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale bold: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale bold: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale bold: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 2"
+pale bold: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale bold: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+striped: page 1 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+striped: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+striped: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+striped: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+striped: page 1 line 32.0 83.6 368.0 83.6 2.0 #1f4f78 
+striped: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+striped: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+striped: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+striped: page 1 write 32.0 182.5 20.0 #1f4f78 bold "Quotation S1"
+striped: page 1 write 32.0 207.9 8.0 #1f4f78 bold "Date"
+striped: page 1 write 32.0 220.7 9.5 #21262e "1 May"
+striped: page 1 write 116.0 207.9 8.0 #1f4f78 bold "Until"
+striped: page 1 write 116.0 220.7 9.5 #21262e "2 May"
+striped: page 1 write 200.0 207.9 8.0 #1f4f78 bold "By"
+striped: page 1 write 200.0 220.7 9.5 #21262e "Ada"
+striped: page 1 write 284.0 207.9 8.0 #1f4f78 bold "Way"
+striped: page 1 write 284.0 220.7 9.5 #21262e "a ship that"
+striped: page 1 write 284.0 234.0 9.5 #21262e "goes around the"
+striped: page 1 write 284.0 247.3 9.5 #21262e "cape and comes"
+striped: page 1 write 284.0 260.6 9.5 #21262e "back"
+striped: page 1 write 32.0 286.3 8.0 #1f4f78 bold "Fifth"
+striped: page 1 write 32.0 299.1 9.5 #21262e "below"
+striped: page 2 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+striped: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+striped: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+striped: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+striped: page 2 line 32.0 83.6 368.0 83.6 2.0 #1f4f78 
+striped: page 2 write 39.0 115.5 8.5 #1f4f78 bold "What"
+striped: page 2 write 339.8 115.5 8.5 #1f4f78 bold "Price"
+striped: page 2 line 32.0 123.5 368.0 123.5 1.2 #1f4f78 
+striped: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+striped: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+striped: page 2 fill 32.0 144.8 336.0 21.3 #edeff1 
+striped: page 2 write 39.0 158.8 9.5 #21262e "Row 1"
+striped: page 2 write 327.8 158.8 9.5 #21262e "1000.00"
+striped: page 2 write 39.0 180.1 9.5 #21262e "Row 2"
+striped: page 2 write 327.8 180.1 9.5 #21262e "2000.00"
+striped: page 2 fill 32.0 187.4 336.0 21.3 #edeff1 
+striped: page 2 write 39.0 201.4 9.5 #21262e "Row 3"
+striped: page 2 write 327.8 201.4 9.5 #21262e "3000.00"
+striped: page 2 write 39.0 222.7 9.5 #21262e "Row 4"
+striped: page 2 write 327.8 222.7 9.5 #21262e "4000.00"
+striped: page 2 fill 32.0 230.0 336.0 21.3 #edeff1 
+striped: page 2 write 39.0 244.0 9.5 #21262e "Row 5"
+striped: page 2 write 327.8 244.0 9.5 #21262e "5000.00"
+striped: page 2 write 39.0 265.3 9.5 #21262e "Row 6"
+striped: page 2 write 327.8 265.3 9.5 #21262e "6000.00"
+striped: page 2 fill 32.0 272.6 336.0 21.3 #edeff1 
+striped: page 2 write 39.0 286.6 9.5 #21262e "Row 7"
+striped: page 2 write 327.8 286.6 9.5 #21262e "7000.00"
+striped: page 2 write 39.0 307.9 9.5 #21262e "Row 8"
+striped: page 2 write 327.8 307.9 9.5 #21262e "8000.00"
+striped: page 3 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+striped: page 3 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+striped: page 3 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+striped: page 3 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+striped: page 3 line 32.0 83.6 368.0 83.6 2.0 #1f4f78 
+striped: page 3 write 223.8 114.6 9.5 #21262e "Extra"
+striped: page 3 write 342.0 114.6 9.5 #21262e "5.00"
+striped: page 3 line 216.8 120.9 368.0 120.9 1.0 #1f4f78 
+striped: page 3 write 223.8 135.4 11.0 #1f4f78 bold "Total"
+striped: page 3 write 328.0 135.4 11.0 #1f4f78 bold "105.00"
+striped: page 3 write 32.0 168.3 9.5 #1f4f78 bold "Terms"
+striped: page 3 write 32.0 183.6 9.5 #21262e "Half now,"
+striped: page 3 write 32.0 196.9 9.5 #21262e "half later."
+striped: page 3 write 32.0 220.2 9.5 #21262e "Thank you."
+striped: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+striped: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 3"
+striped: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+striped: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+striped: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+striped: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 3"
+striped: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+striped: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+striped: page 3 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+striped: page 3 write 328.0 394.8 8.0 #6b7380 "Page 3 / 3"
+striped: page 3 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+striped: page 3 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale striped: page 1 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale striped: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale striped: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale striped: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale striped: page 1 line 32.0 83.6 368.0 83.6 2.0 #e6e699 
+pale striped: page 1 write 226.9 111.6 9.5 #21262e bold "Bob Builder"
+pale striped: page 1 write 226.9 124.9 9.5 #21262e "8 Long Street"
+pale striped: page 1 write 226.9 138.2 9.5 #21262e "Paris"
+pale striped: page 1 write 32.0 182.5 20.0 #e6e699 bold "Quotation S1"
+pale striped: page 1 write 32.0 207.9 8.0 #e6e699 bold "Date"
+pale striped: page 1 write 32.0 220.7 9.5 #21262e "1 May"
+pale striped: page 1 write 116.0 207.9 8.0 #e6e699 bold "Until"
+pale striped: page 1 write 116.0 220.7 9.5 #21262e "2 May"
+pale striped: page 1 write 200.0 207.9 8.0 #e6e699 bold "By"
+pale striped: page 1 write 200.0 220.7 9.5 #21262e "Ada"
+pale striped: page 1 write 284.0 207.9 8.0 #e6e699 bold "Way"
+pale striped: page 1 write 284.0 220.7 9.5 #21262e "a ship that"
+pale striped: page 1 write 284.0 234.0 9.5 #21262e "goes around the"
+pale striped: page 1 write 284.0 247.3 9.5 #21262e "cape and comes"
+pale striped: page 1 write 284.0 260.6 9.5 #21262e "back"
+pale striped: page 1 write 32.0 286.3 8.0 #e6e699 bold "Fifth"
+pale striped: page 1 write 32.0 299.1 9.5 #21262e "below"
+pale striped: page 2 write 32.0 42.4 16.0 #e6e699 bold "Northwind"
+pale striped: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+pale striped: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+pale striped: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+pale striped: page 2 line 32.0 83.6 368.0 83.6 2.0 #e6e699 
+pale striped: page 2 write 39.0 115.5 8.5 #e6e699 bold "What"
+pale striped: page 2 write 339.8 115.5 8.5 #e6e699 bold "Price"
+pale striped: page 2 line 32.0 123.5 368.0 123.5 1.2 #e6e699 
+pale striped: page 2 write 39.0 137.5 9.5 #21262e "Row 0"
+pale striped: page 2 write 342.0 137.5 9.5 #21262e "0.00"
+pale striped: page 2 write 223.8 169.8 9.5 #21262e "Extra"
+pale striped: page 2 write 342.0 169.8 9.5 #21262e "5.00"
+pale striped: page 2 line 216.8 176.1 368.0 176.1 1.0 #e6e699 
+pale striped: page 2 write 223.8 190.7 11.0 #e6e699 bold "Total"
+pale striped: page 2 write 328.0 190.7 11.0 #e6e699 bold "105.00"
+pale striped: page 2 write 32.0 223.5 9.5 #e6e699 bold "Terms"
+pale striped: page 2 write 32.0 238.8 9.5 #21262e "Half now,"
+pale striped: page 2 write 32.0 252.1 9.5 #21262e "half later."
+pale striped: page 2 write 32.0 275.4 9.5 #21262e "Thank you."
+pale striped: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale striped: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 2"
+pale striped: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale striped: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+pale striped: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+pale striped: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 2"
+pale striped: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+pale striped: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+logo: page 1 picture 32.0 25.6 92.0 46.0 #000000 
+logo: page 1 write 332.0 34.0 8.0 #6b7380 bold "Northwind"
+logo: page 1 write 308.0 45.2 8.0 #6b7380 "12 Harbour Road"
+logo: page 1 write 296.0 56.4 8.0 #6b7380 "Portland, OR 97201"
+logo: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+logo: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+logo: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 1"
+logo: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+logo: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+wide logo: page 1 picture 32.0 25.6 168.0 16.8 #000000 
+wide logo: page 1 write 332.0 34.0 8.0 #6b7380 bold "Northwind"
+wide logo: page 1 write 308.0 45.2 8.0 #6b7380 "12 Harbour Road"
+wide logo: page 1 write 296.0 56.4 8.0 #6b7380 "Portland, OR 97201"
+wide logo: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+wide logo: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+wide logo: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 1"
+wide logo: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+wide logo: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+facts: page 1 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+facts: page 1 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+facts: page 1 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+facts: page 1 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+facts: page 1 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+facts: page 1 write 32.0 140.5 18.0 #1f4f78 bold "Facts"
+facts: page 1 write 32.0 165.2 8.0 #6b7380 bold "Fact 1"
+facts: page 1 write 32.0 178.0 9.5 #21262e "line 1"
+facts: page 1 write 116.0 165.2 8.0 #6b7380 bold "Fact 2"
+facts: page 1 write 116.0 178.0 9.5 #21262e "line 1"
+facts: page 1 write 116.0 191.3 9.5 #21262e "line 2"
+facts: page 1 write 200.0 165.2 8.0 #6b7380 bold "Fact 3"
+facts: page 1 write 200.0 178.0 9.5 #21262e "line 1"
+facts: page 1 write 200.0 191.3 9.5 #21262e "line 2"
+facts: page 1 write 200.0 204.6 9.5 #21262e "line 3"
+facts: page 1 write 284.0 165.2 8.0 #6b7380 bold "Fact 4"
+facts: page 1 write 284.0 178.0 9.5 #21262e "line 1"
+facts: page 1 write 284.0 191.3 9.5 #21262e "line 2"
+facts: page 1 write 284.0 204.6 9.5 #21262e "line 3"
+facts: page 1 write 284.0 217.9 9.5 #21262e "line 4"
+facts: page 1 write 32.0 243.6 8.0 #6b7380 bold "Fact 5"
+facts: page 1 write 32.0 256.4 9.5 #21262e "line 1"
+facts: page 1 write 32.0 269.7 9.5 #21262e "line 2"
+facts: page 1 write 32.0 283.0 9.5 #21262e "line 3"
+facts: page 1 write 32.0 296.3 9.5 #21262e "line 4"
+facts: page 1 write 32.0 309.6 9.5 #21262e "line 5"
+facts: page 1 write 200.0 243.6 8.0 #6b7380 bold "Fact 6"
+facts: page 1 write 200.0 256.4 9.5 #21262e "line 1"
+facts: page 1 write 200.0 269.7 9.5 #21262e "line 2"
+facts: page 1 write 200.0 283.0 9.5 #21262e "line 3"
+facts: page 1 write 200.0 296.3 9.5 #21262e "line 4"
+facts: page 1 write 200.0 309.6 9.5 #21262e "line 5"
+facts: page 1 write 200.0 322.9 9.5 #21262e "line 6"
+facts: page 2 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+facts: page 2 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+facts: page 2 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+facts: page 2 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+facts: page 2 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+facts: page 2 write 32.0 111.6 9.5 #1f4f78 bold "Fact 7"
+facts: page 2 write 32.0 126.9 9.5 #21262e "line 1"
+facts: page 2 write 32.0 140.2 9.5 #21262e "line 2"
+facts: page 2 write 32.0 153.5 9.5 #21262e "line 3"
+facts: page 2 write 32.0 166.8 9.5 #21262e "line 4"
+facts: page 2 write 32.0 180.1 9.5 #21262e "line 5"
+facts: page 2 write 32.0 193.4 9.5 #21262e "line 6"
+facts: page 2 write 32.0 206.7 9.5 #21262e "line 7"
+facts: page 2 write 32.0 230.0 9.5 #1f4f78 bold "Fact 8"
+facts: page 2 write 32.0 245.3 9.5 #21262e "line 1"
+facts: page 2 write 32.0 258.6 9.5 #21262e "line 2"
+facts: page 2 write 32.0 271.9 9.5 #21262e "line 3"
+facts: page 2 write 32.0 285.2 9.5 #21262e "line 4"
+facts: page 2 write 32.0 298.5 9.5 #21262e "line 5"
+facts: page 2 write 32.0 311.8 9.5 #21262e "line 6"
+facts: page 2 write 32.0 325.1 9.5 #21262e "line 7"
+facts: page 2 write 32.0 338.4 9.5 #21262e "line 8"
+facts: page 3 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+facts: page 3 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+facts: page 3 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+facts: page 3 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+facts: page 3 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+facts: page 3 write 32.0 111.6 9.5 #1f4f78 bold "Fact 9"
+facts: page 3 write 32.0 126.9 9.5 #21262e "line 1"
+facts: page 3 write 32.0 140.2 9.5 #21262e "line 2"
+facts: page 3 write 32.0 153.5 9.5 #21262e "line 3"
+facts: page 3 write 32.0 166.8 9.5 #21262e "line 4"
+facts: page 3 write 32.0 180.1 9.5 #21262e "line 5"
+facts: page 3 write 32.0 193.4 9.5 #21262e "line 6"
+facts: page 3 write 32.0 206.7 9.5 #21262e "line 7"
+facts: page 3 write 32.0 220.0 9.5 #21262e "line 8"
+facts: page 3 write 32.0 233.3 9.5 #21262e "line 9"
+facts: page 3 write 32.0 256.6 9.5 #1f4f78 bold "Fact 10"
+facts: page 3 write 32.0 271.9 9.5 #21262e "line 1"
+facts: page 3 write 32.0 285.2 9.5 #21262e "line 2"
+facts: page 3 write 32.0 298.5 9.5 #21262e "line 3"
+facts: page 3 write 32.0 311.8 9.5 #21262e "line 4"
+facts: page 3 write 32.0 325.1 9.5 #21262e "line 5"
+facts: page 3 write 32.0 338.4 9.5 #21262e "line 6"
+facts: page 3 write 32.0 351.7 9.5 #21262e "line 7"
+facts: page 4 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+facts: page 4 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+facts: page 4 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+facts: page 4 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+facts: page 4 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+facts: page 4 write 32.0 111.6 9.5 #21262e "line 8"
+facts: page 4 write 32.0 124.9 9.5 #21262e "line 9"
+facts: page 4 write 32.0 138.2 9.5 #21262e "line 10"
+facts: page 4 write 32.0 161.5 9.5 #1f4f78 bold "Fact 11"
+facts: page 4 write 32.0 176.8 9.5 #21262e "line 1"
+facts: page 4 write 32.0 190.1 9.5 #21262e "line 2"
+facts: page 4 write 32.0 203.4 9.5 #21262e "line 3"
+facts: page 4 write 32.0 216.7 9.5 #21262e "line 4"
+facts: page 4 write 32.0 230.0 9.5 #21262e "line 5"
+facts: page 4 write 32.0 243.3 9.5 #21262e "line 6"
+facts: page 4 write 32.0 256.6 9.5 #21262e "line 7"
+facts: page 4 write 32.0 269.9 9.5 #21262e "line 8"
+facts: page 4 write 32.0 283.2 9.5 #21262e "line 9"
+facts: page 4 write 32.0 296.5 9.5 #21262e "line 10"
+facts: page 4 write 32.0 309.8 9.5 #21262e "line 11"
+facts: page 4 write 32.0 333.1 9.5 #1f4f78 bold "Fact 12"
+facts: page 4 write 32.0 348.4 9.5 #21262e "line 1"
+facts: page 5 write 32.0 42.4 16.0 #1f4f78 bold "Northwind"
+facts: page 5 write 32.0 56.4 8.0 #6b7380 "Boats since 1904"
+facts: page 5 write 308.0 34.0 8.0 #6b7380 "12 Harbour Road"
+facts: page 5 write 296.0 45.2 8.0 #6b7380 "Portland, OR 97201"
+facts: page 5 line 32.0 83.6 368.0 83.6 0.8 #a6aeba 
+facts: page 5 write 32.0 111.6 9.5 #21262e "line 2"
+facts: page 5 write 32.0 124.9 9.5 #21262e "line 3"
+facts: page 5 write 32.0 138.2 9.5 #21262e "line 4"
+facts: page 5 write 32.0 151.5 9.5 #21262e "line 5"
+facts: page 5 write 32.0 164.8 9.5 #21262e "line 6"
+facts: page 5 write 32.0 178.1 9.5 #21262e "line 7"
+facts: page 5 write 32.0 191.4 9.5 #21262e "line 8"
+facts: page 5 write 32.0 204.7 9.5 #21262e "line 9"
+facts: page 5 write 32.0 218.0 9.5 #21262e "line 10"
+facts: page 5 write 32.0 231.3 9.5 #21262e "line 11"
+facts: page 5 write 32.0 244.6 9.5 #21262e "line 12"
+facts: page 1 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+facts: page 1 write 328.0 394.8 8.0 #6b7380 "Page 1 / 5"
+facts: page 1 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+facts: page 1 write 32.0 406.0 8.0 #6b7380 "Account 12"
+facts: page 2 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+facts: page 2 write 328.0 394.8 8.0 #6b7380 "Page 2 / 5"
+facts: page 2 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+facts: page 2 write 32.0 406.0 8.0 #6b7380 "Account 12"
+facts: page 3 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+facts: page 3 write 328.0 394.8 8.0 #6b7380 "Page 3 / 5"
+facts: page 3 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+facts: page 3 write 32.0 406.0 8.0 #6b7380 "Account 12"
+facts: page 4 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+facts: page 4 write 328.0 394.8 8.0 #6b7380 "Page 4 / 5"
+facts: page 4 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+facts: page 4 write 32.0 406.0 8.0 #6b7380 "Account 12"
+facts: page 5 line 32.0 381.4 368.0 381.4 0.5 #c4c9d1 
+facts: page 5 write 328.0 394.8 8.0 #6b7380 "Page 5 / 5"
+facts: page 5 write 32.0 394.8 8.0 #6b7380 "Bank of Portland"
+facts: page 5 write 32.0 406.0 8.0 #6b7380 "Account 12"
+label: page 1 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 1 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 1 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 1 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 1 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 1 write 16.0 101.3 18.0 #1f4f78 bold "Label"
+label: page 2 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 2 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 2 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 2 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 2 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 2 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 2 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 2 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 2 write 23.0 98.3 9.5 #21262e "short"
+label: page 2 write 158.0 98.3 9.5 #21262e "1.00"
+label: page 2 line 16.0 105.6 184.0 105.6 0.4 #d3d6dd 
+label: page 3 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 3 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 3 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 3 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 3 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 3 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 3 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 3 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 3 write 23.0 98.3 9.5 #21262e "word0 word1 word2 word3"
+label: page 3 write 23.0 111.6 9.5 #21262e "word4 word5 word6 word7"
+label: page 3 write 158.0 98.3 9.5 #21262e "2.00"
+label: page 3 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 4 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 4 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 4 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 4 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 4 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 4 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 4 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 4 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 4 write 23.0 98.3 9.5 #21262e "word8 word9 word10 word11"
+label: page 4 write 23.0 111.6 9.5 #21262e "word12 word13 word14"
+label: page 4 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 5 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 5 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 5 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 5 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 5 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 5 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 5 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 5 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 5 write 23.0 98.3 9.5 #21262e "word15 word16 word17"
+label: page 5 write 23.0 111.6 9.5 #21262e "word18 word19 word20"
+label: page 5 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 6 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 6 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 6 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 6 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 6 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 6 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 6 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 6 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 6 write 23.0 98.3 9.5 #21262e "word21 word22 word23"
+label: page 6 write 23.0 111.6 9.5 #21262e "word24 word25 word26"
+label: page 6 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 7 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 7 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 7 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 7 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 7 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 7 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 7 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 7 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 7 write 23.0 98.3 9.5 #21262e "word27 word28 word29"
+label: page 7 write 23.0 111.6 9.5 #21262e "word30 word31 word32"
+label: page 7 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 8 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 8 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 8 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 8 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 8 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 8 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 8 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 8 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 8 write 23.0 98.3 9.5 #21262e "word33 word34 word35"
+label: page 8 write 23.0 111.6 9.5 #21262e "word36 word37 word38"
+label: page 8 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 9 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 9 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 9 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 9 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 9 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 9 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 9 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 9 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 9 write 23.0 98.3 9.5 #21262e "word39"
+label: page 9 line 16.0 105.6 184.0 105.6 0.4 #d3d6dd 
+label: page 10 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 10 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 10 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 10 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 10 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 10 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 10 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 10 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 10 write 23.0 98.3 9.5 #21262e "word0 word1 word2 word3"
+label: page 10 write 23.0 111.6 9.5 #21262e "word4 word5 word6 word7"
+label: page 10 write 158.0 98.3 9.5 #21262e "3.00"
+label: page 10 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 11 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 11 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 11 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 11 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 11 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 11 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 11 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 11 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 11 write 23.0 98.3 9.5 #21262e "word8 word9 word10 word11"
+label: page 11 write 23.0 111.6 9.5 #21262e "word12 word13 word14"
+label: page 11 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 12 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 12 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 12 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 12 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 12 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 12 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 12 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 12 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 12 write 23.0 98.3 9.5 #21262e "word15 word16 word17"
+label: page 12 write 23.0 111.6 9.5 #21262e "word18 word19 word20"
+label: page 12 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 13 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 13 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 13 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 13 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 13 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 13 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 13 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 13 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 13 write 23.0 98.3 9.5 #21262e "word21 word22 word23"
+label: page 13 write 23.0 111.6 9.5 #21262e "word24 word25 word26"
+label: page 13 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 14 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 14 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 14 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 14 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 14 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 14 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 14 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 14 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 14 write 23.0 98.3 9.5 #21262e "word27 word28 word29"
+label: page 14 write 23.0 111.6 9.5 #21262e "word30 word31 word32"
+label: page 14 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 15 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 15 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 15 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 15 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 15 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 15 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 15 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 15 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 15 write 23.0 98.3 9.5 #21262e "word33 word34 word35"
+label: page 15 write 23.0 111.6 9.5 #21262e "word36 word37 word38"
+label: page 15 line 16.0 118.9 184.0 118.9 0.4 #d3d6dd 
+label: page 16 write 16.0 29.6 16.0 #1f4f78 bold "Northwind"
+label: page 16 write 16.0 43.6 8.0 #6b7380 "Boats since 1904"
+label: page 16 write 124.0 21.2 8.0 #6b7380 "12 Harbour Road"
+label: page 16 write 112.0 32.4 8.0 #6b7380 "Portland, OR 97201"
+label: page 16 line 16.0 52.8 184.0 52.8 0.8 #a6aeba 
+label: page 16 write 23.0 76.3 8.5 #1f4f78 bold "What"
+label: page 16 write 155.8 76.3 8.5 #1f4f78 bold "Price"
+label: page 16 line 16.0 84.3 184.0 84.3 1.2 #1f4f78 
+label: page 16 write 23.0 98.3 9.5 #21262e "word39"
+label: page 16 line 16.0 105.6 184.0 105.6 0.4 #d3d6dd 
+label: page 1 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 1 write 140.0 146.0 8.0 #6b7380 "Page 1 / 16"
+label: page 1 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 1 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 2 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 2 write 140.0 146.0 8.0 #6b7380 "Page 2 / 16"
+label: page 2 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 2 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 3 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 3 write 140.0 146.0 8.0 #6b7380 "Page 3 / 16"
+label: page 3 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 3 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 4 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 4 write 140.0 146.0 8.0 #6b7380 "Page 4 / 16"
+label: page 4 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 4 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 5 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 5 write 140.0 146.0 8.0 #6b7380 "Page 5 / 16"
+label: page 5 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 5 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 6 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 6 write 140.0 146.0 8.0 #6b7380 "Page 6 / 16"
+label: page 6 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 6 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 7 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 7 write 140.0 146.0 8.0 #6b7380 "Page 7 / 16"
+label: page 7 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 7 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 8 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 8 write 140.0 146.0 8.0 #6b7380 "Page 8 / 16"
+label: page 8 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 8 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 9 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 9 write 140.0 146.0 8.0 #6b7380 "Page 9 / 16"
+label: page 9 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 9 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 10 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 10 write 136.0 146.0 8.0 #6b7380 "Page 10 / 16"
+label: page 10 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 10 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 11 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 11 write 136.0 146.0 8.0 #6b7380 "Page 11 / 16"
+label: page 11 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 11 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 12 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 12 write 136.0 146.0 8.0 #6b7380 "Page 12 / 16"
+label: page 12 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 12 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 13 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 13 write 136.0 146.0 8.0 #6b7380 "Page 13 / 16"
+label: page 13 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 13 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 14 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 14 write 136.0 146.0 8.0 #6b7380 "Page 14 / 16"
+label: page 14 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 14 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 15 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 15 write 136.0 146.0 8.0 #6b7380 "Page 15 / 16"
+label: page 15 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 15 write 16.0 157.2 8.0 #6b7380 "Account 12"
+label: page 16 line 16.0 132.6 184.0 132.6 0.5 #c4c9d1 
+label: page 16 write 136.0 146.0 8.0 #6b7380 "Page 16 / 16"
+label: page 16 write 16.0 146.0 8.0 #6b7380 "Bank of Portland"
+label: page 16 write 16.0 157.2 8.0 #6b7380 "Account 12"

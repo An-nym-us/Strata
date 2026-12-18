@@ -1,0 +1,285 @@
+/* Writing to customers: who a message goes to by email, how far it is, and a person's own mailbox. */
+
+.receivers {
+  margin-top: 8px;
+}
+
+.receivers-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.receivers-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.receivers-title svg,
+.writer-attach svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.receiver {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast),
+    border-color var(--dur-fast),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.receiver:hover {
+  border-color: var(--accent);
+}
+
+.receiver:active {
+  transform: scale(0.97);
+}
+
+.receiver.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.receiver-mark {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  transition: background-color var(--dur-fast);
+}
+
+.receiver.on .receiver-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.receiver.on .receiver-mark::after {
+  content: '';
+  position: absolute;
+  inset: 2px 3.5px 3px;
+  border: solid var(--paper);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  animation: rise var(--dur-fast) var(--ease-out);
+}
+
+.receiver-add {
+  flex: 1;
+  min-width: 170px;
+}
+
+.receiver-add .f-input {
+  height: 28px;
+  font-size: 13px;
+}
+
+.receivers-letter {
+  margin-top: 8px;
+  overflow: hidden;
+}
+
+.receivers-from {
+  margin: 4px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.unfold-enter-active,
+.unfold-leave-active {
+  transition:
+    opacity var(--dur-base),
+    max-height var(--dur-base) var(--ease-out);
+  max-height: 90px;
+}
+
+.unfold-enter-from,
+.unfold-leave-to {
+  opacity: 0;
+  max-height: 0;
+}
+
+.writer .files {
+  margin-top: 8px;
+}
+
+.writer-attach {
+  padding-inline: 8px;
+}
+
+/* A message that came by email, and the letters it quotes. */
+.msg-kind.email {
+  background: color-mix(in srgb, var(--series-6) 24%, transparent);
+}
+
+.msg-earlier {
+  margin-top: 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.msg-earlier summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.msg-earlier .msg-text {
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.notice .undelivered {
+  color: var(--danger);
+}
+
+/* How far each email of a message is. */
+.msg-emails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.msg-emails b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.msg-email-mark {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--ink-soft);
+}
+
+.msg-emails .waiting .msg-email-mark {
+  animation: mail-wait 1.2s ease-in-out infinite alternate;
+}
+
+.msg-emails .sent .msg-email-mark {
+  background: var(--series-6);
+}
+
+.msg-emails .failed {
+  color: var(--danger);
+}
+
+.msg-emails .failed .msg-email-mark {
+  background: var(--danger);
+}
+
+@keyframes mail-wait {
+  from {
+    opacity: 0.25;
+  }
+}
+
+.msg-files {
+  margin-top: 6px;
+}
+
+/* A text for emails being written, and how it reads on a record. */
+.letter-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.letter-box {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 150px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.letter-text.single .letter-box,
+td .letter-box {
+  min-height: 34px;
+}
+
+.letter-box[data-empty]::before {
+  content: attr(data-empty);
+  color: var(--ink-soft);
+  pointer-events: none;
+}
+
+.letter-mark {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.93em;
+  white-space: nowrap;
+  user-select: all;
+  animation: fade-in var(--dur-base);
+}
+
+.letter-add .field-list {
+  right: 0;
+  left: auto;
+}
+
+.letter-example {
+  max-width: 720px;
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.letter-example b {
+  display: block;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.receivers-texts {
+  margin-left: auto;
+}
+
+.receivers-texts .field-list {
+  right: 0;
+  left: auto;
+}

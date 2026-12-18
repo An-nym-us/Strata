@@ -1,0 +1,584 @@
+// The database manager: who gets to it, and databases made, copied, backed up, brought back and removed.
+#include "databases/ManagerWorld.h"
+#include "basics/Crypto.h"
+#include "server/HttpEdge.h"
+#include "storage/PostgresConnection.h"
+
+using namespace Strata;
+
+FManagedWorld::FManagedWorld(bool bSuperuser)
+{
+	Core::FPostgresConnection Connection(GPostgres);
+	Connection.RunStatement("CREATE ROLE " + Connection.QuotedName(User) + " LOGIN CREATEDB", "making a user");
+	if (bSuperuser)
+	{
+		Connection.RunStatement("ALTER ROLE " + Connection.QuotedName(User) + " SUPERUSER", "making a user a superuser");
+	}
+	Databases::FServersSetup Setup;
+	Setup.Program = StrataProgram();
+	Setup.PatienceSeconds = 600; // however busy the computer is
+	Setup.Words = [this](const std::string& Name)
+	{ return WordsFor("serve", Name, Own.Path, User); };
+	Databases::FWorkSetup Work;
+	for (const auto& [Name, Value] : PostgresParts())
+	{
+		if (Name == "host")
+		{
+			Work.Options.DatabaseHost = Value;
+		}
+		else if (Name == "port")
+		{
+			Work.Options.DatabasePort = std::stoi(Value);
+		}
+		else if (Name == "password")
+		{
+			Work.Options.DatabasePassword = Value;
+		}
+	}
+	Work.Options.DatabaseUser = User;
+	Work.Options.DataFolder = Core::Utf8Of(Own.Path);
+	Work.Options.DatabaseFilter = Before + "%d";
+	Work.Options.MasterPassword = Core::Crypto::HashPassword(Master);
+	Work.Program = StrataProgram();
+	Work.Words = [this](const std::string& Name)
+	{ return WordsFor("prepare-database", Name, Own.Path, User); };
+	Servers = std::make_shared<Databases::FDatabaseServers>(Setup, [this]
+	{ return Names(); });
+	Manager = std::make_shared<Databases::FDatabaseManager>(Work, Servers);
+	Door.AnswerWith(Databases::AnswersOfDatabases(Work.Options.DatabaseFilter, Servers, Manager));
+	std::string ErrorText;
+	CHECK(Door.Start("127.0.0.1", 0, ErrorText));
+	Pass = {{"Authorization", "Bearer " + Ask("localhost", "POST", "/api/databases/enter", {{"password", Master}})["pass"].get<std::string>()}};
+}
+
+FManagedWorld::~FManagedWorld()
+{
+	Door.Stop();
+	const FStrings All = AllOfUser();
+	bNoneWanted = true;
+	Servers->Refresh();
+	for (const std::string& Name : All)
+	{
+		Core::RemoveDatabase(GPostgres, Name);
+	}
+	Core::FPostgresConnection Connection(GPostgres);
+	Connection.RunStatement("DROP ROLE " + Connection.QuotedName(User), "removing a user");
+}
+
+std::string FManagedWorld::AsUser() const
+{
+	std::string Out;
+	for (const auto& [Name, Value] : PostgresParts())
+	{
+		Out += Name + "=" + (Name == "user" ? User : Name == "dbname" ? "postgres"
+		                                                              : Value) +
+		       " ";
+	}
+	return Out;
+}
+
+FStrings FManagedWorld::AllOfUser() const
+{
+	FStrings Out;
+	for (const Core::FKeptDatabase& One : Core::ListDatabases(AsUser()))
+	{
+		Out.push_back(One.Name);
+	}
+	return Out;
+}
+
+FStrings FManagedWorld::Names() const
+{
+	FStrings Out = bNoneWanted ? FStrings() : AllOfUser();
+	std::erase_if(Out, [](const std::string& Name)
+	{ return !Databases::WhyNoName(Name).empty(); });
+	return Out;
+}
+
+Server::FReply FManagedWorld::Send(const std::string& Host, const std::string& Method, const std::string& Path, const std::string& Body, Server::FHeaders Who, const std::string& Kind)
+{
+	Who.emplace_back("Host", Host + ":" + std::to_string(Door.Port()));
+	return Server::Request("127.0.0.1", Door.Port(), Method, Path, Body, Who, Kind);
+}
+
+FJsonDoc FManagedWorld::Ask(const std::string& Host, const std::string& Method, const std::string& Path, const FJsonDoc& Body)
+{
+	return FJsonDoc::parse(Send(Host, Method, Path, Body.is_null() ? "" : Body.dump(), Pass).Body);
+}
+
+FJsonDoc FManagedWorld::Do(const std::string& What, FJsonDoc Body)
+{
+	Body["master"] = Master;
+	const Server::FReply Begun = Send("localhost", "POST", "/api/databases/" + What, Body.dump(), Pass);
+	if (Begun.Status != 202)
+	{
+		return FJsonDoc::parse(Begun.Body);
+	}
+	for (;;)
+	{
+		const FJsonDoc Now = Ask("localhost", "GET", "/api/databases")["work"];
+		if (!Now["going"])
+		{
+			return Now;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+}
+
+Server::FHeaders FManagedWorld::Enter(const std::string& Company, const std::string& Login, const std::string& Password)
+{
+	const Server::FReply In = Send(Company + ".localhost", "POST", "/api/session/login", FJsonDoc{{"login", Login}, {"password", Password}}.dump(), {});
+	CHECK_EQ(In.Status, 200);
+	return {{"Cookie", "session_id=" + CookieSet(In, "session_id")}};
+}
+
+namespace
+{
+	const std::string Place = Server::DatabasesPath;
+	const Server::FHeaders Here = {{Server::RemoteAddress, "127.0.0.1"}, {Server::HostName, "localhost"}, {Server::PassedOn, ""}};
+
+	// A manager that nothing is behind: what it lets in is all that is asked of it.
+	struct FGate
+	{
+		FOwnFolder Own{"gate"};
+		Server::FServerSettings Options;
+		std::shared_ptr<Databases::FDatabaseServers> Servers = std::make_shared<Databases::FDatabaseServers>(Databases::FServersSetup{}, []
+		{ return FStrings(); });
+
+		explicit FGate(const std::string& InMaster = Master)
+		{
+			Options.DatabaseFilter = "%d";
+			Options.DataFolder = Core::Utf8Of(Own.Path);
+			Options.File = Core::Utf8Of(Own.Path / "strata.conf");
+			WriteText(Own.Path / "strata.conf", "[options]\n");
+			Options.MasterPassword = InMaster.empty() ? "" : Core::Crypto::HashPassword(InMaster);
+		}
+		std::unique_ptr<Databases::FDatabaseManager> Manager() const
+		{
+			return std::make_unique<Databases::FDatabaseManager>(Databases::FWorkSetup{Options, {}, {}}, Servers);
+		}
+	};
+
+	Server::FReply EnterWith(Databases::FDatabaseManager& Manager, const std::string& Password)
+	{
+		return Manager.Answer("POST", Place + "/enter", FJsonDoc{{"password", Password}}.dump(), Here);
+	}
+	Server::FHeaders WithPass(const std::string& Pass)
+	{
+		Server::FHeaders Out = Here;
+		Out.emplace_back("Authorization", "Bearer " + Pass);
+		return Out;
+	}
+	Server::FHeaders PassOf(Databases::FDatabaseManager& Manager)
+	{
+		return WithPass(FJsonDoc::parse(EnterWith(Manager, Master).Body)["pass"]);
+	}
+
+	void GateTests()
+	{
+		Run("database manager: only this computer knows of it, unless the settings let others; it can be switched off", []
+		{
+			FGate Gate;
+			const auto From = [&](const char* Address, const char* Name, const char* Passed = "")
+			{ return Gate.Manager()->IsFor({{Server::RemoteAddress, Address}, {Server::HostName, Name}, {Server::PassedOn, Passed}}); };
+			CHECK(From("127.0.0.1", "localhost") && From("::1", "localhost") && From("127.0.0.1", "acme.localhost") && From("127.0.0.1", "127.0.0.1"));
+			CHECK(!From("10.0.0.7", "localhost") && !From("127.0.0.1", "erp.example.com") && !From("127.0.0.1", "evil-localhost") && !From("127.0.0.1", "localhost", "1") && !Gate.Manager()->IsFor({}));
+			Gate.Options.bManagerEverywhere = true;
+			CHECK(From("10.0.0.7", "erp.example.com"));
+			Gate.Options.bDatabaseManager = false;
+			CHECK(!From("10.0.0.7", "erp.example.com") && !From("127.0.0.1", "localhost"));
+		});
+		Run("database manager: without a pass nothing is said, and with one the master password is still asked for every change", []
+		{
+			const FGate Gate;
+			const auto Manager = Gate.Manager();
+			for (const char* Get : {"", "/", "/create", "/anything", "/enter"})
+			{
+				CHECK_EQ(Manager->Answer("GET", Place + Get, "", Here).Status, 401);
+			}
+			for (const char* Post : {"", "/create", "/duplicate", "/backup", "/restore", "/remove", "/password", "/upload", "/upload/x/0", "/anything"})
+			{
+				const Server::FReply Got = Manager->Answer("POST", Place + Post, FJsonDoc{{"master", Master}}.dump(), Here);
+				CHECK(Got.Status == 401 && Has(Got.Body, "MasterPasswordRequired"));
+			}
+			CHECK(!Manager->IsKnown(Here) && !Manager->IsKnown(WithPass("")) && !Manager->IsKnown(WithPass("guess")));
+			CHECK_EQ(Manager->Answer("GET", Place + "/backup/guess", "", Here).Status, 404);
+			CHECK_EQ(Manager->Answer("POST", Place + "/enter", "{}", Here).Status, 400);
+			const Server::FHeaders Who = PassOf(*Manager);
+			CHECK(Manager->IsKnown(Who));
+			for (const char* Post : {"/create", "/duplicate", "/backup", "/restore", "/remove", "/password"})
+			{
+				CHECK(Has(Manager->Answer("POST", Place + Post, "{}", Who).Body, "master"));
+			}
+			CHECK_EQ(Manager->Answer("POST", Place + "/anything", "{}", Who).Status, 404);
+			CHECK(Has(EnterWith(*Manager, "wrong").Body, "WrongMasterPassword"));
+			CHECK(Has(Manager->Answer("POST", Place + "/remove", R"({"master": "wrong"})", Who).Body, "WrongMasterPassword"));
+		});
+		Run("database manager: what changes something is asked with POST only, and a backup is fetched with GET only", []
+		{
+			const FGate Gate;
+			const auto Manager = Gate.Manager();
+			const Server::FHeaders Who = PassOf(*Manager);
+			for (const char* Get : {"/create", "/duplicate", "/backup", "/restore", "/remove", "/password", "/upload", "/upload/x/0", "/enter", "/anything"})
+			{
+				CHECK(Has(Manager->Answer("GET", Place + Get, "", Who).Body, "nothing here"));
+			}
+			CHECK(Has(Manager->Answer("POST", Place, "{}", Who).Body, "nothing here"));
+			CHECK(Has(Manager->Answer("POST", Place + "/backup/guess", "{}", Who).Body, "nothing here"));
+		});
+		Run("database manager: a pass lasts an hour after it was last used", []
+		{
+			const FGate Gate;
+			const auto Manager = Gate.Manager();
+			const Server::FHeaders Who = PassOf(*Manager);
+			Manager->MoveClockForTests(std::chrono::minutes(45));
+			CHECK(Manager->IsKnown(Who)); // and so it lasts an hour from now
+			Manager->MoveClockForTests(std::chrono::minutes(45));
+			CHECK(Manager->IsKnown(Who));
+			Manager->MoveClockForTests(std::chrono::minutes(61));
+			CHECK(!Manager->IsKnown(Who));
+			CHECK(Has(Manager->Answer("POST", Place + "/upload", R"({"size": 1})", Who).Body, "MasterPasswordRequired"));
+		});
+		Run("database manager: a backup sent is kept six hours after its last piece, and nothing passing is left when the manager ends", []
+		{
+			const FGate Gate;
+			auto Manager = Gate.Manager();
+			const auto Post = [&](const std::string& Path, const std::string& Body)
+			{ return Manager->Answer("POST", Place + Path, Body, PassOf(*Manager)); };
+			const auto Passing = [&]
+			{ return std::distance(FileSystem::directory_iterator(Gate.Own.Path / "passing"), FileSystem::directory_iterator()); };
+			const std::string Upload = FJsonDoc::parse(Post("/upload", R"({"size": 10})").Body)["id"];
+			const std::string Empty = FJsonDoc::parse(Post("/upload", R"({"size": 10})").Body)["id"]; // begun, and nothing sent
+			CHECK_EQ(Post("/upload/" + Upload + "/0", "012").Status, 200);
+			CHECK_EQ(Post("/upload/" + Upload + "/1", "12").Status, 409); // it fits, but is not where the last one ended
+			Manager->MoveClockForTests(std::chrono::hours(5));
+			CHECK_EQ(Post("/upload/" + Upload + "/3", "345").Status, 200);
+			Manager->MoveClockForTests(std::chrono::hours(5));
+			CHECK_EQ(Post("/upload/" + Upload + "/6", "6").Status, 200);
+			CHECK_EQ(Passing(), 1);
+			Manager->MoveClockForTests(std::chrono::minutes(6 * 60 + 1));
+			CHECK(Has(Post("/upload/" + Upload + "/7", "7").Body, "not being sent any more"));
+			CHECK(Has(Post("/upload/" + Empty + "/0", "0").Body, "not being sent any more"));
+			CHECK_EQ(Passing(), 0);
+			const std::string Last = FJsonDoc::parse(Post("/upload", R"({"size": 10})").Body)["id"];
+			CHECK_EQ(Post("/upload/" + Last + "/0", "012").Status, 200);
+			CHECK_EQ(Passing(), 1);
+			Manager.reset();
+			CHECK_EQ(Passing(), 0);
+		});
+		Run("database manager: no master password, no manager", []
+		{
+			const FGate Gate("");
+			const Server::FReply Got = EnterWith(*Gate.Manager(), "");
+			CHECK(Got.Status == 403 && Has(Got.Body, "NoMasterPassword") && Has(Got.Body, "strata master-password"));
+		});
+		Run("database manager: a new master password ends every pass, and counts at once", []
+		{
+			const FGate Gate;
+			const auto Manager = Gate.Manager();
+			const Server::FHeaders Who = PassOf(*Manager);
+			CHECK(Has(Manager->Answer("POST", Place + "/password", FJsonDoc{{"master", Master}, {"password", "short"}}.dump(), Who).Body, "12 characters"));
+			CHECK(Manager->IsKnown(Who));
+			CHECK_EQ(Manager->Answer("POST", Place + "/password", FJsonDoc{{"master", Master}, {"password", "another one, and long"}}.dump(), Who).Status, 200);
+			CHECK(!Manager->IsKnown(Who));
+			CHECK_EQ(EnterWith(*Manager, "another one, and long").Status, 200);
+			CHECK_EQ(EnterWith(*Manager, Master).Status, 403);
+			CHECK(Has(TextOf(Gate.Own.Path / "strata.conf"), "admin_passwd = $argon2id$"));
+		});
+		Run("database manager: a backup arrives in pieces, each where the last one ended", []
+		{
+			const FGate Gate;
+			const auto Manager = Gate.Manager();
+			const Server::FHeaders Who = PassOf(*Manager);
+			const auto Post = [&](const std::string& Path, const std::string& Body)
+			{ return Manager->Answer("POST", Place + Path, Body, Who); };
+			CHECK_EQ(Post("/upload", "{}").Status, 422);
+			CHECK(Has(Post("/upload", FJsonDoc{{"size", INT64_MAX}}.dump()).Body, "no room"));
+			const std::string Upload = FJsonDoc::parse(Post("/upload", R"({"size": 10})").Body)["id"];
+			CHECK_EQ(FJsonDoc::parse(Post("/upload/" + Upload + "/0", "012345").Body)["received"], 6);
+			CHECK_EQ(Post("/upload/" + Upload + "/0", "012345").Status, 409);
+			CHECK_EQ(Post("/upload/" + Upload + "/6", "67890").Status, 409); // one byte more than was said
+			CHECK_EQ(Post("/upload/" + Upload, "6789").Status, 404);
+			CHECK_EQ(Post("/upload/guess/0", "x").Status, 404);
+			CHECK_EQ(FJsonDoc::parse(Post("/upload/" + Upload + "/6", "6789").Body)["received"], 10);
+			std::string Kept;
+			for (const FileSystem::directory_entry& One : FileSystem::directory_iterator(Gate.Own.Path / "passing"))
+			{
+				Kept += TextOf(One.path());
+			}
+			CHECK_EQ(Kept, std::string("0123456789"));
+		});
+	}
+
+	// One database with a partner and a file in it, and what is asked about it wherever it went.
+	struct FAcme
+	{
+		FManagedWorld World;
+		const std::string Acme = World.Before + "acme", Copy = World.Before + "copy", Back = World.Before + "back";
+		const std::string Password = "a good one 4711";
+		int64_t File = 0;
+
+		FJsonDoc Create(const std::string& Name, const std::string& WithPassword)
+		{
+			return World.Do("create", {{"name", Name}, {"login", "boss"}, {"password", WithPassword}});
+		}
+		Server::FHeaders EnterAt(const std::string& Company)
+		{
+			return World.Enter(Company, "boss", Password);
+		}
+		FJsonDoc Post(const std::string& Company, const std::string& Path, const FJsonDoc& Body, const Server::FHeaders& Who)
+		{
+			return FJsonDoc::parse(World.Send(Company + ".localhost", "POST", Path, Body.dump(), Who).Body);
+		}
+		void AddPartner(const std::string& Company, const Server::FHeaders& Who)
+		{
+			CHECK(Post(Company, "/api/models/res.partner/create", {{"values", {{"name", "Of acme"}}}}, Who).contains("id"));
+		}
+		int Partners(const std::string& Company, const Server::FHeaders& Who)
+		{
+			return Post(Company, "/api/models/res.partner/count", FJsonDoc::parse(R"({"domain": [["name", "=", "Of acme"]]})"), Who)["count"];
+		}
+		std::string Content(const std::string& Company, const Server::FHeaders& Who)
+		{
+			return World.Send(Company + ".localhost", "GET", "/api/files/" + std::to_string(File) + "/content", "", Who).Body;
+		}
+		bool IsSilent(const std::string& Company, const Server::FHeaders& Who)
+		{
+			return FJsonDoc::parse(World.Send(Company + ".localhost", "GET", "/api/session", "", Who).Body)["silent"];
+		}
+		std::string Upload(const std::string& Bytes)
+		{
+			const std::string Sent = World.Ask("localhost", "POST", "/api/databases/upload", {{"size", Bytes.size()}})["id"];
+			const std::string Where = "/api/databases/upload/" + Sent + "/0";
+			CHECK_EQ(World.Send("localhost", "POST", Where, Bytes, {}, "application/octet-stream").Status, Bytes.size() > 65536 ? 413 : 401);
+			CHECK_EQ(World.Send("localhost", "POST", Where, Bytes, World.Pass, "application/octet-stream").Status, 200);
+			return Sent;
+		}
+	};
+
+	void MakeOne(FAcme& Of)
+	{
+		FManagedWorld& World = Of.World;
+		CHECK_EQ(World.Ask("localhost", "GET", "/api/databases")["databases"], FJsonDoc::array());
+		CHECK(Has(World.Send("localhost", "GET", "/api/session", "", {}).Body, "NoDatabaseHere"));
+		CHECK(Has(Of.Create("acme", Of.Password)["error"]["message"].get<std::string>(), "no web address would open"));
+		CHECK(Has(Of.Create("no good", Of.Password)["error"]["message"].get<std::string>(), "1 to 63 letters"));
+		WriteText(World.Own.Path / "filestore" / Of.Acme / "left", "of an earlier one");
+		CHECK(Has(Of.Create(Of.Acme, Of.Password)["error"]["message"].get<std::string>(), "still files of an earlier database"));
+		FileSystem::remove_all(World.Own.Path / "filestore" / Of.Acme);
+		// A password its own rules refuse: nothing of it is left.
+		CHECK(Has(Of.Create(Of.Acme, "short")["problem"].get<std::string>(), "password"));
+		CHECK(World.AllOfUser().empty());
+		const FJsonDoc Made = Of.Create(Of.Acme, Of.Password);
+		CHECK(Made["problem"] == "" && !Made.contains("backup"));
+		CHECK(Has(Of.Create(Of.Acme, Of.Password)["error"]["message"].get<std::string>(), "already"));
+		const FJsonDoc Listed = World.Ask("acme.localhost", "GET", "/api/databases")["databases"];
+		CHECK(Listed.size() == 1 && Listed[0]["name"] == Of.Acme && Listed[0]["address"] == "acme.localhost" && Listed[0]["size"] > 1'000'000);
+		// The administrator given is in it, and nobody called admin.
+		CHECK_EQ(World.Send("acme.localhost", "POST", "/api/session/login", R"({"login": "admin", "password": "admin"})", {}).Status, 401);
+	}
+
+	void WorkTests()
+	{
+		Run("database manager: a database is made, copied, backed up, brought back and removed, with its people and files", []
+		{
+			if (!OnPostgres())
+			{
+				CHECK_ERROR("PostgreSQL", Core::MakeDatabase("host=127.0.0.1 port=1", "x"));
+				return;
+			}
+			FAcme Of;
+			FManagedWorld& World = Of.World;
+			MakeOne(Of);
+			const Server::FHeaders Boss = Of.EnterAt("acme");
+			Of.AddPartner("acme", Boss);
+			Of.File = Of.Post("acme", "/api/files", {{"name", "a.txt"}, {"size", 5}}, Boss)["id"];
+			CHECK_EQ(World.Send("acme.localhost", "POST", "/api/files/" + std::to_string(Of.File) + "/0", "bytes", Boss, "application/octet-stream").Status, 200);
+
+			// A silent copy: the same people, records and files, and from then on its own. What a server cut off left goes first.
+			const std::string Left = "making " + Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
+			Core::MakeDatabase(World.AsUser(), Left);
+			CHECK_EQ(World.Do("duplicate", {{"database", Of.Acme}, {"name", Of.Copy}, {"silent", true}})["problem"], "");
+			CHECK(World.AllOfUser() == (FStrings{Of.Acme, Of.Copy}));
+			const Server::FHeaders AtCopy = Of.EnterAt("copy");
+			CHECK(Of.Partners("copy", AtCopy) == 1 && Of.Content("copy", AtCopy) == "bytes");
+			CHECK(Of.IsSilent("copy", AtCopy) && !Of.IsSilent("acme", Boss));
+			Of.AddPartner("copy", AtCopy);
+			CHECK(Of.Partners("copy", AtCopy) == 2 && Of.Partners("acme", Boss) == 1);
+
+			// A backup, fetched without a pass by who has its address.
+			CHECK_EQ(World.Do("backup", {{"database", "none"}, {"files", true}})["error"]["message"], "there is no database called none");
+			{ // while another server changes databases, none is backed up (F26)
+				const Core::FDatabasesLock Other(World.AsUser());
+				CHECK(Has(World.Do("backup", {{"database", Of.Acme}, {"files", true}})["problem"].get<std::string>(), "another server"));
+			}
+			const FJsonDoc Made = World.Do("backup", {{"database", Of.Acme}, {"files", true}});
+			CHECK_EQ(Made["problem"], "");
+			CHECK(Made["done"] > 0 && Made["of"] > Made["done"]); // what was said last: the dump done, the file still to come
+			const Server::FReply Fetched = World.Send("localhost", "GET", Made["backup"]["link"], "", {});
+			CHECK(Fetched.Status == 200 && Fetched.Body.size() == Made["backup"]["size"].get<size_t>() && Has(Fetched.Header("Content-Disposition"), Of.Acme + "_"));
+
+			// Removed only when its name is typed again; then nothing of it is left, and the copy has files of its own.
+			CHECK(Has(World.Do("remove", {{"database", Of.Acme}, {"name", "acme"}})["error"]["message"].get<std::string>(), "nothing was removed"));
+			CHECK_EQ(World.Do("remove", {{"database", Of.Acme}, {"name", Of.Acme}})["problem"], "");
+			CHECK(!FileSystem::exists(World.Own.Path / "filestore" / Of.Acme) && World.AllOfUser() == FStrings{Of.Copy});
+			CHECK_EQ(Of.Content("copy", AtCopy), std::string("bytes"));
+
+			// Brought back under another name.
+			const FJsonDoc Wish = {{"name", Of.Back}, {"copy", false}, {"silent", false}};
+			const auto Restore = [&](const std::string& Upload)
+			{
+				FJsonDoc With = Wish;
+				With["upload"] = Upload;
+				return World.Do("restore", With);
+			};
+			CHECK(Has(Restore("guess")["error"]["message"].get<std::string>(), "not arrived whole"));
+			const std::string Half = World.Ask("localhost", "POST", "/api/databases/upload", {{"size", 10}})["id"];
+			CHECK_EQ(World.Send("localhost", "POST", "/api/databases/upload/" + Half + "/0", "012345", World.Pass, "application/octet-stream").Status, 200);
+			CHECK(Has(Restore(Half)["error"]["message"].get<std::string>(), "not arrived whole"));
+			for (const FJsonDoc& Copy : {FJsonDoc("yes"), FJsonDoc()})
+			{
+				FJsonDoc With = Wish;
+				With["upload"] = Half;
+				With.erase("copy");
+				if (!Copy.is_null())
+				{
+					With["copy"] = Copy;
+				}
+				CHECK(Has(World.Do("restore", With)["error"]["message"].get<std::string>(), "\"copy\" has to be true or false"));
+			}
+			CHECK(Has(Restore(Of.Upload("no backup"))["problem"].get<std::string>(), "not a zip"));
+			// Records PostgreSQL cannot read: said, and nothing of them is left, the files neither.
+			const FileSystem::path Bad = World.Own.Path / "bad.zip";
+			WriteZip(Bad, {{"manifest.json", R"({"strata_backup": 1})"}, {"records.dump", "no dump"}, {"filestore/ab/ab" + std::string(62, '1'), "f"}});
+			CHECK(Has(Restore(Of.Upload(TextOf(Bad)))["problem"].get<std::string>(), "pg_restore did not go well"));
+			std::vector<std::string> Folders;
+			for (const FileSystem::directory_entry& One : FileSystem::directory_iterator(World.Own.Path / "filestore"))
+			{
+				Folders.push_back(Core::Utf8Of(One.path().filename()));
+			}
+			CHECK(Folders == std::vector<std::string>{Of.Copy});
+			CHECK(World.AllOfUser() == FStrings{Of.Copy});
+			CHECK_EQ(Restore(Of.Upload(Fetched.Body))["problem"], "");
+			const Server::FHeaders AtBack = Of.EnterAt("back");
+			CHECK(Of.Partners("back", AtBack) == 1 && Of.Content("back", AtBack) == "bytes" && !Of.IsSilent("back", AtBack));
+
+			// The backup made is fetched for an hour, and what was sent for six after its use; then nothing of them is left.
+			const auto Passing = [&]
+			{ return std::distance(FileSystem::directory_iterator(World.Own.Path / "passing"), FileSystem::directory_iterator()); };
+			CHECK(Passing() > 0);
+			World.Manager->MoveClockForTests(std::chrono::minutes(30)); // half the hour: a busy computer may take minutes to get here
+			CHECK_EQ(World.Send("localhost", "GET", Made["backup"]["link"], "", {}).Status, 200);
+			World.Manager->MoveClockForTests(std::chrono::minutes(31));
+			CHECK_EQ(World.Send("localhost", "GET", Made["backup"]["link"], "", {}).Status, 404);
+			World.Manager->MoveClockForTests(std::chrono::hours(6));
+			CHECK_EQ(World.Send("localhost", "GET", Made["backup"]["link"], "", {}).Status, 404);
+			CHECK_EQ(Passing(), 0);
+		});
+		Run("database manager: a superuser of PostgreSQL brings no backup back, and what was left half made is cleared away", []
+		{
+			if (!OnPostgres())
+			{
+				CHECK_ERROR("PostgreSQL", Core::ReachesServerComputer("host=127.0.0.1 port=1"));
+				return;
+			}
+			FManagedWorld World(true);
+			CHECK(Core::ReachesServerComputer(World.AsUser()) && Core::IsDatabaseName(World.AsUser(), "POSTGRES") && !Core::IsDatabaseName(World.AsUser(), World.Before));
+			const std::string Sent = World.Ask("localhost", "POST", "/api/databases/upload", {{"size", 0}})["id"];
+			CHECK(Has(World.Do("restore", {{"upload", Sent}, {"name", World.Before + "a"}, {"copy", true}, {"silent", true}})["problem"].get<std::string>(), "superuser"));
+			const std::string Half = "making " + Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
+			Core::MakeDatabase(World.AsUser(), Half);
+			WriteText(World.Own.Path / "filestore" / Half / "x", "half made");
+			// Others that only begin the same are left, database and files: one leads out of the file store (on Windows to
+			// "stranger" beside it), one is too short, one is written in capitals, as MadeUpName never writes.
+			const std::string Hex = Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
+			std::string Capitals = Hex;
+			std::ranges::transform(Capitals, Capitals.begin(), [](unsigned char Letter)
+			{ return static_cast<char>(std::toupper(Letter)); });
+			const std::set<std::string> Strangers{"making /../../stranger", "making " + Hex.substr(1), "making " + Capitals + (Capitals == Hex ? "0" : "")};
+			for (const std::string& Stranger : Strangers)
+			{
+				Core::MakeDatabase(World.AsUser(), Stranger);
+			}
+			WriteText(World.Own.Path / "stranger" / "x", "not Strata's");
+			// No first administrator without a login and a password: the database would keep admin/admin.
+			for (const FJsonDoc& NoOne : {FJsonDoc{{"login", ""}, {"password", "a good one 4711"}}, FJsonDoc{{"login", " \t"}, {"password", "a good one 4711"}}, FJsonDoc{{"login", "boss"}, {"password", ""}}})
+			{
+				FJsonDoc Asked = NoOne;
+				Asked["name"] = World.Before + "a";
+				CHECK(Has(World.Do("create", Asked)["error"]["message"].get<std::string>(), "needs a login and a password"));
+			}
+			const auto LeftNow = [&]
+			{
+				const FStrings All = World.AllOfUser();
+				return std::set<std::string>(All.begin(), All.end());
+			};
+			const FJsonDoc Short = {{"name", World.Before + "a"}, {"login", "boss"}, {"password", "short"}};
+			{
+				const Core::FDatabasesLock Other(World.AsUser());
+				CHECK(Has(World.Do("create", Short)["problem"].get<std::string>(), "another server"));
+			}
+			std::set<std::string> Before = Strangers;
+			Before.insert(Half);
+			CHECK(LeftNow() == Before && FileSystem::exists(World.Own.Path / "filestore" / Half));
+			// What a server cut off left in the passing folder goes too, once nothing in it changed for a day; what is newer may
+			// be another server's work, and a name Strata never gives is somebody else's (S41).
+			const FileSystem::path Passing = World.Own.Path / "passing";
+			const auto Leave = [&](const std::string& Name, bool bOld)
+			{
+				WriteText(Passing / Name / "records", "a whole database");
+				for (const FileSystem::path& One : {Passing / Name / "records", Passing / Name})
+				{
+					FileSystem::last_write_time(One, FileSystem::file_time_type::clock::now() - std::chrono::hours(bOld ? 25 : 23));
+				}
+			};
+			const std::string Old = "making " + Core::Crypto::Hex(Core::Crypto::RandomBytes(8)), Recent = "making " + Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
+			const std::string OldBackup = Core::Crypto::Hex(Core::Crypto::RandomBytes(16)), NotStrata = Core::Crypto::Hex(Core::Crypto::RandomBytes(15));
+			Leave(Old, true);
+			Leave(Recent, false);
+			Leave(OldBackup, true);
+			Leave(NotStrata, true);
+			CHECK(Has(World.Do("create", Short)["problem"].get<std::string>(), "password"));
+			CHECK(!FileSystem::exists(Passing / Old) && !FileSystem::exists(Passing / OldBackup));
+			CHECK(FileSystem::exists(Passing / Recent) && FileSystem::exists(Passing / NotStrata));
+			CHECK(LeftNow() == Strangers && !FileSystem::exists(World.Own.Path / "filestore" / Half) && FileSystem::exists(World.Own.Path / "stranger" / "x"));
+		});
+		Run("database manager: a user that may start programs or reach files on PostgreSQL's computer brings no backup back either", []
+		{
+			if (!OnPostgres())
+			{
+				Skip("rights on PostgreSQL's computer are PostgreSQL's");
+				return;
+			}
+			FManagedWorld World(false);
+			Core::FPostgresConnection Connection(GPostgres);
+			const Core::FSql User = Connection.QuotedName(World.User), Super = Connection.QuotedName(World.Before + "super");
+			Connection.RunStatement("CREATE ROLE " + Super + " SUPERUSER NOLOGIN", "making a superuser nobody logs in as");
+			CHECK(!Core::ReachesServerComputer(World.AsUser()));
+			const std::vector<std::pair<Core::FSql, Core::FSql>> Rights{
+				{"GRANT pg_execute_server_program TO " + User, "REVOKE pg_execute_server_program FROM " + User},
+				{"GRANT pg_read_server_files TO " + User, "REVOKE pg_read_server_files FROM " + User},
+				{"GRANT pg_write_server_files TO " + User, "REVOKE pg_write_server_files FROM " + User},
+				{"GRANT " + Super + " TO " + User, "REVOKE " + Super + " FROM " + User},
+				{"ALTER ROLE " + User + " CREATEROLE", "ALTER ROLE " + User + " NOCREATEROLE"}};
+			for (const auto& [Given, Taken] : Rights)
+			{
+				Connection.RunStatement(Given, "giving a right");
+				CHECK(Core::ReachesServerComputer(World.AsUser()));
+				Connection.RunStatement(Taken, "taking it back");
+				CHECK(!Core::ReachesServerComputer(World.AsUser()));
+			}
+			Connection.RunStatement("GRANT pg_execute_server_program TO " + User, "giving a right");
+			const std::string Sent = World.Ask("localhost", "POST", "/api/databases/upload", {{"size", 0}})["id"];
+			CHECK(Has(World.Do("restore", {{"upload", Sent}, {"name", World.Before + "a"}, {"copy", true}, {"silent", true}})["problem"].get<std::string>(), "start programs"));
+			Connection.RunStatement("REVOKE pg_execute_server_program FROM " + User, "taking it back");
+			Connection.RunStatement("DROP ROLE " + Super, "removing the superuser");
+		});
+	}
+} // namespace
+
+static const FArea GArea("database_manager", {}, []
+{
+	GateTests();
+	WorkTests();
+});

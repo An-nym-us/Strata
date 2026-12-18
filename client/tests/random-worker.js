@@ -3,10 +3,10 @@
 // input that ends in anything but a result or the reader's own refusal is sent back as a find.
 import { parentPort, workerData } from 'node:worker_threads'
 
-import { and, or, single, textSearch } from '../src/domain.js'
-import { evaluate, holds } from '../src/pyexpr.js'
-import { fieldNames, listColumns, searchParts } from '../src/views.js'
-import { findAll, parseXml, unescapeXml } from '../src/xml.js'
+import { and, or, single, textSearch } from '../src/shared/domain.js'
+import { evaluate, holds } from '../src/views/pyexpr.js'
+import { fieldNames, listColumns, searchParts } from '../src/views/views.js'
+import { findAll, parseXml, unescapeXml } from '../src/views/xml.js'
 
 // A refusal a reader writes itself is a plain Error with its own wording; a TypeError, a
 // RangeError (a stack run out) or a plain Error worded otherwise is a find.

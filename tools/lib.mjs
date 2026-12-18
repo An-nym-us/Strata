@@ -10,6 +10,12 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 export const read = (file) => readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
 
+// A text as it goes inside a PowerShell single-quoted string: each apostrophe is doubled, so a path
+// can hold one without ending the string or changing the command.
+export function powerShellLiteral(text) {
+  return text.replaceAll("'", "''")
+}
+
 // The folder of the newest Visual Studio, or '' where there is none.
 export function studio() {
   const vswhere = join(process.env['ProgramFiles(x86)'] || '', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
@@ -31,13 +37,13 @@ export function renamedCode(text, wanted) {
   return text.replace(pattern, (found) => wanted.get(found) ?? found)
 }
 
-// The renames tools/renamed.txt has and the state at `since` had not yet: [old, new, where] each; `where` is a
+// The renames tools/lists/renamed.txt has and the state at `since` had not yet: [old, new, where] each; `where` is a
 // pattern for the files it is for, when a name means something else in others.
 export function renamesSince(since) {
   const listed = (text) => text.split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
-  const before = spawnSync('git', ['show', `${since}:tools/renamed.txt`], { cwd: root, encoding: 'utf8' })
+  const before = spawnSync('git', ['show', `${since}:tools/lists/renamed.txt`], { cwd: root, encoding: 'utf8' })
   const old = new Set(before.status === 0 ? listed(before.stdout) : [])
-  return listed(read('tools/renamed.txt')).filter((line) => !old.has(line)).map((line) => line.split(' '))
+  return listed(read('tools/lists/renamed.txt')).filter((line) => !old.has(line)).map((line) => line.split(' '))
 }
 
 // The renames among these that are for `file`, as a Map from old to new: one that names the file goes first.
@@ -51,7 +57,7 @@ export function renamesFor(file, renames) {
   return wanted
 }
 
-// The names in this C++ nobody can read without its author: those tools/renamed.txt changed to clearer ones
+// The names in this C++ nobody can read without its author: those tools/lists/renamed.txt changed to clearer ones
 // (`renames`, each [old, new, where]) that came back, and those of one or two letters that are not in `plain`.
 export function crypticNames(file, text, renames, plain) {
   const gone = renamesFor(file, renames)
@@ -95,7 +101,7 @@ export function renamedBaseline(since) {
   const texts = new Map(code.map((file) => [file, git(['show', `${since}:${file}`]).replace(/\r\n/g, '\n')]))
   const clashes = renameClashes(texts, now)
   if (clashes.length) {
-    throw new Error(`tools/renamed.txt: ${clashes[0]}; choose a name that is free`)
+    throw new Error(`tools/lists/renamed.txt: ${clashes[0]}; choose a name that is free`)
   }
   const tool = clangFormat()
   const index = join(tmpdir(), `strata-renamed-${process.pid}`)
@@ -120,13 +126,32 @@ export function renamedBaseline(since) {
 
 // The areas of the project, in the order a reader should meet them.
 export const AREAS = [
-  ['include/Strata', 'What apps and host programs include: the plain-C interface, the SDK, the model classes'],
-  ['src', "The framework's own code: registry, environment, storage, server, data files, views, command line"],
+  ['include/Strata/sdk', 'The pieces of Sdk.h and Model.h: values, dates, records, the environment, how a class is declared. Nobody includes one by itself'],
+  ['include/Strata', 'What apps and host programs include: the plain-C interface, the SDK, and BaseModels.h, which brings in the base models most apps use'],
+  ['apps/base/models', "The base app's models, a file for each under Odoo's name, as apps include them: `<base/models/res_partner.h>`"],
+  ['src/basics', 'What everything stands on and knows nothing of records: names, values, JSON, texts and translations, cryptography, how a number is written'],
+  ['src/models', 'What a model is: what apps declare, put together into one class for each model (the registry)'],
+  ['src/records', 'Records at work: read, computed, created, written and searched for one request, and their files'],
+  ['src/storage', 'Where records are kept: PostgreSQL or memory, the tables, the connections'],
+  ['src/mounting', 'Apps as libraries: mounted, checked, installed with their data files, upgraded, removed'],
+  ['src/settings', 'The settings apps declare: read and kept for the whole database, a company or a user, and the two screens that show them'],
+  ['apps/base', 'The base app, which is always there and built into the host, laid out as Odoo\'s odoo/addons/base: its models\' code, data, views, roles and words in other languages'],
+  ['src/access', 'Who may do what to which record'],
+  ['src/login', 'Who somebody is: passwords, two steps, passkeys, API keys, agents'],
+  ['src/views', 'Screens as the apps describe them, and pages opened without a login'],
+  ['src/jobs', 'Work done in the background'],
+  ['src/exchange', 'Records as files and back: Excel, CSV'],
+  ['src/documents', 'Printed documents'],
+  ['src/live', 'What an open screen is told of changes'],
+  ['src/server', 'JSON over HTTP: requests, answers, sessions, certificates'],
+  ['src/commands', 'What the `strata` program can be asked to do, a file for each command'],
+  ['src', 'The command line, and the header the parts still share'],
   ['apps', 'The sample apps: contacts, sale (builds on contacts), loyalty (builds on both)'],
   ['client', 'The web client (Vue): draws menus, lists and forms from what the server sends'],
-  ['tests', 'The C++ test program and its fixtures'],
+  ['tests', 'The C++ test program, a folder for each subject as in src, and its fixtures'],
   ['bench', 'Speed measurements'],
   ['cmake', 'What an app needs to build against Strata, and how the host finds OpenSSL'],
+  ['tools/journeys', 'The client walked through in a real browser, every screen as each kind of user'],
   ['tools', 'This index, the self-check, and the build and test scripts'],
   ['.', 'Project files'],
 ]
@@ -136,8 +161,18 @@ export function projectFiles() {
   const listed = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
   return listed
     .split('\n')
-    .filter((file) => file && !file.startsWith('third_party/') && !file.endsWith('package-lock.json') && !/^INDEX(-symbols)?\.md$/.test(file))
+    .filter((file) => file && existsSync(join(root, file)) && !file.startsWith('third_party/') && !file.endsWith('package-lock.json') && !/^INDEX(-symbols)?\.md$/.test(file))
     .sort((left, right) => left.localeCompare(right))
+}
+
+// The project's files whose path matches. None is an error: a rule that looks at no file passes whatever the code says,
+// as three did after the files moved into folders (2026-12-14).
+export function filesLike(pattern) {
+  const found = projectFiles().filter((file) => pattern.test(file))
+  if (!found.length) {
+    throw new Error(`a check looks for files like ${pattern} and there are none: say where they are now`)
+  }
+  return found
 }
 
 export function areaOf(file) {

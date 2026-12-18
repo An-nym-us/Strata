@@ -5,36 +5,48 @@
 //   node tools/check.mjs --all --cross   and the sample apps built by the other compilers found
 //
 // Quick checks:
-//   index      INDEX.md and INDEX-symbols.md match the code
+//   index      INDEX.md, INDEX-symbols.md and REFERENCE.md match the code
 //   private    no file names the computer or the person it was written on
 //   docs       the README and the roadmap agree with the code, their links lead somewhere,
 //              and the sections that must never be lost are there
 //   comments   every source file opens by saying what it is for (that sentence is its index entry)
-//   apps       every app's manifest names files that exist; translations are complete
+//   apps       every app's manifest names files that exist
 //   access     the host reads storage only where a comment says which access check covers it;
 //              lists the models no access row names (administrators only)
 //   repeats    no block of code is written twice
 //   rights     says which lines of tests/snapshots (who may do what, what is stored) changed since the last commit
 //   format     the C++ is formatted as .clang-format says
 //   length     no function of the host, the SDK, the apps or the benchmarks is longer than 60 lines, but
-//              those listed in tools/long-functions.txt, which were when the rule came: none is added to
+//              those listed in tools/lists/long-functions.txt, which were when the rule came: none is added to
 //              that list and none on it grows (`--shorter` takes off what was split since)
-//   names      no C++ outside the tests has a name of one or two letters, or one that tools/renamed.txt
-//              changed to a clearer one; those there were when the rule came are in tools/short-names.txt
+//   memory     no C++ of the host, the SDK or the apps holds memory by hand (new, delete, malloc, free) but in the
+//              files tools/lists/own-memory.txt names, each with its reason
+//   sql        only the connection sends SQL, and only as FSql, which can hold nothing from outside: written text,
+//              names and texts quoted by libpq, numbers and parameter places (src/storage/PostgresSql.h)
+//   readers    every place the host, the SDK or the apps read JSON or XML says on the line above which fuzz target
+//              reaches it (`// fuzzed: Key`, with a tests/fuzz/FuzzKey.cpp) or why none needs to (`// not fuzzed: why`)
+//   names      no C++ outside the tests has a name of one or two letters, or one that tools/lists/renamed.txt
+//              changed to a clearer one; those there were when the rule came are in tools/lists/short-names.txt
+//   parts      no part of the framework uses one that is built on it (tools/parts.mjs)
 //   unused     every function, type and key of the host, the SDK and the apps, every export and style class of
 //              the client is used by something (tools/unused.mjs)
 //   open       OPEN.md, the one list of what is not done, is in step with ROADMAP.md; a new problem says its state
-//   plan       PLAN.md has one thing under way, and a stage for everything OPEN.md lists
+//   plan       PLAN.md has one thing under way, a stage for every heading of OPEN.md, and a name for every item of its work
+//   interface  Abi.h was only added to since the interfaces in tests/released, so apps in use run as they are
+//   pinned     the code in third_party is the release each library was taken in as, file by file, and the web client's
+//              packages are exact versions from the npm registry with their checksums, none running a script (tools/pinned.mjs)
 //   size       no file of the host, the SDK, the apps, the tools or the client is longer than 1500 lines, but
-//              those listed in tools/long-files.txt, which were when the rule came: none is added, none grows
+//              those listed in tools/lists/long-files.txt, which were when the rule came: none is added, none grows
 //   client     the web client's unit tests pass
+//   tools      the tools' own JavaScript tests pass (tools/tests)
 // With --all:
 //   build      the web client builds; the C++ builds and its tests pass, in memory and,
 //              when STRATA_TEST_POSTGRES and STRATA_PG_ROOT are set, on PostgreSQL
 //   noticed    every line of C++ changed since the last commit is broken in every way there is, and some
 //              test notices each time (tools/noticed.mjs): code without a test that watches it stops here
-//   screens    every screen of the web client, opened in a browser as each kind of user (tools/screens.mjs)
-//   texts      the translation files hold exactly the texts the code has now
+//   screens    every screen of the web client, opened in a browser as each kind of user (tools/journeys/screens.mjs)
+//   texts      each app's template of texts (i18n/<app>.pot) holds exactly the texts the code has now; English only
+//              for now (the owner, 2026-12-15), so no language is checked for being complete
 //   sanitize   host, apps and tests built with the sanitizers (address with cl; address and
 //              undefined behaviour with clang-cl), the whole suite run under each, and a planted
 //              bug caught by each (tools/test.ps1 -Sanitize)
@@ -52,7 +64,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { probe } from './breaks.mjs'
-import { clangFormat, cppSymbols, crypticNames, fuzzInput, isCpp, isScript, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
+import { interfaceProblems } from './interface.mjs'
+import { clangFormat, cppSymbols, crypticNames, fuzzInput, isCpp, isScript, filesLike, projectFiles, purposeOf, read, root, studio } from './lib.mjs'
+import { partProblems } from './parts.mjs'
+import { pinnedProblems } from './pinned.mjs'
+import { handWrittenMemory, storeMethodProblems, storeReadMethods, STORE_READ_METHODS, unmarkedReads } from './rules.mjs'
 import { unusedCpp, unusedInClient } from './unused.mjs'
 
 const all = process.argv.includes('--all')
@@ -83,11 +99,17 @@ const report = (name, problems, note = '') => {
 }
 
 // ---- plan -------------------------------------------------------------------------------
-// PLAN.md, the whole project on one page: one thing under way, and a stage for everything that is open.
+// PLAN.md, the whole project on one page: one thing under way, and every open item and heading placed in a stage.
 {
-  const run = spawnSync(process.execPath, [join(root, 'tools/board.mjs'), '--check'], { encoding: 'utf8' })
+  const run = spawnSync(process.execPath, [join(root, 'tools/plan.mjs')], { encoding: 'utf8' })
   report('plan', run.status === 0 ? [] : run.stdout.trim().split('\n'))
 }
+
+// ---- interface --------------------------------------------------------------------------
+report('interface', interfaceProblems())
+
+// ---- pinned -----------------------------------------------------------------------------
+report('pinned', pinnedProblems())
 
 // ---- private ----------------------------------------------------------------------------
 {
@@ -152,8 +174,8 @@ const report = (name, problems, note = '') => {
 // ---- apps -------------------------------------------------------------------------------
 {
   const problems = []
-  let texts = 0
-  for (const manifest of files.filter((file) => /^apps\/[^/]+\/app\.json$/.test(file))) {
+  const manifests = files.filter((file) => /^apps\/[^/]+\/app\.json$/.test(file))
+  for (const manifest of manifests) {
     const folder = dirname(manifest)
     let app
     try {
@@ -173,53 +195,47 @@ const report = (name, problems, note = '') => {
       }
     }
   }
-  for (const po of files.filter((file) => file.endsWith('.po'))) {
-    const entries = read(po).split('\n\n').filter((entry) => /msgctxt/.test(entry))
-    texts += entries.length
-    const empty = entries.filter((entry) => /msgstr ""\s*$/.test(entry)).length
-    if (empty) {
-      problems.push(`${po}: ${empty} text(s) are not translated`)
-    }
-  }
-  report('apps', problems, `${texts} translated texts`)
+  report('apps', problems, `${manifests.length} apps`)
 }
 
 // ---- access -----------------------------------------------------------------------------
 // The host's code outside the stores reads storage only through the checked paths. Every direct
 // read says, in a comment starting "access:" on its line or one of the three above, which check
 // covers it or why none applies, so a new read cannot slip in unseen.
-const unmarkedReads = (file, text) => {
-  const lines = text.split('\n')
-  const found = []
-  lines.forEach((line, at) => {
-    if (/\bStore(\(\))?(\.|->)(Read|Search|SearchRead|Count|Group|Children|RelRead)\(/.test(line) && !lines.slice(Math.max(0, at - 3), at + 1).some((near) => /\/\/ access:/.test(near))) {
-      found.push(`${file}:${at + 1} reads storage directly without an "// access:" comment saying which check covers it`)
-    }
-  })
-  return found
-}
 {
   const problems = []
-  const host = files.filter((file) => /^src\/[^/]+\.cpp$/.test(file) && !/^src\/Store/.test(file))
+  const host = filesLike(/^(src\/(?!storage\/)|apps\/base\/).*\.cpp$/) // base is built into the host
+  const storeHeader = read('src/storage/Store.h')
+  const readMethods = storeReadMethods(storeHeader)
+  problems.push(...storeMethodProblems(storeHeader))
   let reads = 0
   for (const file of host) {
     const text = read(file)
     reads += (text.match(/\/\/ access:/g) || []).length
-    problems.push(...unmarkedReads(file, text))
+    problems.push(...unmarkedReads(file, text, readMethods))
   }
-  // The rule is shown to work: a read with no comment is caught, the same read with one is not.
-  const probe = 'void F()\n{\n\tauto Rows = Env->Store().Read(Table, Ids, Columns);\n}'
-  if (unmarkedReads('probe', probe).length !== 1 || unmarkedReads('probe', probe.replace('\tauto', '\t// access: none, a probe\n\tauto')).length !== 0) {
+  // The rule is shown to work: every IStore read it lists, on either store, is caught with no comment; with one it is not.
+  const probe = (method) => `void F()\n{\n\tauto Rows = Env->Store().${method}(Table, Ids, Columns);\n}`
+  const marked = (text) => text.replace('\tauto', '\t// access: none, a probe\n\tauto')
+  if (
+    readMethods.length !== STORE_READ_METHODS.length ||
+    readMethods.some(
+      (method) =>
+        unmarkedReads('probe', probe(method), readMethods).length !== 1 ||
+        unmarkedReads('probe', probe(method).replace('Env->Store()', 'Database->Connections.Schema()'), readMethods).length !== 1 ||
+        unmarkedReads('probe', marked(probe(method)), readMethods).length !== 0,
+    )
+  ) {
     problems.push('the rule on direct storage reads does not catch its own probe')
   }
   // The server answers for users only: its files cannot make the system's environment (Host::NewEnv()),
-  // so no route can forget who it works for. What needs the system (finding a session) is Auth.cpp's.
+  // so no route can forget who it works for. What needs the system (finding a session) is Sessions.cpp's.
   const systemEnv = (file, text) =>
     text
       .split('\n')
       .map((line, at) => (/\bNewEnv\(\)/.test(line.replace(/\/\/.*$/, '')) ? `${file}:${at + 1} makes the system's environment: the server works for the user who is logged in (Host::NewEnvAs)` : ''))
       .filter(Boolean)
-  for (const file of projectFiles().filter((one) => /^src\/(Server\w*|Session)\.(cpp|h)$/.test(one))) {
+  for (const file of filesLike(/^src\/server\/.*\.(cpp|h)$/)) {
     problems.push(...systemEnv(file, read(file)))
   }
   if (systemEnv('probe', 'auto Handle = Host::NewEnv();').length !== 1 || systemEnv('probe', 'auto Handle = Host::NewEnvAs(Who.Uid); // not NewEnv()').length !== 0) {
@@ -233,7 +249,7 @@ const unmarkedReads = (file, text) => {
       .split('\n')
       .map((line, at) => (/\bMakePermanentName\((?!")/.test(line.replace(/\/\/.*$/, '')) || /&(Detail::)?MakePermanentName\b/.test(line) ? `${file}:${at + 1} keeps a name for good that is not written in the code: use MakeRequestName` : ''))
       .filter(Boolean)
-  for (const file of projectFiles().filter((one) => /^src\/(Server\w*|Session|Exchange)\.(cpp|h)$/.test(one))) {
+  for (const file of filesLike(/^src\/(server|exchange)\/.*\.(cpp|h)$/)) {
     problems.push(...keptNames(file, read(file)))
   }
   if (keptNames('probe', 'Keys.push_back(MakePermanentName(Text));').length !== 1 || keptNames('probe', 'static const st_name Tz = MakePermanentName("tz"); // MakePermanentName(Text)').length !== 0) {
@@ -241,12 +257,12 @@ const unmarkedReads = (file, text) => {
   }
   // Models no access row names are the administrators' alone: listed, so that one left out by mistake shows.
   const models = new Set()
-  for (const file of files.filter((name) => /^apps\/.*\.(h|cpp)$/.test(name) || name === 'include/Strata/BaseModels.h')) {
+  for (const file of filesLike(/^apps\/.*\.(h|cpp)$/)) {
     for (const hit of read(file).matchAll(/auto _name = "([a-z0-9_.]+)"/g)) {
       models.add(hit[1])
     }
   }
-  const rows = files.filter((name) => /^apps\/[^/]+\/security\/ir\.model\.access\.csv$/.test(name)).map(read).join('\n') + read('src/BaseModels.cpp')
+  const rows = filesLike(/^apps\/[^/]+\/security\/ir\.model\.access\.csv$/).map(read).join('\n')
   const given = new Set([...rows.matchAll(/[,.]model_([a-z0-9_]+),/g)].map((hit) => hit[1]))
   const bare = [...models].filter((name) => !given.has(name.replace(/\./g, '_'))).sort()
   report('access', problems, `${reads} direct reads marked; administrators only, no access rows: ${bare.join(', ') || 'none'}`)
@@ -371,6 +387,14 @@ const npm = (args) => spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm'
   }
 }
 
+// ---- tools ------------------------------------------------------------------------------
+// Node's test runner takes test files or a glob, not a folder.
+{
+  const run = spawnSync(process.execPath, ['--test', join(root, 'tools', 'tests', '*.test.mjs')], { cwd: root, encoding: 'utf8' })
+  const passed = /pass (\d+)/.exec(run.stdout || '')
+  report('tools', run.status === 0 ? [] : (run.stdout + run.stderr).split('\n').filter((line) => /not ok|✖|Error/.test(line)).slice(0, 10), passed ? `${passed[1]} tests` : '')
+}
+
 // ---- build (with --all) -----------------------------------------------------------------
 // Runs tools/test.ps1 with `args`: the result lines go to `notes`; when it fails, the lines that
 // say why (and a sanitizer report's first lines) go to `problems`.
@@ -417,12 +441,14 @@ if (all) {
   const behind = []
   let gathered = 0
   if (existsSync(strata)) {
-    runTool('screens', [builtDir])
-    for (const template of files.filter((file) => /^(apps\/[^/]+|src)\/i18n\/[^/]+\.pot$/.test(file))) {
+    runTool('journeys/screens', [builtDir])
+    for (const template of filesLike(/^apps\/[^/]+\/i18n\/[^/]+\.pot$/)) {
       const folder = template.slice(0, template.indexOf('/i18n/'))
       const mine = files.filter((file) => file.startsWith(`${folder}/i18n/`))
       const before = mine.map(read)
-      const run = spawnSync(strata, ['gather', join(root, folder), join(builtDir, 'apps')], { cwd: root, encoding: 'utf8' })
+      // Base's texts are in the host's code as well as in its own folder.
+      const code = folder === 'apps/base' ? [join(root, 'src')] : []
+      const run = spawnSync(strata, ['gather', join(root, folder), join(builtDir, 'apps'), ...code], { cwd: root, encoding: 'utf8' })
       gathered += 1
       if (run.status !== 0) {
         behind.push(`strata gather ${folder} failed: ${(run.stdout + run.stderr).trim().split('\n').pop()}`)
@@ -433,12 +459,6 @@ if (all) {
           behind.push(`${file} was behind the code and is rewritten now: fill in what is new, then check again`)
         }
       })
-      const open = /(\d+) to translate/g
-      for (const found of run.stdout.matchAll(open)) {
-        if (found[1] !== '0') {
-          behind.push(`${folder}: ${found[1]} text(s) to translate`)
-        }
-      }
     }
   }
   report('texts', behind, existsSync(strata) ? `${gathered} apps gathered` : 'skipped: nothing is built')
@@ -603,7 +623,7 @@ longest.sort((left, right) => right.lines - left.lines)
 // rule came, with their length: a function that is not on it, or is longer than it says, fails.
 {
   const most = 60
-  const listFile = 'tools/long-functions.txt'
+  const listFile = 'tools/lists/long-functions.txt'
   const head = read(listFile).split('\n').filter((line) => line.startsWith('#'))
   const known = new Map(read(listFile).split('\n').filter((line) => line && !line.startsWith('#')).map((line) => [line.slice(0, line.lastIndexOf(' ')), Number(line.slice(line.lastIndexOf(' ') + 1))]))
   const now = new Map()
@@ -637,7 +657,7 @@ longest.sort((left, right) => right.lines - left.lines)
 // came, with their length: a file that is not on it, or is longer than it says, fails.
 {
   const most = 1500
-  const listFile = 'tools/long-files.txt'
+  const listFile = 'tools/lists/long-files.txt'
   const head = read(listFile).split('\n').filter((line) => line.startsWith('#'))
   const known = new Map(read(listFile).split('\n').filter((line) => line && !line.startsWith('#')).map((line) => [line.slice(0, line.lastIndexOf(' ')), Number(line.slice(line.lastIndexOf(' ') + 1))]))
   const now = new Map()
@@ -668,16 +688,88 @@ longest.sort((left, right) => right.lines - left.lines)
   report('size', problems, `${known.size} files from before the rule are still longer than ${most} lines`)
 }
 
+// ---- memory -----------------------------------------------------------------------------
+{
+  const allowed = new Set(read('tools/lists/own-memory.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' ')[0]))
+  const problems = []
+  for (const file of files.filter((one) => /^(src|apps|include)\/.*\.(cpp|h)$/.test(one) && !allowed.has(one))) {
+    problems.push(...handWrittenMemory(file, read(file)))
+  }
+  for (const file of allowed) {
+    if (!files.includes(file)) {
+      problems.push(`tools/lists/own-memory.txt names ${file}, which is not there`)
+    }
+  }
+  report('memory', problems)
+}
+
+// ---- sql --------------------------------------------------------------------------------
+// A statement reaches PostgreSQL only as an FSql (src/storage/PostgresSql.h), which the compiler lets be made of nothing
+// but written text, names and texts quoted by libpq, numbers and parameter places. What keeps that whole: only the
+// connection calls the libpq functions that send SQL, and only PostgresSql.h the ones that quote; FSql has no friend
+// that could make one of other text, nor a way to turn other text into one.
+{
+  const sends = /\bPQ(exec|execParams|prepare|execPrepared|sendQuery|sendQueryParams|sendPrepare|sendQueryPrepared|putCopyData)\s*\(/
+  const quotes = /\bPQ(escapeIdentifier|escapeLiteral|escapeString|escapeStringConn|escapeBytea|escapeByteaConn)\s*\(/
+  const sender = new Set(['src/storage/PostgresConnection.cpp', 'src/storage/PostgresConnection.h'])
+  const problems = []
+  for (const file of files.filter((one) => /^(src|apps|include)\/.*\.(cpp|h)$/.test(one))) {
+    read(file)
+      .split('\n')
+      .forEach((line, at) => {
+        const code = line.replace(/\/\/.*$/, '').replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        if (sends.test(code) && !sender.has(file)) {
+          problems.push(`${file}:${at + 1} sends SQL to PostgreSQL itself: go through FPostgresConnection, which takes only FSql`)
+        }
+        if (quotes.test(code) && file !== 'src/storage/PostgresSql.h') {
+          problems.push(`${file}:${at + 1} quotes for SQL by itself: FSql::Name and FSql::Quoted do`)
+        }
+      })
+  }
+  const kind = read('src/storage/PostgresSql.h')
+  if (/\bfriend\s+(class|struct)\b/.test(kind)) {
+    problems.push('src/storage/PostgresSql.h: FSql has a friend, which could make SQL of any text')
+  }
+  if (/FSql\s*\(\s*(const\s+)?std::(string|string_view)/.test(kind)) {
+    problems.push('src/storage/PostgresSql.h: FSql can be made of any text')
+  }
+  report('sql', problems)
+}
+
+// ---- readers ----------------------------------------------------------------------------
+// Text from outside is read through the JSON and XML libraries in a few places; each says which fuzz target sends it
+// such text, so a new reader is not added without one being thought of (314). Readers written by hand (mail, CSV, .po,
+// dates, pictures) have targets of their own, which the check cannot find by itself.
+{
+  const reads = /[jJ]son::parse\(|\.load_buffer\(|\.load_string\(|\.load_file\(|load_buffer_inplace\(/
+  const problems = []
+  for (const file of files.filter((one) => /^(src|apps|include)\/.*\.(cpp|h)$/.test(one))) {
+    const lines = read(file).split('\n')
+    lines.forEach((line, at) => {
+      if (!reads.test(line.replace(/\/\/.*$/, ''))) {
+        return
+      }
+      const said = /\/\/ (fuzzed: (\w+)|not fuzzed( here)?: \S)/.exec(lines[at - 1] || '')
+      if (!said) {
+        problems.push(`${file}:${at + 1} reads JSON or XML: say on the line above which fuzz target reaches it (// fuzzed: Key) or why none needs to (// not fuzzed: why)`)
+      } else if (said[2] && !files.includes(`tests/fuzz/Fuzz${said[2]}.cpp`)) {
+        problems.push(`${file}:${at} names the fuzz target ${said[2]}, but there is no tests/fuzz/Fuzz${said[2]}.cpp`)
+      }
+    })
+  }
+  report('readers', problems)
+}
+
 // ---- names ------------------------------------------------------------------------------
 // A name says what the thing does or holds (the owner, 2026-12-12). What can be checked of that: a cryptic
 // name that was changed stays away, and no new one of one or two letters is made. The words anybody can read
 // ("Id", "At") and the places that had a short name when the rule came are in the list, which may only shrink.
 {
-  const listFile = 'tools/short-names.txt'
+  const listFile = 'tools/lists/short-names.txt'
   const lines = read(listFile).split('\n').filter(Boolean)
   const plain = new Set(lines.filter((line) => line.startsWith('word ')).map((line) => line.split(' ')[1]))
   const known = new Set(lines.filter((line) => !/^(#|word )/.test(line)))
-  const renames = read('tools/renamed.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' '))
+  const renames = read('tools/lists/renamed.txt').split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(' '))
   const now = new Map()
   for (const file of files.filter((one) => /^(src|include|apps|bench|tests)\/.*\.(cpp|h)$/.test(one))) {
     for (const [name, better] of crypticNames(file, read(file), renames, plain)) {
@@ -696,6 +788,10 @@ longest.sort((left, right) => right.lines - left.lines)
   }
   report('names', problems, `${known.size} short names from before the rule are left`)
 }
+
+// ---- parts ------------------------------------------------------------------------------
+
+report('parts', partProblems())
 
 // ---- unused -----------------------------------------------------------------------------
 // Code nobody uses goes, instead of being kept for later (the owner, 2026-12-12: no bloat).

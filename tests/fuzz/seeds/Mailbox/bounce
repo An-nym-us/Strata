@@ -1,0 +1,16 @@
+From: MAILER-DAEMON@outside.example
+To: answers@house.example
+Subject: Undelivered Mail Returned to Sender
+Auto-Submitted: auto-replied
+Content-Type: multipart/report; report-type=delivery-status; boundary="r"
+
+--r
+Content-Type: text/plain
+
+Gone.
+--r
+Content-Type: message/delivery-status
+
+Final-Recipient: rfc822; x@y
+Status: 5.1.1
+--r--

@@ -1,0 +1,138 @@
+// What happens when users are made, changed and deleted: the system user stays as it is, a password is kept as its hash
+// only, and who gets another password or is archived is logged out.
+#include <base/models/res_users.h>
+#include "access/Access.h"
+#include "base/BaseParts.h"
+#include "basics/Crypto.h"
+
+namespace Strata::Core
+{
+	namespace
+	{
+		// The system user (id 1) stays as base made it: every record the system makes names it as its
+		// maker, and it passes every check. No one deletes it or makes it active (Odoo refuses both
+		// for SUPERUSER_ID), only the system changes it at all, and it is never given a password, so
+		// it can never log in. Its contact and the roles it holds are kept the same way (res_partner.cpp,
+		// and the roles' side in src/access/ShippedRecords.cpp).
+		void KeepSystemUser(const FRecordset& Users, const FVals* Vals)
+		{
+			if (!Users.Contains(1))
+			{
+				return;
+			}
+			if (!Vals)
+			{
+				throw FError("the system user (base.user_root) cannot be deleted: it is the maker of what the system makes");
+			}
+			RequireSystemForRoot(Users.RawEnv());
+			if (Vals->Has("password"))
+			{
+				throw FError("the system user (base.user_root) never logs in: it cannot be given a password");
+			}
+			if (Vals->Has("active") && Vals->Get("active").AsBool())
+			{
+				throw FError("the system user (base.user_root) never logs in: it stays archived");
+			}
+		}
+
+		// A password given to a user is kept as its hash, never as itself (Odoo's _set_password):
+		// whoever writes `password`, from any app, writes the password.
+		void KeepPasswordHashed(FVals& Vals)
+		{
+			if (Vals.Has("password"))
+			{
+				const std::string Given(Vals.Get("password").AsStr());
+				Vals.Set("password", Given.empty() ? FValue() : FValue(Crypto::HashPassword(Given)));
+			}
+		}
+
+		// A user whose password changes, or who is archived, is logged out everywhere: a session
+		// someone else got hold of does not outlive the password it was opened with. The browsers
+		// the user logged in from are strangers again, too. Wrong codes typed by somebody who knew the old
+		// password are forgotten, and a link to choose a password made before is no key any more (review S8). Comes after
+		// the write, which keeps a login under way waiting until all of it is done.
+		void EndSessions(const FRecordset& Users, const FVals& Vals)
+		{
+			if (!Vals.Has("password") && !(Vals.Has("active") && !Vals.Get("active").AsBool()))
+			{
+				return;
+			}
+			const FRecordset Open = Base::Search(Users.Env().Sudo()["res.users.session"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}});
+			if (!Open.IsEmpty())
+			{
+				Base::Unlink(Open);
+			}
+			const FRecordset Links = Base::Search(Users.Env().Sudo()["res.users.password_link"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}});
+			if (!Links.IsEmpty())
+			{
+				Base::Unlink(Links);
+			}
+			const FRecordset Codes = Base::Search(Users.Env().Sudo()["res.users.twofactor"], FDomain{{"user_id", ST_IN, FValue::Ids(Users)}, {"wrong_codes", ST_GT, FValue(int64_t(0))}});
+			Base::Write(Codes, Codes.Env().Vals({{"wrong_codes", int64_t(0)}}));
+		}
+
+		// res.users' create. A password the defaults give (a default_password in the context, say)
+		// is a password given too: it is taken into the values first, so it is hashed like one (Odoo
+		// runs _set_password on defaults as well). default_get itself still gives it as it is, for a form.
+		FRecordset CreateUsers(TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{
+			if (Vals.Raw() && !Vals.Has("password"))
+			{
+				const FVals Defaults = Base::DefaultGet(Self.Browse(nullptr, 0));
+				if (Defaults.Has("password"))
+				{
+					Vals.Set("password", Defaults.Get("password"));
+				}
+			}
+			KeepPasswordHashed(Vals);
+			return Self.Super(Vals);
+		}
+
+		// res.users' write. A password written to several users is hashed for each of them (each
+		// hash salted on its own, as Odoo's _set_password does per user), so users sharing a
+		// password do not show it and one cracking run does not break them all: the rest of the
+		// chain then writes them one user at a time.
+		bool WriteUsers(TCall<bool(FVals)>& Self, FVals Vals)
+		{
+			KeepSystemUser(Self, &Vals);
+			if (!Vals.Has("password") || Self.Num() <= 1)
+			{
+				KeepPasswordHashed(Vals);
+				const bool bWritten = Self.Super(Vals);
+				EndSessions(Self, Vals);
+				return bWritten;
+			}
+			const std::string Given(Vals.Get("password").AsStr());
+			for (uint32_t Index = 0; Index < Self.Num(); ++Index)
+			{
+				const FRecordset User = Self[Index];
+				st_call One = *Self.Frame; // the same place in the chain, for this user alone
+				One.self = User.Raw();
+				Vals.Set("password", FValue(Given));
+				KeepPasswordHashed(Vals);
+				TCall<bool(FVals)>(&One).Super(Vals);
+			}
+			EndSessions(Self, Vals);
+			return true;
+		}
+	} // namespace
+
+	void DefineUserMethods(FAppDef& App)
+	{
+		FModelBuilder(ModelDefOf(App, "res.users"))
+			.Method(Base::Create, [](TCall<FRecordset(FVals)>& Self, FVals Vals)
+		{ return CreateUsers(Self, Vals); })
+			.Method(Base::Write, [](TCall<bool(FVals)>& Self, FVals Vals)
+		{ return WriteUsers(Self, Vals); })
+			.Method(Base::Unlink, [](TCall<bool()>& Self)
+		{
+			KeepSystemUser(Self, nullptr);
+			const Strata::FEnv Env = Self.Env();
+			const std::vector<st_id> CompaniesWithPeople = Env.IsSudo() ? std::vector<st_id>() : FResCompany::CompaniesWithPeople(Env.Sudo(), FResUsers::CompaniesOf(FRecordset(Self)));
+			const bool bDone = Self.Super();
+			RequireAdministrator(Env);
+			FResCompany::RequireStaffed(Env.Sudo(), CompaniesWithPeople);
+			return bDone;
+		});
+	}
+} // namespace Strata::Core

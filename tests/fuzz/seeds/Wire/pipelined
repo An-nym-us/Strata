@@ -1,0 +1,8 @@
+GET /api/files/1/content?x=%41%zz HTTP/1.1
+Host: 127.0.0.1
+Range: bytes=0-4,10-
+If-None-Match: "a"
+
+GET / HTTP/1.1
+Host: evil.example
+

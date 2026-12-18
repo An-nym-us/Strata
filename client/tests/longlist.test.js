@@ -4,9 +4,9 @@ import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { api } = await import('../src/api.js')
-const { CHUNK, MOST, lengthOf, lineCount, linesBetween, missingAmong, newStretch, putRecord, recordsHeld, stretchReader } = await import('../src/longlist.js')
-const { drawnLines } = await import('../src/scrolling.js')
+const { api } = await import('../src/server/api.js')
+const { CHUNK, MOST, lengthOf, lineCount, linesBetween, missingAmong, newStretch, recordsHeld, stretchReader } = await import('../src/lists/longlist.js')
+const { drawnLines } = await import('../src/lists/scrolling.js')
 
 // A server with the records 1 to `count`; gives what it was asked.
 function serve(count) {
@@ -24,10 +24,11 @@ function serve(count) {
   return { asked, drop: (id) => (ids = ids.filter((one) => one !== id)) }
 }
 const record = (id) => ({ id, name: `n${id}` })
+const clone = (value) => JSON.parse(JSON.stringify(value))
 
 test('a long list asks once for its ids, and then for the chunks looked at and no others', async () => {
   const { asked } = serve(1000)
-  const { need } = stretchReader('m', ['name'])
+  const { need } = stretchReader((...asked) => api.model(...asked), 'm', ['name'])
   const stretch = newStretch({ domain: [], total: 1000, records: Array.from({ length: CHUNK }, (_, at) => record(at + 1)) })
   await Promise.all([need(stretch, 500, 520), need(stretch, 505, 525)])
   assert.equal(asked.length, 2) // the ids, and one chunk for both
@@ -44,7 +45,7 @@ test('a long list asks once for its ids, and then for the chunks looked at and n
 test('what came or went since the list was opened is put right by its ids; a record gone later says so', async () => {
   const server = serve(300)
   server.drop(2)
-  const { need, readIds } = stretchReader('m', ['name'])
+  const { need, readIds } = stretchReader((...asked) => api.model(...asked), 'm', ['name'])
   const stretch = newStretch({ domain: [], total: 300, records: [record(1), record(2), record(3)] })
   await readIds(stretch)
   assert.equal(stretch.total, 299)
@@ -60,7 +61,7 @@ test('a list goes on after a failure: the next look asks again', async () => {
   api.model = async () => {
     throw new Error('not now')
   }
-  const { need } = stretchReader('m', ['name'])
+  const { need } = stretchReader((...asked) => api.model(...asked), 'm', ['name'])
   const stretch = newStretch({ domain: [], total: 300 })
   await assert.rejects(need(stretch, 0, 10), /not now/)
   api.model = answer
@@ -68,9 +69,42 @@ test('a list goes on after a failure: the next look asks again', async () => {
   assert.equal(stretch.loaded.get(9).id, 10)
 })
 
+test('ids are found from the record a stretch starts at, never by an offset above what one can scroll', async () => {
+  let asked = []
+  const original = api.model
+  api.model = async (model, action, body) => {
+    asked.push(clone(body))
+    return { ids: [7, 8], more: true }
+  }
+  const { readIds } = stretchReader((...one) => api.model(...one), 'm', ['name'])
+  const found = newStretch({ domain: [], base: MOST + 10, total: MOST + 20, first: 7 })
+  await readIds(found)
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].from, 7)
+  assert.equal(asked[0].offset, undefined)
+  assert.deepEqual(found.ids, [7, 8])
+  assert.equal(found.more, true)
+  assert.equal(found.ends, false)
+  asked = []
+  api.model = async (model, action, body) => {
+    asked.push(clone(body))
+    return { ids: [], more: false }
+  }
+  const lost = newStretch({ domain: [], base: MOST + 10, total: MOST + 20, first: 7 })
+  await readIds(lost)
+  assert.equal(asked.length, 1) // only the look from the record: no offset would have found it
+  assert.equal(asked[0].offset, undefined)
+  assert.deepEqual(lost.ids, [])
+  assert.equal(lost.ends, true)
+  const tail = newStretch({ domain: [], base: 0, total: CHUNK, first: 7, positioned: false })
+  await readIds(tail)
+  assert.equal(asked.at(-1).offset, undefined) // a place not counted has no offset to fall back on either
+  api.model = original
+})
+
 test('only so many lines can be scrolled through, and only so many records are held', async () => {
   serve(MOST + 5)
-  const { need } = stretchReader('m', ['name'])
+  const { need } = stretchReader((...asked) => api.model(...asked), 'm', ['name'])
   const stretch = newStretch({ domain: [], total: 10000 })
   await need(stretch, 0, 10)
   assert.deepEqual([lengthOf(stretch), stretch.more], [MOST, true])
@@ -78,14 +112,6 @@ test('only so many lines can be scrolled through, and only so many records are h
     await need(stretch, at, at + CHUNK)
   }
   assert.ok(stretch.loaded.size <= 4000 + CHUNK && !stretch.loaded.has(0) && stretch.loaded.has(100 * CHUNK - 1))
-})
-
-test('a record just made stands first or last', () => {
-  const stretch = newStretch({ domain: [], total: 2, records: [record(1), record(2)] })
-  putRecord(stretch, record(9), false)
-  putRecord(stretch, record(8), true)
-  assert.deepEqual(recordsHeld(stretch).map((one) => one.id), [8, 1, 2, 9])
-  assert.equal(stretch.total, 4)
 })
 
 test('the lines of groups: a head each, their records when open, an empty one for what is not read yet', () => {

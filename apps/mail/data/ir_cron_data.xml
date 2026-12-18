@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Sends the letters that wait. Each message asks for it at the moment its letters are due; this is for what was missed. -->
+    <record id="ir_cron_mail_send" model="ir.cron">
+        <field name="name">Send emails</field>
+        <field name="model">mail.mail</field>
+        <field name="method">_cron_send</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+    </record>
+    <!-- Looks into the mailboxes every minute, and listens to them in between. Whether it runs is left out here: making or
+         removing a mailbox switches it (fetchmail.server), and an upgrade, which loads this again, must not switch it off. -->
+    <record id="ir_cron_mail_fetch" model="ir.cron">
+        <field name="name">Fetch emails</field>
+        <field name="model">fetchmail.server</field>
+        <field name="method">_cron_fetch</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">minutes</field>
+        <field name="listens" eval="True"/>
+    </record>
+</odoo>

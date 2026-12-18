@@ -1,0 +1,4 @@
+POST /api/debug/record
+Content-Type: application/json
+
+{"model": "res.partner", "id": 1}

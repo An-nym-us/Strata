@@ -1,0 +1,635 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- The screens base ships, as the web client draws them: the Settings app with its menus, and the jobs it runs at set times.
+         The Settings app has the screens for users and for roles, for whoever manages users (Access Rights). A role is looked at
+         and given to people here; what it may do comes from the apps (the owner, 2026-12-11: "Look and assign"), so its list and
+         form offer no New and no Delete, and everything but who holds it is read-only. Three parts are the web client's own
+         widgets: `roles` (a user's roles, one line per heading), `user_access` (change the user's password, their API keys) and
+         `role_rights` (the access_summary as a table). -->
+    <record id="cron_clear_files" model="ir.cron">
+        <field name="name">Clear away files nobody saved</field>
+        <field name="model">ir.attachment</field>
+        <field name="method">_cron_clear</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+    </record>
+    <record id="view_users_form" model="ir.ui.view">
+        <field name="name">res.users.form</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <form string="User">
+                <sheet>
+                    <field name="image_1920" class="oe_avatar"/>
+                    <group>
+                        <group name="who">
+                            <field name="name" placeholder="Ada Lovelace" required="1"/>
+                            <field name="login" placeholder="ada"/>
+                            <field name="email" placeholder="name@example.com"/>
+                        </group>
+                        <group name="where" groups="base.group_multi_company">
+                            <field name="all_companies"/>
+                            <field name="company_ids" widget="many2many_tags" string="Works in" readonly="all_companies"/>
+                            <field name="company_id" string="Starts in"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Roles" name="roles">
+                            <field name="group_ids" widget="roles" nolabel="1"/>
+                            <group name="limits" string="Roles that count in some companies only" groups="base.group_multi_company">
+                                <field name="role_limit_ids" nolabel="1">
+                                    <list editable="bottom">
+                                        <field name="group_id" string="Role"/>
+                                        <field name="company_ids" widget="many2many_tags" string="Counts in"/>
+                                    </list>
+                                </field>
+                            </group>
+                        </page>
+                        <page string="Password and keys" name="access">
+                            <widget name="user_access"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_users_list" model="ir.ui.view">
+        <field name="name">res.users.list</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="login"/>
+                <field name="email"/>
+                <field name="group_ids" widget="many2many_tags" string="Roles"/>
+                <field name="company_ids" widget="many2many_tags" string="Works in" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_users_search" model="ir.ui.view">
+        <field name="name">res.users.search</field>
+        <field name="model">res.users</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="login"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_groups_form" model="ir.ui.view">
+        <field name="name">res.groups.form</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <form string="Role" create="0" delete="0">
+                <sheet>
+                    <group>
+                        <group name="what">
+                            <field name="full_name"/>
+                            <field name="comment" string="What it is for" readonly="1"/>
+                            <field name="implied_ids" widget="many2many_tags" string="Built on" readonly="1"/>
+                        </group>
+                        <group name="who">
+                            <field name="user_ids" widget="many2many_tags" string="People who hold it"/>
+                            <field name="session_days"/>
+                        </group>
+                    </group>
+                    <group name="limits" string="People for whom it counts in some companies only" groups="base.group_multi_company">
+                        <field name="limit_ids" nolabel="1" readonly="1">
+                            <list>
+                                <field name="user_id"/>
+                                <field name="company_ids" widget="many2many_tags" string="Counts in"/>
+                            </list>
+                        </field>
+                    </group>
+                    <separator string="What it may do"/>
+                    <field name="access_summary" widget="role_rights" nolabel="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_groups_list" model="ir.ui.view">
+        <field name="name">res.groups.list</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <list create="0" delete="0">
+                <field name="full_name"/>
+                <field name="comment" string="What it is for"/>
+                <field name="user_ids" widget="many2many_tags" string="People who hold it"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_groups_search" model="ir.ui.view">
+        <field name="name">res.groups.search</field>
+        <field name="model">res.groups</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="full_name"/>
+                <filter name="by_heading" string="App" context="{'group_by': 'privilege_id'}"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_company_form" model="ir.ui.view">
+        <field name="name">res.company.form</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <form string="Company">
+                <sheet>
+                    <field name="logo" class="oe_avatar"/>
+                    <group>
+                        <group name="what">
+                            <field name="name" placeholder="e.g. Northwind Ltd"/>
+                            <field name="parent_id" groups="base.group_company_branches" readonly="id" placeholder="Nobody's branch"/>
+                            <field name="currency_id" readonly="parent_id"/>
+                            <field name="user_ids" widget="many2many_tags" string="Users" placeholder="Nobody works here yet"/>
+                        </group>
+                        <group name="address">
+                            <field name="street" string="Address" placeholder="Street and number"/>
+                            <field name="street2" nolabel="1" placeholder="Floor, building"/>
+                            <field name="zip"/>
+                            <field name="city"/>
+                            <field name="state_id" domain="[('country_id', '=', country_id)]"/>
+                            <field name="country_id"/>
+                            <field name="phone"/>
+                            <field name="email"/>
+                            <field name="vat"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page name="documents" string="Documents">
+                            <field name="report_look" widget="document_look" nolabel="1"/>
+                            <group>
+                                <group name="look">
+                                    <field name="primary_color" widget="color"/>
+                                    <field name="secondary_color" widget="color"/>
+                                    <field name="font"/>
+                                </group>
+                                <group name="paper">
+                                    <field name="paper_format"/>
+                                    <field name="paper_width" invisible="paper_format != 'custom'"/>
+                                    <field name="paper_height" invisible="paper_format != 'custom'"/>
+                                    <field name="report_header" placeholder="e.g. Fine boats since 1904"/>
+                                    <field name="report_footer" placeholder="e.g. Bank details, website"/>
+                                </group>
+                            </group>
+                        </page>
+                        <page name="branches" string="Branches" groups="base.group_company_branches">
+                            <field name="child_ids" readonly="1">
+                                <list>
+                                    <field name="name"/>
+                                    <field name="user_ids" widget="many2many_tags" string="Users"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_company_list" model="ir.ui.view">
+        <field name="name">res.company.list</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="parent_id" groups="base.group_company_branches"/>
+                <field name="currency_id"/>
+                <field name="user_ids" widget="many2many_tags" string="Users"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_company_search" model="ir.ui.view">
+        <field name="name">res.company.search</field>
+        <field name="model">res.company</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.form</field>
+        <field name="model">res.config.settings</field>
+        <field name="arch" type="xml">
+            <form string="Settings" class="oe_form_configuration">
+                <app name="general_settings" string="General Settings">
+                    <block title="Companies" name="companies_setting_container">
+                        <setting id="company_details_settings">
+                            <widget name="res_config_company"/>
+                        </setting>
+                        <setting id="multi_company">
+                            <field name="group_multi_company"/>
+                        </setting>
+                        <setting id="company_branches" invisible="not group_multi_company">
+                            <field name="group_company_branches"/>
+                        </setting>
+                    </block>
+                    <block title="Users" name="users_setting_container">
+                        <setting id="password_minlength">
+                            <field name="password_minlength"/>
+                        </setting>
+                        <setting id="session_days">
+                            <field name="session_days"/>
+                        </setting>
+                        <setting id="unsaved_files_mb">
+                            <field name="unsaved_files_mb"/>
+                        </setting>
+                        <setting id="two_factor_for">
+                            <field name="two_factor_for"/>
+                        </setting>
+                    </block>
+                    <block title="Encrypted connections" name="certificate_setting_container">
+                        <setting id="certificate" string="Certificate" help="What browsers check before they show the padlock. One bought or given out for the company's own web address, in place of Strata's own.">
+                            <widget name="certificate"/>
+                        </setting>
+                    </block>
+                    <block title="Copies" name="copies_setting_container">
+                        <setting id="database_silent">
+                            <field name="database_silent"/>
+                        </setting>
+                    </block>
+                    <block title="Screens" name="screens_setting_container">
+                        <setting id="live_screens">
+                            <field name="live_screens"/>
+                        </setting>
+                        <setting id="delete_at_once">
+                            <field name="delete_at_once"/>
+                        </setting>
+                    </block>
+                    <block title="Home screen" name="home_setting_container">
+                        <setting id="home_background">
+                            <field name="home_background"/>
+                        </setting>
+                        <setting id="home_background_picture_id">
+                            <field name="home_background_picture_id"/>
+                        </setting>
+                        <setting id="home_background_forced">
+                            <field name="home_background_forced" confirm="Everyone gets the same background and nobody may pick their own. That is boring and no fun. Do it anyway?"/>
+                        </setting>
+                    </block>
+                    <block title="Dates and numbers" name="formats_setting_container">
+                        <setting id="date_format">
+                            <field name="date_format"/>
+                        </setting>
+                        <setting id="time_format">
+                            <field name="time_format"/>
+                        </setting>
+                        <setting id="number_format">
+                            <field name="number_format"/>
+                        </setting>
+                    </block>
+                </app>
+            </form>
+        </field>
+    </record>
+
+    <record id="res_users_settings_view_form" model="ir.ui.view">
+        <field name="name">res.users.settings.form</field>
+        <field name="model">res.users.settings</field>
+        <field name="arch" type="xml">
+            <form string="Preferences" class="oe_form_configuration">
+                <app name="preferences" string="Preferences">
+                    <block title="Look" name="look">
+                        <setting id="theme">
+                            <field name="theme"/>
+                        </setting>
+                    </block>
+                    <block title="Home screen" name="own_home">
+                        <setting id="own_home_background">
+                            <field name="own_home_background"/>
+                        </setting>
+                        <setting id="own_home_picture_id">
+                            <field name="own_home_picture_id"/>
+                        </setting>
+                        <setting id="home_fluid_colours">
+                            <field name="home_fluid_colours"/>
+                        </setting>
+                        <setting id="home_fluid_speed">
+                            <field name="home_fluid_speed"/>
+                        </setting>
+                        <setting id="home_fluid_follows_mouse">
+                            <field name="home_fluid_follows_mouse"/>
+                        </setting>
+                    </block>
+                    <block title="Dates and numbers" name="own_formats">
+                        <setting id="own_date_format">
+                            <field name="own_date_format"/>
+                        </setting>
+                        <setting id="own_time_format">
+                            <field name="own_time_format"/>
+                        </setting>
+                        <setting id="own_number_format">
+                            <field name="own_number_format"/>
+                        </setting>
+                        <setting id="tz">
+                            <field name="tz" placeholder="America/Chicago"/>
+                        </setting>
+                    </block>
+                </app>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_general_configuration" model="ir.actions.act_window">
+        <field name="name">Settings</field>
+        <field name="res_model">res.config.settings</field>
+        <field name="view_mode">form</field>
+    </record>
+
+    <record id="action_res_users" model="ir.actions.act_window">
+        <field name="name">Users</field>
+        <field name="res_model">res.users</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="action_res_groups" model="ir.actions.act_window">
+        <field name="name">Roles</field>
+        <field name="res_model">res.groups</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="action_res_company" model="ir.actions.act_window">
+        <field name="name">Companies</field>
+        <field name="res_model">res.company</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="cron_clear_jobs" model="ir.cron">
+        <field name="name">Clear away old background jobs</field>
+        <field name="model">ir.job</field>
+        <field name="method">_cron_clear</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+    </record>
+    <record id="view_job_form" model="ir.ui.view">
+        <field name="name">ir.job.form</field>
+        <field name="model">ir.job</field>
+        <field name="arch" type="xml">
+            <form string="Background Job" create="0" edit="0" delete="0">
+                <header>
+                    <button name="try_again" string="Try again" type="object" class="btn-primary" invisible="state not in ('failed', 'stopped')"/>
+                    <button name="put_aside" string="Put aside" type="object" invisible="state != 'failed' or settled"/>
+                    <button name="stop" string="Stop" type="object" invisible="state not in ('waiting', 'running')"/>
+                    <field name="state" widget="statusbar" statusbar_visible="waiting,running,done"/>
+                </header>
+                <sheet>
+                    <h1><field name="name"/></h1>
+                    <field name="progress" widget="job_progress" nolabel="1"/>
+                    <group>
+                        <group>
+                            <field name="user_id"/>
+                            <field name="failures"/>
+                            <field name="nextcall" invisible="state != 'waiting'"/>
+                            <field name="settled" invisible="1"/>
+                        </group>
+                        <group>
+                            <field name="create_date"/>
+                            <field name="date_started"/>
+                            <field name="date_done"/>
+                        </group>
+                    </group>
+                    <field name="problem" invisible="not problem"/>
+                    <group string="What runs">
+                        <field name="model_name"/>
+                        <field name="method_name"/>
+                        <field name="cron_id"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="view_job_list" model="ir.ui.view">
+        <field name="name">ir.job.list</field>
+        <field name="model">ir.job</field>
+        <field name="arch" type="xml">
+            <list string="Background Jobs" create="0" delete="0" edit="0">
+                <field name="name"/>
+                <field name="user_id" widget="many2one_avatar_user"/>
+                <field name="create_date"/>
+                <field name="progress" widget="job_progress"/>
+                <field name="problem"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_job_search" model="ir.ui.view">
+        <field name="name">ir.job.search</field>
+        <field name="model">ir.job</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="user_id"/>
+                <filter name="look_at" string="Failed, nobody looked yet" domain="[('state', '=', 'failed'), ('settled', '=', False)]"/>
+                <filter name="failed" string="Failed" domain="[('state', '=', 'failed')]"/>
+                <filter name="going" string="Waiting or running" domain="[('state', 'in', ('waiting', 'running'))]"/>
+                <separator/>
+                <filter name="people" string="Started by people" domain="[('user_id', '!=', False)]"/>
+                <group>
+                    <filter name="by_state" string="State" context="{'group_by': 'state'}"/>
+                    <filter name="by_user" string="Started by" context="{'group_by': 'user_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+    <record id="action_jobs" model="ir.actions.act_window">
+        <field name="name">Background Jobs</field>
+        <field name="res_model">ir.job</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_country_form" model="ir.ui.view">
+        <field name="name">res.country.form</field>
+        <field name="model">res.country</field>
+        <field name="arch" type="xml">
+            <form string="Country">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="code"/>
+                        <field name="zip_place"/>
+                    </group>
+                    <field name="state_ids">
+                        <list editable="bottom">
+                            <field name="code"/>
+                            <field name="name"/>
+                        </list>
+                    </field>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="view_country_list" model="ir.ui.view">
+        <field name="name">res.country.list</field>
+        <field name="model">res.country</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="code"/>
+                <field name="zip_place"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_res_company_background_list" model="ir.ui.view">
+        <field name="name">res.company.background.list</field>
+        <field name="model">res.company.background</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="image"/>
+                <field name="name"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_res_company_background_form" model="ir.ui.view">
+        <field name="name">res.company.background.form</field>
+        <field name="model">res.company.background</field>
+        <field name="arch" type="xml">
+            <form string="Home Screen Picture">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="image"/>
+                        <field name="company_id" groups="base.group_multi_company"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="action_res_company_background" model="ir.actions.act_window">
+        <field name="name">Home Screen Pictures</field>
+        <field name="res_model">res.company.background</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_ir_printer_list" model="ir.ui.view">
+        <field name="name">ir.printer.list</field>
+        <field name="model">ir.printer</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="station_user_id"/>
+                <field name="last_seen"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_ir_printer_form" model="ir.ui.view">
+        <field name="name">ir.printer.form</field>
+        <field name="model">ir.printer</field>
+        <field name="arch" type="xml">
+            <form string="Printer">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="station_user_id"/>
+                        <field name="user_ids" widget="many2many_tags"/>
+                        <field name="last_seen"/>
+                        <field name="company_id" groups="base.group_multi_company"/>
+                    </group>
+                    <separator string="On the machine that prints"/>
+                    <p>Log in there with the printing account and open Print Station (the address ending in #/print-station) in Chrome or Edge started with --kiosk-printing: what is sent prints at once, without a window.</p>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="action_ir_printer" model="ir.actions.act_window">
+        <field name="name">Printers</field>
+        <field name="res_model">ir.printer</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="view_ir_printer_job_list" model="ir.ui.view">
+        <field name="name">ir.printer.job.list</field>
+        <field name="model">ir.printer.job</field>
+        <field name="arch" type="xml">
+            <list create="0" edit="0">
+                <field name="name"/>
+                <field name="printer_id"/>
+                <field name="create_uid" string="Sent by"/>
+                <field name="create_date" string="Sent on"/>
+            </list>
+        </field>
+    </record>
+    <record id="action_ir_printer_job" model="ir.actions.act_window">
+        <field name="name">Documents to Print</field>
+        <field name="res_model">ir.printer.job</field>
+        <field name="view_mode">list</field>
+    </record>
+
+    <record id="view_ir_notice_list" model="ir.ui.view">
+        <field name="name">ir.notice.list</field>
+        <field name="model">ir.notice</field>
+        <field name="arch" type="xml">
+            <list create="0">
+                <field name="last_date"/>
+                <field name="kind"/>
+                <field name="name"/>
+                <field name="times"/>
+                <field name="done"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_ir_notice_form" model="ir.ui.view">
+        <field name="name">ir.notice.form</field>
+        <field name="model">ir.notice</field>
+        <field name="arch" type="xml">
+            <form create="0">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="kind"/>
+                        <field name="key"/>
+                        <field name="times"/>
+                        <field name="create_date" string="First time"/>
+                        <field name="last_date"/>
+                        <field name="done"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="view_ir_notice_search" model="ir.ui.view">
+        <field name="name">ir.notice.search</field>
+        <field name="model">ir.notice</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <filter name="open" string="Not seen to" domain="[('done', '=', False)]"/>
+                <filter name="by_kind" string="Kind" context="{'group_by': 'kind'}"/>
+            </search>
+        </field>
+    </record>
+    <record id="action_ir_notice" model="ir.actions.act_window">
+        <field name="name">Notices</field>
+        <field name="res_model">ir.notice</field>
+        <field name="view_mode">list,form</field>
+        <field name="context">{'search_default_open': 1}</field>
+        <field name="help" type="html"><p>Nothing to see to. A job that fails for good, a scheduled action that misses its turn, a request the server cannot carry out and a certificate that ends soon are written down here.</p></field>
+    </record>
+
+    <record id="action_country" model="ir.actions.act_window">
+        <field name="name">Countries</field>
+        <field name="res_model">res.country</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <menuitem id="menu_administration" name="Settings" sequence="900" web_icon="base,static/icon.svg" groups="base.group_erp_manager">
+        <menuitem id="menu_config" name="General Settings" action="action_general_configuration" sequence="0" groups="base.group_system"/>
+        <menuitem id="menu_action_res_users" action="action_res_users" sequence="1"/>
+        <menuitem id="menu_action_res_groups" action="action_res_groups" sequence="2"/>
+        <menuitem id="menu_action_res_company" action="action_res_company" sequence="3"/>
+        <menuitem id="menu_action_country" action="action_country" sequence="4" groups="base.group_system"/>
+        <menuitem id="menu_action_res_company_background" action="action_res_company_background" sequence="5" groups="base.group_system"/>
+        <menuitem id="menu_action_printers" action="action_ir_printer" sequence="6" groups="base.group_system"/>
+        <menuitem id="menu_action_printer_jobs" action="action_ir_printer_job" sequence="7" groups="base.group_system"/>
+        <menuitem id="menu_action_notices" action="action_ir_notice" sequence="8" groups="base.group_system"/>
+        <menuitem id="menu_action_jobs" action="action_jobs" sequence="9" groups="base.group_system"/>
+    </menuitem>
+</odoo>

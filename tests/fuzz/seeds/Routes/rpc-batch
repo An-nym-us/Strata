@@ -1,0 +1,3 @@
+POST /api/rpc
+
+[{"jsonrpc": "2.0", "id": 1, "method": "fuzz.thing.read", "params": {"ids": [1], "fields": ["name"]}}, {"jsonrpc": "2.0", "method": "models"}, {"id": "x"}]

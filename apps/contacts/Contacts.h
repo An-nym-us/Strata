@@ -1,5 +1,5 @@
 // The contacts app's models. Other apps include this to use them and to add to them.
-// res.partner itself belongs to the base app (Strata/BaseModels.h), as in Odoo; this
+// res.partner itself belongs to the base app (apps/base/models/res_partner.h), as in Odoo; this
 // app gives it a kind, tags and a greeting, and the screens to work with it.
 #pragma once
 #include <Strata/BaseModels.h>

@@ -1,0 +1,7 @@
+{
+  "name": "helpdesk",
+  "version": "1.0",
+  "summary": "Tickets from customers, the teams that answer them, time promises and ratings",
+  "depends": ["contacts", "resource"],
+  "data": ["security/helpdesk_security.xml", "security/ir.model.access.csv", "data/helpdesk_data.xml", "views/helpdesk_ticket_views.xml", "views/helpdesk_team_views.xml", "views/helpdesk_ticket_document_views.xml"]
+}

@@ -1,0 +1,246 @@
+// Data files in Odoo's XML: <record>, <menuitem>, <function> and <delete>, inside <odoo> or <data>.
+#include "basics/Text.h"
+#include "mounting/DataFormats.h"
+#include "mounting/DataLoad.h"
+#include "mounting/GivenRecord.h"
+#include "records/Environment.h"
+#include "views/Views.h"
+
+#include <pugixml.hpp>
+
+#include <algorithm>
+#include <sstream>
+
+namespace Strata::Core
+{
+
+	namespace
+	{
+
+		// A view's text with each %(external id)d in it as the number of that record, as Odoo writes the
+		// action a button opens: <button type="action" name="%(action_tasks)d"/>.
+		std::string WithIds(FDataLoad& Load, const std::string& Text)
+		{
+			std::string Out;
+			size_t From = 0;
+			for (size_t At = Text.find("%("); At != std::string::npos; At = Text.find("%(", From))
+			{
+				const size_t End = Text.find(")d", At);
+				if (End == std::string::npos)
+				{
+					break;
+				}
+				Out += Text.substr(From, At - From) + std::to_string(Load.RecordOf(Text.substr(At + 2, End - At - 2)).Id);
+				From = End + 2;
+			}
+			return Out + Text.substr(From);
+		}
+
+		// One <field> of a <record>.
+		void LoadField(FDataLoad& Load, FGivenRecord& Record, const pugi::xml_node& Node)
+		{
+			const std::string Name = Node.attribute("name").value();
+			const FField& Field = Record.FieldOf(Name);
+			const std::string_view Kind = Node.attribute("type").value();
+			if (const pugi::xml_attribute Ref = Node.attribute("ref"))
+			{
+				if (IsMany(Field.Type))
+				{
+					Load.Fail(Record.WhichField(Field) + " lists records: give it with eval=\"[ref('...')]\"");
+				}
+				Record.SetRecord(Field, Ref.value());
+			}
+			else if (const pugi::xml_attribute Eval = Node.attribute("eval"))
+			{
+				Record.SetPython(Field, Eval.value());
+			}
+			else if (Node.attribute("search") || Node.attribute("file"))
+			{
+				Load.Fail("field '" + Name + "': search= and file= are not supported; give the other record an id and use ref=");
+			}
+			else if (Field.Type == ST_F_HTML || Kind == "html" || Kind == "xml")
+			{ // the markup inside, as it is written
+				std::ostringstream Markup;
+				for (const pugi::xml_node& Child : Node.children())
+				{
+					Child.print(Markup, "", pugi::format_raw);
+				}
+				Record.Set(Name, FValue(Load.AppEnv().Hold(Kind == "xml" ? WithIds(Load, Markup.str()) : Markup.str())));
+			}
+			else
+			{
+				Record.SetText(Field, Node.text().get());
+			}
+		}
+
+		void LoadRecord(FDataLoad& Load, const pugi::xml_node& Node)
+		{
+			const std::string Id = Node.attribute("id").value();
+			FGivenRecord Record(Load, Load.ModelOf(Node.attribute("model").value(), "<record id=\"" + Id + "\">"));
+			for (const pugi::xml_node& FieldNode : Node.children("field"))
+			{
+				LoadField(Load, Record, FieldNode);
+			}
+			Record.Save(Id);
+		}
+
+		// <menuitem id="menu_orders" name="Orders" parent="menu_sale_root" action="action_orders" sequence="10"/>
+		// A menu entry written inside another is its child.
+		void LoadMenu(FDataLoad& Load, const pugi::xml_node& Node, const std::string& Outer)
+		{
+			const std::string Id = Node.attribute("id").value();
+			FGivenRecord Menu(Load, Load.ModelOf("ir.ui.menu", "<menuitem id=\"" + Id + "\">"));
+			std::string Name = Node.attribute("name").value();
+			if (const pugi::xml_attribute Action = Node.attribute("action"))
+			{
+				const FReferred& Opened = Load.RecordOf(Action.value());
+				Menu.Set("action", Opened.Text());
+				if (Name.empty())
+				{ // an entry without a name takes its action's
+					Name = std::string(Load.AppEnv()[Opened.Model].Browse({Opened.Id}).Get("name").AsStr());
+				}
+			}
+			if (!Name.empty())
+			{
+				Menu.Set("name", Name);
+			}
+			const std::string Parent = Node.attribute("parent") ? std::string(Node.attribute("parent").value()) : Outer;
+			if (!Parent.empty())
+			{
+				Menu.Set("parent_id", FValue::Ref(Load.RecordOf(Parent).Id));
+			}
+			if (const pugi::xml_attribute Sequence = Node.attribute("sequence"))
+			{
+				Menu.SetText(Menu.FieldOf("sequence"), Sequence.value());
+			}
+			if (const pugi::xml_attribute Icon = Node.attribute("web_icon"))
+			{
+				Menu.Set("web_icon", FValue(Load.AppEnv().Hold(Icon.value())));
+			}
+			if (const pugi::xml_attribute Active = Node.attribute("active"))
+			{
+				Menu.SetText(Menu.FieldOf("active"), Active.value());
+			}
+			// groups="base.group_system,sale.group_sale_manager": the roles the entry is for. Written
+			// each time, so an entry whose file no longer names any is for everyone again.
+			std::vector<st_id> Roles;
+			for (const std::string& Role : Split(Node.attribute("groups").value(), ','))
+			{
+				Roles.push_back(Load.RecordOf(Role).Id);
+			}
+			Menu.Set("group_ids", FValue::Ids(Roles));
+			Menu.Save(Id);
+			for (const pugi::xml_node& Child : Node.children("menuitem"))
+			{
+				LoadMenu(Load, Child, Id);
+			}
+		}
+
+		void LoadNodes(FDataLoad& Load, const pugi::xml_node& Parent)
+		{
+			for (const pugi::xml_node& Node : Parent.children())
+			{
+				if (Node.type() != pugi::node_element)
+				{
+					continue;
+				}
+				const std::string_view Tag = Node.name();
+				if (Tag == "data")
+				{ // noupdate="1" is read past: records load again on every upgrade
+					LoadNodes(Load, Node);
+				}
+				else if (Tag == "record")
+				{
+					LoadRecord(Load, Node);
+				}
+				else if (Tag == "menuitem")
+				{
+					LoadMenu(Load, Node, std::string());
+				}
+				else if (Tag == "function")
+				{
+					const std::string Method = Node.attribute("name").value();
+					Load.ModelOf(Node.attribute("model").value(), "<function name=\"" + Method + "\">");
+					Load.AppEnv()[Node.attribute("model").value()].CallDynamic(Method);
+				}
+				else if (Tag == "delete")
+				{
+					Load.DeleteRecord(Node.attribute("id").value());
+				}
+				else
+				{
+					Load.Fail("<" + std::string(Tag) + "> is not something a data file can hold (record, menuitem, function, delete, data)");
+				}
+			}
+		}
+
+		// The external ids of <record>, <menuitem> (inside another, too) and <delete>, inside <odoo> or <data>.
+		void AddIdsIn(const pugi::xml_node& Parent, const std::string& App, std::vector<std::string>& Out)
+		{
+			for (const pugi::xml_node& Node : Parent.children())
+			{
+				const std::string_view Tag = Node.name(), Id = Node.attribute("id").value();
+				if ((Tag == "record" || Tag == "menuitem" || Tag == "delete") && !Id.empty())
+				{
+					Out.push_back(FullId(App, Id));
+				}
+				if (Tag == "data" || Tag == "menuitem")
+				{
+					AddIdsIn(Node, App, Out);
+				}
+			}
+		}
+
+		class FXmlFormat final : public IDataFormat
+		{
+		public:
+			void LoadRecords(FDataLoad& Load, const FAppDef::FFile& File) const override
+			{
+				const std::string_view Bytes = File.Bytes;
+				pugi::xml_document Document;
+				// fuzzed: DataXml
+				const pugi::xml_parse_result Parsed = Document.load_buffer(Bytes.data(), Bytes.size());
+				if (!Parsed)
+				{
+					const size_t Line = 1 + static_cast<size_t>(std::count(Bytes.begin(), Bytes.begin() + std::min<ptrdiff_t>(Parsed.offset, static_cast<ptrdiff_t>(Bytes.size())), '\n'));
+					Load.Fail(std::string("it is not well-formed XML: ") + Parsed.description() + " (line " + std::to_string(Line) + ")");
+				}
+				const pugi::xml_node Root = Document.document_element();
+				const std::string_view Tag = Root.name();
+				if (Tag != "odoo" && Tag != "openerp" && Tag != "strata")
+				{
+					Load.Fail("a data file starts with <odoo>, not <" + std::string(Tag) + ">");
+				}
+				const FXmlShape Shape = XmlShape(Document);
+				if (!Shape.Repeated.empty())
+				{
+					Load.Fail("it is not well-formed XML: " + Shape.Repeated);
+				}
+				if (Shape.Depth > DeepestXml)
+				{ // <data> and <menuitem> are read by calling the reader again per level
+					Load.Fail("its elements are nested more than " + std::to_string(DeepestXml) + " deep");
+				}
+				LoadNodes(Load, Root);
+			}
+
+			void AddIds(const std::string& App, const FAppDef::FFile& File, std::vector<std::string>& Out) const override
+			{
+				pugi::xml_document Document;
+				// Read by calling the reader again per level, as loading does: a file nested too deep is refused when it is loaded.
+				// fuzzed: DataXml
+				if (Document.load_buffer(File.Bytes.data(), File.Bytes.size()) && XmlShape(Document).Depth <= DeepestXml)
+				{
+					AddIdsIn(Document.document_element(), App, Out);
+				}
+			}
+		};
+
+	} // namespace
+
+	const IDataFormat& XmlFormat()
+	{
+		static const FXmlFormat Format;
+		return Format;
+	}
+
+} // namespace Strata::Core

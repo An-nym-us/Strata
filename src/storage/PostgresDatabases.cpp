@@ -1,0 +1,93 @@
+// The databases of a PostgreSQL server (PostgresDatabases.h).
+#include "storage/PostgresDatabases.h"
+#include "Strata/Sdk.h"
+
+#include "basics/Text.h"
+#include "storage/PostgresConnection.h"
+
+namespace Strata::Core
+{
+
+	std::vector<FKeptDatabase> ListDatabases(const std::string& Settings)
+	{
+		FPostgresConnection Connection(Settings);
+		const FQueryResult Found = Connection.RunPrepared("SELECT d.datname, d.oid::bigint, pg_catalog.pg_database_size(d.oid) FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid = d.datdba "
+		                                                  "WHERE r.rolname = current_user AND d.datallowconn AND NOT d.datistemplate ORDER BY lower(d.datname)",
+		                                                  FParams(), "listing the databases");
+		std::vector<FKeptDatabase> Out;
+		for (int Row = 0; Row < PQntuples(Found.get()); ++Row)
+		{
+			const auto Number = [&](int Column)
+			{ return WholeNumber(PQgetvalue(Found.get(), Row, Column)).value_or(0); };
+			Out.push_back({PQgetvalue(Found.get(), Row, 0), Number(1), Number(2)});
+		}
+		return Out;
+	}
+
+	bool IsStrataDatabase(const std::string& Settings)
+	{
+		FPostgresConnection Connection(Settings);
+		const FQueryResult Found = Connection.RunPrepared("SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'strata_app' AND n.nspname = 'public'", FParams(), "looking into a database");
+		return PQntuples(Found.get()) > 0;
+	}
+
+	bool IsDatabaseName(const std::string& Settings, const std::string& Name)
+	{
+		FPostgresConnection Connection(Settings);
+		FParams Params;
+		Params.Push(Name);
+		return PQntuples(Connection.RunPrepared("SELECT 1 FROM pg_catalog.pg_database WHERE lower(datname) = lower($1)", Params, "looking for a database").get()) > 0;
+	}
+
+	// review: a role is reached through every role it is a member of, however far down (pg_has_role 'MEMBER'); making roles
+	// is counted since a role that makes roles may give itself the rights below on PostgreSQL before 16
+	bool ReachesServerComputer(const std::string& Settings)
+	{
+		FPostgresConnection Connection(Settings);
+		return PQntuples(Connection
+		                     .RunPrepared("SELECT 1 FROM pg_catalog.pg_roles WHERE pg_catalog.pg_has_role(current_user, oid, 'MEMBER') AND (rolsuper OR rolcreaterole OR "
+		                                  "rolname IN ('pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files')) LIMIT 1",
+		                                  FParams(), "asking who the user is")
+		                     .get()) > 0;
+	}
+
+	void MakeDatabase(const std::string& Settings, const std::string& Name, const std::string& Source)
+	{
+		FPostgresConnection Connection(Settings);
+		if (!Source.empty())
+		{
+			FParams Params;
+			Params.Push(Source);
+			(void)Connection.RunPrepared("SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND usename = current_user", Params, "ending the connections to a database");
+		}
+		Connection.RunStatement("CREATE DATABASE " + Connection.QuotedName(Name) + " ENCODING 'UTF8' TEMPLATE " + Connection.QuotedName(Source.empty() ? "template0" : Source), "making a database");
+	}
+
+	void RemoveDatabase(const std::string& Settings, const std::string& Name)
+	{
+		FPostgresConnection Connection(Settings);
+		Connection.RunStatement("DROP DATABASE IF EXISTS " + Connection.QuotedName(Name) + " WITH (FORCE)", "removing a database");
+	}
+
+	void RenameDatabase(const std::string& Settings, const std::string& Name, const std::string& To)
+	{
+		FPostgresConnection Connection(Settings);
+		Connection.RunStatement("ALTER DATABASE " + Connection.QuotedName(Name) + " RENAME TO " + Connection.QuotedName(To), "naming a database");
+	}
+
+	FDatabasesLock::FDatabasesLock(const std::string& Settings)
+		: Connection(std::make_unique<FPostgresConnection>(Settings))
+	{
+		const FQueryResult Got = Connection->RunPrepared("SELECT pg_try_advisory_lock(hashtext('strata databases'), hashtext(current_user))::int", FParams(), "taking the turn to change databases");
+		if (WholeNumber(PQgetvalue(Got.get(), 0, 0)).value_or(0) != 1)
+		{
+			throw FError("another server of this PostgreSQL is making, copying or removing a database at this moment: try again when it is done");
+		}
+	}
+
+	FDatabasesLock::~FDatabasesLock()
+	{ // not only with the connection, whose end PostgreSQL notices a moment later: the next piece of work may come at once
+		(void)Connection->TryStatement("SELECT pg_advisory_unlock(hashtext('strata databases'), hashtext(current_user))");
+	}
+
+} // namespace Strata::Core

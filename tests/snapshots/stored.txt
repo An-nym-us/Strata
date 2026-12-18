@@ -1,3 +1,194 @@
+fetchmail.server keeps the rule fetchmail_server_check_port
+fetchmail.server.active boolean
+fetchmail.server.certificate text
+fetchmail.server.create_date datetime
+fetchmail.server.create_uid link to res.users, is cleared
+fetchmail.server.date datetime
+fetchmail.server.edition integer
+fetchmail.server.email char, required
+fetchmail.server.encryption selection, required: ssl, starttls, none
+fetchmail.server.error_message text
+fetchmail.server.name char, required
+fetchmail.server.next_number integer
+fetchmail.server.note text
+fetchmail.server.permission_id link to mail.permission, is cleared
+fetchmail.server.port integer, required
+fetchmail.server.priority integer
+fetchmail.server.provider_id link to mail.provider, keeps it from being deleted
+fetchmail.server.sealed text
+fetchmail.server.server char, required
+fetchmail.server.user char
+fetchmail.server.write_date datetime
+fetchmail.server.write_uid link to res.users, is cleared
+helpdesk.sla keeps the rule helpdesk_sla_check_time
+helpdesk.sla.active boolean
+helpdesk.sla.create_date datetime
+helpdesk.sla.create_uid link to res.users, is cleared
+helpdesk.sla.name char, required
+helpdesk.sla.priority selection, required: 0, 1, 2, 3
+helpdesk.sla.stage_id link to helpdesk.stage, goes with it, required
+helpdesk.sla.status keeps the rule helpdesk_sla_status_ticket_sla_unique
+helpdesk.sla.status.create_date datetime
+helpdesk.sla.status.create_uid link to res.users, is cleared
+helpdesk.sla.status.deadline datetime, indexed
+helpdesk.sla.status.paused_hours float
+helpdesk.sla.status.paused_since datetime
+helpdesk.sla.status.reached_datetime datetime
+helpdesk.sla.status.sla_id link to helpdesk.sla, goes with it, required, indexed
+helpdesk.sla.status.status selection, required, indexed: ongoing, reached, failed
+helpdesk.sla.status.team_id link to helpdesk.team, is cleared, indexed
+helpdesk.sla.status.ticket_id link to helpdesk.ticket, goes with it, required, indexed
+helpdesk.sla.status.user_id link to res.users, is cleared, indexed
+helpdesk.sla.status.write_date datetime
+helpdesk.sla.status.write_uid link to res.users, is cleared
+helpdesk.sla.team_id link to helpdesk.team, goes with it, required, indexed
+helpdesk.sla.time float, required
+helpdesk.sla.write_date datetime
+helpdesk.sla.write_uid link to res.users, is cleared
+helpdesk.stage.active boolean
+helpdesk.stage.asks_rating boolean
+helpdesk.stage.create_date datetime
+helpdesk.stage.create_uid link to res.users, is cleared
+helpdesk.stage.fold boolean
+helpdesk.stage.name char, required
+helpdesk.stage.sequence integer
+helpdesk.stage.template_id link to mail.template, is cleared
+helpdesk.stage.write_date datetime
+helpdesk.stage.write_uid link to res.users, is cleared
+helpdesk.tag.assignment keeps the rule helpdesk_tag_assignment_tag_team_unique
+helpdesk.tag.assignment.create_date datetime
+helpdesk.tag.assignment.create_uid link to res.users, is cleared
+helpdesk.tag.assignment.tag_id link to helpdesk.tag, goes with it, required
+helpdesk.tag.assignment.team_id link to helpdesk.team, goes with it, required, indexed
+helpdesk.tag.assignment.write_date datetime
+helpdesk.tag.assignment.write_uid link to res.users, is cleared
+helpdesk.tag.color integer
+helpdesk.tag.create_date datetime
+helpdesk.tag.create_uid link to res.users, is cleared
+helpdesk.tag.name char, required
+helpdesk.tag.write_date datetime
+helpdesk.tag.write_uid link to res.users, is cleared
+helpdesk.team keeps the rule helpdesk_team_check_auto_close_day
+helpdesk.team.active boolean
+helpdesk.team.alias_id link to mail.alias, is cleared
+helpdesk.team.alias_name char
+helpdesk.team.assign_method selection, required: randomly, balanced, tags
+helpdesk.team.auto_assignment boolean
+helpdesk.team.auto_close_day integer
+helpdesk.team.auto_close_ticket boolean
+helpdesk.team.color integer
+helpdesk.team.company_id link to res.company, keeps it from being deleted, required
+helpdesk.team.create_date datetime
+helpdesk.team.create_uid link to res.users, is cleared
+helpdesk.team.description text
+helpdesk.team.message.activity json
+helpdesk.team.message.author_id link to res.users, is cleared
+helpdesk.team.message.body text
+helpdesk.team.message.changed_field char
+helpdesk.team.message.changes json
+helpdesk.team.message.create_date datetime
+helpdesk.team.message.create_uid link to res.users, is cleared
+helpdesk.team.message.earlier text
+helpdesk.team.message.edited_on datetime
+helpdesk.team.message.email_from char
+helpdesk.team.message.from_name char
+helpdesk.team.message.kind selection, required: comment, note, change, done
+helpdesk.team.message.named json
+helpdesk.team.message.partner_id link to res.partner, is cleared, indexed
+helpdesk.team.message.res_id link to helpdesk.team, goes with it, required, indexed
+helpdesk.team.message.write_date datetime
+helpdesk.team.message.write_uid link to res.users, is cleared
+helpdesk.team.name char, required
+helpdesk.team.privacy_visibility selection, required: invited_internal, internal
+helpdesk.team.resource_calendar_id link to resource.calendar, keeps it from being deleted
+helpdesk.team.sequence integer
+helpdesk.team.to_stage_id link to helpdesk.stage, is cleared
+helpdesk.team.use_rating boolean
+helpdesk.team.use_sla boolean
+helpdesk.team.write_date datetime
+helpdesk.team.write_uid link to res.users, is cleared
+helpdesk.ticket.active boolean
+helpdesk.ticket.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+helpdesk.ticket.activity.create_date datetime
+helpdesk.ticket.activity.create_uid link to res.users, is cleared
+helpdesk.ticket.activity.date_deadline date, required, indexed
+helpdesk.ticket.activity.note text
+helpdesk.ticket.activity.res_id link to helpdesk.ticket, goes with it, required, indexed
+helpdesk.ticket.activity.summary char
+helpdesk.ticket.activity.user_id link to res.users, goes with it, required, indexed
+helpdesk.ticket.activity.write_date datetime
+helpdesk.ticket.activity.write_uid link to res.users, is cleared
+helpdesk.ticket.assign_date datetime
+helpdesk.ticket.assign_hours float
+helpdesk.ticket.close_date datetime, indexed
+helpdesk.ticket.close_hours float
+helpdesk.ticket.color integer
+helpdesk.ticket.company_id link to res.company, is cleared, indexed
+helpdesk.ticket.create_date datetime
+helpdesk.ticket.create_uid link to res.users, is cleared
+helpdesk.ticket.date_last_stage_update datetime, indexed
+helpdesk.ticket.description html
+helpdesk.ticket.first_response_date datetime
+helpdesk.ticket.first_response_hours float
+helpdesk.ticket.message.activity json
+helpdesk.ticket.message.author_id link to res.users, is cleared
+helpdesk.ticket.message.body text
+helpdesk.ticket.message.changed_field char
+helpdesk.ticket.message.changes json
+helpdesk.ticket.message.create_date datetime
+helpdesk.ticket.message.create_uid link to res.users, is cleared
+helpdesk.ticket.message.earlier text
+helpdesk.ticket.message.edited_on datetime
+helpdesk.ticket.message.email_from char
+helpdesk.ticket.message.from_name char
+helpdesk.ticket.message.kind selection, required: comment, note, change, done
+helpdesk.ticket.message.named json
+helpdesk.ticket.message.partner_id link to res.partner, is cleared, indexed
+helpdesk.ticket.message.res_id link to helpdesk.ticket, goes with it, required, indexed
+helpdesk.ticket.message.write_date datetime
+helpdesk.ticket.message.write_uid link to res.users, is cleared
+helpdesk.ticket.name char, required, indexed, any part of it indexed
+helpdesk.ticket.opened_on datetime, indexed
+helpdesk.ticket.partner_email char, indexed
+helpdesk.ticket.partner_id link to res.partner, is cleared, indexed
+helpdesk.ticket.partner_name char
+helpdesk.ticket.priority selection, required, indexed: 0, 1, 2, 3
+helpdesk.ticket.rating selection, indexed: good, okay, bad
+helpdesk.ticket.rating_date datetime, indexed
+helpdesk.ticket.rating_text text
+helpdesk.ticket.sla_deadline datetime, indexed
+helpdesk.ticket.sla_state selection, indexed: ongoing, reached, failed
+helpdesk.ticket.stage_id link to helpdesk.stage, keeps it from being deleted, indexed
+helpdesk.ticket.team_id link to helpdesk.team, keeps it from being deleted, required, indexed
+helpdesk.ticket.ticket_ref char, indexed
+helpdesk.ticket.user_id link to res.users, is cleared, indexed
+helpdesk.ticket.write_date datetime
+helpdesk.ticket.write_uid link to res.users, is cleared
+ir.acme.account.address char
+ir.acme.account.asking_until datetime
+ir.acme.account.create_date datetime
+ir.acme.account.create_uid link to res.users, is cleared
+ir.acme.account.directory char, required
+ir.acme.account.failures integer
+ir.acme.account.last_problem char
+ir.acme.account.sealed_key text, required
+ir.acme.account.write_date datetime
+ir.acme.account.write_uid link to res.users, is cleared
+ir.acme.challenge.answer char, required
+ir.acme.challenge.create_date datetime
+ir.acme.challenge.create_uid link to res.users, is cleared
+ir.acme.challenge.token char, required, indexed
+ir.acme.challenge.until datetime, required
+ir.acme.challenge.write_date datetime
+ir.acme.challenge.write_uid link to res.users, is cleared
+ir.actions.act_url.create_date datetime
+ir.actions.act_url.create_uid link to res.users, is cleared
+ir.actions.act_url.name char, required
+ir.actions.act_url.target selection, required: new, self, download
+ir.actions.act_url.type char, required
+ir.actions.act_url.url text, required
+ir.actions.act_url.write_date datetime
+ir.actions.act_url.write_uid link to res.users, is cleared
 ir.actions.act_window.context char, required
 ir.actions.act_window.create_date datetime
 ir.actions.act_window.create_uid link to res.users, is cleared
@@ -14,6 +205,62 @@ ir.actions.act_window.view_id link to ir.ui.view, is cleared
 ir.actions.act_window.view_mode char, required
 ir.actions.act_window.write_date datetime
 ir.actions.act_window.write_uid link to res.users, is cleared
+ir.actions.client.create_date datetime
+ir.actions.client.create_uid link to res.users, is cleared
+ir.actions.client.name char, required
+ir.actions.client.params text
+ir.actions.client.res_model char
+ir.actions.client.tag char, required
+ir.actions.client.target selection: current, new, main
+ir.actions.client.type char, required
+ir.actions.client.write_date datetime
+ir.actions.client.write_uid link to res.users, is cleared
+ir.actions.server.binding_model_id link to ir.model, goes with it, indexed
+ir.actions.server.binding_type selection, required: action, report
+ir.actions.server.binding_view_types char
+ir.actions.server.create_date datetime
+ir.actions.server.create_uid link to res.users, is cleared
+ir.actions.server.method char
+ir.actions.server.model_id link to ir.model, goes with it, required, indexed
+ir.actions.server.model_name char
+ir.actions.server.name char, required
+ir.actions.server.sequence integer
+ir.actions.server.state selection, required: object_write, method, multi
+ir.actions.server.type char, required
+ir.actions.server.update_path char
+ir.actions.server.value text
+ir.actions.server.write_date datetime
+ir.actions.server.write_uid link to res.users, is cleared
+ir.attachment.create_date datetime
+ir.attachment.create_uid link to res.users, is cleared
+ir.attachment.file_size integer
+ir.attachment.going.create_date datetime
+ir.attachment.going.create_uid link to res.users, is cleared
+ir.attachment.going.store_key char, required
+ir.attachment.going.write_date datetime
+ir.attachment.going.write_uid link to res.users, is cleared
+ir.attachment.mimetype char
+ir.attachment.name char, required
+ir.attachment.ready boolean
+ir.attachment.received integer
+ir.attachment.res_field char
+ir.attachment.res_id integer, indexed
+ir.attachment.res_model char
+ir.attachment.small_key char
+ir.attachment.store_key char
+ir.attachment.write_date datetime
+ir.attachment.write_uid link to res.users, is cleared
+ir.certificate.certificate text, required
+ir.certificate.create_date datetime
+ir.certificate.create_uid link to res.users, is cleared
+ir.certificate.ends_at datetime, required
+ir.certificate.fingerprint char, required
+ir.certificate.issuer char
+ir.certificate.name char, required
+ir.certificate.names text, required
+ir.certificate.sealed_key text, required
+ir.certificate.write_date datetime
+ir.certificate.write_uid link to res.users, is cleared
 ir.config_parameter keeps the rule ir_config_parameter_key_uniq
 ir.config_parameter.create_date datetime
 ir.config_parameter.create_uid link to res.users, is cleared
@@ -22,6 +269,7 @@ ir.config_parameter.value text, required
 ir.config_parameter.write_date datetime
 ir.config_parameter.write_uid link to res.users, is cleared
 ir.cron keeps the rule ir_cron_check_strictly_positive_interval
+ir.cron keeps the rule ir_cron_interval_in_bounds
 ir.cron.active boolean
 ir.cron.create_date datetime
 ir.cron.create_uid link to res.users, is cleared
@@ -30,13 +278,101 @@ ir.cron.interval_number integer, required
 ir.cron.interval_type selection, required: minutes, hours, days, weeks, months
 ir.cron.last_error text
 ir.cron.lastcall datetime
+ir.cron.listens boolean
 ir.cron.method char, required
 ir.cron.model char, required
 ir.cron.name char, required
 ir.cron.nextcall datetime, required
 ir.cron.priority integer
+ir.cron.trigger.call_at datetime, required, indexed
+ir.cron.trigger.create_date datetime
+ir.cron.trigger.create_uid link to res.users, is cleared
+ir.cron.trigger.cron_id link to ir.cron, goes with it, required, indexed
+ir.cron.trigger.write_date datetime
+ir.cron.trigger.write_uid link to res.users, is cleared
 ir.cron.write_date datetime
 ir.cron.write_uid link to res.users, is cleared
+ir.deletion.create_date datetime
+ir.deletion.create_uid link to res.users, is cleared
+ir.deletion.job_id link to ir.job, goes with it, indexed
+ir.deletion.record.deletion_id link to ir.deletion, goes with it, required, indexed
+ir.deletion.record.res_id integer, required, indexed
+ir.deletion.res_model char, required
+ir.deletion.total_count integer
+ir.deletion.write_date datetime
+ir.deletion.write_uid link to res.users, is cleared
+ir.filters keeps the rule ir_filters_name_model_uid_unique
+ir.filters.active boolean
+ir.filters.company_id link to res.company, goes with it, indexed
+ir.filters.context text, required
+ir.filters.create_date datetime
+ir.filters.create_uid link to res.users, is cleared
+ir.filters.domain text, required
+ir.filters.is_default boolean
+ir.filters.model_id char, required, indexed
+ir.filters.name char, required
+ir.filters.sort char, required
+ir.filters.user_id link to res.users, goes with it, indexed
+ir.filters.write_date datetime
+ir.filters.write_uid link to res.users, is cleared
+ir.job.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
+ir.job.activity.create_date datetime
+ir.job.activity.create_uid link to res.users, is cleared
+ir.job.activity.date_deadline date, required, indexed
+ir.job.activity.note text
+ir.job.activity.res_id link to ir.job, goes with it, required, indexed
+ir.job.activity.summary char
+ir.job.activity.user_id link to res.users, goes with it, required, indexed
+ir.job.activity.write_date datetime
+ir.job.activity.write_uid link to res.users, is cleared
+ir.job.as_system boolean
+ir.job.companies json
+ir.job.create_date datetime
+ir.job.create_uid link to res.users, is cleared
+ir.job.cron_id link to ir.cron, goes with it, indexed
+ir.job.date_done datetime
+ir.job.date_started datetime
+ir.job.done_count integer
+ir.job.failures integer
+ir.job.given json
+ir.job.lang char
+ir.job.listens boolean
+ir.job.method_name char, required
+ir.job.model_name char, required
+ir.job.most_tries integer
+ir.job.name char, required
+ir.job.nextcall datetime, required, indexed
+ir.job.problem text
+ir.job.record_ids json
+ir.job.result json
+ir.job.saves_as_it_goes boolean
+ir.job.seen_at datetime
+ir.job.settled boolean
+ir.job.state selection, required, indexed: waiting, running, done, failed, stopped
+ir.job.stopping boolean
+ir.job.takes integer
+ir.job.total_count integer
+ir.job.user_id link to res.users, goes with it, indexed
+ir.job.write_date datetime
+ir.job.write_uid link to res.users, is cleared
+ir.mail_server keeps the rule ir_mail_server_check_port
+ir.mail_server.active boolean
+ir.mail_server.create_date datetime
+ir.mail_server.create_uid link to res.users, is cleared
+ir.mail_server.for_people boolean
+ir.mail_server.from_filter char
+ir.mail_server.name char, required
+ir.mail_server.permission_id link to mail.permission, is cleared
+ir.mail_server.provider_id link to mail.provider, keeps it from being deleted
+ir.mail_server.sequence integer
+ir.mail_server.smtp_certificate text
+ir.mail_server.smtp_encryption selection, required: ssl, starttls, none
+ir.mail_server.smtp_host char, required
+ir.mail_server.smtp_port integer, required
+ir.mail_server.smtp_sealed text
+ir.mail_server.smtp_user char
+ir.mail_server.write_date datetime
+ir.mail_server.write_uid link to res.users, is cleared
 ir.model keeps the rule ir_model_obj_name_uniq
 ir.model.access keeps the rule ir_model_access_allow_only_for_all
 ir.model.access.active boolean
@@ -80,6 +416,58 @@ ir.module.module.state selection, indexed: uninstallable, uninstalled, installed
 ir.module.module.summary char
 ir.module.module.write_date datetime
 ir.module.module.write_uid link to res.users, is cleared
+ir.notice.create_date datetime
+ir.notice.create_uid link to res.users, is cleared
+ir.notice.done boolean, indexed
+ir.notice.key char, required, indexed
+ir.notice.kind selection, required, indexed: job, schedule, server, certificate
+ir.notice.last_date datetime, required
+ir.notice.message.activity json
+ir.notice.message.author_id link to res.users, is cleared
+ir.notice.message.body text
+ir.notice.message.changed_field char
+ir.notice.message.changes json
+ir.notice.message.create_date datetime
+ir.notice.message.create_uid link to res.users, is cleared
+ir.notice.message.earlier text
+ir.notice.message.edited_on datetime
+ir.notice.message.email_from char
+ir.notice.message.from_name char
+ir.notice.message.kind selection, required: comment, note, change, done
+ir.notice.message.named json
+ir.notice.message.partner_id link to res.partner, is cleared, indexed
+ir.notice.message.res_id link to ir.notice, goes with it, required, indexed
+ir.notice.message.write_date datetime
+ir.notice.message.write_uid link to res.users, is cleared
+ir.notice.name char, required
+ir.notice.times integer
+ir.notice.write_date datetime
+ir.notice.write_uid link to res.users, is cleared
+ir.open.link.answered datetime
+ir.open.link.create_date datetime
+ir.open.link.create_uid link to res.users, is cleared
+ir.open.link.key_hash char, required, indexed
+ir.open.link.res_id integer, required
+ir.open.link.res_model char, required
+ir.open.link.until datetime, required, indexed
+ir.open.link.write_date datetime
+ir.open.link.write_uid link to res.users, is cleared
+ir.printer.active boolean
+ir.printer.company_id link to res.company, goes with it, required, indexed
+ir.printer.create_date datetime
+ir.printer.create_uid link to res.users, is cleared
+ir.printer.job.create_date datetime
+ir.printer.job.create_uid link to res.users, is cleared
+ir.printer.job.document_id link to ir.attachment, is cleared
+ir.printer.job.name char, required
+ir.printer.job.printer_id link to ir.printer, goes with it, required, indexed
+ir.printer.job.write_date datetime
+ir.printer.job.write_uid link to res.users, is cleared
+ir.printer.last_seen datetime
+ir.printer.name char, required
+ir.printer.station_user_id link to res.users, goes with it, required, indexed
+ir.printer.write_date datetime
+ir.printer.write_uid link to res.users, is cleared
 ir.rule.active boolean
 ir.rule.create_date datetime
 ir.rule.create_uid link to res.users, is cleared
@@ -93,6 +481,7 @@ ir.rule.perm_unlink boolean
 ir.rule.perm_write boolean
 ir.rule.write_date datetime
 ir.rule.write_uid link to res.users, is cleared
+ir.sequence keeps the rule ir_sequence_padding_in_bounds
 ir.sequence.active boolean
 ir.sequence.code char, indexed
 ir.sequence.company_id link to res.company, is cleared
@@ -141,7 +530,7 @@ ir.ui.view.mode selection: primary, extension
 ir.ui.view.model char, indexed
 ir.ui.view.name char, required
 ir.ui.view.priority integer, required
-ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, gantt, activity
+ir.ui.view.type selection: list, form, search, kanban, graph, pivot, calendar, gantt, activity, document
 ir.ui.view.write_date datetime
 ir.ui.view.write_uid link to res.users, is cleared
 loyalty.card.create_date datetime
@@ -160,17 +549,135 @@ mail.activity.type.name char, required
 mail.activity.type.sequence integer
 mail.activity.type.write_date datetime
 mail.activity.type.write_uid link to res.users, is cleared
+mail.alias keeps the rule mail_alias_alias_unique
+mail.alias.alias_defaults text
+mail.alias.alias_model selection, required: helpdesk.ticket
+mail.alias.alias_name char, required
+mail.alias.company_id link to res.company, goes with it, required
+mail.alias.create_date datetime
+mail.alias.create_uid link to res.users, is cleared
+mail.alias.write_date datetime
+mail.alias.write_uid link to res.users, is cleared
+mail.mail.author_id link to res.users, is cleared
+mail.mail.body text
+mail.mail.create_date datetime
+mail.mail.create_uid link to res.users, is cleared
+mail.mail.email_from char, required
+mail.mail.email_to char, required
+mail.mail.failure_reason text
+mail.mail.from_name char
+mail.mail.kind selection, required: customer, automatic, colleague, returned, password
+mail.mail.mailbox_id link to mail.mailbox, is cleared
+mail.mail.message_id integer, indexed
+mail.mail.message_ref char, required, indexed
+mail.mail.own boolean
+mail.mail.page text
+mail.mail.partner_id link to res.partner, is cleared, indexed
+mail.mail.reason char
+mail.mail.references text
+mail.mail.reply_to char
+mail.mail.res_id integer, required, indexed
+mail.mail.res_model char, required, indexed
+mail.mail.send_at datetime, required, indexed
+mail.mail.state selection, required, indexed: outgoing, sent, exception
+mail.mail.subject char
+mail.mail.takes integer
+mail.mail.to_name char
+mail.mail.to_stranger boolean
+mail.mail.tries integer
+mail.mail.user_id link to res.users, goes with it
+mail.mail.write_date datetime
+mail.mail.write_uid link to res.users, is cleared
+mail.mailbox keeps the rule mail_mailbox_mailbox_user
+mail.mailbox.create_date datetime
+mail.mailbox.create_uid link to res.users, is cleared
+mail.mailbox.email char, required
+mail.mailbox.login char, required
+mail.mailbox.permission_id link to mail.permission, is cleared
+mail.mailbox.problem text
+mail.mailbox.sealed text
+mail.mailbox.server_id link to ir.mail_server, goes with it, required
+mail.mailbox.user_id link to res.users, goes with it, required, indexed
+mail.mailbox.write_date datetime
+mail.mailbox.write_uid link to res.users, is cleared
 mail.notification.author_id link to res.users, is cleared
 mail.notification.create_date datetime
 mail.notification.create_uid link to res.users, is cleared
 mail.notification.is_read boolean
 mail.notification.message_id integer
-mail.notification.reason selection, required: mention, comment, assigned
+mail.notification.reason selection, required: mention, comment, assigned, undelivered, notice
 mail.notification.res_id integer, required, indexed
 mail.notification.res_model char, required
 mail.notification.user_id link to res.users, goes with it, required, indexed
 mail.notification.write_date datetime
 mail.notification.write_uid link to res.users, is cleared
+mail.permission.access text
+mail.permission.asked char, indexed
+mail.permission.create_date datetime
+mail.permission.create_uid link to res.users, is cleared
+mail.permission.login char
+mail.permission.provider_id link to mail.provider, goes with it, required
+mail.permission.refresh text
+mail.permission.res_id integer, required
+mail.permission.res_model char, required
+mail.permission.until datetime
+mail.permission.user_id link to res.users, goes with it, required
+mail.permission.verifier text
+mail.permission.write_date datetime
+mail.permission.write_uid link to res.users, is cleared
+mail.provider.authorize_url char, required
+mail.provider.certificate text
+mail.provider.client_id char
+mail.provider.create_date datetime
+mail.provider.create_uid link to res.users, is cleared
+mail.provider.extra char
+mail.provider.imap_host char
+mail.provider.name char, required
+mail.provider.scopes char, required
+mail.provider.sealed text
+mail.provider.smtp_encryption selection: ssl, starttls
+mail.provider.smtp_host char
+mail.provider.steps text
+mail.provider.token_url char, required
+mail.provider.write_date datetime
+mail.provider.write_uid link to res.users, is cleared
+mail.received.automatic boolean
+mail.received.body text
+mail.received.create_date datetime
+mail.received.create_uid link to res.users, is cleared
+mail.received.earlier text
+mail.received.email_from char, indexed
+mail.received.email_to char
+mail.received.from_name char
+mail.received.message_ref char, indexed
+mail.received.new_kind selection: helpdesk.ticket
+mail.received.reason text
+mail.received.res_id integer
+mail.received.res_model char
+mail.received.sorter_id link to res.users, is cleared
+mail.received.state selection, required, indexed: unsorted, placed, returned, ignored, aside
+mail.received.subject char
+mail.received.target_id reference: res.partner, ir.notice, project.project, project.task, helpdesk.team, helpdesk.ticket, sale.order
+mail.received.write_date datetime
+mail.received.write_uid link to res.users, is cleared
+mail.template.active boolean
+mail.template.body text, required
+mail.template.create_date datetime
+mail.template.create_uid link to res.users, is cleared
+mail.template.model selection, required: res.partner, ir.notice, project.project, project.task, helpdesk.team, helpdesk.ticket, sale.order
+mail.template.name char, required
+mail.template.other keeps the rule mail_template_other_template_lang_unique
+mail.template.other.body text, required
+mail.template.other.create_date datetime
+mail.template.other.create_uid link to res.users, is cleared
+mail.template.other.lang char, required
+mail.template.other.subject char
+mail.template.other.template_id link to mail.template, goes with it, required
+mail.template.other.write_date datetime
+mail.template.other.write_uid link to res.users, is cleared
+mail.template.subject char
+mail.template.write_date datetime
+mail.template.write_uid link to res.users, is cleared
 project.project.active boolean
 project.project.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
 project.project.activity.create_date datetime
@@ -196,9 +703,13 @@ project.project.message.changed_field char
 project.project.message.changes json
 project.project.message.create_date datetime
 project.project.message.create_uid link to res.users, is cleared
+project.project.message.earlier text
 project.project.message.edited_on datetime
+project.project.message.email_from char
+project.project.message.from_name char
 project.project.message.kind selection, required: comment, note, change, done
 project.project.message.named json
+project.project.message.partner_id link to res.partner, is cleared, indexed
 project.project.message.res_id link to project.project, goes with it, required, indexed
 project.project.message.write_date datetime
 project.project.message.write_uid link to res.users, is cleared
@@ -235,6 +746,7 @@ project.task.create_uid link to res.users, is cleared
 project.task.date_deadline datetime, indexed
 project.task.date_end datetime
 project.task.description html
+project.task.displayed_image_id link to ir.attachment, is cleared
 project.task.message.activity json
 project.task.message.author_id link to res.users, is cleared
 project.task.message.body text
@@ -242,9 +754,13 @@ project.task.message.changed_field char
 project.task.message.changes json
 project.task.message.create_date datetime
 project.task.message.create_uid link to res.users, is cleared
+project.task.message.earlier text
 project.task.message.edited_on datetime
+project.task.message.email_from char
+project.task.message.from_name char
 project.task.message.kind selection, required: comment, note, change, done
 project.task.message.named json
+project.task.message.partner_id link to res.partner, is cleared, indexed
 project.task.message.res_id link to project.task, goes with it, required, indexed
 project.task.message.write_date datetime
 project.task.message.write_uid link to res.users, is cleared
@@ -267,16 +783,52 @@ project.task.type.write_date datetime
 project.task.type.write_uid link to res.users, is cleared
 project.task.write_date datetime
 project.task.write_uid link to res.users, is cleared
+res.company keeps the rule res_company_paper_size
 res.company.active boolean
+res.company.background.company_id link to res.company, goes with it, required, indexed
+res.company.background.create_date datetime
+res.company.background.create_uid link to res.users, is cleared
+res.company.background.image link to ir.attachment, keeps it from being deleted, required
+res.company.background.name char, required
+res.company.background.sequence integer
+res.company.background.write_date datetime
+res.company.background.write_uid link to res.users, is cleared
 res.company.create_date datetime
 res.company.create_uid link to res.users, is cleared
 res.company.currency_id link to res.currency, keeps it from being deleted, required
+res.company.font selection, required: sans, serif
+res.company.logo link to ir.attachment, is cleared
 res.company.name char, required
+res.company.paper_format selection, required: local, a4, letter, legal, a5, custom
+res.company.paper_height float
+res.company.paper_width float
 res.company.parent_id link to res.company, keeps it from being deleted, indexed
 res.company.partner_id link to res.partner, keeps it from being deleted, required
+res.company.primary_color char
+res.company.report_footer text
+res.company.report_header char
+res.company.report_look selection, required: light, boxed, bold, striped
+res.company.resource_calendar_id link to resource.calendar, keeps it from being deleted
+res.company.secondary_color char
 res.company.sequence integer
 res.company.write_date datetime
 res.company.write_uid link to res.users, is cleared
+res.country keeps the rule res_country_code_uniq
+res.country.code char of 2, required
+res.country.create_date datetime
+res.country.create_uid link to res.users, is cleared
+res.country.name char, required
+res.country.state keeps the rule res_country_state_name_code_uniq
+res.country.state.code char, required
+res.country.state.country_id link to res.country, goes with it, required
+res.country.state.create_date datetime
+res.country.state.create_uid link to res.users, is cleared
+res.country.state.name char, required
+res.country.state.write_date datetime
+res.country.state.write_uid link to res.users, is cleared
+res.country.write_date datetime
+res.country.write_uid link to res.users, is cleared
+res.country.zip_place selection, required: before, after
 res.currency keeps the rule res_currency_rounding_gt_zero
 res.currency keeps the rule res_currency_unique_name
 res.currency.active boolean
@@ -288,6 +840,8 @@ res.currency.decimal_places integer
 res.currency.full_name char
 res.currency.name char of 3, required
 res.currency.position selection: after, before
+res.currency.rate keeps the rule res_currency_rate_currency_rate_check
+res.currency.rate keeps the rule res_currency_rate_currency_rate_unique
 res.currency.rate.company_id link to res.company, is cleared
 res.currency.rate.create_date datetime
 res.currency.rate.create_uid link to res.users, is cleared
@@ -338,10 +892,13 @@ res.partner.activity.summary char
 res.partner.activity.user_id link to res.users, goes with it, required, indexed
 res.partner.activity.write_date datetime
 res.partner.activity.write_uid link to res.users, is cleared
+res.partner.city char
+res.partner.country_id link to res.country, keeps it from being deleted
 res.partner.create_date datetime
 res.partner.create_uid link to res.users, is cleared
 res.partner.credit_limit float
 res.partner.email char, any part of it indexed
+res.partner.image_1920 link to ir.attachment, is cleared
 res.partner.kind selection, required: person, company, reseller
 res.partner.lang char
 res.partner.message.activity json
@@ -351,9 +908,13 @@ res.partner.message.changed_field char
 res.partner.message.changes json
 res.partner.message.create_date datetime
 res.partner.message.create_uid link to res.users, is cleared
+res.partner.message.earlier text
 res.partner.message.edited_on datetime
+res.partner.message.email_from char
+res.partner.message.from_name char
 res.partner.message.kind selection, required: comment, note, change, done
 res.partner.message.named json
+res.partner.message.partner_id link to res.partner, is cleared, indexed
 res.partner.message.res_id link to res.partner, goes with it, required, indexed
 res.partner.message.write_date datetime
 res.partner.message.write_uid link to res.users, is cleared
@@ -361,14 +922,19 @@ res.partner.name char, indexed, any part of it indexed
 res.partner.parent_id link to res.partner, is cleared, indexed
 res.partner.phone char
 res.partner.revenue float
+res.partner.state_id link to res.country.state, keeps it from being deleted
+res.partner.street char
+res.partner.street2 char
 res.partner.tag.create_date datetime
 res.partner.tag.create_uid link to res.users, is cleared
 res.partner.tag.name char, required
 res.partner.tag.write_date datetime
 res.partner.tag.write_uid link to res.users, is cleared
 res.partner.type selection: contact, invoice, delivery, other
+res.partner.vat char
 res.partner.write_date datetime
 res.partner.write_uid link to res.users, is cleared
+res.partner.zip char
 res.users keeps the rule res_users_login_key
 res.users.active boolean
 res.users.agent.app keeps the rule res_users_agent_app_agent_app_uniq
@@ -422,7 +988,7 @@ res.users.history.by_id link to res.users, is cleared
 res.users.history.create_date datetime
 res.users.history.create_uid link to res.users, is cleared
 res.users.history.user_id link to res.users, goes with it, required, indexed
-res.users.history.what selection, required: two_factor_on, two_factor_off, codes_made, code_used, codes_wrong, passkey_made, passkey_removed, agent_made, agent_changed, agent_stopped, password_changed, password_given, password_set, key_made, key_revoked
+res.users.history.what selection, required: two_factor_on, two_factor_off, codes_made, code_used, codes_wrong, passkey_made, passkey_removed, agent_made, agent_changed, agent_stopped, password_changed, password_given, password_set, password_link_made, password_link_asked, password_by_link, key_made, key_revoked
 res.users.history.write_date datetime
 res.users.history.write_uid link to res.users, is cleared
 res.users.login char, required
@@ -441,6 +1007,15 @@ res.users.passkey.user_id link to res.users, goes with it, required, indexed
 res.users.passkey.write_date datetime
 res.users.passkey.write_uid link to res.users, is cleared
 res.users.password char
+res.users.password_link keeps the rule res_users_password_link_key_hash_uniq
+res.users.password_link.create_date datetime
+res.users.password_link.create_uid link to res.users, is cleared
+res.users.password_link.expires datetime, required, indexed
+res.users.password_link.key_hash char, required
+res.users.password_link.kind selection, required: invite, reset
+res.users.password_link.user_id link to res.users, goes with it, required, indexed
+res.users.password_link.write_date datetime
+res.users.password_link.write_uid link to res.users, is cleared
 res.users.session keeps the rule res_users_session_token_hash_uniq
 res.users.session.address char
 res.users.session.browser char
@@ -475,6 +1050,31 @@ res.users.twofactor.wrong_at datetime
 res.users.twofactor.wrong_codes integer
 res.users.write_date datetime
 res.users.write_uid link to res.users, is cleared
+resource.calendar.active boolean
+resource.calendar.attendance keeps the rule resource_calendar_attendance_check_hours
+resource.calendar.attendance.calendar_id link to resource.calendar, goes with it, required, indexed
+resource.calendar.attendance.create_date datetime
+resource.calendar.attendance.create_uid link to res.users, is cleared
+resource.calendar.attendance.dayofweek selection, required: 0, 1, 2, 3, 4, 5, 6
+resource.calendar.attendance.hour_from float, required
+resource.calendar.attendance.hour_to float, required
+resource.calendar.attendance.write_date datetime
+resource.calendar.attendance.write_uid link to res.users, is cleared
+resource.calendar.company_id link to res.company, goes with it
+resource.calendar.create_date datetime
+resource.calendar.create_uid link to res.users, is cleared
+resource.calendar.leaves.calendar_id link to resource.calendar, goes with it, required, indexed
+resource.calendar.leaves.create_date datetime
+resource.calendar.leaves.create_uid link to res.users, is cleared
+resource.calendar.leaves.date_from datetime, required
+resource.calendar.leaves.date_to datetime, required
+resource.calendar.leaves.name char, required
+resource.calendar.leaves.write_date datetime
+resource.calendar.leaves.write_uid link to res.users, is cleared
+resource.calendar.name char, required
+resource.calendar.tz char, required
+resource.calendar.write_date datetime
+resource.calendar.write_uid link to res.users, is cleared
 sale.order.activity.activity_type_id link to mail.activity.type, keeps it from being deleted, required
 sale.order.activity.create_date datetime
 sale.order.activity.create_uid link to res.users, is cleared
@@ -489,6 +1089,7 @@ sale.order.amount float
 sale.order.company_id link to res.company, keeps it from being deleted, required
 sale.order.create_date datetime
 sale.order.create_uid link to res.users, is cleared
+sale.order.date_order datetime, required
 sale.order.line.create_date datetime
 sale.order.line.create_uid link to res.users, is cleared
 sale.order.line.name char, required
@@ -503,16 +1104,22 @@ sale.order.message.changed_field char
 sale.order.message.changes json
 sale.order.message.create_date datetime
 sale.order.message.create_uid link to res.users, is cleared
+sale.order.message.earlier text
 sale.order.message.edited_on datetime
+sale.order.message.email_from char
+sale.order.message.from_name char
 sale.order.message.kind selection, required: comment, note, change, done
 sale.order.message.named json
+sale.order.message.partner_id link to res.partner, is cleared, indexed
 sale.order.message.res_id link to sale.order, goes with it, required, indexed
 sale.order.message.write_date datetime
 sale.order.message.write_uid link to res.users, is cleared
 sale.order.name char, required, any part of it indexed
+sale.order.note text
 sale.order.partner_id link to res.partner, keeps it from being deleted, required
 sale.order.state selection: draft, sale
 sale.order.total_amount float
 sale.order.user_id link to res.users, is cleared
+sale.order.validity_date date
 sale.order.write_date datetime
 sale.order.write_uid link to res.users, is cleared

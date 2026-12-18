@@ -1,25 +1,13 @@
-// Fuzz target: a language's .po file taken into the texts table (Core::AddTexts), then looked
-// up as a screen would. The table of the language it used is taken out again afterwards.
+// Fuzz target: a language's .po file taken into the texts (Core::FTranslations), then looked
+// up as a screen would.
 #include "Fuzz.h"
 
-#include <Core.h>
-
-#include <mutex>
+#include <basics/Texts.h>
 
 STRATA_FUZZ_TARGET(Po)
 {
-	using namespace Strata::Core;
-	FRuntime& Runtime = TheRuntime();
-	struct FForget
-	{ // runs on a refusal too
-		FRuntime& Runtime;
-		~FForget()
-		{
-			std::unique_lock Lock(Runtime.TextMu);
-			Runtime.Texts.erase("zz_FUZZ");
-		}
-	} Forget{Runtime};
-	AddTexts(Runtime, "zz_FUZZ", Input);
-	TextFor("zz_FUZZ", "fuzz.thing", "view.Lines", "Lines");
-	TextFor("zz_FUZZ_BE", "fuzz.thing", "view.Notes", "Notes"); // through the fallback to zz_FUZZ
+	Strata::Core::FTranslations Texts;
+	Texts.Add("zz_FUZZ", Input);
+	Texts.Find("zz_FUZZ", "fuzz.thing", "view.Lines", "Lines");
+	Texts.Find("zz_FUZZ_BE", "fuzz.thing", "view.Notes", "Notes"); // through the fallback to zz_FUZZ
 }

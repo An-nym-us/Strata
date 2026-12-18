@@ -1,0 +1,9 @@
+POST /api/files/1/0 HTTP/1.1
+Host: [::1]:8700
+Content-Type: application/octet-stream
+Transfer-Encoding: chunked
+
+5
+hello
+0
+

@@ -1,0 +1,80 @@
+// What the steps of an import share: the rows that came, what was read of them, and what went wrong.
+#pragma once
+
+#include "exchange/Columns.h"
+
+#include <set>
+
+namespace Strata::Server::Exchange
+{
+
+	// Where a cell stands in the rows, from 0.
+	struct FPlace
+	{
+		size_t Row, Column;
+	};
+
+	// One record read from the table, before anything is saved.
+	struct FParsed
+	{
+		size_t Row = 0;            // its first line
+		FJson Values;              // as a client would send them
+		st_id Update = 0;          // the record to change; 0: a new one
+		std::string NewExternalId; // the external id a new one gets
+		bool bGood = true;
+	};
+
+	// What a cell says, without the spaces around it.
+	std::string TrimmedCell(std::string_view Said);
+
+	// The rows of an import, every cell of which is a text, a number or nothing.
+	class FImportRows
+	{
+	public:
+		// `In` is the request, and has to stay for as long as this.
+		explicit FImportRows(const FJson& In);
+
+		size_t Num() const
+		{
+			return Rows.size();
+		}
+		// Whether a cell is a number in the file itself, and not a text that reads as one.
+		bool IsNumber(FPlace Place) const;
+		// What a cell says, without the spaces around it.
+		std::string Text(FPlace Place) const;
+		// Whether a row says something in one of these columns.
+		bool Fills(size_t Row, const std::vector<FColumn>& Wanted) const;
+
+	private:
+		const FJson& Rows;
+	};
+
+	// What went wrong, to be read by the person who imports, and the records that cannot be saved because of it.
+	class FImportProblems
+	{
+	public:
+		// `Column` below 0: the line as a whole. A warning stops nothing.
+		void AddRemark(size_t Row, int64_t Column, const std::string& Message, bool bWarning = false);
+		// A record cannot be saved. It is known by its first line.
+		void MarkFailed(size_t FirstRow)
+		{
+			Failed.insert(FirstRow);
+		}
+		bool HasFailed(size_t FirstRow) const
+		{
+			return Failed.contains(FirstRow);
+		}
+		bool AnyFailed() const
+		{
+			return !Failed.empty();
+		}
+		// Moves the remarks into what is answered: "problems", and how many "more_problems" there were than are told.
+		void PutInto(FJson& Out);
+
+	private:
+		FJson Problems = FJson::array();
+		size_t ProblemCount = 0;
+		std::set<size_t> Failed;
+	};
+
+} // namespace Strata::Server::Exchange

@@ -4,8 +4,8 @@ import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { api } = await import('../src/api.js')
-const { useCount } = await import('../src/counting.js')
+const { api } = await import('../src/server/api.js')
+const { useCount } = await import('../src/search/counting.js')
 
 test('a count stops at 10,000, goes on when asked, and stays whole for the same question', async () => {
   const there = { big: 1234567, small: 12 }
@@ -14,7 +14,7 @@ test('a count stops at 10,000, goes on when asked, and stays whole for the same 
     limits.push(limit)
     return { count: Math.min(there[domain[0]], limit || Infinity) }
   }
-  const { counted, read, show, after, all } = useCount('m')
+  const { counted, read, show, after, all } = useCount((...asked) => api.model(...asked), 'm')
   show(await read(['small']))
   assert.deepEqual({ ...counted }, { count: 12, more: false })
   show(await read(['big']))
@@ -25,7 +25,7 @@ test('a count stops at 10,000, goes on when asked, and stays whole for the same 
   assert.deepEqual({ ...counted }, { count: 1234567, more: false }) // the same question: it stays whole
   show(await read(['small']))
   assert.equal(counted.count, 12)
-  assert.deepEqual(await useCount('m').read(['big'], 10080), { count: 1234567, more: false }) // a page past 10,000
+  assert.deepEqual(await useCount((...asked) => api.model(...asked), 'm').read(['big'], 10080), { count: 1234567, more: false }) // a page past 10,000
   assert.deepEqual(limits, [10001, 10001, undefined, undefined, 10001, undefined])
   limits.length = 0
   assert.equal(await after(['small'], 10, { records: [1, 2], more: false }), true) // the last page says it by itself

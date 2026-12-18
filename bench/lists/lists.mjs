@@ -1,5 +1,5 @@
 // How long the things take that a person does with a list of millions: the requests the screen sends
-// (client/src/components/ListView.vue), answered by a server that runs. bench/odoo/bench_lists.py is the same in Odoo.
+// (client/src/lists/ListView.vue), answered by a server that runs. bench/odoo/bench_lists.py is the same in Odoo.
 //
 //   node bench/lists/lists.mjs <http://127.0.0.1:port> [rounds]
 //

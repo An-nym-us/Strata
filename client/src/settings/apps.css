@@ -1,0 +1,163 @@
+/* The Apps screen. */
+
+/* ---- the Apps screen ---- */
+.apps-page .kinds {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
+.apps-page .cp {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.apps-page .cp .title {
+  flex: none;
+}
+
+/* Every screen that is not a phone gives the Apps control panel its three parts. */
+:root:not(.is-phone) .apps-page .cp {
+  grid-template-columns: auto minmax(160px, 460px) auto;
+  justify-content: space-between;
+}
+
+.apps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    border-color var(--dur-base),
+    box-shadow var(--dur-base);
+  animation: rise var(--dur-slow) var(--ease-out) calc(var(--i, 0) * 1ms) backwards;
+}
+
+.app-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--own);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+.app-card.done {
+  animation: app-done 900ms var(--ease-out);
+}
+
+@keyframes app-done {
+  30% {
+    border-color: #22a55b;
+    box-shadow: 0 0 0 4px rgba(34, 165, 91, 0.35);
+  }
+}
+
+.app-card header,
+.app-card footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-card header {
+  align-items: flex-start;
+}
+
+.app-card footer {
+  margin-top: auto;
+  min-height: 34px;
+}
+
+.app-card p {
+  margin: 0;
+}
+
+.app-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--own);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 600;
+  transition: filter var(--dur-base);
+}
+
+.app-card.refused .app-icon {
+  filter: grayscale(1);
+}
+
+.app-names {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-names h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.app-state {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.app-state.installed {
+  border-color: #22a55b;
+  color: inherit;
+}
+
+.app-state.refused {
+  border-color: var(--danger);
+  color: inherit;
+}
+
+.app-says {
+  overflow-wrap: anywhere;
+}
+
+.app-along {
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.app-working {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-ring {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--own);
+  border-radius: 50%;
+  animation: app-turn 800ms linear infinite;
+}
+
+@keyframes app-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A picture an app ships fills its place in the grid and on the card: it brings its own back and corners. */
+.app-picture {
+  background: none;
+  object-fit: cover;
+  user-select: none;
+}

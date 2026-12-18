@@ -1,0 +1,858 @@
+/* Calendars (a month, a week, a day, a year) and Gantt charts. */
+
+/* ---- calendars and Gantt charts ---- */
+.message.warning {
+  background: #92600a;
+}
+
+.time-page {
+  position: relative;
+}
+
+.time-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.time-bar button {
+  white-space: nowrap;
+}
+
+.time-title {
+  margin: 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.kind.word {
+  width: auto;
+  padding: 0 10px;
+}
+
+.kind:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.time-legend {
+  justify-content: flex-start;
+  margin-bottom: 6px;
+}
+
+.tint-mark {
+  background: var(--tint, var(--line-strong));
+}
+
+.tint-mark.tint-0 {
+  background: var(--ink-soft);
+}
+
+.time-sheet {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.time-enter-active,
+.time-leave-active {
+  transition:
+    opacity 130ms var(--ease-out),
+    transform 130ms var(--ease-out);
+}
+
+.time-enter-from {
+  opacity: 0;
+  transform: scale(0.985);
+}
+
+.time-leave-to {
+  opacity: 0;
+}
+
+/* A record on a calendar or in a Gantt chart: its colour along the edge, a tone of it behind. */
+.time-event {
+  --own: var(--tint, var(--accent));
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--own) 24%, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast, 120ms),
+    box-shadow var(--dur-fast, 120ms),
+    opacity var(--dur-fast, 120ms);
+  animation: fade-in 200ms var(--ease-out) backwards;
+}
+
+.time-event.begins {
+  border-left: 3px solid var(--own);
+  border-top-left-radius: 5px;
+  border-bottom-left-radius: 5px;
+}
+
+.time-event.ends {
+  border-top-right-radius: 5px;
+  border-bottom-right-radius: 5px;
+}
+
+.time-event:hover,
+.time-event.on {
+  z-index: 4;
+  background: color-mix(in srgb, var(--own) 38%, var(--paper));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.time-event.tint-0 {
+  --own: var(--ink-soft);
+}
+
+.time-event.light {
+  border-left: 0;
+  background: transparent;
+}
+
+.time-event.light::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--own);
+}
+
+.time-event.light:hover,
+.time-event.light.on {
+  background: color-mix(in srgb, var(--own) 20%, var(--paper));
+}
+
+.time-event.lifted {
+  opacity: 0.35;
+}
+
+.time-event .what {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+.time-event .when {
+  flex: none;
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.time-event .more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.stretch {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 100%;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.stretch.start {
+  right: auto;
+  left: 0;
+}
+
+.stretch.up,
+.stretch.down {
+  left: 0;
+  width: 100%;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.stretch.down {
+  top: auto;
+  bottom: 0;
+}
+
+/* How many records a day has, where there are too many to draw. */
+.cal-count {
+  position: absolute;
+  inset: 30px 4px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) calc(12% + var(--part, 0) * 50%), var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cal-count:hover {
+  outline: 2px solid var(--accent);
+}
+
+.cal-count.low {
+  inset: 3px;
+}
+
+/* ---- a month ---- */
+.cal-month {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cal-names {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.cal-names span {
+  padding: 6px 8px;
+}
+
+.cal-week {
+  position: relative;
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(7, 1fr);
+  min-height: 84px;
+}
+
+.cal-week + .cal-week {
+  border-top: 1px solid var(--line);
+}
+
+.cal-day {
+  position: relative;
+  min-width: 0;
+  transition: background-color var(--dur-fast, 120ms);
+}
+
+.cal-day + .cal-day,
+.cal-top + .cal-top,
+.cal-column + .cal-column {
+  border-left: 1px solid var(--line);
+}
+
+.cal-day.off {
+  background: color-mix(in srgb, var(--ground) 55%, transparent);
+}
+
+.cal-day.outside .cal-number {
+  opacity: 0.4;
+}
+
+.cal-day.target {
+  background: var(--accent-soft);
+}
+
+.cal-number {
+  margin: 3px;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cal-number:hover {
+  background: var(--accent-soft);
+}
+
+.cal-day.today .cal-number {
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  font-weight: 600;
+}
+
+.cal-more {
+  position: absolute;
+  bottom: 2px;
+  left: 4px;
+  z-index: 3;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cal-more:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+/* ---- a week and a day ---- */
+.cal-days {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.cal-heads,
+.cal-tops,
+.cal-hours {
+  display: grid;
+  grid-template-columns: 74px repeat(var(--days), minmax(0, 1fr));
+}
+
+.cal-heads,
+.cal-tops {
+  flex: none;
+  padding-right: 10px; /* the bar that scrolls the hours */
+  border-bottom: 1px solid var(--line);
+}
+
+.cal-head {
+  padding: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cal-head:hover {
+  background: var(--accent-soft);
+}
+
+.cal-head.today {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.cal-tops .cal-axis {
+  padding: 4px 6px;
+  font-size: 11px;
+}
+
+.cal-strip {
+  position: relative;
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-columns: repeat(var(--days), minmax(0, 1fr));
+}
+
+.cal-top {
+  position: relative;
+}
+
+.cal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: scroll;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.cal-hours {
+  position: relative;
+  transition: height 220ms var(--ease-out);
+}
+
+.cal-hours .cal-axis {
+  position: relative;
+}
+
+.cal-hours .cal-axis span {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-50%);
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.cal-hours .cal-axis span:first-child {
+  transform: none;
+}
+
+.cal-hours .cal-axis .minor {
+  opacity: 0.6;
+}
+
+.cal-column {
+  position: relative;
+  background-image: linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+  background-size: 100% var(--line-step, 48px);
+}
+
+.cal-column.today {
+  background-color: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.time-event.block {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  padding: 2px 6px;
+}
+
+.time-event.block .what {
+  max-width: 100%;
+  flex: none;
+}
+
+.time-event.moving {
+  z-index: 5;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  animation: none;
+}
+
+.cal-now {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  height: 2px;
+  background: var(--danger);
+  pointer-events: none;
+}
+
+.cal-now::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+/* ---- a year ---- */
+.cal-year {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  align-content: start;
+  gap: 18px;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+/* Twelve months in whole rows. */
+@media (min-width: 900px) {
+  .cal-year {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
+@media (min-width: 1240px) {
+  .cal-year {
+    grid-template-columns: repeat(6, 1fr);
+    gap: 26px 18px;
+  }
+}
+
+.cal-small {
+  animation: rise 260ms var(--ease-out) var(--i, 0ms) backwards;
+}
+
+.cal-small-name {
+  margin-bottom: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cal-small-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.cal-small-days button {
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cal-small-days .full {
+  background: color-mix(in srgb, var(--accent) calc(14% + var(--part) * 56%), var(--paper));
+}
+
+.cal-small-days .today {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  font-weight: 700;
+}
+
+.cal-small-name:hover,
+.cal-small-days button:hover {
+  outline: 2px solid var(--accent);
+}
+
+/* ---- the card of a pressed record ---- */
+.record-card {
+  position: fixed;
+  z-index: 45;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.28);
+}
+
+.record-card h3 {
+  margin: 0 0 2px;
+  font-size: 15px;
+}
+
+.record-card p {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.record-card dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 12px;
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+
+.record-card dt {
+  color: var(--ink-soft);
+}
+
+.record-card dd {
+  margin: 0;
+  min-width: 0;
+}
+
+/* ---- a Gantt chart ---- */
+.gantt-scroll {
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+
+.gantt {
+  display: grid;
+  grid-template-columns: 200px minmax(640px, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100%;
+}
+
+.gantt-corner,
+.gantt-heads {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+
+.gantt-corner {
+  left: 0;
+  z-index: 9;
+  display: flex;
+  align-items: flex-end;
+  padding: 6px 10px;
+  border-right: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.gantt-line {
+  display: flex;
+}
+
+.gantt-line button {
+  flex: none;
+  overflow: hidden;
+  height: 26px;
+  padding: 0 2px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.gantt-line.cells button {
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.gantt-line button:hover {
+  background: var(--accent-soft);
+}
+
+.gantt-line .today {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.gantt-names {
+  position: sticky;
+  left: 0;
+  z-index: 7;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+}
+
+.gantt-name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 500;
+}
+
+/* The name of a tall row stays in sight while its bars scroll by. */
+.gantt-name span {
+  position: sticky;
+  top: 58px;
+  padding: 14px 0;
+}
+
+.gantt-name span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gantt-name.target,
+.gantt-row.target {
+  background: var(--accent-soft);
+}
+
+.gantt-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.gantt-grid {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  pointer-events: none;
+}
+
+.gantt-grid i {
+  flex: none;
+  border-left: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+
+.gantt-grid .off {
+  background: color-mix(in srgb, var(--ground) 60%, transparent);
+}
+
+.gantt-row {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+}
+
+.gantt-bar {
+  overflow: visible;
+  padding: 0;
+  transition:
+    left 220ms var(--ease-out),
+    width 220ms var(--ease-out),
+    top 220ms var(--ease-out),
+    background-color 120ms,
+    opacity 120ms;
+}
+
+.gantt-text {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 7px;
+  line-height: 1.25;
+}
+
+.gantt-text .more {
+  height: 16px;
+}
+
+.gantt-text .face {
+  width: 15px;
+  height: 15px;
+  font-size: 7px;
+}
+
+.gantt-done {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--own) 34%, transparent);
+}
+
+.gantt-dot {
+  position: absolute;
+  top: 50%;
+  right: -13px;
+  width: 11px;
+  height: 11px;
+  margin-top: -6px;
+  border: 2px solid var(--own);
+  border-radius: 50%;
+  background: var(--paper);
+  opacity: 0;
+  cursor: crosshair;
+  touch-action: none;
+  transition: opacity 120ms;
+}
+
+.gantt-dot.start {
+  right: auto;
+  left: -15px;
+}
+
+/* Between the bar and its dot the pointer is still on the bar. */
+.gantt-dot::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+
+.gantt-bar:hover .gantt-dot,
+.gantt-bar:focus-visible .gantt-dot {
+  opacity: 1;
+}
+
+.gantt-arrows {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.gantt-arrow path,
+.gantt-line-new {
+  fill: none;
+  stroke: var(--ink-soft);
+  stroke-width: 1.5;
+}
+
+.gantt-arrow .reach {
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.gantt-arrow:hover path:not(.reach) {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+
+.gantt-arrow.broken path:not(.reach) {
+  stroke: var(--danger);
+}
+
+.gantt-line-new {
+  stroke: var(--accent);
+  stroke-dasharray: 5 4;
+}
+
+.gantt-now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 2px;
+  background: var(--danger);
+  pointer-events: none;
+}
+
+.gantt-ghost {
+  position: absolute;
+  z-index: 6;
+  border: 2px solid var(--tint, var(--accent));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tint, var(--accent)) 30%, transparent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+  pointer-events: none;
+}
+
+.gantt-says {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cal-count.cell {
+  inset: 4px auto;
+  height: calc(100% - 8px);
+  padding: 0;
+  font-size: 11px;
+}
+
+/* The wheel sideways goes on in time here, not back in the browser's pages. */
+.no-swipe {
+  overscroll-behavior-x: none;
+}

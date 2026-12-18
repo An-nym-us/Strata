@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_mail_server_form" model="ir.ui.view">
+        <field name="name">ir.mail_server.form</field>
+        <field name="model">ir.mail_server</field>
+        <field name="arch" type="xml">
+            <form string="Mail Server">
+                <header>
+                    <button name="action_sign_in" string="Sign in" type="object" class="oe_highlight" invisible="not provider_id"/>
+                    <button name="test_smtp_connection" string="Try it" type="object"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group name="where" string="Server">
+                            <field name="name" placeholder="Our mail server"/>
+                            <field name="smtp_host" placeholder="smtp.example.com"/>
+                            <field name="smtp_encryption"/>
+                            <field name="smtp_port"/>
+                        </group>
+                        <group name="login" string="Login">
+                            <field name="provider_id"/>
+                            <field name="signed_in" invisible="not provider_id"/>
+                            <field name="smtp_user" placeholder="mail@example.com"/>
+                            <field name="has_password" invisible="1"/>
+                            <field name="smtp_pass" invisible="provider_id" widget="password" options="{'kept': 'has_password'}"/>
+                        </group>
+                        <group name="use" string="Use">
+                            <field name="from_filter" placeholder="example.com"/>
+                            <field name="for_people"/>
+                            <field name="sequence"/>
+                            <field name="active"/>
+                        </group>
+                        <group name="trust" string="Own certificate">
+                            <field name="smtp_certificate"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_mail_server_list" model="ir.ui.view">
+        <field name="name">ir.mail_server.list</field>
+        <field name="model">ir.mail_server</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="sequence"/>
+                <field name="name"/>
+                <field name="smtp_host"/>
+                <field name="smtp_user"/>
+                <field name="from_filter"/>
+                <field name="for_people"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- What each email said is not shown here: that stands on its record, for whoever may open it. -->
+    <record id="view_mail_mail_form" model="ir.ui.view">
+        <field name="name">mail.mail.form</field>
+        <field name="model">mail.mail</field>
+        <field name="arch" type="xml">
+            <form string="Email" create="0" edit="0">
+                <header>
+                    <button name="retry" string="Try again" type="object" invisible="state != 'exception'"/>
+                    <field name="state" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group name="who">
+                            <field name="from_name"/>
+                            <field name="email_from"/>
+                            <field name="to_name"/>
+                            <field name="email_to"/>
+                            <field name="reply_to"/>
+                        </group>
+                        <group name="when">
+                            <field name="kind"/>
+                            <field name="send_at"/>
+                            <field name="tries"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="failure_reason"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_mail_mail_list" model="ir.ui.view">
+        <field name="name">mail.mail.list</field>
+        <field name="model">mail.mail</field>
+        <field name="arch" type="xml">
+            <list create="0">
+                <field name="send_at"/>
+                <field name="email_from"/>
+                <field name="email_to"/>
+                <field name="kind"/>
+                <field name="state" decoration-danger="state == 'exception'" decoration-success="state == 'sent'" widget="badge"/>
+                <field name="failure_reason"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mail_mail_search" model="ir.ui.view">
+        <field name="name">mail.mail.search</field>
+        <field name="model">mail.mail</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="email_to"/>
+                <field name="email_from"/>
+                <filter name="waiting" string="Waiting" domain="[('state', '=', 'outgoing')]"/>
+                <filter name="failed" string="Not sent" domain="[('state', '=', 'exception')]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_mail_provider_form" model="ir.ui.view">
+        <field name="name">mail.provider.form</field>
+        <field name="model">mail.provider</field>
+        <field name="arch" type="xml">
+            <form string="Mail Provider">
+                <sheet>
+                    <group>
+                        <group name="strata" string="Strata there">
+                            <field name="name"/>
+                            <field name="redirect"/>
+                            <field name="client_id"/>
+                            <field name="has_secret" invisible="1"/>
+                            <field name="client_secret" widget="password" options="{'kept': 'has_secret'}"/>
+                        </group>
+                        <group name="servers" string="Its servers">
+                            <field name="smtp_host"/>
+                            <field name="smtp_encryption"/>
+                            <field name="imap_host"/>
+                        </group>
+                        <group name="how" string="How to register">
+                            <field name="steps" nolabel="1" invisible="not steps"/>
+                        </group>
+                        <group name="addresses" string="Addresses">
+                            <field name="authorize_url"/>
+                            <field name="token_url"/>
+                            <field name="scopes"/>
+                            <field name="extra"/>
+                            <field name="certificate"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_mail_provider_list" model="ir.ui.view">
+        <field name="name">mail.provider.list</field>
+        <field name="model">mail.provider</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="client_id"/>
+                <field name="has_secret"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_mail_provider" model="ir.actions.act_window">
+        <field name="name">Mail Providers</field>
+        <field name="res_model">mail.provider</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_mail_server" model="ir.actions.act_window">
+        <field name="name">Mail Servers</field>
+        <field name="res_model">ir.mail_server</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_mail_mail" model="ir.actions.act_window">
+        <field name="name">Emails</field>
+        <field name="res_model">mail.mail</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="res_users_settings_view_form" model="ir.ui.view">
+        <field name="name">res.users.settings.form.mail</field>
+        <field name="model">res.users.settings</field>
+        <field name="inherit_id" ref="base.res_users_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//app[@name='preferences']" position="inside">
+                <block title="Messages" name="messages">
+                    <setting id="notification_type">
+                        <field name="notification_type"/>
+                    </setting>
+                    <setting id="signature">
+                        <field name="signature"/>
+                    </setting>
+                    <setting id="own_mailbox" string="Own mailbox" help="Messages to customers go out from your own address instead of the company's.">
+                        <widget name="own_mailbox"/>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

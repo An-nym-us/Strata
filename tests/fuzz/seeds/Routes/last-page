@@ -1,0 +1,4 @@
+POST /api/models/res.partner/search
+Content-Type: application/json
+
+{"last": true, "limit": 2, "order": "name desc"}

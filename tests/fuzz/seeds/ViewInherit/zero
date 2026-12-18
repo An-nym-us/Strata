@@ -1,0 +1,7 @@
+<xpath expr="//field[@name='name']" position="replace"><div class="w">$0</div></xpath>
+====
+<xpath expr="//div[@class='w']/field[@name='name']" position="attributes"><attribute name="class">wide</attribute></xpath>
+====
+<xpath expr="//field[@name='code']" position="replace"><div class="w"><span>$0</span><span>$0</span></div></xpath>
+====
+<xpath expr="//form" position="replace"><form class="all">$0</form></xpath>

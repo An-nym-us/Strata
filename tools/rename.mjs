@@ -1,9 +1,9 @@
-// Gives names in the C++ clearer ones: the renames tools/renamed.txt lists and the last commit has not.
+// Gives names in the C++ clearer ones: the renames tools/lists/renamed.txt lists and the last commit has not.
 //
 //   node tools/rename.mjs          changes the files
 //   node tools/rename.mjs --try    only says how often each would be changed, and which cannot be
 //
-// Write "old new" into tools/renamed.txt first, one to a line, with a pattern for the files after it when the old
+// Write "old new" into tools/lists/renamed.txt first, one to a line, with a pattern for the files after it when the old
 // name means something else in others. A new name is one its files have not yet, so that two things never become one. Texts and comments are left alone. Build and run the tests afterwards.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'

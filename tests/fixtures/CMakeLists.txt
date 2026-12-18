@@ -13,12 +13,27 @@ strata_fixture(badabi BadAbi.cpp)
 strata_fixture(badsig BadSig.cpp)
 target_compile_definitions(fx_badsig PRIVATE STRATA_APP_NAME="badsig" STRATA_APP_VERSION="1.0"
   STRATA_APP_DEPENDS="contacts" STRATA_APP_SUMMARY="")
-# Built for the interface before this one: a stale library.
+# Built for the interface before the oldest one still taken: a stale library.
 strata_fixture(oldabi BadAbi.cpp)
-file(STRINGS "${CMAKE_SOURCE_DIR}/include/Strata/Abi.h" abi_line REGEX "#define STRATA_ABI_VERSION")
+file(STRINGS "${CMAKE_SOURCE_DIR}/include/Strata/Abi.h" abi_line REGEX "#define STRATA_ABI_OLDEST")
 string(REGEX MATCH "[0-9]+" abi "${abi_line}")
 math(EXPR older_abi "${abi} - 1")
 target_compile_definitions(fx_oldabi PRIVATE FIXTURE_ABI=${older_abi} FIXTURE_NAME="oldabi")
+# An app for each interface that is still taken, built with the headers of that day and no others
+# (tests/released/<number>, made by node tools/interface.mjs --release).
+file(GLOB released CONFIGURE_DEPENDS RELATIVE "${CMAKE_SOURCE_DIR}/tests/released" "${CMAKE_SOURCE_DIR}/tests/released/*")
+foreach(number ${released})
+  set(headers "${CMAKE_CURRENT_BINARY_DIR}/released-${number}")
+  file(ARCHIVE_EXTRACT INPUT "${CMAKE_SOURCE_DIR}/tests/released/${number}/headers.tar.gz" DESTINATION "${headers}")
+  add_library(fx_released-${number} SHARED "${CMAKE_SOURCE_DIR}/tests/released/${number}/App.cpp")
+  target_include_directories(fx_released-${number} SYSTEM PRIVATE "${headers}")
+  set_target_properties(fx_released-${number} PROPERTIES OUTPUT_NAME "released-${number}" PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY "${out}" LIBRARY_OUTPUT_DIRECTORY "${out}")
+  strata_target_flags(fx_released-${number})
+  target_compile_definitions(fx_released-${number} PRIVATE STRATA_APP_NAME="kept" STRATA_APP_VERSION="1.0"
+    STRATA_APP_DEPENDS="" STRATA_APP_SUMMARY="An app of an earlier interface")
+  set_property(GLOBAL APPEND PROPERTY STRATA_FIXTURE_TARGETS fx_released-${number})
+endforeach()
 # Built against contacts 0.9 (another major version), against contacts 1.0 with other
 # headers, and needing a contacts newer than the one there is.
 foreach(fixture "stalemajor|contacts @0.9:00000000000000aa" "staleheaders|contacts @1.0:00000000000000bb" "needsnewer|contacts 1.5")

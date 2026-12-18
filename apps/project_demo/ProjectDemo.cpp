@@ -121,13 +121,19 @@ struct FDemoProject : TExtend<FDemoProject, FProject>
 		}
 	}
 
-	// Adds this many made-up tasks to each of these projects, ten thousand at a time.
+	// Adds this many made-up tasks to each of these projects, ten thousand at a time. Only a settings administrator may:
+	// millions of tasks keep the database busy for everyone (S26).
 	STRATA_METHOD("fill_tasks", FillTasks)
 	void FillTasks_Implementation(int64_t Count)
 	{
-		if (Count < 0 || Count > 10000000)
+		if (!Env().IsSudo() && !Env().HasGroup("base.group_system"))
 		{
-			throw FError("between 0 and 10,000,000 tasks");
+			throw FAccessError("Only settings administrators fill projects with made-up tasks.");
+		}
+		CheckAccess(EPerm::Write);
+		if (Count < 0 || Count * std::max<int64_t>(Num(), 1) > 10000000)
+		{
+			throw FError("between 0 and 10,000,000 tasks, for all the projects together");
 		}
 		for (uint32_t Index = 0; Index < Num(); ++Index)
 		{

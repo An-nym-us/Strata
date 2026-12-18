@@ -1,0 +1,4 @@
+GET /api/session HTTP/1.1
+Host: 127.0.0.1:8700
+Cookie: session_id=x
+

@@ -8,16 +8,25 @@
         <field name="arch" type="xml">
             <form string="Contact">
                 <sheet>
+                    <field name="image_1920" class="oe_avatar"/>
                     <group>
                         <group name="main">
                             <field name="name" placeholder="e.g. Ada Lovelace" required="type == 'contact'"/>
                             <field name="kind"/>
                             <field name="parent_id"/>
                             <field name="type"/>
+                            <field name="street" string="Address" placeholder="Street and number"/>
+                            <field name="street2" nolabel="1" placeholder="Floor, building"/>
+                            <field name="zip"/>
+                            <field name="city"/>
+                            <field name="state_id" domain="[('country_id', '=', country_id)]"/>
+                            <field name="country_id"/>
                         </group>
                         <group name="contact">
                             <field name="email" placeholder="name@example.com"/>
                             <field name="phone"/>
+                            <field name="vat"/>
+                            <field name="lang" widget="language"/>
                             <field name="tag_ids" widget="many2many_tags"/>
                             <field name="company_ids" widget="many2many_tags" placeholder="Every company" groups="base.group_multi_company"/>
                         </group>
@@ -28,11 +37,32 @@
         </field>
     </record>
 
+    <record id="view_partner_kanban" model="ir.ui.view">
+        <field name="name">res.partner.kanban</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <kanban>
+                <card>
+                    <div class="card-person">
+                        <field name="image_1920" widget="avatar"/>
+                        <div>
+                            <field name="name" class="card-name"/>
+                            <field name="email" class="muted"/>
+                            <field name="phone" class="muted"/>
+                        </div>
+                    </div>
+                    <field name="tag_ids" widget="many2many_tags"/>
+                </card>
+            </kanban>
+        </field>
+    </record>
+
     <record id="view_partner_list" model="ir.ui.view">
         <field name="name">res.partner.list</field>
         <field name="model">res.partner</field>
         <field name="arch" type="xml">
             <list>
+                <field name="image_1920" widget="avatar" nolabel="1"/>
                 <field name="name"/>
                 <field name="email"/>
                 <field name="phone"/>
@@ -69,7 +99,7 @@
     <record id="action_partners" model="ir.actions.act_window">
         <field name="name">Contacts</field>
         <field name="res_model">res.partner</field>
-        <field name="view_mode">list,activity,form</field>
+        <field name="view_mode">kanban,list,activity,form</field>
         <field name="help" type="html"><p>No contacts yet. Create the first one.</p></field>
     </record>
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 
-import { LONGEST, phoneAddress, qrCode, qrPath } from '../src/qr.js'
+import { LONGEST, phoneAddress, qrCode, qrPath } from '../src/people/qr.js'
 
 const SECRET = 'J3E3WYYFFNRMTJLCWZTD35QYBANFDMQ6'
 const print = (text) => createHash('sha256').update(qrCode(text).map((row) => row.map((dark) => (dark ? '1' : '0')).join('')).join('\n')).digest('hex').slice(0, 16)

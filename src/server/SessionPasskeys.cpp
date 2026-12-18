@@ -1,0 +1,112 @@
+// Passkeys, logging in with one among it: /api/session/passkeys. Bytes go over the wire in base64 as URLs take it, as
+// browsers write them.
+#include "basics/Crypto.h"
+#include "login/Passkeys.h"
+#include "server/SessionParts.h"
+
+#include <Strata/Sdk.h>
+
+namespace Strata::Server::Session
+{
+
+	namespace
+	{
+
+		std::string BytesOf(const FAsked& Asked, const char* Name)
+		{
+			constexpr size_t LongestAnswer = size_t(8) * 1024;
+			std::string Out;
+			return Core::Crypto::FromBase64(TextOf(Asked.Given, Name, LongestAnswer), Core::Crypto::EBase64::Url, Out) ? Out : std::string();
+		}
+		std::string InUrl(const std::string& Bytes)
+		{
+			return Core::Crypto::ToBase64(Bytes, Core::Crypto::EBase64::Url);
+		}
+		Auth::Passkeys::FAnswer AnswerOf(const FAsked& Asked)
+		{
+			return {BytesOf(Asked, "id"), BytesOf(Asked, "client_data"), BytesOf(Asked, "authenticator_data"), BytesOf(Asked, "signature")};
+		}
+		Auth::Passkeys::FSite SiteOf(const FAsked& Asked)
+		{
+			return {Asked.Headers.Of("host-name"), Asked.Headers.Of("page-address")};
+		}
+
+		FReply AskPasskey(const FAsked& Asked)
+		{
+			return Answer({{"challenge", InUrl(Auth::Passkeys::AskToLogIn())}, {"host", SiteOf(Asked).Name}});
+		}
+
+		FReply LogInByPasskey(const FAsked& Asked)
+		{
+			const Auth::FLogin Made = Auth::Passkeys::Login(AnswerOf(Asked), SiteOf(Asked), Asked.Headers.DeviceToken());
+			if (Made.Result == Auth::EResult::Refused)
+			{
+				return Refuse(403, "a password was given to you: log in with it and choose your own, then passkeys work again", "password_first");
+			}
+			return Made.Result == Auth::EResult::Ok ? LetIn(Made, Asked) : Refuse(401, "that passkey is not known here", "wrong_passkey");
+		}
+
+		FReply PasskeysOf(st_id Uid)
+		{
+			FJson Out = FJson::array();
+			for (const Auth::Passkeys::FPasskey& One : Auth::Passkeys::Of(Uid))
+			{
+				Out.push_back({{"id", One.Id}, {"name", One.Name}, {"host", One.Host}, {"made", FDatetimeValue{One.Made}.ToString()}, {"last_used", MomentJson(One.Used)}});
+			}
+			return Answer(Out);
+		}
+
+		FReply OwnPasskeys(const FAsked& Asked)
+		{
+			return PasskeysOf(Asked.Who.Uid);
+		}
+
+		// What the browser makes a passkey with. `user`: how the device tells its passkeys apart, which says nothing of the person.
+		FReply BeginPasskey(const FAsked& Asked)
+		{
+			const Auth::Passkeys::FOffer Made = Auth::Passkeys::Offer(Asked.By(), TextOf(Asked.Given, "password"));
+			const std::optional<FReply> Refused = RefusedFor(Made.Result);
+			return Refused ? *Refused : Answer({{"challenge", InUrl(Made.Question)}, {"host", SiteOf(Asked).Name}, {"user", InUrl(Core::Crypto::RandomBytes(16))}, {"known", Made.Known}});
+		}
+
+		FReply KeepPasskey(const FAsked& Asked)
+		{
+			const std::string Name = TextOf(Asked.Given, "name");
+			if (Name.empty())
+			{
+				return Refuse(422, "give the passkey a name: {\"name\": ...}");
+			}
+			const std::string Why = Auth::Passkeys::Keep(Asked.Who.Uid, Asked.Token(), AnswerOf(Asked), BytesOf(Asked, "public_key"), Name, SiteOf(Asked));
+			return Why.empty() ? PasskeysOf(Asked.Who.Uid) : Refuse(422, Why);
+		}
+
+		FReply RemovePasskey(const FAsked& Asked)
+		{
+			const std::optional<st_id> Which = IdOf(Asked.Given);
+			if (!Which)
+			{
+				return Refuse(422, "say which passkey: {\"id\": <number>}");
+			}
+			const Auth::EResult Result = Auth::Passkeys::Remove(Asked.By(Asked.bManages), TextOf(Asked.Given, "password"), *Which);
+			if (Result == Auth::EResult::Refused)
+			{
+				return Refuse(404, "there is no such passkey of yours");
+			}
+			const std::optional<FReply> Refused = RefusedFor(Result);
+			return Refused ? *Refused : Answer(FJson::object());
+		}
+
+	} // namespace
+
+	void AddPasskeyRoutes(FRoutes& Routes)
+	{
+		Routes["passkeys"] = {OwnPasskeys, KeepPasskey};
+		Routes["passkeys/question"] = {nullptr, AskPasskey, FRoute::Anyone};
+		Routes["passkeys/login"] = {nullptr, LogInByPasskey, FRoute::Anyone};
+		Routes["passkeys/begin"] = {nullptr, BeginPasskey};
+		Routes["passkeys/remove"] = {nullptr, RemovePasskey};
+		Routes["passkeys/of"] = {nullptr, [](const FAsked& Asked)
+		{ return OfAnother(Asked, PasskeysOf); }};
+	}
+
+} // namespace Strata::Server::Session

@@ -3,12 +3,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { and, or, single, textSearch } from '../src/domain.js'
-import { formatValue, sameValue, toServer } from '../src/format.js'
-import { broughtBy, levelOf, roleLines, withLevel, withRole } from '../src/roles.js'
-import { evaluate, holds } from '../src/pyexpr.js'
-import { fieldNames, listColumns, offered, searchParts } from '../src/views.js'
-import { findAll, parseXml } from '../src/xml.js'
+import { and, or, single, textSearch } from '../src/shared/domain.js'
+import { formatValue, sameValue, toServer } from '../src/shared/format.js'
+import { broughtBy, levelOf, roleLines, withLevel, withRole } from '../src/people/roles.js'
+import { evaluate, holds } from '../src/views/pyexpr.js'
+import { fieldNames, listColumns, offered, searchParts } from '../src/views/views.js'
+import { findAll, parseXml } from '../src/views/xml.js'
 
 test('a view is read into a tree', () => {
   const form = parseXml(
@@ -136,7 +136,7 @@ test('what a list and a search panel take from their views', () => {
 })
 
 test('motion: a deeper screen comes from the right, a shallower one from the left', async () => {
-  const { depthOf, slideOf } = await import('../src/motion.js')
+  const { depthOf, slideOf } = await import('../src/shared/motion.js')
   const home = { name: 'home', params: {} }
   const list = { name: 'action', params: { action: '3' } }
   const record = { name: 'action', params: { action: '3', trail: ['7'] } }
@@ -154,7 +154,7 @@ test('motion: a deeper screen comes from the right, a shallower one from the lef
 })
 
 test('motion: items start a little apart, and a long list does not keep anyone waiting', async () => {
-  const { staggerOf } = await import('../src/motion.js')
+  const { staggerOf } = await import('../src/shared/motion.js')
   assert.deepEqual([staggerOf(0), staggerOf(1), staggerOf(2)], [0, 28, 56])
   assert.equal(staggerOf(500), staggerOf(12))
   assert.ok(staggerOf(500) <= 400)
@@ -162,7 +162,7 @@ test('motion: items start a little apart, and a long list does not keep anyone w
 })
 
 test('motion: a count starts at the old number, ends exactly at the new one and never shows more decimals than the field', async () => {
-  const { countAt } = await import('../src/motion.js')
+  const { countAt } = await import('../src/shared/motion.js')
   assert.equal(countAt(10, 250, 0), 10)
   assert.equal(countAt(10, 250, 1), 250)
   assert.equal(countAt(10, 250, 7), 250)
@@ -179,7 +179,7 @@ test('motion: a count starts at the old number, ends exactly at the new one and 
 })
 
 test('motion: a place counts on from the number last drawn there, and only the latest places are kept', async () => {
-  const { recall, remember } = await import('../src/motion.js')
+  const { recall, remember } = await import('../src/shared/motion.js')
   assert.equal(recall('sale.order/5/total_amount'), 0)
   remember('sale.order/5/total_amount', 1074)
   assert.equal(recall('sale.order/5/total_amount'), 1074)
@@ -269,14 +269,14 @@ test('a document field is the same when it says the same', () => {
 })
 
 test('motion: the account page is one step in from the home screen', async () => {
-  const { slideOf } = await import('../src/motion.js')
+  const { slideOf } = await import('../src/shared/motion.js')
   assert.equal(slideOf({ name: 'home', params: {} }, { name: 'account', params: {} }), 'forward')
   assert.equal(slideOf({ name: 'account', params: {} }, { name: 'home', params: {} }), 'back')
   assert.equal(slideOf({ name: 'account', params: {} }, { name: 'action', params: { action: '3' } }), 'same')
 })
 
 test('companies: ticking, working in one alone, and what the bar shows', async () => {
-  const { alone, shownOf, ticked } = await import('../src/companies.js')
+  const { alone, shownOf, ticked } = await import('../src/app/companies.js')
   assert.deepEqual(ticked([1], 3, true), [1, 3]) // the current one stays current
   assert.deepEqual(ticked([1, 3], 3, true), [1, 3])
   assert.deepEqual(ticked([1, 3], 1, false), [3]) // the next one becomes current
@@ -290,7 +290,7 @@ test('companies: ticking, working in one alone, and what the bar shows', async (
 })
 
 test('companies: branches stand under their parent and are ticked with it', async () => {
-  const { alone, ticked, treeOf } = await import('../src/companies.js')
+  const { alone, ticked, treeOf } = await import('../src/app/companies.js')
   const own = [
     { id: 5, name: 'Dock', parent_id: 3 },
     { id: 2, name: 'Beta', parent_id: null },
@@ -311,7 +311,7 @@ test('companies: branches stand under their parent and are ticked with it', asyn
 })
 
 test('trail: the address holds the screens a person came through', async () => {
-  const { cutTo, depthOfTrail, routeOf, shownOf, trailOf, withLink, withRecord } = await import('../src/trail.js')
+  const { cutTo, depthOfTrail, routeOf, shownOf, trailOf, withLink, withRecord } = await import('../src/shared/trail.js')
   const at = (...trail) => ({ name: 'action', params: { action: '6', trail } })
   assert.equal(trailOf({ name: 'home', params: {} }), null)
   assert.equal(trailOf(undefined), null)
@@ -350,23 +350,32 @@ test('trail: the address holds the screens a person came through', async () => {
 })
 
 test('trail: what a list shows is kept in the address beside the menu', async () => {
-  const { listQuery, listState, sameQuery } = await import('../src/trail.js')
-  const nothing = { text: '', filters: [], group: '', order: '', kind: '', chart: '', table: '', at: '', scale: '', tint: '', rows: '', within: '', withinName: '', offset: 0 }
+  const { listQuery, listState, sameAddress, sameQuery } = await import('../src/shared/trail.js')
+  const nothing = { text: '', filters: [], group: '', order: '', kind: '', chart: '', table: '', at: '', scale: '', tint: '', rows: '', within: '', withinName: '', custom: '', offset: 0, top: 0, end: false }
   assert.deepEqual(listState({}), nothing)
   assert.deepEqual(listState(undefined), nothing)
-  const shown = { text: 'ada', filters: ['people', 'mine'], group: 'kind', order: 'name desc', kind: 'kanban', chart: 'pie,amount,who,,,', table: 'amount,who,', at: '', scale: '', tint: '', rows: '', within: '[["who","=",5]]', withinName: 'Ada', offset: 160 }
-  const query = listQuery({ m: '9', q: 'old', p: '80' }, shown)
-  assert.deepEqual(query, { m: '9', q: 'ada', f: 'people,mine', g: 'kind', o: 'name desc', v: 'kanban', p: '160', c: 'pie,amount,who,,,', r: 'amount,who,', d: '[["who","=",5]]', dn: 'Ada' })
+  const shown = { text: 'ada', filters: ['people', 'mine'], group: 'kind', order: 'name desc', kind: 'kanban', chart: 'pie,amount,who,,,', table: 'amount,who,', at: '', scale: '', tint: '', rows: '', within: '[["who","=",5]]', withinName: 'Ada', custom: '[{"domain":[["who","!=",false]],"words":"Who is set"}]', offset: 160, top: 4012, end: false }
+  const query = listQuery({ m: '9', q: 'old', p: '80', a: '7' }, shown)
+  assert.deepEqual(query, { m: '9', q: 'ada', f: 'people,mine', g: 'kind', o: 'name desc', v: 'kanban', p: '160', a: '4012', c: 'pie,amount,who,,,', r: 'amount,who,', d: '[["who","=",5]]', dn: 'Ada', u: '[{"domain":[["who","!=",false]],"words":"Who is set"}]' })
   assert.deepEqual(listState(query), shown)
   assert.deepEqual(listQuery(query, nothing), { m: '9' }) // nothing empty is written
   // A page that is no page (typed by hand) is the first page; a part given twice is not read.
   assert.equal(listState({ p: '-80' }).offset, 0)
   assert.equal(listState({ p: 'x' }).offset, 0)
   assert.equal(listState({ p: '1.5' }).offset, 0)
+  assert.equal(listState({ a: '-3' }).top, 0)
+  assert.equal(listQuery({}, { ...nothing, top: 9 }).a, undefined) // a record on top only says something deep in the list
+  assert.equal(listQuery({}, { ...nothing, offset: 160, end: true }).e, '1') // the end is kept for a page that has one
+  assert.equal(listQuery({}, { ...nothing, offset: 0, end: true }).e, undefined) // the end of a short list is its start
+  assert.equal(listState({ p: '160', e: '1' }).end, true)
+  assert.equal(listState({ e: 'yes' }).end, false)
   assert.deepEqual(listState({ q: ['a', 'b'] }), nothing)
 
   assert.ok(sameQuery({ m: '9', q: 'ada' }, { q: 'ada', m: 9 }))
   assert.ok(sameQuery({}, undefined))
   assert.ok(!sameQuery({ m: '9' }, { m: '9', q: 'ada' }))
+  assert.ok(sameAddress('/a/3?q=gr%C3%BCn', '/a/3?q=grün'))
+  assert.ok(!sameAddress('/a/4', '/a/3'))
+  assert.ok(sameAddress('/a/3?q=%', '/a/3?q=%') && !sameAddress('/a/3?q=%', '/a/4')) // typed wrong: compared, not stopped at
   assert.ok(!sameQuery({ m: '9', q: 'ada' }, { m: '9', q: 'bob' }))
 })

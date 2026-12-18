@@ -2,7 +2,8 @@
 // file, and so the model ("res.partner.tag.csv"); otherwise it is fuzz.thing's. Undone afterwards.
 #include "Fuzz.h"
 
-#include <Core.h>
+#include <mounting/Apps.h>
+#include <records/Environment.h>
 
 STRATA_FUZZ_TARGET(DataCsv)
 {

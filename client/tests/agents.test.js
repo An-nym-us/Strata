@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 globalThis.localStorage = { getItem: () => null, setItem: () => {} }
-const { deedWords, lastChange, tick, ticked, tickLines, tickWords } = await import('../src/agents.js')
+const { deedWords, lastChange, tick, ticked, tickLines, tickWords } = await import('../src/agents/agents.js')
 
 test('agents: what may be changed is looked at, and what is not looked at is neither changed nor deleted', () => {
   const [base, sale] = tickLines([{ app: 'base', holds: ['Contact'] }, { app: 'sale', holds: [] }], [{ app: 'sale', look: true, change: true, delete: false }])

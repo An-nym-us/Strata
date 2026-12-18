@@ -1,0 +1,343 @@
+// Work on many records at once: made together, or gone through a batch at a time. And what lends the transaction it is done in
+// to an environment of its own: those batches, questions about another user's access, an app's data when it goes.
+#include "access/Access.h"
+#include "records/Database.h"
+#include "records/EnvParts.h"
+
+#include <algorithm>
+
+namespace Strata::Core
+{
+
+	namespace
+	{
+
+		// Lends an environment's transaction to another one for as long as this lives.
+		class FLoan
+		{
+		public:
+			// The borrower works for the same user, checked the same way; or for `Uid`, whose own access applies.
+			FLoan(FEnv* From, FEnv* To, st_id Uid = 0)
+				: Owner(From), Borrower(To), WrittenBefore(To->Access.TimesWritten())
+			{
+				Owner->Transaction.LendTo(Borrower->Transaction);
+				Borrower->Access.StartFrom(Owner->Access, !Uid);
+				if (Uid)
+				{
+					Borrower->SetWho(FPrincipal{Uid, false});
+				}
+				else
+				{
+					Borrower->Context = Owner->Context;
+					Borrower->SetWho(Owner->Who);
+					Borrower->bAsSystem = Owner->bAsSystem;
+					Borrower->bDraft = Owner->bDraft;
+				}
+			}
+			FLoan(const FLoan&) = delete;
+			FLoan& operator=(const FLoan&) = delete;
+			~FLoan()
+			{
+				Borrower->ForgetWork(); // untested: the one who borrowed goes next, and what waits there with it
+				Borrower->Changes.ForgetMade();
+				Owner->Transaction.TakeBack(Borrower->Transaction);
+				Owner->AfterCommit.TakeOver(Borrower->AfterCommit);
+				if (Borrower->Access.TimesWritten() != WrittenBefore)
+				{ // a batch changed an access table: the transaction is the owner's to commit, and what the owner held of it is older
+					Owner->Access.NoteWritten();
+				}
+			}
+
+		private:
+			FEnv* Owner;
+			FEnv* Borrower;
+			uint64_t WrittenBefore; // how often the borrower had changed access tables or settings when the loan began
+		};
+
+		// The batches of records a search finds, by id. Each is worked on in an environment of its own, so that no more than one of
+		// them is in memory.
+		class FBatches
+		{
+		public:
+			using FWork = int(STRATA_CALL*)(st_env*, st_rs, void*);
+
+			FBatches(FEnv* InEnv, FModelClass* InModel, const st_domain& InDomain, uint32_t InSize)
+				: Env(InEnv), Model(InModel), Domain(InDomain), Size(InSize)
+			{
+			}
+
+			// False when there is none after it.
+			bool WorkOnNext(FWork Work, void* User)
+			{
+				FEnv Child(Env->OwningDatabase, Env->ModelRegistry);
+				const FLoan Loan(Env, &Child);
+				const st_rs Records = FindNext(&Child);
+				if (!Records.n)
+				{
+					return false;
+				}
+				if (!Work(Child.Raw(), Records, User))
+				{
+					Child.Rethrow();
+				}
+				Flush(&Child);
+				NoteWhatWasRead(Child.Cache(Model), Records.rows[0]);
+				return Records.n == Size;
+			}
+
+		private:
+			st_rs FindNext(FEnv* Child)
+			{
+				std::vector<FStoreTerm> Terms = SearchTerms(Child, Model, Domain);
+				const uint64_t AskedIn = Child->Access.Epoch(); // as in BaseSearch
+				FStoreTerm After;
+				After.Column = "id";
+				After.OperatorCode = ST_GT;
+				After.Value = FVal::OfInt(Last);
+				Terms.push_back(std::move(After));
+				FStorePage Page;
+				Page.Order = {{"id", false, {}}};
+				Page.Limit = Size;
+				std::vector<st_id> Ids;
+				std::vector<std::vector<FVal>> Values;
+				std::vector<std::string> Columns;
+				for (const uint32_t Slot : Warm)
+				{
+					Columns.push_back(Model->Fields[Slot].Column);
+				}
+				// access: SearchTerms added the record rules
+				Child->Store().SearchRead(Model->Table, Terms, Page, Columns, Ids, Values);
+				if (Ids.empty())
+				{
+					return st_rs{};
+				}
+				Last = Ids.back();
+				FCache* Cache = Child->Cache(Model);
+				const st_rs Records = Browse(Child, Cache, Ids.data(), static_cast<uint32_t>(Ids.size()));
+				MarkSeen(Child, Cache, Records, AskedIn);
+				EmptyLinksOnTheirWayOut(Child, Model, Warm, Values);
+				for (uint32_t Index = 0; Index < Records.n && !Warm.empty(); ++Index)
+				{
+					for (size_t Column = 0; Column < Warm.size() && Column < Values[Index].size(); ++Column)
+					{
+						SetStored(Cache, Records.rows[Index], Warm[Column], Values[Index][Column]);
+					}
+				}
+				return Records;
+			}
+
+			// What was read from storage this time is asked for with the search next time. `Row`: of any record of the batch.
+			void NoteWhatWasRead(const FCache* Cache, uint32_t Row)
+			{
+				for (const FField& Field : Model->Fields)
+				{
+					const bool bPlain = Field.Stored() && !Field.bInherited && !IsMany(Field.Type) && Field.Type != ST_F_BINARY;
+					if (bPlain && Cache->States[Field.Slot][Row] != 0 && std::find(Warm.begin(), Warm.end(), Field.Slot) == Warm.end())
+					{
+						Warm.push_back(Field.Slot);
+					}
+				}
+			}
+
+			FEnv* Env;
+			FModelClass* Model;
+			const st_domain& Domain;
+			uint32_t Size;
+			st_id Last = 0;             // of the batch before
+			std::vector<uint32_t> Warm; // fields the function read in the batches so far: they come with the search
+		};
+
+		int STRATA_CALL ApiForEachBatch(st_env* RawEnv, st_rs ModelRs, const st_domain* Domain, uint32_t Batch, FBatches::FWork Work, void* User)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				// The batches are part of this environment's transaction, and all of them or none: one that fails takes the
+				// others back with it, whatever each had sent already.
+				// speed: a savepoint and its release, two statements more for the whole walk. A walk that changes nothing
+				// would need neither, which is only known once it is over.
+				FUndo AllOrNone(Env, true);
+				FBatches Batches(Env, CacheOf(ModelRs.cache)->ModelClass, *Domain, Batch ? Batch : 1000);
+				while (Batches.WorkOnNext(Work, User))
+				{
+				}
+				AllOrNone.KeepChanges();
+				Env->Forget(); // what the batches changed is read again when asked for
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+			}
+			return 0;
+		}
+
+		// While one of these lives, what record rules say of new records is not asked one by one, but once, per model. Inside
+		// another one it is that one that asks.
+		class FCreatedTogether
+		{
+		public:
+			explicit FCreatedTogether(FEnv* InEnv)
+				: Env(InEnv), bOutermost(!InEnv->CreatedInBatch)
+			{
+				if (bOutermost)
+				{
+					Env->CreatedInBatch = &Made;
+				}
+			}
+			~FCreatedTogether()
+			{
+				if (bOutermost)
+				{
+					Env->CreatedInBatch = nullptr;
+				}
+			}
+			FCreatedTogether(const FCreatedTogether&) = delete;
+			FCreatedTogether& operator=(const FCreatedTogether&) = delete;
+			void RequireAllowed() const
+			{
+				for (const auto& [Model, Ids] : Made.ByModel())
+				{
+					RequireRows(Env, Model, ST_PERM_CREATE, Ids);
+				}
+			}
+
+		private:
+			FEnv* Env;
+			bool bOutermost;
+			FMadeTogether Made;
+		};
+
+		// Makes a record of each of these sets of values, sent to storage a batch to a statement, and settles what follows from
+		// them. Gives the rows they have in the cache.
+		std::vector<uint32_t> CreateEach(FEnv* Env, FCache* Cache, st_vals* const* Values, uint32_t Count)
+		{
+			const FRecordset None(Env->Raw(), st_rs{&Cache->Abi, nullptr, 0, 0});
+			std::vector<uint32_t> Rows;
+			Rows.reserve(Count);
+			IStore& Store = Env->Store();
+			Store.BeginBatch();
+			try
+			{
+				for (uint32_t Index = 0; Index < Count; ++Index)
+				{
+					const FRecordset One = Base::Create(None, FVals(Values[Index]));
+					Rows.push_back(One.Raw().rows[0]);
+				}
+			}
+			catch (...)
+			{
+				Store.EndBatch(false);
+				throw;
+			}
+			try
+			{
+				Store.EndBatch(true);
+				Flush(Env);
+			}
+			catch (const std::exception& Problem)
+			{
+				ExplainRefusal(Cache->ModelClass, Problem);
+			}
+			return Rows;
+		}
+
+		st_rs STRATA_CALL ApiCreateMany(st_env* RawEnv, st_rs ModelRs, st_vals* const* Values, uint32_t Count)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				FCache* Cache = CacheOf(ModelRs.cache);
+				const uint32_t Mark = Env->Savepoint(); // all of them, or none
+				const FCreatedTogether Together(Env);
+				std::vector<uint32_t> Rows;
+				try
+				{
+					Rows = CreateEach(Env, Cache, Values, Count);
+					Together.RequireAllowed();
+				}
+				catch (...)
+				{
+					Env->SavepointEnd(Mark, false);
+					throw;
+				}
+				Env->SavepointEnd(Mark, true);
+				return Env->Rows(Cache, Rows);
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception);
+			}
+			return st_rs{};
+		}
+
+		// Which of the records another user may do `Perm` to, by that user's own rights and rules.
+		int STRATA_CALL ApiUserMay(st_env* RawEnv, st_id Uid, st_rs Records, uint32_t Perm, const st_id** Ids, uint32_t* Count)
+		{
+			const FEntry Env = Enter(RawEnv);
+			try
+			{
+				RequireRowsThere(Records);
+				FModelClass* Model = CacheOf(Records.cache)->ModelClass;
+				FStoreTerm Among;
+				Among.Column = "id";
+				Among.OperatorCode = ST_IN;
+				for (uint32_t Index = 0; Index < Records.n; ++Index)
+				{
+					Among.Ids.push_back(Records.cache->ids[Records.rows[Index]]);
+				}
+				std::vector<st_id> Found;
+				WorkAsUser(*Env, Uid, [&](FEnv& Other)
+				{
+					if (Uid > 0 && IsOperationAllowed(&Other, Model, Perm))
+					{
+						std::vector<FStoreTerm> Terms = ReachTerms(&Other, Model, Perm);
+						Terms.push_back(std::move(Among));
+						// access: this is the check: the other user's rules, asked of storage for exactly these records
+						Found = Other.Store().Search(Model->Table, Terms, FStorePage{});
+					}
+				});
+				st_id* Out = static_cast<st_id*>(Env->Arena.Alloc(Found.size() * sizeof(st_id) + 1));
+				std::copy(Found.begin(), Found.end(), Out);
+				*Ids = Out;
+				*Count = static_cast<uint32_t>(Found.size());
+				return 1;
+			}
+			catch (const std::exception& Exception)
+			{
+				Env->Fail(Exception); // untested: only after a failure of the database
+			}
+			return 0;
+		}
+
+	} // namespace
+
+	void FillBatchApi(st_host_api& Api)
+	{
+		Api.create_many = &ApiCreateMany;
+		Api.for_each_batch = &ApiForEachBatch;
+		Api.user_may = &ApiUserMay;
+	}
+
+	void WorkAsUser(FEnv& Owner, st_id Uid, const std::function<void(FEnv&)>& Work)
+	{
+		Flush(&Owner); // a rule may read a stored computed value
+		Owner.Store();
+		FEnv Other(Owner.OwningDatabase, Owner.ModelRegistry);
+		const FLoan Loan(&Owner, &Other, Uid);
+		Work(Other);
+	}
+
+	void WorkInTransactionOf(FEnv& Owner, FEnv& Borrower, const std::function<void()>& Work)
+	{
+		FUndo AllOrNone(&Owner, true); // the work is part of the owner's transaction, and all of it or none
+		{
+			const FLoan Loan(&Owner, &Borrower);
+			Work();
+			Flush(&Borrower);
+		}
+		AllOrNone.KeepChanges();
+		Owner.Forget(); // what the work changed is read again when asked for
+	}
+
+} // namespace Strata::Core

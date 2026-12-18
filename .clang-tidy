@@ -25,4 +25,6 @@ Checks: >
   performance-move-constructor-init,
   performance-noexcept-move-constructor,
   performance-for-range-copy
-HeaderFilterRegex: '(include[\\/]Strata|src|apps|tests|bench)[\\/][^\\/]*\.h$'
+CheckOptions:
+  bugprone-unused-return-value.AllowCastToVoid: true # what is thrown away in so many words is meant
+HeaderFilterRegex: '(include[\\/]Strata|src|apps|tests|bench)[\\/].*\.h$'

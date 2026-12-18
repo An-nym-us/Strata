@@ -1,15 +1,22 @@
 /* The whole look of the client, by subject, in the order it is read: a later file may say more of what an earlier
    one began. No component carries styles of its own. */
 @import './styles/colours.css';
-@import './styles/bar.css';
+@import './app/bar.css';
+@import './app/home.css';
 @import './styles/controls.css';
 @import './styles/tables-and-forms.css';
 @import './styles/settings.css';
 @import './styles/values.css';
-@import './styles/boards.css';
+@import './boards/boards.css';
 @import './styles/motion.css';
-@import './styles/charts.css';
-@import './styles/time.css';
-@import './styles/chatter.css';
+@import './charts/charts.css';
+@import './calendar/time.css';
+@import './chatter/chatter.css';
+@import './chatter/mail.css';
+@import './documents/documents.css';
 @import './styles/dialogs.css';
-@import './styles/apps.css';
+@import './settings/apps.css';
+@import './files/files.css';
+@import './jobs/jobs.css';
+@import './server/live.css';
+@import './styles/phone.css';

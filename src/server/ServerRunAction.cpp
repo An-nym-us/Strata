@@ -1,0 +1,245 @@
+// Running an action of a request by its name, within the context the request gives: the table of the actions there are.
+#include "access/Access.h"
+#include "documents/Print.h"
+#include "server/ServerSheets.h"
+#include "models/Registry.h"
+#include "server/ServerActions.h"
+#include "server/ServerDescribe.h"
+#include "server/ServerInput.h"
+
+#include <algorithm>
+#include <map>
+#include <vector>
+
+namespace Strata::Server
+{
+
+	namespace
+	{
+
+		// The context a request gave, in force for as long as this lives, and marked as the
+		// request's own (FContextValues::MarkAsked): what it says is the sender's choice, not the server's.
+		class FAskedContext
+		{
+		public:
+			FAskedContext(Core::FEnv* InEnv, const FVals& Values)
+				: Env(InEnv), Mark(GApi->context_push(InEnv->Raw(), Values.Raw())), Was(InEnv->Context.MarkAsked(Mark))
+			{
+			}
+			~FAskedContext()
+			{
+				Env->Context.MarkAsked(Was); // untested: only a batch whose next call's own code sets a default in the same place would show it
+				GApi->context_pop(Env->Raw(), Mark);
+			}
+			FAskedContext(const FAskedContext&) = delete;
+			FAskedContext& operator=(const FAskedContext&) = delete;
+
+		private:
+			Core::FEnv* const Env;
+			const uint32_t Mark, Was;
+		};
+
+		// Puts the companies the request works in back to what they were before an action said its own.
+		class FCompaniesKept
+		{
+		public:
+			explicit FCompaniesKept(Core::FEnv* InEnv)
+				: Env(InEnv), Was(InEnv->Access.Companies())
+			{
+			}
+			~FCompaniesKept()
+			{
+				Env->Access.SetCompanies(std::move(Was));
+			}
+			FCompaniesKept(const FCompaniesKept&) = delete;
+			FCompaniesKept& operator=(const FCompaniesKept&) = delete;
+
+		private:
+			Core::FEnv* const Env;
+			std::vector<st_id> Was;
+		};
+
+		// What a request's context says to the server, without what only the server's own code may say.
+		FVals ContextValues(FRequest& ClientRequest, const FJson& Given)
+		{
+			FVals Values(GApi->vals_new(ClientRequest.Env()->Raw()));
+			for (auto Item = Given.begin(); Item != Given.end(); ++Item)
+			{
+				if (Item.key() == "uid" || Item.key() == "su" || Item.key() == "superuser")
+				{ // who a request is for is its session's business alone
+					RefuseRequest(403, "\"" + Item.key() + "\" cannot be given in the context: a request works for the user who is logged in");
+				}
+				if (Item.key() == "tracking_disable")
+				{ // only the server's own code and apps may keep a change out of a record's history
+					RefuseRequest(403, "\"tracking_disable\" cannot be given in the context: what changes is always noted");
+				}
+				if (Item.value().is_array() || Item.value().is_object())
+				{
+					continue; // lists and objects in a context are for the client; allowed_company_ids alone is read (WorkInCompanies)
+				}
+				GApi->vals_set(Values.Raw(), MakeRequestName(Item.key()), ValueOfAnyType(ClientRequest, Item.value(), "\"" + Item.key() + "\" in the context"));
+			}
+			return Values;
+		}
+
+		// The companies a request's context says to work in.
+		void WorkInCompanies(Core::FEnv* Env, const FJson& Given)
+		{
+			if (Given.contains("allowed_company_ids"))
+			{ // Odoo's key: the companies to work in for this action, the current one first; none: all of the user's
+				const FJson& List = Given["allowed_company_ids"];
+				if (!List.is_array() || !std::all_of(List.begin(), List.end(), [](const FJson& One)
+				{ return One.is_number_integer(); }))
+				{
+					RefuseRequest(400, "\"allowed_company_ids\" in the context is a list of company ids, the one to work in first");
+				}
+				Core::WorkIn(Env, List.get<std::vector<st_id>>());
+			}
+			Strata::FEnv(Env->Raw()).Company(); // a "company_id" that is not one of the user's is refused here, before anything is done for it
+		}
+
+		// What a client needs to draw a model: its views, each with every app's changes applied, and its fields.
+		FJson DoGetViews(FRequest& ClientRequest, FModelClass* Model, const FJson& In)
+		{
+			RefuseUnknownKeys(In, {"views"}, "get_views");
+			static const char* const Shape = "\"views\" is a list of [view id or false, type], like [[false, \"list\"], [false, \"form\"]]";
+			// not fuzzed: written here
+			const FJson Asked = In.contains("views") ? In["views"] : FJson::parse(R"([[false, "list"], [false, "form"], [false, "search"]])");
+			if (!Asked.is_array())
+			{
+				RefuseRequest(400, Shape);
+			}
+			FJson Views = FJson::object();
+			for (const FJson& One : Asked)
+			{
+				if (!One.is_array() || One.size() != 2 || !One[1].is_string() || !(One[0].is_number_integer() || One[0].is_boolean() || One[0].is_null()))
+				{
+					RefuseRequest(400, Shape);
+				}
+				const FVals Got = Base::GetView(ClientRequest.All(Model), One[0].is_number_integer() ? One[0].get<int64_t>() : int64_t(0), One[1].get<std::string>());
+				FJson View = FJson::object();
+				View["arch"] = std::string(Got.Get("arch").AsStr());
+				View["id"] = Got.Get("id").AsInt() ? FJson(Got.Get("id").AsInt()) : FJson(nullptr);
+				Views[std::string(Got.Get("type").AsStr())] = std::move(View);
+			}
+			FJson Out = FJson::object();
+			Out["model"] = Model->NameText;
+			Out["views"] = std::move(Views);
+			Out["may"] = MayJson(Model);
+			Out["guards_access"] = Model->bAccessTable; // the form asks check_save what a save would take from the person
+			Out["fields"] = ModelJson(Model)["fields"];
+			Out["documents"] = FJson::array(); // what its records can be printed as
+			for (const Documents::FLayout& One : Documents::LayoutsOf(ClientRequest.All(Model)))
+			{
+				Out["documents"].push_back({{"id", One.Id}, {"name", One.Name}});
+			}
+			Out["actions"] = BoundActions(ClientRequest, Model);                                      // what its Actions menu offers
+			Out["printers"] = Out["documents"].empty() ? FJson::array() : PrintersFor(ClientRequest); // where they may be printed
+			return Out;
+		}
+
+		FJson DoFieldsGet(FRequest&, FModelClass* Model, const FJson& In)
+		{
+			RefuseUnknownKeys(In, {}, "fields_get");
+			return FJson{{"fields", ModelJson(Model)["fields"]}};
+		}
+
+		// A search that always gives the records; without "fields", all of them.
+		FJson DoSearchRead(FRequest& ClientRequest, FModelClass* Model, const FJson& In)
+		{
+			FJson With = In.is_object() ? In : FJson::object();
+			if (!With.contains("fields"))
+			{
+				FJson All = FJson::array();
+				for (const FField& Field : Model->Fields)
+				{
+					if (IsVisibleToUser(Model, Field))
+					{
+						All.push_back(NameToText(Field.Name));
+					}
+				}
+				With["fields"] = std::move(All);
+			}
+			return DoSearch(ClientRequest, Model, With);
+		}
+
+		using FDoAction = FJson (*)(FRequest&, FModelClass*, const FJson&);
+
+		const std::map<std::string, FDoAction>& Actions()
+		{
+			static const std::map<std::string, FDoAction> All{
+				{"check_save", DoCheckSave},
+				{"copy", DoCopy},
+				{"count", DoCount},
+				{"create", DoCreate},
+				{"default_get", DoDefaultGet},
+				{"exists", DoExists},
+				{"export", DoExport},
+				{"fields_get", DoFieldsGet},
+				{"get_views", DoGetViews},
+				{"import", DoImport},
+				{"name_search", DoNameSearch},
+				{"onchange", DoOnchange},
+				{"print", DoPrint},
+				{"read", DoRead},
+				{"read_group", DoReadGroup},
+				{"resequence", DoResequence},
+				{"run_action", DoRunAction},
+				{"search", DoSearch},
+				{"search_read", DoSearchRead},
+				{"unlink", DoUnlink},
+				{"write", DoWrite},
+			};
+			return All;
+		}
+
+		// The built-in actions come first; any other name is a method of the model.
+		FJson RunAction(FRequest& ClientRequest, FModelClass* Model, const std::string& Action, const FJson& In)
+		{
+			if (const auto Found = Actions().find(Action); Found != Actions().end())
+			{
+				return Found->second(ClientRequest, Model, In);
+			}
+			return DoCall(ClientRequest, Model, Action.starts_with("call/") ? Action.substr(5) : Action, In);
+		}
+
+	} // namespace
+
+	const std::set<std::string>& BuiltIn()
+	{
+		static const std::set<std::string> Names = []
+		{
+			std::set<std::string> Out;
+			for (const auto& [Name, Does] : Actions())
+			{
+				Out.insert(Name);
+			}
+			return Out;
+		}();
+		return Names;
+	}
+
+	FJson RunActionInContext(FRequest& ClientRequest, FModelClass* Model, const std::string& Action, const FJson& In)
+	{
+		if (!In.contains("context")) // what is no object has none
+		{
+			return RunAction(ClientRequest, Model, Action, In);
+		}
+		const FJson& Given = In["context"];
+		if (!Given.is_object())
+		{
+			RefuseRequest(400, "\"context\" is an object, like {\"active_test\": false}");
+		}
+		if (Given.contains("lose_own_access") && Given["lose_own_access"] == true)
+		{
+			ClientRequest.LetLoseOwnAccess();
+		}
+		const FAskedContext Pushed(ClientRequest.Env(), ContextValues(ClientRequest, Given));
+		const FCompaniesKept Companies(ClientRequest.Env());
+		WorkInCompanies(ClientRequest.Env(), Given);
+		FJson Rest = In;
+		Rest.erase("context");
+		return RunAction(ClientRequest, Model, Action, Rest);
+	}
+
+} // namespace Strata::Server

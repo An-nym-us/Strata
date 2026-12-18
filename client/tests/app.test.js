@@ -1,0 +1,203 @@
+// Unit tests of the app frame's start: starting on the databases screen asks nothing of a session,
+// and going on from there to an app begins it once, showing the "Cooking..." screen no longer stuck.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { effectScope, nextTick } from 'vue'
+
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
+
+const { api, session } = await import('../src/server/api.js')
+const { state } = await import('../src/shared/store.js')
+
+const appFile = new URL('../src/app/App.vue', import.meta.url)
+const vueUrl = import.meta.resolve('vue')
+const dataModule = (lines) => `data:text/javascript;base64,${Buffer.from(lines.join('\n')).toString('base64')}`
+
+// The frame is loaded with real Vue and the real store, but its lifecycle hooks are captured so a
+// test can mount it, the router is a small reactive stand-in, and children are placeholders.
+const vueStub = dataModule([
+  `import * as vue from '${vueUrl}'`,
+  'export const { computed, ref, watch, reactive, onBeforeUnmount, nextTick } = vue',
+  'export const mounted = []',
+  'export function onMounted(run) { mounted.push(run) }',
+])
+const routeStub = dataModule([
+  `import { reactive } from '${vueUrl}'`,
+  "export const route = reactive({ name: 'databases', params: {}, query: {} })",
+  'export const navigated = []',
+  'export function useRoute() { return route }',
+  'export function useRouter() {',
+  '  return {',
+  '    replace: async (target) => { navigated.push(target); route.name = target.name },',
+  '    push: async (target) => { navigated.push(target) },',
+  '  }',
+  '}',
+])
+const componentStub = dataModule(["export default { name: 'Placeholder' }"])
+const liveStub = dataModule(['export function keepFollowing() { return { start() {}, stop() {} } }'])
+const signInStub = dataModule([
+  'export const takeBroughtBack = () => null',
+  "export const finishSignIn = async () => ({ told: '', model: '', id: 0 })",
+])
+
+const stubs = {
+  vue: vueStub,
+  'vue-router': routeStub,
+  '../server/live.js': liveStub,
+  '../chatter/sign-in.js': signInStub,
+  '../jobs/BarJobs.vue': componentStub,
+  '../chatter/BarNotices.vue': componentStub,
+  './CompanyPicker.vue': componentStub,
+  '../jobs/JobWindow.vue': componentStub,
+  '../people/Login.vue': componentStub,
+  '../people/Password.vue': componentStub,
+  '../people/PasswordLink.vue': componentStub,
+  '../people/TwoFactorFirst.vue': componentStub,
+  '../debug/BugMenu.vue': componentStub,
+  '../debug/DebugPanel.vue': componentStub,
+}
+
+// Loads the component's own script block with its imports pointed at the real files or the stubs
+// above, so the tests drive the setup() the browser uses. No template is compiled.
+async function loadComponent() {
+  const found = /<script>([\s\S]*?)<\/script>/.exec(readFileSync(appFile, 'utf8'))
+  assert.ok(found)
+  const code = found[1].replace(
+    /from '([^']+)'/g,
+    (whole, spec) => `from '${spec === 'vue' ? vueStub : spec === 'vue-router' ? routeStub : stubs[spec] || new URL(spec, appFile).href}'`,
+  )
+  return (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default
+}
+
+const App = await loadComponent()
+const { mounted } = await import(vueStub)
+const { route, navigated } = await import(routeStub)
+const settle = async () => {
+  await nextTick()
+  await new Promise((done) => setImmediate(done))
+  await nextTick()
+  await new Promise((done) => setImmediate(done))
+}
+
+// Puts the session back as a fresh window on the databases address would have it, and counts what
+// the server is asked while the frame starts.
+function arrange() {
+  session.user = null
+  session.asked = false
+  session.changing = false
+  session.lang = ''
+  state.ready = false
+  state.menus = []
+  state.languages = []
+  state.epoch = 0
+  route.name = 'databases'
+  route.params = {}
+  route.query = {}
+  navigated.length = 0
+  mounted.length = 0
+  const asked = { whoami: 0, menus: 0, info: 0 }
+  api.whoami = async () => {
+    asked.whoami += 1
+    return { uid: 7, name: 'Ada', settings: {}, allowed_company_ids: [1], companies: [{ id: 1, name: 'One' }] }
+  }
+  api.menus = async () => {
+    asked.menus += 1
+    return []
+  }
+  api.info = async () => {
+    asked.info += 1
+    return { languages: [], inbox: false }
+  }
+  return asked
+}
+
+async function mountFrame() {
+  const scope = effectScope()
+  const warn = console.warn
+  console.warn = () => {}
+  let frame
+  try {
+    frame = scope.run(() => App.setup())
+  } finally {
+    console.warn = warn
+  }
+  for (const hook of mounted) {
+    await hook()
+  }
+  return { frame, stop: () => scope.stop() }
+}
+
+test('starting on the databases screen, then going on to an app, begins the session once', async () => {
+  const asked = arrange()
+  const { stop } = await mountFrame()
+  try {
+    assert.deepEqual(asked, { whoami: 0, menus: 0, info: 0 })
+    assert.equal(session.asked, false)
+    assert.equal(state.ready, false)
+
+    route.name = 'home'
+    await settle()
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+    assert.equal(session.asked, true)
+    assert.equal(state.ready, true)
+    assert.equal(navigated.length, 0)
+
+    // Going on to another screen does not begin again.
+    route.name = 'action'
+    await settle()
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+  } finally {
+    stop()
+  }
+})
+
+test('an app route at the start begins the session, and neither does it twice on another screen', async () => {
+  const asked = arrange()
+  route.name = 'action'
+  const { stop } = await mountFrame()
+  try {
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+    assert.equal(state.ready, true)
+    route.name = 'home'
+    await settle()
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+  } finally {
+    stop()
+  }
+})
+
+test('an app address with no database behind it sends the frame to the databases screen', async () => {
+  const asked = arrange()
+  route.name = 'action'
+  api.whoami = async () => {
+    asked.whoami += 1
+    throw Object.assign(new Error('no database here'), { kind: 'NoDatabaseHere' })
+  }
+  const { stop } = await mountFrame()
+  try {
+    assert.equal(asked.whoami, 1)
+    assert.equal(route.name, 'databases')
+    assert.deepEqual(navigated, [{ name: 'databases' }])
+    assert.equal(session.asked, true)
+  } finally {
+    stop()
+  }
+})
+
+test('going to the databases screen later asks nothing, and going on again does not begin twice', async () => {
+  const asked = arrange()
+  route.name = 'action'
+  const { stop } = await mountFrame()
+  try {
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+    route.name = 'databases'
+    await settle()
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+    route.name = 'action'
+    await settle()
+    assert.deepEqual(asked, { whoami: 1, menus: 1, info: 1 })
+  } finally {
+    stop()
+  }
+})

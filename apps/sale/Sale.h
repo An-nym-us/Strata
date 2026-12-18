@@ -33,7 +33,7 @@ namespace Sale
 } // namespace Sale
 
 // Texts people read are written with LOCTEXT: the English here is the source,
-// and i18n/fr.po holds the French for each key (`strata gather` keeps it in line).
+// and a language's i18n/<language>.po holds its words for each key (`strata gather` keeps it in line).
 #define LOCTEXT_NAMESPACE "Sale"
 
 // class ResConfigSettings(models.TransientModel):
@@ -121,12 +121,17 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 	static constexpr auto _description = "Sales order";
 
 	Strata::FChar Name = Char("name").String("Order Reference").Required().TextIndex().Default("New").Copy(false);
-	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").Required().OnDelete(Strata::Restrict).CheckCompany().Tracking(); // a customer with orders cannot be deleted; one the order's company shares
-	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0);                                                                       // charged on top of the lines
+	Strata::TMany2one<FSalePartner> PartnerId = Many2one("partner_id", "res.partner").String("Customer").Required().OnDelete(Strata::Restrict).CheckCompany().Tracking(); // a customer with orders cannot be deleted; one the order's company shares
+	Strata::FDatetime DateOrder = Datetime("date_order").String("Order Date").Required().Copy(false).DefaultFrom("sale_default_date").Help("When the quotation was made.");
+	Strata::FDate ValidityDate = Date("validity_date").String("Expiration").Copy(false).Help("Until when the customer can accept it.");
+	Strata::FText Note = Text("note").String("Terms and conditions");
+	Strata::FFloat Amount = Float("amount").String("Extra Amount").Default(0.0); // charged on top of the lines
 	Strata::FSelection State = Selection("state", {{"draft", "Draft"}, {"sale", "Confirmed"}}).Default("draft").Tracking();
 	Strata::TOne2many<FSaleOrderLine> LineIds = One2many("line_ids", "sale.order.line", "order_id");
 	// Kept up to date whenever a line is added, removed, moved or repriced; stored, so it can be searched.
 	Strata::FFloat TotalAmount = Float("total_amount").Compute("sale_compute_total").Depends({"line_ids.price"}).Store().Tracking();
+	// What the customer pays: the lines and the extra amount. Printed on the quotation.
+	Strata::FFloat AmountTotal = Float("amount_total").String("To Pay").Compute("sale_compute_to_pay").Depends({"total_amount", "amount"});
 	Strata::FChar PartnerEmail = Char("partner_email").Related("partner_id.email");
 	// Who sells it, and for which company: what the record rules below choose by.
 	Strata::FMany2one UserId = Many2one("user_id", "res.users").String("Salesperson").DefaultFrom("sale_default_user").Tracking().Assigns();
@@ -152,12 +157,27 @@ struct FSaleOrder : Strata::TModel<FSaleOrder>
 		return Env().Uid() > 1 ? Strata::FValue::Ref(Env().Uid()) : Strata::FValue();
 	}
 
+	STRATA_METHOD("sale_default_date", DefaultDate)
+	Strata::FValue DefaultDate_Implementation()
+	{
+		return Strata::Now();
+	}
+
 	STRATA_METHOD("sale_compute_total", ComputeTotal)
 	void ComputeTotal_Implementation()
 	{
 		for (FSaleOrder& Order : *this)
 		{
 			Order.TotalAmount = Order.LineIds.Sum(&FSaleOrderLine::Price);
+		}
+	}
+
+	STRATA_METHOD("sale_compute_to_pay", ComputeToPay)
+	void ComputeToPay_Implementation()
+	{
+		for (FSaleOrder& Order : *this)
+		{
+			Order.AmountTotal = Order.Amount + Order.TotalAmount;
 		}
 	}
 

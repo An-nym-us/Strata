@@ -1,0 +1,2 @@
+# Files longer than 1500 lines from before the rule (ROADMAP.md, problem 173), with their length.
+# Nothing is added here by hand: a file is split by subject instead. `node tools/check.mjs --shorter` takes off what was split.

@@ -1,0 +1,267 @@
+# Names that were changed to clearer ones, "old new" to a line (the owner, 2026-12-12). tools/noticed.mjs makes the
+# same changes in the last commit before it compares: a line in which only a name changed is not a changed line.
+# The new name is one that nothing had before.
+Intern MakePermanentName
+FindName FindPermanentName
+NameOf NameToText
+NameView NameToTextView
+intern make_permanent_name
+Rq ClientRequest
+Cls ModelClass
+Co LinkedModel
+Fi FieldPosition
+Mi ModelNumber
+Pf ParentField
+Pm ParentModelClass
+Pc ParentCache src/(?:\w+/)?EnvRead
+Pc ParentModelClass
+Pslot ParentSlot
+Cid ChildId
+Crow ChildRow
+Ch MethodChain include/Strata/
+Ch Character
+Err ErrorText
+Mu Mutex
+Su SystemEnv
+bSu bAsSystem
+Sys SystemLogin
+Kv NameAndValue
+Rt TheRuntime
+K AttributeNames src/(?:\w+/)?Registry
+C CacheOf ^src/(?!storage/StorePostgres)
+C ColumnNameOne src/(?:\w+/)?StorePostgres
+M ModelDefinitionOf src/(?:\w+/)?Runtime
+A AppDefinitionOf src/(?:\w+/)?Runtime
+Reg ModelRegistry
+Conn ServerConnection src/(?:\w+/)?StorePostgres
+Conn OwnConnection
+Def Definition
+Decl Declaration
+Rel RelationTable
+RelMine RelationColumnMine
+RelOther RelationColumnOther
+Fs FieldSlot include/
+Fs FileSystem
+Rs RawRecords
+Fn FunctionPointer
+Sig MethodSignature
+Cur CurrentModel src/(?:\w+/)?Registry
+Cur NextByte src/(records/Environment.h|records/Env.cpp)
+Col ColumnText src/(?:\w+/)?StorePostgres
+Col CachedColumn include/
+Cols ColumnList
+Dir FolderPath
+Res HttpResponse src/(?:\w+/)?Server.cpp
+Req HttpRequest src/(?:\w+/)?Server.cpp
+Src SourceText
+Dep NeededApp
+Db OwningDatabase
+Attrs Attributes
+Ident QuotedName src/(?:\w+/)?StorePostgres
+NameS NameText
+Idx Position
+Pos FoundAt
+Ec FileError
+Ctx ContextValue ^(?!src/basics/Crypto)
+Cmd CommandName src/(?:\w+/)?Cli
+Msg MessageText
+Rv RawValues
+Ret Returned
+Sep SeparatorCharacter
+Seq Sequence
+Seqs Sequences
+Cb Callback
+Tz TimeZone src/(?:\w+/)?EnvApi
+Sdk AppEnv
+Arg ParameterText src/(?:\w+/)?StorePostgres
+Prec Precision
+Vis Visited
+Ids1 FirstIds
+Ids2 SecondIds
+Id1 FirstId
+Id2 SecondId
+RelCol1 RelationColumn1
+RelCol2 RelationColumn2
+RelTable RelationTableName
+Allowed IsOperationAllowed src/
+Compiled RuleAsConditions
+Ruled HasRecordRules
+InForce ActiveAccessRows
+OwnItems WhatRoleItselfSays
+OwnerApp AppThatMadeRecord
+NotTheirs NotYourCompanyMessage
+IsTheirs MayWorkInCompany
+Finished CountLoginAttempt src/(?:\w+/)?Auth
+Slowed CheckPasswordSlowed src/(?:\w+/)?Auth
+Hashed IsPasswordRight src/(?:\w+/)?Auth
+Answered MessageOfPasswordCheck src/(?:\w+/)?Auth
+GTries GLoginAttempts
+FTries FLoginAttempts
+Fail RefuseRequest src/(?:\w+/)?Server
+Shown NameForMessage src/(?:\w+/)?Server
+Seen IsVisibleToUser src/(?:\w+/)?Server
+Raise ThrowPendingError src/(?:\w+/)?Server
+Administers IsAdministrator
+Loose ValueOfAnyType
+Only RefuseUnknownKeys src/(?:\w+/)?Server
+Plain ValueToJson src/(?:\w+/)?Server
+Exchanged AnswerExchange
+ActOn RunAction
+Act RunActionInContext src/(?:\w+/)?Server
+Top KnownPaths src/(?:\w+/)?Server
+Remote IsCallableFromOutside src/(?:\w+/)?Server
+Beside NeighbourNumber src/(?:\w+/)?Server
+Expand AddEmptyGroups src/(?:\w+/)?Server
+Opens ModelOfAction src/(?:\w+/)?Server
+StepOut WaitOutsideTheGate
+Rpc AnswerJsonRpc src/(?:\w+/)?Server
+Send SendReply src/(?:\w+/)?Server.cpp
+GAsking GAskingEnv
+Coerce ConvertToFieldType
+Touched MarkDependentsOutOfDate src/(?:\w+/)?Env
+Stale MarkOutOfDate src/(?:\w+/)?Env
+Narrowed RulesMayHideRecords
+Truthy IsTrue
+Lend WorkInTransactionOf
+Lease TakeConnection
+Awake LiveSchemaStore
+Linearize OrderOfInheritance
+Explain ExplainRefusal src/(?:\w+/)?Env
+RelGet ReadLinked
+Named LinkAsNumberAndName apps/mail
+Tell PutInInboxes apps/mail
+Quiet IsSwitchedOffInContext apps/mail
+Follow AddFollowers apps/mail
+Mine OwnInboxEntries apps/mail
+Reachable EntriesStillReadable apps/mail
+Newest NewestToShow apps/mail
+Closed IsClosedState apps/project
+Settle UpdateStateAndEndingDate apps/project
+Roll RandomBelow apps/project_demo
+Talk AddMessagesAndActivities apps/project_demo
+Fill MakeTasks apps/project_demo
+Staffed CompaniesWithPeople
+Major MajorVersion src/(?:\w+/)?Apps
+Accepts DoesVersionFit src/(?:\w+/)?Apps
+Range VersionRangeText src/(?:\w+/)?Apps
+Earlier AppsToSetUpBefore src/(?:\w+/)?Apps
+Shout PrintFramedWarning src/(?:\w+/)?Cli
+Bad RefuseText src/(?:\w+/)?Data
+Take SkipCharacterIf src/(?:\w+/)?Data
+Whole ReadWholeText src/(?:\w+/)?Data
+Apply MakeOrUpdateRecord src/(?:\w+/)?Data
+Wrong RefuseImport src/(?:\w+/)?Exchange
+Steps StepsOfPath src/(?:\w+/)?Exchange
+Fits RequireFewLines src/(?:\w+/)?Exchange
+Deeper ColumnsThroughLinks src/(?:\w+/)?Exchange
+Warm LoadTogether src/(?:\w+/)?Exchange
+Say AddRemark src/(?:\w+/)?Exchange
+Says IsOneOfTheseWords src/(?:\w+/)?Exchange
+Identify RecordOfIdCell src/(?:\w+/)?Exchange
+Title TitleFromName src/(?:\w+/)?Registry
+Mro InheritanceOrder
+Starting StartingValue src/(?:\w+/)?Settings
+Understood ReadKeptText src/(?:\w+/)?Settings
+Changed SettingsWereWritten src/(?:\w+/)?Settings
+Declared DeclaredSetting src/(?:\w+/)?Settings
+Damaged RefuseDamagedFile src/(?:\w+/)?Sheets
+Wide ToWindowsText src/(?:\w+/)?Sheets
+Utf8 FromWindowsText src/(?:\w+/)?Sheets
+Matches DoesValueMatch src/(?:\w+/)?StoreMemory
+Linked IsLinkedRecordMatching src/(?:\w+/)?StoreMemory
+Meets MeetsConditions src/(?:\w+/)?StoreMemory
+Holds DoesRuleHold src/(?:\w+/)?StoreMemory
+Verify RequireRulesHold src/(?:\w+/)?StoreMemory
+Place PlaceRow src/(?:\w+/)?StoreMemory
+Remember RememberHowToUndo src/(?:\w+/)?StoreMemory
+Unwind UndoBackTo src/(?:\w+/)?StoreMemory
+Truncated StartOfPeriod src/(?:\w+/)?StoreMemory
+Run RunStatement src/(?:\w+/)?StorePostgres
+Query RunPrepared src/(?:\w+/)?StorePostgres
+Pairs ReadPairs src/(?:\w+/)?StorePostgres
+Ordering ComparisonSign src/(?:\w+/)?StorePostgres
+Literal QuotedValue src/(?:\w+/)?StorePostgres
+Spend CountWork src/(?:\w+/)?Views
+Pieces WordsOfList src/(?:\w+/)?Views
+Combine CombineView src/(?:\w+/)?Views
+Extend ViewsThatChange src/(?:\w+/)?Views
+Finish FinishForClient src/(?:\w+/)?Views
+Prune RemoveHiddenParts src/(?:\w+/)?Views
+Locate FindElement src/(?:\w+/)?Views
+Keep KeepChanges src/(?:\w+/)?Env
+Kind KindLetter src/(?:\w+/)?(Val\.|Env\.|EnvParts)
+W World tests/
+J ParseJson tests/
+JF ParseJsonWithIds tests/
+Op OperatorCode ^(src|tests|bench)/
+Ptr Pointer ^src/
+Fd FieldDefinition ^src/(?:\w+/)?Registry
+Gen Generation ^src/
+AccessGen AccessGeneration
+Mid MethodNumber ^src/
+Xid NewExternalId ^src/(?:\w+/)?Exchange
+Lit TextLiteral ^src/(?:\w+/)?Cli
+Buf Buffer ^(src|include)/
+Ext Extension ^src/
+Nt NtHeaders ^src/(?:\w+/)?Runtime
+Dos DosHeader ^src/(?:\w+/)?Runtime
+C1 FirstColumn ^src/(?:\w+/)?StorePostgres
+C2 SecondColumn ^src/(?:\w+/)?StorePostgres
+Fk LinkValue ^src/(?:\w+/)?EnvWrite
+Nl LineEnd ^src/(?:\w+/)?Registry
+Eq EqualsAt ^src/(?:\w+/)?Registry
+Dl DeclaredDelegate ^src/(?:\w+/)?Registry
+Inv InversePosition ^src/(?:\w+/)?Registry
+Sz BlockSize ^src/(?:\w+/)?Env
+Oc OwnerCache ^src/(?:\w+/)?EnvWrite
+Po PoText ^src/
+GMu GLoginMutex ^src/(?:\w+/)?Auth
+FPy FPythonValue ^src/(?:\w+/)?Data
+Py Python ^src/(?:\w+/)?Data
+FRes FQueryResult ^src/(?:\w+/)?StorePostgres
+Str TextValue ^src/(?:\w+/)?StorePostgres
+Len TextLength ^src/
+Lib Library ^src/
+Doc Document ^src/
+Dot DotAt ^src/
+Ex CaughtError ^(src|include)/
+It FoundEntry ^src/
+Cc LinkedCache ^src/(?:\w+/)?EnvRead
+Li LinkPosition ^src/(?:\w+/)?(EnvWrite|Registry)
+Y YearNumber ^include/Strata/(?:\w+/)?SdkDates
+M MonthNumber ^include/Strata/(?:\w+/)?SdkDates
+D DayNumber ^include/Strata/(?:\w+/)?SdkDates
+Op OperatorCode ^include/Strata/(?:\w+/)?SdkEnv
+T0 StartedAt ^bench/
+T1 EndedAt ^bench/
+Ns Nanoseconds ^bench/
+E1 EnvOfOneClass ^bench/
+E3 EnvOfThreeClasses ^bench/
+R1 RecordOfOneClass ^bench/
+R3 RecordOfThreeClasses ^bench/
+V1 VirtualOfOneClass ^bench/
+V3 VirtualOfThreeClasses ^bench/
+N CallCount ^bench/
+R RecordCount ^bench/Bench
+M ModelType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+V ValueType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+C ClassType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+X OtherType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+A ArgumentTypes ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+W WireType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+R ResultType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+D DerivedType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+B BuiltUponType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+S ServiceType ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+I Positions ^include/Strata/(?:\w+/)?(Model|SdkBoundary|SdkDeclare|SdkEnv|SdkRecords|SdkText)
+FunctionPointer TotalKind ^src/(?:\w+/)?(Store\.h|StoreMemory|PostgresSearch|EnvApi)
+Up2 AccessHolder
+Env1 BenchEnv ^bench/
+Col1 HolderColumn
+Col2 LinkedColumn
+On2 DueDate ^apps/mail/
+Tz TimeZone ^apps/resource/
+Tz TimeZone ^apps/base/models/res_users_settings\.h$
+LetIdleOnesGo NoteTablesGone
+RollBack EndTransaction ^src/storage/
+IsLogField IsKeptByHost

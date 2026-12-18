@@ -1,0 +1,17 @@
+# Short names the check "names" lets be. "word Xx" is one anybody can read; "file: Xx" is one from before the
+# rule came (the owner, 2026-12-12): none is added to those, and node tools/check.mjs --shorter takes off what is gone.
+word Id
+word At
+word In
+word Of
+word On
+word By
+word To
+word As
+word Is
+word Up
+word No
+word Ok
+word T
+word F
+word L

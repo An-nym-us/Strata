@@ -1,0 +1,3 @@
+POST /api/files
+
+{"name": "note.txt", "size": 11}

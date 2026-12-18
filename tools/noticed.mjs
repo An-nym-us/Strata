@@ -24,8 +24,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { dirname, join } from 'node:path'
 
 import { breaksOf, withBreaks } from './breaks.mjs'
-import { projectFiles, read, renamedBaseline, root } from './lib.mjs'
-import { inParallel, listTests, runTest, width } from './tests.mjs'
+import { powerShellLiteral, projectFiles, read, renamedBaseline, root } from './lib.mjs'
+import { inParallel, listTests, retryTimeouts, runTest, testFailed, tidyCatalog, width } from './tests.mjs'
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined)
 const whole = process.argv.includes('--whole')
@@ -37,11 +37,12 @@ const out = `${build}-noticed`
 const notes = join(out, 'reached')
 const last = join(out, 'last.json') // which test noticed each break the last time, as [key, test]
 // The code that ships. Apps' declarations (fields, rules, rights) are watched by the snapshots and by
-// the checks made from the lists (tests/SnapshotTests.cpp, tests/EveryModelTests.cpp).
+// the checks made from the lists (tests/whole/SnapshotTests.cpp, tests/whole/EveryModelTests.cpp).
 const ours = (file) => /^(src|include\/Strata|apps)\/.*\.(h|cpp)$/.test(file)
 // The command line and the printing around it are tried by hand and by the demo, not by strata_tests.
 const apart = {
   'src/Cli.cpp': 'the command line: strata_tests does not link it',
+  ...Object.fromEntries(projectFiles().filter((one) => one.startsWith('src/commands/')).map((one) => [one, 'the command line too'])),
   'apps/project_demo/ProjectDemo.cpp': 'made-up records to look at: which task falls in which stage is a throw of dice',
 }
 
@@ -189,14 +190,15 @@ const header = `// Put in front of every file by tools/noticed.mjs.
 #if _MSVC_LANG >= 202002L // CMake also tries the compiler out on files of its own, with an older standard
 #include <cstdio>
 #include <cstdlib>
+#include <process.h>
 #include <string>
 #include <type_traits>
 #include <vector>
 struct FStrataBreaks
 {
 	std::vector<char> On;
-	std::string Folder;
 	std::vector<char> Passed;
+	FILE* Notes = nullptr; // written as each break is first passed: a program that crashes on purpose (a child of a test) says too
 	static std::string Setting(const char* Name)
 	{
 		char* Value = nullptr;
@@ -217,24 +219,27 @@ struct FStrataBreaks
 		{
 			On[std::atoi(Numbers.c_str() + At)] = 1;
 		}
-		Folder = Setting("STRATA_BREAKS_PASSED");
-		Passed.resize(Folder.empty() ? 0 : 100000);
+		const std::string Folder = Setting("STRATA_BREAKS_PASSED");
+		if (!Folder.empty() && fopen_s(&Notes, (Folder + "." + std::to_string(_getpid()) + "." + std::to_string(reinterpret_cast<size_t>(this))).c_str(), "w") == 0 && Notes)
+		{
+			Passed.resize(100000);
+		}
 	}
 	~FStrataBreaks()
 	{
-		FILE* File = nullptr;
-		if (Folder.empty() || fopen_s(&File, (Folder + "." + std::to_string(reinterpret_cast<size_t>(this))).c_str(), "w") != 0 || !File)
+		if (Notes)
 		{
-			return;
+			std::fclose(Notes);
 		}
-		for (size_t Id = 0; Id < Passed.size(); ++Id)
+	}
+	void Note(int Id)
+	{
+		if (!Passed[Id])
 		{
-			if (Passed[Id])
-			{
-				std::fprintf(File, "%zu\\n", Id);
-			}
+			Passed[Id] = 1;
+			std::fprintf(Notes, "%d\\n", Id);
+			std::fflush(Notes);
 		}
-		std::fclose(File);
 	}
 };
 inline FStrataBreaks GStrataBreaks;
@@ -242,7 +247,7 @@ inline bool StrataBreakNow(int Id)
 {
 	if (!GStrataBreaks.Passed.empty())
 	{
-		GStrataBreaks.Passed[Id] = 1;
+		GStrataBreaks.Note(Id);
 	}
 	return GStrataBreaks.On[Id] != 0;
 }
@@ -292,9 +297,11 @@ function writeCopy(breaks) {
 // Builds the copy; the compiler's errors as [{ file, line }], or [] when it is built.
 // With /O2, as the product is built: cl 19.51 writes a loop's old index back when it shrinks this copy with /O1.
 function buildCopy() {
-  const studio = join(root, 'tools', 'studio.ps1').replaceAll("'", "''")
+  const studio = powerShellLiteral(join(root, 'tools', 'studio.ps1'))
+  const builder = powerShellLiteral(join(root, 'tools', 'build.bat'))
   const pg = process.env.STRATA_PG_ROOT ? ` "-DPostgreSQL_ROOT=${process.env.STRATA_PG_ROOT.replaceAll('\\', '/')}"` : ''
-  const script = `. '${studio}'; $env:STRATA_CMAKE_ARGS = '-DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /DNDEBUG" -DSTRATA_WARNINGS_AS_ERRORS=OFF -DCMAKE_CXX_COMPILER=cl${pg}'; & '${join(root, 'tools', 'build.bat')}' (Join-Path $latest 'VC\\Auxiliary\\Build\\vcvars64.bat') '${copy}' '${out}'; exit $LASTEXITCODE`
+  const cmake = powerShellLiteral(`-DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /DNDEBUG" -DSTRATA_WARNINGS_AS_ERRORS=OFF -DCMAKE_CXX_COMPILER=cl${pg}`)
+  const script = `. '${studio}'; $env:STRATA_CMAKE_ARGS = '${cmake}'; & '${builder}' (Join-Path $latest 'VC\\Auxiliary\\Build\\vcvars64.bat') '${powerShellLiteral(copy)}' '${powerShellLiteral(out)}'; exit $LASTEXITCODE`
   const run = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
     encoding: 'utf8',
     maxBuffer: 1 << 28,
@@ -377,6 +384,7 @@ if (process.env.STRATA_PG_ROOT && process.env.STRATA_TEST_POSTGRES) {
 }
 const base = { ...process.env, PATH: paths, STRATA_ACCEPT: '', STRATA_BREAK: '' }
 process.env.PATH = paths
+tidyCatalog(program, base)
 const names = listTests(program)
 rmSync(notes, { recursive: true, force: true })
 mkdirSync(notes, { recursive: true })
@@ -385,7 +393,8 @@ await inParallel(
   tries.map((one) => async () => {
     const result = await runTest(program, one.at, [], { ...base, ...one.store.env, STRATA_BREAKS_PASSED: join(notes, `${one.place}-${one.at}`) })
     one.ms = result.ms
-    one.ok = result.failed === 0
+    one.ok = !testFailed(result)
+    one.result = result
   }),
   width(),
 )
@@ -396,6 +405,10 @@ for (const file of readdirSync(notes)) {
 }
 const broken = tries.filter((one) => !one.ok)
 if (broken.length) {
+  // What each said is kept: a test that fails once in many runs is never seen again to be asked.
+  for (const { name, store, result } of broken.slice(0, 5)) {
+    console.log(`${name} (${store.name}): exit code ${result.code}${result.hung ? ', it hung' : ''}\n${result.out.trim().split('\n').slice(-25).join('\n')}`)
+  }
   stop(`${broken.length} tests fail with nothing broken: ${broken.slice(0, 5).map((one) => `${one.name} (${one.store.name})`).join('; ')}`)
 }
 
@@ -427,11 +440,13 @@ let stand = () => ''
 const everyFive = setInterval(() => say(`  ${stand()}, ${asks} test runs, ${minutes()}`), 300_000)
 everyFive.unref()
 // One that ran out of time or died may only have met a busy computer: it is asked once more, with time to spare.
+// How long is bounded by retryTimeouts, so a break that hangs cannot stall the check for hours.
 const failsWith = async (test, some) => {
   asks += 1
   const env = { ...base, ...test.store.env, STRATA_BREAK: some.map((one) => one.id).join(',') }
-  const first = await runTest(program, test.at, [], env, test.ms * 8 + 15000)
-  return (first.crashed ? await runTest(program, test.at, [], env, test.ms * 20 + 60000) : first).failed > 0
+  const waits = retryTimeouts(test.ms, test.result.hung)
+  const first = await runTest(program, test.at, [], env, waits.retry)
+  return testFailed(first.crashed ? await runTest(program, test.at, [], env, waits.afterCrash) : first)
 }
 const noticedBy = (one, test) => {
   one.noticed.push(test.name)

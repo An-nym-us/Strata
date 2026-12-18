@@ -54,11 +54,14 @@
                             <field name="name" readonly="1"/>
                             <field name="partner_id"/>
                             <field name="partner_email"/>
+                            <field name="date_order"/>
+                            <field name="validity_date"/>
                             <field name="company_id" groups="base.group_multi_company"/>
                         </group>
                         <group name="amounts">
                             <field name="amount"/>
                             <field name="total_amount"/>
+                            <field name="amount_total"/>
                         </group>
                     </group>
                     <notebook>
@@ -69,11 +72,41 @@
                                     <field name="price"/>
                                 </list>
                             </field>
+                            <field name="note" nolabel="1" placeholder="Terms and conditions"/>
                         </page>
                     </notebook>
                 </sheet>
                 <chatter/>
             </form>
+        </field>
+    </record>
+
+    <!-- What a quotation or an order says on paper. -->
+    <record id="document_order" model="ir.ui.view">
+        <field name="name">sale.order.document</field>
+        <field name="model">sale.order</field>
+        <field name="arch" type="xml">
+            <document string="Quotation / Order" address="partner_id" lang="partner_id.lang">
+                <title string="Quotation" domain="[('state', '=', 'draft')]"><field name="name"/></title>
+                <title string="Order" domain="[('state', '!=', 'draft')]"><field name="name"/></title>
+                <group>
+                    <field name="date_order" string="Date" widget="date"/>
+                    <field name="validity_date" string="Valid until"/>
+                    <field name="user_id"/>
+                </group>
+                <field name="line_ids">
+                    <list>
+                        <field name="name" string="Description"/>
+                        <field name="price" widget="monetary"/>
+                    </list>
+                </field>
+                <group class="totals">
+                    <field name="total_amount" string="Subtotal" widget="monetary" domain="[('amount', '!=', 0)]"/>
+                    <field name="amount" widget="monetary" domain="[('amount', '!=', 0)]"/>
+                    <field name="amount_total" string="Total" widget="monetary"/>
+                </group>
+                <field name="note"/>
+            </document>
         </field>
     </record>
 

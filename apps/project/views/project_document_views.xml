@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The task sheet printed as a work order: what the job is, its project, who does it, by when and where it stands. -->
+<odoo>
+    <record id="document_task" model="ir.ui.view">
+        <field name="name">project.task.document</field>
+        <field name="model">project.task</field>
+        <field name="arch" type="xml">
+            <document string="Task Sheet">
+                <title string="Task Sheet"><field name="name"/></title>
+                <group>
+                    <field name="project_id"/>
+                    <field name="user_ids"/>
+                    <field name="date_deadline"/>
+                    <field name="stage_id"/>
+                    <field name="tag_ids"/>
+                </group>
+                <field name="description"/>
+            </document>
+        </field>
+    </record>
+</odoo>

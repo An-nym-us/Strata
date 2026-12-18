@@ -1,0 +1,19 @@
+From: MAILER-DAEMON@example.com
+Return-Path: <>
+Content-Type: multipart/report; report-type=delivery-status; boundary=x
+
+--x
+
+sorry
+--x
+Content-Type: message/delivery-status
+
+Action: failed
+Status: 5.1.1
+--x
+Content-Type: message/rfc822
+
+Message-ID: <gone@house.example>
+
+hi
+--x--

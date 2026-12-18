@@ -1,5 +1,5 @@
 <form string="Thing">
-	<header><button name="confirm" string="Confirm" type="object" class="btn-primary" invisible="state != 'draft'" confirm="Sure?"/><field name="kind" widget="statusbar"/></header>
+	<header><button name="default_get" string="Confirm" type="object" class="btn-primary" invisible="state != 'draft'" confirm="Sure?"/><field name="kind" widget="statusbar"/></header>
 	<sheet>
 		<group name="main" string="Main">
 			<field name="name" placeholder="Name" required="1"/>

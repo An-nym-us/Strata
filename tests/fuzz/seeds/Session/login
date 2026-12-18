@@ -1,0 +1,4 @@
+POST /api/session/login
+User-Agent: Mozilla/5.0 (Windows NT 10.0) Firefox/120
+
+{"login": "admin", "password": "wrong", "code": "123 456", "trust": true}

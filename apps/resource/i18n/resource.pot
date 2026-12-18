@@ -1,0 +1,230 @@
+# Texts of the app 'resource'. Written by `strata gather`.
+# Copy it to <language>.po (fr.po, pt_BR.po) and fill in each msgstr.
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+#: app.json
+msgctxt "app.resource,summary"
+msgid "Working hours and closed days"
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,RuleCalendar"
+msgid "Working hours of the companies the user works in, and those of none"
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,NoZone"
+msgid "There is no time zone of the name \"{0}\"."
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,RuleAttendance"
+msgid "Hours of the calendars the user sees"
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,NoHours"
+msgid "Work ends after it begins."
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,RuleLeaves"
+msgid "Closed days of the calendars the user sees"
+msgstr ""
+
+#: Resource.h
+msgctxt "Resource,NoTime"
+msgid "It is open again after it closed."
+msgstr ""
+
+#: model res.company
+msgctxt "res.company,field.resource_calendar_id"
+msgid "Working Hours"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,model"
+msgid "Working Hours"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.name"
+msgid "Name"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.active"
+msgid "Active"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.company_id"
+msgid "Company"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,help.company_id"
+msgid "Empty: for every company."
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.tz"
+msgid "Time zone"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,help.tz"
+msgid "On whose clock the hours are, such as America/Chicago."
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.attendance_ids"
+msgid "Hours"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.leave_ids"
+msgid "Closed"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,field.hours_per_week"
+msgid "Hours per Week"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,model"
+msgid "Work Detail"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,rule.check_hours"
+msgid "Hours are from 0:00 to 24:00."
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,field.calendar_id"
+msgid "Working Hours"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,field.dayofweek"
+msgid "Day"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.0"
+msgid "Monday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.1"
+msgid "Tuesday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.2"
+msgid "Wednesday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.3"
+msgid "Thursday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.4"
+msgid "Friday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.5"
+msgid "Saturday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,selection.dayofweek.6"
+msgid "Sunday"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,field.hour_from"
+msgid "From"
+msgstr ""
+
+#: model resource.calendar.attendance
+msgctxt "resource.calendar.attendance,field.hour_to"
+msgid "To"
+msgstr ""
+
+#: model resource.calendar.leaves
+msgctxt "resource.calendar.leaves,model"
+msgid "Closed Days"
+msgstr ""
+
+#: model resource.calendar.leaves
+msgctxt "resource.calendar.leaves,field.name"
+msgid "Reason"
+msgstr ""
+
+#: model resource.calendar.leaves
+msgctxt "resource.calendar.leaves,field.calendar_id"
+msgid "Working Hours"
+msgstr ""
+
+#: model resource.calendar.leaves
+msgctxt "resource.calendar.leaves,field.date_from"
+msgid "From"
+msgstr ""
+
+#: model resource.calendar.leaves
+msgctxt "resource.calendar.leaves,field.date_to"
+msgid "To"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.Working Hours"
+msgid "Working Hours"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.e.g. Standard 40 hours/week"
+msgid "e.g. Standard 40 hours/week"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.America/Chicago"
+msgid "America/Chicago"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.Every company"
+msgid "Every company"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.Hours"
+msgid "Hours"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.Closed"
+msgid "Closed"
+msgstr ""
+
+#: model resource.calendar
+msgctxt "resource.calendar,view.e.g. Christmas"
+msgid "e.g. Christmas"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,resource.action_resource_calendar"
+msgid "Working Hours"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,resource.menu_resource_calendar"
+msgid "Working Hours"
+msgstr ""

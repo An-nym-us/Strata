@@ -1,0 +1,21 @@
+From: Ada <ada@outside.example>
+To: help@house.example, answers@house.example
+Subject: Re: The printer
+In-Reply-To: <a1@outside.example>
+References: <a1@outside.example>
+Message-ID: <a2@outside.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: text/html; charset=iso-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+<p>Still nothing, caf=E9.</p>
+--b
+Content-Type: application/octet-stream; name="log.txt"
+Content-Disposition: attachment; filename="log.txt"
+Content-Transfer-Encoding: base64
+
+aGVsbG8=
+--b--

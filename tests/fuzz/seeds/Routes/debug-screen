@@ -1,0 +1,4 @@
+POST /api/debug/screen
+Content-Type: application/json
+
+{"model": "res.partner", "view_type": "form", "view_id": 1, "action_id": 1}

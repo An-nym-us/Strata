@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The contact card printed for a person or an organisation: where they are, how they are reached and what they are tagged as. -->
+<odoo>
+    <record id="document_partner" model="ir.ui.view">
+        <field name="name">res.partner.document</field>
+        <field name="model">res.partner</field>
+        <field name="arch" type="xml">
+            <document string="Contact Card">
+                <title string="Contact Card"><field name="name"/></title>
+                <group>
+                    <field name="street" string="Address"/>
+                    <field name="street2" string="Address line 2"/>
+                    <field name="zip"/>
+                    <field name="city"/>
+                    <field name="state_id"/>
+                    <field name="country_id"/>
+                </group>
+                <group>
+                    <field name="email"/>
+                    <field name="phone"/>
+                    <field name="parent_id" string="Company"/>
+                    <field name="tag_ids"/>
+                </group>
+            </document>
+        </field>
+    </record>
+</odoo>

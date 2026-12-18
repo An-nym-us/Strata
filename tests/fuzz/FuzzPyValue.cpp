@@ -2,8 +2,7 @@
 // read by Core::PythonToJson. What it accepts must be JSON nlohmann reads, as the server reads it.
 #include "Fuzz.h"
 
-#include <Core.h>
-#include <PythonText.h>
+#include <basics/PythonText.h>
 #include <json.hpp>
 
 STRATA_FUZZ_TARGET(PyValue)

@@ -1,0 +1,76 @@
+// The rows of an import as the request holds them, and its list of what went wrong (ImportParts.h).
+#include "exchange/ImportParts.h"
+#include "exchange/RequestParts.h"
+
+#include <algorithm>
+
+namespace Strata::Server::Exchange
+{
+	using namespace Strata::Core;
+
+	namespace
+	{
+		constexpr size_t MostProblems = 500; // told; the others are counted
+
+		const FJson& RowsOf(const FJson& In)
+		{
+			const FJson& Rows = ListOf(In, "rows", "a list of rows, each a list of texts and numbers");
+			for (const FJson& Row : Rows)
+			{
+				if (!Row.is_array() || !std::all_of(Row.begin(), Row.end(), [](const FJson& Cell)
+				{ return Cell.is_null() || Cell.is_string() || Cell.is_number(); }))
+				{
+					RefuseImport("\"rows\" is a list of rows, each a list of texts and numbers");
+				}
+			}
+			return Rows;
+		}
+	} // namespace
+
+	std::string TrimmedCell(std::string_view Said)
+	{
+		const size_t First = Said.find_first_not_of(" \t\r\n");
+		return First == std::string_view::npos ? std::string() : std::string(Said.substr(First, Said.find_last_not_of(" \t\r\n") - First + 1));
+	}
+
+	FImportRows::FImportRows(const FJson& In)
+		: Rows(RowsOf(In))
+	{
+	}
+
+	bool FImportRows::IsNumber(FPlace Place) const
+	{
+		return Place.Column < Rows[Place.Row].size() && Rows[Place.Row][Place.Column].is_number(); // untested (without "Place.Column < Rows[Place.Row].size()"; < as <=): what is behind the end would be read
+	}
+
+	std::string FImportRows::Text(FPlace Place) const
+	{
+		if (IsNumber(Place))
+		{
+			return Sheets::NumberText(Rows[Place.Row][Place.Column].get<double>());
+		}
+		const FJson& Line = Rows[Place.Row];
+		return Place.Column >= Line.size() || Line[Place.Column].is_null() ? std::string() : TrimmedCell(Line[Place.Column].get_ref<const std::string&>());
+	}
+
+	bool FImportRows::Fills(size_t Row, const std::vector<FColumn>& Wanted) const
+	{
+		return std::any_of(Wanted.begin(), Wanted.end(), [&](const FColumn& Column)
+		{ return !Text({Row, Column.At}).empty(); });
+	}
+
+	void FImportProblems::AddRemark(size_t Row, int64_t Column, const std::string& Message, bool bWarning)
+	{
+		if (++ProblemCount <= MostProblems)
+		{
+			Problems.push_back({{"row", Row}, {"column", Column < 0 ? FJson(nullptr) : FJson(Column)}, {"message", Message}, {"warning", bWarning}});
+		}
+	}
+
+	void FImportProblems::PutInto(FJson& Out)
+	{
+		Out["problems"] = std::move(Problems);
+		Out["more_problems"] = ProblemCount - std::min(ProblemCount, MostProblems);
+	}
+
+} // namespace Strata::Server::Exchange

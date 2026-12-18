@@ -1,0 +1,298 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The screens of the help desk's teams, stages, promises and tags, the overview with its numbers, and the app's menus. -->
+<odoo>
+    <record id="helpdesk_tag_view_list" model="ir.ui.view">
+        <field name="name">helpdesk.tag.list</field>
+        <field name="model">helpdesk.tag</field>
+        <field name="arch" type="xml">
+            <list editable="bottom">
+                <field name="name"/>
+                <field name="color" widget="color_picker"/>
+            </list>
+        </field>
+    </record>
+    <record id="helpdesk_tag_view_form" model="ir.ui.view">
+        <field name="name">helpdesk.tag.form</field>
+        <field name="model">helpdesk.tag</field>
+        <field name="arch" type="xml">
+            <form string="Tags">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="color" widget="color_picker"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="helpdesk_stage_view_list" model="ir.ui.view">
+        <field name="name">helpdesk.stage.list</field>
+        <field name="model">helpdesk.stage</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="sequence"/>
+                <field name="fold"/>
+                <field name="template_id"/>
+                <field name="team_ids" widget="many2many_tags"/>
+            </list>
+        </field>
+    </record>
+    <record id="helpdesk_stage_view_form" model="ir.ui.view">
+        <field name="name">helpdesk.stage.form</field>
+        <field name="model">helpdesk.stage</field>
+        <field name="arch" type="xml">
+            <form string="Ticket Stage">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="sequence"/>
+                            <field name="fold"/>
+                        </group>
+                        <group>
+                            <field name="team_ids" widget="many2many_tags"/>
+                            <field name="template_id" domain="[('model', '=', 'helpdesk.ticket')]"/>
+                            <field name="asks_rating" invisible="not template_id"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="helpdesk_sla_view_list" model="ir.ui.view">
+        <field name="name">helpdesk.sla.list</field>
+        <field name="model">helpdesk.sla</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="team_id"/>
+                <field name="priority" widget="priority"/>
+                <field name="tag_ids" widget="many2many_tags"/>
+                <field name="stage_id"/>
+                <field name="time" widget="float_time"/>
+            </list>
+        </field>
+    </record>
+    <record id="helpdesk_sla_view_form" model="ir.ui.view">
+        <field name="name">helpdesk.sla.form</field>
+        <field name="model">helpdesk.sla</field>
+        <field name="arch" type="xml">
+            <form string="Time Promise">
+                <sheet>
+                    <h1>
+                        <field name="name" placeholder="Urgent tickets are solved the same day"/>
+                    </h1>
+                    <group>
+                        <group string="For Tickets">
+                            <field name="team_id"/>
+                            <field name="priority" widget="priority"/>
+                            <field name="tag_ids" widget="many2many_tags"/>
+                            <field name="partner_ids" widget="many2many_tags"/>
+                            <field name="active"/>
+                        </group>
+                        <group string="Promise">
+                            <field name="stage_id" domain="[('team_ids', '=', team_id)]"/>
+                            <field name="time" widget="float_time"/>
+                            <field name="exclude_stage_ids" widget="many2many_tags" domain="[('team_ids', '=', team_id)]"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="helpdesk_tag_assignment_view_form" model="ir.ui.view">
+        <field name="name">helpdesk.tag.assignment.form</field>
+        <field name="model">helpdesk.tag.assignment</field>
+        <field name="arch" type="xml">
+            <form string="Who takes a Tag">
+                <sheet>
+                    <group>
+                        <field name="team_id"/>
+                        <field name="tag_id"/>
+                        <field name="user_ids" widget="many2many_tags"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="helpdesk_team_view_search" model="ir.ui.view">
+        <field name="name">helpdesk.team.search</field>
+        <field name="model">helpdesk.team</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <filter name="my_teams" string="My Teams" domain="[('member_ids', 'in', uid)]"/>
+                <filter name="archived" string="Archived" domain="[('active', '=', False)]"/>
+            </search>
+        </field>
+    </record>
+    <record id="helpdesk_team_view_kanban" model="ir.ui.view">
+        <field name="name">helpdesk.team.kanban</field>
+        <field name="model">helpdesk.team</field>
+        <field name="arch" type="xml">
+            <kanban highlight_color="color" type="action" action="%(helpdesk_ticket_action_team)d">
+                <field name="color"/>
+                <tiles>
+                    <tile string="My open tickets" action="%(helpdesk_ticket_action_tiles)d" domain="[('user_id', '=', uid), ('stage_id.fold', '=', False)]" tone="info"/>
+                    <tile string="Unassigned" action="%(helpdesk_ticket_action_tiles)d" domain="[('user_id', '=', False), ('stage_id.fold', '=', False)]" tone="warning"/>
+                    <tile string="Urgent" action="%(helpdesk_ticket_action_tiles)d" domain="[('priority', '=', '3'), ('stage_id.fold', '=', False)]" tone="warning"/>
+                    <tile string="Late" action="%(helpdesk_ticket_action_tiles)d" domain="[('sla_state', '=', 'failed'), ('stage_id.fold', '=', False)]" tone="danger"/>
+                    <tile string="Hours to close, 30 days" action="%(helpdesk_ticket_action_tiles)d" domain="[('close_date', '&gt;=', 'today -30d')]" measure="close_hours:avg" widget="float_time" tone="info"/>
+                    <tile string="Satisfied, 30 days" action="%(helpdesk_ticket_action_tiles)d" domain="[('rating', '=', 'good')]" of="[('rating_date', '&gt;=', 'today -30d')]" tone="success"/>
+                </tiles>
+                <menu>
+                    <a type="open">Settings</a>
+                    <field name="color" widget="kanban_color_picker"/>
+                </menu>
+                <card>
+                    <field name="name" class="card-name"/>
+                    <field name="alias_name" class="muted"/>
+                    <div class="card-numbers">
+                        <span><field name="open_ticket_count"/> open</span>
+                        <span invisible="not unassigned_tickets"><field name="unassigned_tickets"/> unassigned</span>
+                        <span invisible="not urgent_ticket"><field name="urgent_ticket"/> urgent</span>
+                        <span invisible="not sla_failed" class="danger"><field name="sla_failed"/> late</span>
+                    </div>
+                    <footer>
+                        <span><field name="ticket_closed"/> closed in 7 days</span>
+                        <div class="ms-auto">
+                            <field name="member_ids" widget="many2many_avatar_user"/>
+                        </div>
+                    </footer>
+                </card>
+            </kanban>
+        </field>
+    </record>
+    <record id="helpdesk_team_view_tree" model="ir.ui.view">
+        <field name="name">helpdesk.team.list</field>
+        <field name="model">helpdesk.team</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="sequence"/>
+                <field name="name"/>
+                <field name="alias_name"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="member_ids" widget="many2many_avatar_user"/>
+                <field name="open_ticket_count"/>
+            </list>
+        </field>
+    </record>
+    <record id="helpdesk_team_view_form" model="ir.ui.view">
+        <field name="name">helpdesk.team.form</field>
+        <field name="model">helpdesk.team</field>
+        <field name="arch" type="xml">
+            <form string="Helpdesk Team">
+                <sheet>
+                    <h1>
+                        <field name="name" placeholder="Customer Care"/>
+                    </h1>
+                    <group>
+                        <group string="Team">
+                            <field name="member_ids" widget="many2many_tags"/>
+                            <field name="privacy_visibility"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="sequence"/>
+                            <field name="active"/>
+                        </group>
+                        <group string="Emails">
+                            <field name="alias_name" placeholder="support@example.com"/>
+                        </group>
+                        <group string="Handing out">
+                            <field name="auto_assignment"/>
+                            <field name="assign_method" invisible="not auto_assignment"/>
+                        </group>
+                        <group string="Customer Ratings">
+                            <field name="use_rating"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Stages" name="stages">
+                            <field name="stage_ids" widget="many2many_tags"/>
+                        </page>
+                        <page string="Who takes which tag" name="tags" invisible="not auto_assignment or assign_method != 'tags'">
+                            <field name="tag_assignment_ids">
+                                <list editable="bottom">
+                                    <field name="tag_id"/>
+                                    <field name="user_ids" widget="many2many_tags"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Time Promises" name="sla">
+                            <group>
+                                <field name="use_sla"/>
+                                <field name="resource_calendar_id"/>
+                            </group>
+                            <field name="sla_ids" invisible="not use_sla">
+                                <list>
+                                    <field name="name"/>
+                                    <field name="priority" widget="priority"/>
+                                    <field name="stage_id"/>
+                                    <field name="time" widget="float_time"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Silent Tickets" name="silent">
+                            <group>
+                                <field name="auto_close_ticket"/>
+                                <field name="auto_close_day" invisible="not auto_close_ticket"/>
+                                <field name="from_stage_ids" widget="many2many_tags" domain="[('id', 'in', stage_ids), ('fold', '=', False)]" invisible="not auto_close_ticket"/>
+                                <field name="to_stage_id" domain="[('id', 'in', stage_ids), ('fold', '=', True)]" invisible="not auto_close_ticket"/>
+                            </group>
+                        </page>
+                        <page string="Description" name="description">
+                            <field name="description"/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="helpdesk_team_dashboard_action_main" model="ir.actions.act_window">
+        <field name="name">Helpdesk Overview</field>
+        <field name="res_model">helpdesk.team</field>
+        <field name="view_mode">kanban,form</field>
+        <field name="search_view_id" ref="helpdesk_team_view_search"/>
+        <field name="help" type="html"><p>No teams yet.</p></field>
+    </record>
+    <record id="helpdesk_team_action" model="ir.actions.act_window">
+        <field name="name">Helpdesk Teams</field>
+        <field name="res_model">helpdesk.team</field>
+        <field name="view_mode">list,kanban,form</field>
+        <field name="search_view_id" ref="helpdesk_team_view_search"/>
+    </record>
+    <record id="helpdesk_stage_action" model="ir.actions.act_window">
+        <field name="name">Stages</field>
+        <field name="res_model">helpdesk.stage</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="helpdesk_sla_action" model="ir.actions.act_window">
+        <field name="name">Time Promises</field>
+        <field name="res_model">helpdesk.sla</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html"><p>No promises yet. Say within how many working hours a ticket reaches a stage.</p></field>
+    </record>
+    <record id="helpdesk_tag_action" model="ir.actions.act_window">
+        <field name="name">Tags</field>
+        <field name="res_model">helpdesk.tag</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <menuitem id="menu_helpdesk_root" name="Helpdesk" sequence="60" groups="group_helpdesk_user" web_icon="helpdesk,static/icon.svg"/>
+    <menuitem id="helpdesk_menu_team_dashboard" name="Overview" parent="menu_helpdesk_root" action="helpdesk_team_dashboard_action_main" sequence="10"/>
+    <menuitem id="helpdesk_ticket_menu_main" name="Tickets" parent="menu_helpdesk_root" sequence="20"/>
+    <menuitem id="helpdesk_ticket_menu_my" name="My Tickets" parent="helpdesk_ticket_menu_main" action="helpdesk_ticket_action_main_my" sequence="10"/>
+    <menuitem id="helpdesk_ticket_menu_all" name="All Tickets" parent="helpdesk_ticket_menu_main" action="helpdesk_ticket_action_main_tree" sequence="20"/>
+    <menuitem id="helpdesk_ticket_report_menu_main" name="Reporting" parent="menu_helpdesk_root" sequence="30"/>
+    <menuitem id="helpdesk_ticket_report_menu" name="Ticket Analysis" parent="helpdesk_ticket_report_menu_main" action="helpdesk_ticket_analysis_action" sequence="10"/>
+    <menuitem id="helpdesk_ticket_report_menu_sla_analysis" name="Time Promises" parent="helpdesk_ticket_report_menu_main" action="helpdesk_sla_report_analysis_action" sequence="20"/>
+    <menuitem id="helpdesk_ticket_report_menu_ratings" name="Customer Ratings" parent="helpdesk_ticket_report_menu_main" action="helpdesk_rating_action" sequence="30"/>
+    <menuitem id="helpdesk_menu_config" name="Configuration" parent="menu_helpdesk_root" groups="group_helpdesk_manager" sequence="100"/>
+    <menuitem id="helpdesk_team_menu" name="Helpdesk Teams" parent="helpdesk_menu_config" action="helpdesk_team_action" sequence="10"/>
+    <menuitem id="helpdesk_stage_menu" name="Stages" parent="helpdesk_menu_config" action="helpdesk_stage_action" sequence="20"/>
+    <menuitem id="helpdesk_sla_menu_main" name="Time Promises" parent="helpdesk_menu_config" action="helpdesk_sla_action" sequence="30"/>
+    <menuitem id="helpdesk_tag_menu" name="Tags" parent="helpdesk_menu_config" action="helpdesk_tag_action" sequence="40"/>
+</odoo>

@@ -2,16 +2,18 @@
 // and that what they show adds up. A small table of records stands in for the server: it
 // answers read_group the way the server does, so that every total here is worked out twice.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { reactive } from 'vue'
 
 globalThis.localStorage = { getItem: () => null, setItem: () => {} }
-const { arranged, chartFrom, chartText, coloursOf, OTHERS, readChart, SERIES, slicesOf } = await import('../src/chart.js')
-const { inGroup } = await import('../src/domain.js')
-const { COUNT, dimensionFrom, dimensionsOf, fillDates, groupOf, measureParts, measuresOf, showMeasure } = await import('../src/measures.js')
-const { setFormats } = await import('../src/moments.js')
-const { cellKey, columnsOf, pivotFrom, pivotText, readPivot, rowsOf, shadesOf } = await import('../src/pivot.js')
-const { formatGroup } = await import('../src/words.js')
-const { parseXml } = await import('../src/xml.js')
+const { arranged, chartFrom, chartText, coloursOf, OTHERS, readChart, SERIES, slicesOf } = await import('../src/charts/chart.js')
+const { inGroup } = await import('../src/shared/domain.js')
+const { COUNT, dimensionFrom, dimensionsOf, fillDates, groupOf, measureParts, measuresOf, showMeasure } = await import('../src/charts/measures.js')
+const { setFormats } = await import('../src/server/moments.js')
+const { cellKey, columnsOf, pivotFrom, pivotText, readPivot, rowsOf, shadesOf } = await import('../src/charts/pivot.js')
+const { formatGroup } = await import('../src/shared/words.js')
+const { parseXml } = await import('../src/views/xml.js')
 
 const field = (name, type, more = {}) => [name, { name, type, label: name, searchable: true, sortable: true, ...more }]
 const fields = Object.fromEntries([
@@ -75,7 +77,21 @@ function meets(record, domain) {
   return done.every((one) => one === true)
 }
 let questions = 0
-const ask = async ({ domain, groupby, aggregates, order, limit }) => {
+// The server's read_group, with grouping sets read as each on its own; a list of links is refused in a set, as there.
+const ask = async ({ domain, groupby, aggregates, order, limit, grouping_sets: sets }) => {
+  if (sets) {
+    questions += 1
+    if (groupby.includes('tags')) {
+      throw new Error('grouping sets do not group by a list of links')
+    }
+    const each = await Promise.all(sets.map((set) => askOnce({ domain, groupby: set, aggregates })))
+    questions -= sets.length // one question, however many sets
+    const lines = each.reduce((all, got) => all + got.groups.length, 0)
+    return { sets: each.map((got) => got.groups), more: Boolean(limit) && lines > limit }
+  }
+  return askOnce({ domain, groupby, aggregates, order, limit })
+}
+const askOnce = async ({ domain, groupby, aggregates, order, limit }) => {
   questions += 1
   const groups = new Map()
   for (const record of records.filter((one) => meets(one, domain))) {
@@ -292,4 +308,118 @@ test('pivot: a level with too many columns is cut, and the totals still count ev
       assert.equal((read.cells.get(cellKey(row, column)) || [0])[0], records.filter((record) => meets(record, [...row.domain, ...column.domain])).length)
     }
   }
+})
+
+test('pivot: one question where grouping sets can be asked, the same table as level by level, and level by level where not', async () => {
+  const levelByLevel = (body) => (body.grouping_sets ? Promise.reject(new Error('no sets here')) : ask(body))
+  const shown = (read) => {
+    const columns = columnsOf(read.column).columns
+    return rowsOf(read.row, read.cells, null).map((row) => [row.key, ...columns.map((column) => JSON.stringify(read.cells.get(cellKey(row, column)) || null))].join(' '))
+  }
+  for (const [pivot, opened] of [
+    [{ measures: [amount, count], rows: [dim('state'), dim('who')], cols: [dim('day')] }, new Map()],
+    [{ measures: [count], rows: [dim('state'), dim('who')], cols: [] }, new Map([['["a"]', false], ['["b"]', true]])],
+    [{ measures: [count], rows: [dim('state')], cols: [dim('who')] }, new Map()], // a cut level
+    [{ measures: [count], rows: [], cols: [] }, new Map()],
+  ]) {
+    questions = 0
+    const once = await readPivot(ask, [['amount', '>', 1]], pivot, opened)
+    assert.equal(questions, 1)
+    const levels = await readPivot(levelByLevel, [['amount', '>', 1]], pivot, opened)
+    assert.deepEqual(shown(once), shown(levels))
+    assert.equal(once.cut, levels.cut)
+  }
+  questions = 0
+  const linked = await readPivot(ask, [], { measures: [count], rows: [dim('tags')], cols: [] }, new Map())
+  assert.ok(questions > 1) // refused in a set: asked level by level
+  assert.equal(sum(linked.row.children.map((node) => linked.cells.get(cellKey(node, linked.column))[0])) >= records.length, true)
+})
+
+// ---- the pivot screen's own state ---------------------------------------------------------------
+
+const pivotViewFile = new URL('../src/charts/PivotView.vue', import.meta.url)
+
+// Loads the component's own script block with its imports pointed at the real files (or a stub),
+// so the tests drive the setup() the browser uses. No template is compiled.
+async function loadComponent(file, stubs = {}) {
+  const found = /<script>([\s\S]*?)<\/script>/.exec(readFileSync(file, 'utf8'))
+  assert.ok(found)
+  const code = found[1].replace(/from '([^']+)'/g, (whole, spec) => {
+    if (spec === 'vue') {
+      return `from '${import.meta.resolve('vue')}'`
+    }
+    return `from '${stubs[spec] || new URL(spec, file).href}'`
+  })
+  return (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default
+}
+
+const pivotTotalsStub = `data:text/javascript;base64,${Buffer.from('export const useTotals = (...args) => globalThis.pivotViewUseTotals(...args)').toString('base64')}`
+const PivotView = await loadComponent(pivotViewFile, { './totals.js': pivotTotalsStub })
+
+// A pivot screen whose totals helper is only what its actions need: the address, the fields and measures it works from,
+// a load to count, and the data a read would have put there.
+function pivotView(table) {
+  const search = reactive({ view: { table, group: '' }, keep() {}, openWithin() {} })
+  const data = reactive({ read: null, count: 0 })
+  let loads = 0
+  const state = {
+    search,
+    fields,
+    parts: measureParts(parseXml('<pivot/>'), fields),
+    measures,
+    dimensions: [dim('who'), dim('state'), dim('day')],
+    grouping: () => null,
+    data,
+    load: async () => {
+      loads += 1
+    },
+    linked: true,
+  }
+  globalThis.pivotViewUseTotals = () => state
+  const warn = console.warn
+  console.warn = () => {} // setup() has no mounted component to register its hooks with here
+  try {
+    return { given: PivotView.setup({ action: { id: 1, res_model: 'sale.order' }, screens: { pivot: '' } }), search, data, loads: () => loads }
+  } finally {
+    console.warn = warn
+  }
+}
+
+test('pivot: changing the rows, columns or measures clears the sort', async () => {
+  const { given, search, data, loads } = pivotView(`amount+${COUNT},state,day:month`)
+  const reload = async () => {
+    data.read = { ...(await readPivot(ask, [], given.pivot.value, new Map())), pivot: given.pivot.value }
+  }
+  const sortFirst = () => {
+    given.sortBy(given.heads.value.columns[0], 0)
+    assert.ok(given.look.sort)
+  }
+  await reload()
+  sortFirst()
+  assert.equal(given.sortMark(given.heads.value.columns[0], 0), ' ▼')
+  await given.drop('cols', 0)
+  assert.equal(given.look.sort, null)
+  assert.equal(given.sortMark(given.heads.value.columns[0], 0), '')
+  assert.equal(search.view.table, `amount+${COUNT},state,`)
+  await reload()
+  sortFirst()
+  await given.add('cols', 'who')
+  assert.equal(given.look.sort, null)
+  assert.equal(search.view.table, `amount+${COUNT},state,who`)
+  await reload()
+  sortFirst()
+  await given.swap()
+  assert.equal(given.look.sort, null)
+  assert.equal(search.view.table, `amount+${COUNT},who,state`)
+  await reload()
+  sortFirst()
+  await given.tick('amount')
+  assert.equal(given.look.sort, null)
+  assert.equal(search.view.table, `${COUNT},who,state`)
+  await reload()
+  sortFirst()
+  await given.tick(COUNT)
+  assert.ok(given.look.sort) // the last measure cannot be removed, so nothing changed and the sort stands
+  assert.equal(search.view.table, `${COUNT},who,state`)
+  assert.equal(loads(), 4)
 })

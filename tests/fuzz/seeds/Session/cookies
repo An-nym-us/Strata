@@ -1,0 +1,3 @@
+GET /api/session
+Cookie: session_id=abc; strata_device=def; other=1
+

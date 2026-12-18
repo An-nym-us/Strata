@@ -108,6 +108,11 @@
   max-width: 460px;
 }
 
+.access-why {
+  display: block;
+  margin-top: 4px;
+}
+
 .keys {
   margin: 0;
   padding: 0;
@@ -381,12 +386,6 @@
   margin-top: 14px;
 }
 
-@media (max-width: 760px) {
-  .access {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* ---- the Settings screen: apps down the left, their settings in blocks ---- */
 .settings {
   display: grid;
@@ -565,4 +564,70 @@ mark.hit {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Something a setting has connected or kept (a mailbox, a certificate): a mark, what it is, and a form to change it. */
+.setting-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.setting-now-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--series-6);
+  color: var(--paper);
+  font-weight: 700;
+}
+
+.setting-now.bad .setting-now-mark {
+  background: var(--danger);
+}
+
+.setting-now-line {
+  display: block;
+  font-size: 13px;
+}
+
+.setting-now-problem {
+  display: block;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.setting-form {
+  display: grid;
+  gap: 10px;
+  max-width: 420px;
+  margin-top: 10px;
+  animation: rise var(--dur-base) var(--ease-out);
+}
+
+.setting-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.setting-problems {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+/* The way into debug mode, under the app sections of the Settings screen (as Odoo's is). */
+.settings-developer {
+  margin: 12px 2px 0;
+}
+
+.settings-developer-link {
+  height: auto;
+  padding: 0;
+  text-decoration: underline;
 }

@@ -1,0 +1,3 @@
+POST /api/session/password/forgot
+
+{"login": "admin"}

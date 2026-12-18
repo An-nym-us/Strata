@@ -14,7 +14,7 @@ import { root } from './lib.mjs'
 import { inParallel, width } from './tests.mjs'
 
 const [tidy, build] = process.argv.slice(2)
-const files = [...new Set(JSON.parse(readFileSync(`${build}/compile_commands.json`, 'utf8')).map((entry) => entry.file))].filter((file) => !/third_party|_files\.cpp$|Probe\.cpp$/.test(file))
+const files = [...new Set(JSON.parse(readFileSync(`${build}/compile_commands.json`, 'utf8')).map((entry) => entry.file))].filter((file) => !/third_party|_files\.cpp$|Probe\.cpp$|Noto[A-Za-z]+-[A-Za-z]+\.cpp$/.test(file))
 
 const look = (file) =>
   new Promise((done) => {

@@ -1,0 +1,4 @@
+POST /open/0123456789abcdef/accept
+Content-Type: application/x-www-form-urlencoded
+
+name=Bob&comment=fine%20by%20me

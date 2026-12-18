@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-const { broughtAlong, inUse, namesApp, titleOf } = await import('../src/apps.js')
+const { broughtAlong, inUse, namesApp, titleOf } = await import('../src/settings/apps.js')
 
 test('installing an app brings what it needs and is not there yet, followed through', () => {
   const apps = [

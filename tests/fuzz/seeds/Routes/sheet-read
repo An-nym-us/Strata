@@ -1,0 +1,3 @@
+POST /api/sheets/read
+
+{"data": "bmFtZSxjb2RlCkJvYixYMQo=", "separator": ",", "sheet": "Sheet1"}

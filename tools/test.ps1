@@ -3,6 +3,8 @@
 #   tools\test.ps1            build, then the tests in memory (and on PostgreSQL when it is set up)
 #   tools\test.ps1 -Quick     instead: one build, its tests in memory and on PostgreSQL; with -Match "pattern" only
 #                             the tests whose name matches. The loop to work in; every test runs alone, many at a time
+#                             Both end with the mail tests once more, their pretended servers late on purpose: no test
+#                             may fail because the computer is busy
 #   tools\test.ps1 -Accept    build, then write tests\snapshots as the product is now (a change of them that is meant)
 #   tools\test.ps1 -Cross     also: the sample apps built by every other compiler found, run on the same host
 #   tools\test.ps1 -Sanitize  instead: host, apps and tests built with the address sanitizer (cl, into
@@ -16,17 +18,23 @@
 #   STRATA_BUILD_DIR       the build folder (default: build, in the project)
 #   STRATA_PG_ROOT         a PostgreSQL installation; with STRATA_TEST_POSTGRES the tests also run on it
 #   STRATA_TEST_POSTGRES   how to reach an empty test database, as libpq writes it
+#   STRATA_PEBBLE          Pebble's program (Let's Encrypt's test certificate authority, github.com/letsencrypt/pebble):
+#                          with it, a certificate is asked for the way the server asks for one by itself
 #   OPENSSL_ROOT_DIR       an OpenSSL 3.2 or newer installation (default: the one in STRATA_PG_ROOT;
 #                          cmake/StrataOpenSSL.cmake gives the order, and each build prints the one it used)
+[CmdletBinding()] # an option it does not know is refused, not taken for a run of everything
 param([switch]$Cross, [switch]$Sanitize, [int]$Fuzz = 0, [switch]$Quick, [string]$Match = "", [switch]$Accept, [switch]$Analyze)
 
 . (Join-Path $PSScriptRoot "studio.ps1")
 $clang = Join-Path $latest "VC\Tools\Llvm\x64\bin\clang-cl.exe"
 $failed = $false
-# The host built without PostgreSQL must not be pointed at one: the setting is put back
-# only for the run that is built with it.
+# The runs in memory must not be pointed at the test database: the setting is put back only for the runs on it.
 $database = $env:STRATA_TEST_POSTGRES
 $env:STRATA_TEST_POSTGRES = $null
+# Every build has PostgreSQL's library (libpq) in it, and none of its programs start without it on the path.
+if ($env:STRATA_PG_ROOT) { $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH" }
+# Where CMake finds it, when it is not where CMake looks by itself.
+$postgres = if ($env:STRATA_PG_ROOT) { " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" } else { "" }
 
 # The first lines of a sanitizer's report in a program's output: what it found and where.
 function Show-Report([string[]]$Out) {
@@ -65,15 +73,24 @@ function Test([string]$Name, [string]$Exe, [string[]]$More) {
     return ($code -eq 0)
 }
 
-# Runs the tests of a build made with PostgreSQL: its libraries (libpq) on the path and the tests on the
-# database named, in memory when it is empty, for this run only. Without the path the program does not start.
+# Runs the tests on the database named, in memory when it is empty, for this run only.
 function Test-Postgres([string]$Name, [string]$Exe, [string]$Database) {
-    $before = $env:PATH
-    $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH"
     $env:STRATA_TEST_POSTGRES = $Database
     $ok = Test $Name $Exe @()
     $env:STRATA_TEST_POSTGRES = $null
-    $env:PATH = $before
+    return $ok
+}
+
+# The tests that talk to a pretended mail server once more, with those servers late on purpose (STRATA_TEST_LATE,
+# tests/worlds/PretendMail.cpp): as on a computer too busy to give a thread its turn. A test that only holds while a
+# server is quick fails here every time, and not once in some hundred runs. Skipped when -Match or -Accept asks for other tests.
+function Test-Late([string]$Exe) {
+    if ($Match -or $Accept) { return $true }
+    $script:Match = "^(connections|mailbox|letters|sending|email in|email out):"
+    $env:STRATA_TEST_LATE = "400"
+    $ok = Test "with mail servers late on purpose" $Exe @()
+    $env:STRATA_TEST_LATE = $null
+    $script:Match = ""
     return $ok
 }
 
@@ -87,14 +104,12 @@ function Probe([string]$Name, [string]$Exe, [string]$Rule, [string]$Pattern) {
 
 # ---- the quick loop: one build that can do both, its tests in memory and on PostgreSQL ----
 if ($Quick -or $Accept) {
-    $options = "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl"
-    if ($env:STRATA_PG_ROOT) { $options += " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" }
+    $options = "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl$postgres"
     if (-not (Build $latest $root "$build-quick" $options)) { Write-Host "error: the build failed"; exit 1 }
     $exe = Join-Path "$build-quick" "strata_tests.exe"
-    if ($env:STRATA_PG_ROOT) {
-        if (-not (Test-Postgres "in memory" $exe "")) { $failed = $true }
-        if ($database) { if (-not (Test-Postgres "on PostgreSQL" $exe $database)) { $failed = $true } }
-    } elseif (-not (Test "in memory" $exe @())) { $failed = $true }
+    if (-not (Test-Postgres "in memory" $exe "")) { $failed = $true }
+    if ($database) { if (-not (Test-Postgres "on PostgreSQL" $exe $database)) { $failed = $true } }
+    if (-not (Test-Late $exe)) { $failed = $true }
     if (-not $database) { Write-Host "on PostgreSQL: skipped (set STRATA_PG_ROOT and STRATA_TEST_POSTGRES)" }
     if ($failed) { exit 1 }
     exit 0
@@ -102,14 +117,13 @@ if ($Quick -or $Accept) {
 
 # ---- static analysis: the code read, not run, by two analyzers ----
 if ($Analyze) {
-    $options = "-DCMAKE_BUILD_TYPE=Release"
-    if ($env:STRATA_PG_ROOT) { $options += " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" }
+    $options = "-DCMAKE_BUILD_TYPE=Release$postgres"
     # A warning stops either build (STRATA_WARNINGS_AS_ERRORS), an analyzer's too.
     if (Build $latest $root "$build-analyze" "$options -DCMAKE_CXX_COMPILER=cl -DSTRATA_ANALYZE=ON") { Write-Host "static analysis (cl): 0 findings" }
     else { Write-Host "static analysis (cl): failed"; $failed = $true }
     $tidy = Join-Path (Split-Path -Parent $clang) "clang-tidy.exe"
     if (-not (Test-Path $tidy)) { Write-Host "static analysis (clang-tidy): skipped (clang-tidy was not found)" }
-    elseif (Build $latest $root "$build-analyze-clang" "$options `"-DCMAKE_CXX_COMPILER=$($clang -replace '\\', '/')`" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON") {
+    elseif (Build $latest $root "$build-analyze-clang" "$options `"-DCMAKE_CXX_COMPILER=$($clang -replace '\\', '/')`" `"-DCMAKE_C_COMPILER=$($clang -replace '\\', '/')`" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON") {
         & node (Join-Path $PSScriptRoot "tidy.mjs") $tidy "$build-analyze-clang" | ForEach-Object { Write-Host $_ }
         if ($LASTEXITCODE -ne 0) { $failed = $true }
     } else { Write-Host "every warning (clang-cl): failed"; $failed = $true }
@@ -126,21 +140,17 @@ if ($Sanitize) {
         Write-Host "address + undefined (clang-cl): skipped (clang-cl was not found)"
     }
     foreach ($set in $sets) {
-        $options = "-DCMAKE_BUILD_TYPE=RelWithDebInfo `"-DCMAKE_CXX_COMPILER=$($set.Compiler)`" `"-DSTRATA_SANITIZE=$($set.Kinds)`""
+        $options = "-DCMAKE_BUILD_TYPE=RelWithDebInfo `"-DCMAKE_CXX_COMPILER=$($set.Compiler)`" `"-DCMAKE_C_COMPILER=$($set.Compiler)`" `"-DSTRATA_SANITIZE=$($set.Kinds)`""
         $dir = $set.Dir
-        if ($env:STRATA_PG_ROOT -and $database) {
-            $dir = "$dir-pg"
-            $options += " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`""
-        }
+        $options += $postgres
+        $dir = "$dir-pg"
         if (-not (Build $latest $root $dir $options)) {
             Write-Host "error: the build with the $($set.Name) failed"
             $failed = $true
             continue
         }
-        if ($env:STRATA_PG_ROOT -and $database) {
-            if (-not (Test-Postgres "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") "")) { $failed = $true }
-            if (-not (Test-Postgres "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe") $database)) { $failed = $true }
-        } elseif (-not (Test "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") @())) { $failed = $true }
+        if (-not (Test-Postgres "$($set.Name), in memory" (Join-Path $dir "strata_tests.exe") "")) { $failed = $true }
+        if ($database) { if (-not (Test-Postgres "$($set.Name), on PostgreSQL" (Join-Path $dir "strata_tests.exe") $database)) { $failed = $true } }
         $patterns = @{ heap = "AddressSanitizer: heap-buffer-overflow"; overflow = "runtime error: signed integer overflow" }
         foreach ($rule in $set.Probes) {
             if (-not (Probe $set.Name (Join-Path $dir "fixtures\strata_probe.exe") $rule $patterns[$rule])) { $failed = $true }
@@ -150,9 +160,14 @@ if ($Sanitize) {
     exit 0
 }
 
-# ---- the host and the sample apps, without PostgreSQL ----
-if ((Build $latest $root $build "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl") -and (OpenSsl "in memory" $build)) {
-    if (-not (Test "in memory" (Join-Path $build "strata_tests.exe") @())) { $failed = $true }
+# ---- the host and the sample apps: one build, its tests in memory and on PostgreSQL ----
+$options = "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl$postgres"
+if ((Build $latest $root $build $options) -and (OpenSsl "the host" $build)) {
+    $exe = Join-Path $build "strata_tests.exe"
+    if (-not (Test-Postgres "in memory" $exe "")) { $failed = $true }
+    if (-not (Test-Late $exe)) { $failed = $true }
+    if ($database) { if (-not (Test-Postgres "on PostgreSQL" $exe $database)) { $failed = $true } }
+    else { Write-Host "on PostgreSQL: skipped (set STRATA_PG_ROOT and STRATA_TEST_POSTGRES)" }
 } else {
     Write-Host "error: the build failed"
     exit 1
@@ -164,24 +179,12 @@ $cmake = Join-Path $latest "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\b
 $lookup = @("-DROOT=$(Split-Path -Parent $include.Matches[0].Groups[1].Value)", "-DVCVARS=$(Join-Path $latest 'VC\Auxiliary\Build\vcvars64.bat')", "-DOUT=$build-openssl", "-P", (Join-Path $root "tests\cmake\OpenSslLookup.cmake"))
 if (-not (Test "OpenSSL lookup" $cmake $lookup)) { $failed = $true }
 
-# ---- the same with PostgreSQL ----
-if ($env:STRATA_PG_ROOT -and $database) {
-    $pg = $env:STRATA_PG_ROOT -replace '\\', '/'
-    if ((Build $latest $root "$build-pg" "-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl `"-DPostgreSQL_ROOT=$pg`"") -and (OpenSsl "on PostgreSQL" "$build-pg")) {
-        if (-not (Test-Postgres "on PostgreSQL" (Join-Path "$build-pg" "strata_tests.exe") $database)) { $failed = $true }
-    } else {
-        Write-Host "error: the build with PostgreSQL failed"
-        $failed = $true
-    }
-} else {
-    Write-Host "on PostgreSQL: skipped (set STRATA_PG_ROOT and STRATA_TEST_POSTGRES)"
-}
 
 # ---- apps from other compilers on this host: what the plain-C interface is for ----
 if ($Cross) {
     $sets = @()
     if (Test-Path $clang) {
-        $sets += @{ Name = "clang-cl, Release"; Dir = "clang"; Studio = $latest; Options = "-DCMAKE_BUILD_TYPE=Release `"-DCMAKE_CXX_COMPILER=$($clang -replace '\\', '/')`"" }
+        $sets += @{ Name = "clang-cl, Release"; Dir = "clang"; Studio = $latest; Options = "-DCMAKE_BUILD_TYPE=Release `"-DCMAKE_CXX_COMPILER=$($clang -replace '\\', '/')`" `"-DCMAKE_C_COMPILER=$($clang -replace '\\', '/')`"" }
     }
     foreach ($other in $others) {
         $year = Split-Path -Leaf (Split-Path -Parent $other)

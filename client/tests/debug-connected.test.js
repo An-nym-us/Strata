@@ -1,0 +1,918 @@
+// Tests of debug mode connected: the entries each kind of person sees, the switch's address and
+// leaving, the one module that asks the debug server, a refusal, the panels' answer shapes, and
+// that every screen with a model describes itself to the bug menu.
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { effectScope, nextTick } from 'vue'
+
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
+
+const { applyDebugAddress, debugAddress, debugMode, leaveDebugMode } = await import('../src/debug/debug-mode.js')
+const { bugEntries, groupEntries } = await import('../src/debug/debug-menu.js')
+const { bugScreen, recordOnScreen, useDebugScreen } = await import('../src/debug/debug-screen.js')
+const { debugRecord, debugScreen, saveDebugView } = await import('../src/debug/debug-api.js')
+const { recordFacts } = await import('../src/debug/record-facts.js')
+const panels = await import('../src/debug/debug-panels.js')
+const { answerUnsaved, unsavedQuestion } = await import('../src/forms/leaving.js')
+const { loadViews, state, viewsChanged } = await import('../src/shared/store.js')
+
+// A storage that keeps its values for as long as the object lives, as sessionStorage does for a tab.
+function memoryStorage() {
+  const kept = new Map()
+  return {
+    getItem: (key) => (kept.has(key) ? kept.get(key) : null),
+    setItem: (key, value) => kept.set(key, String(value)),
+  }
+}
+
+function useStorage(storage) {
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: storage })
+}
+
+// Runs `run` with the named globals replaced (undefined deletes them), then puts back what was there.
+async function withGlobals(values, run) {
+  const before = Object.fromEntries(Object.keys(values).map((key) => [key, Object.hasOwn(globalThis, key) ? globalThis[key] : undefined]))
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) {
+      delete globalThis[key]
+    } else {
+      globalThis[key] = value
+    }
+  }
+  try {
+    return await run()
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) {
+        delete globalThis[key]
+      } else {
+        globalThis[key] = value
+      }
+    }
+  }
+}
+
+// A fake answer of fetch: `ok` as a real Response, `status`, and JSON only when there is a body.
+function reply(status, body) {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: async () => {
+      if (body === undefined) {
+        throw new Error('no JSON')
+      }
+      return body
+    },
+  }
+}
+
+test('the bug menu shows view entries to everyone, technical ones only to people in Settings, and leaves last', () => {
+  assert.deepEqual(bugEntries({ on: false, model: 'res.partner', viewType: 'form', record: { id: 1 }, isAdmin: true }), [])
+  const other = bugEntries({ model: 'res.partner', viewType: 'list', isAdmin: false })
+  assert.deepEqual(other, [
+    { key: 'fields', label: 'View fields', part: 'View' },
+    { key: 'leave', label: 'Leave debug mode', part: '' },
+  ])
+  const otherForm = bugEntries({ model: 'res.partner', viewType: 'form', record: { id: 1 }, isAdmin: false })
+  assert.deepEqual(otherForm.map((entry) => entry.key), ['fields', 'record', 'leave'])
+  assert.deepEqual(otherForm.map((entry) => entry.part), ['View', 'View', ''])
+  assert.deepEqual(otherForm.find((entry) => entry.key === 'record').label, 'Record data')
+  // A new, unsaved record has no facts from the server yet: no Record data.
+  assert.deepEqual(bugEntries({ model: 'res.partner', viewType: 'form', record: null, isAdmin: false }).map((entry) => entry.key), ['fields', 'leave'])
+  // Nothing on a screen without a model but leaving debug mode.
+  assert.deepEqual(bugEntries({ model: '', isAdmin: true }).map((entry) => entry.key), ['leave'])
+
+  const admin = bugEntries({ model: 'res.partner', viewType: 'form', actionId: 6, record: { id: 1 }, isAdmin: true })
+  assert.deepEqual(admin.map((entry) => entry.key), ['fields', 'record', 'view', 'combined', 'inherited', 'search', 'action', 'access', 'rules', 'leave'])
+  assert.deepEqual(
+    admin.filter((entry) => entry.part === 'Technical').map((entry) => entry.label),
+    ['Edit view: form', 'Finished view', 'Which app changed what', 'Search view', 'Action', 'Access rights', 'Record rules'],
+  )
+  assert.equal(admin.at(-1).key, 'leave')
+  assert.deepEqual(groupEntries(admin).map((group) => [group.part, group.entries.map((entry) => entry.key)]), [
+    ['View', ['fields', 'record']],
+    ['Technical', ['view', 'combined', 'inherited', 'search', 'action', 'access', 'rules']],
+    ['', ['leave']],
+  ])
+  // A list has no single record; without an action there is no Action entry; another view names its type.
+  const listAdmin = bugEntries({ model: 'res.partner', viewType: 'list', actionId: 0, isAdmin: true })
+  assert.equal(listAdmin.some((entry) => entry.key === 'record'), false)
+  assert.equal(listAdmin.some((entry) => entry.key === 'action'), false)
+  assert.equal(bugEntries({ model: 'res.partner', viewType: 'kanban', isAdmin: true }).find((entry) => entry.key === 'view').label, 'Edit view: kanban')
+  assert.deepEqual(bugEntries(), [{ key: 'leave', label: 'Leave debug mode', part: '' }])
+})
+
+test('the switch address says debug=1 or 0 before the hash and leave turns it off for the tab', async () => {
+  useStorage(memoryStorage())
+  await withGlobals(
+    {
+      location: { search: '?m=2', hash: '#/a/6?app=sale' },
+      history: { state: { z: 1 }, replaceState() {} },
+    },
+    () => {
+      debugMode.on = false
+      assert.equal(debugAddress(true), '?m=2&debug=1#/a/6?app=sale')
+      assert.equal(debugAddress(false), '?m=2&debug=0#/a/6?app=sale')
+      // A debug word in the hash's query goes, so the page's own says on or off and the screen keeps its place.
+      globalThis.location = { search: '?debug=1', hash: '#/a/6?m=2&debug=1' }
+      assert.equal(debugAddress(false), '?debug=0#/a/6?m=2')
+      assert.equal(debugAddress(true), '?debug=1#/a/6?m=2')
+      globalThis.location = { search: '', hash: '#/a/6?debug=1' }
+      assert.equal(debugAddress(false), '?debug=0#/a/6')
+      assert.equal(debugAddress(true), '?debug=1#/a/6')
+
+      // Leaving: off now, remembered as off for the tab, and the address a reload finds says off.
+      assert.equal(applyDebugAddress('?debug=1', '#/a/6?m=2'), true)
+      assert.equal(sessionStorage.getItem('strata.debug'), '1')
+      const replaced = []
+      globalThis.location = { search: '?debug=1', hash: '#/a/6?m=2' }
+      globalThis.history = { state: { z: 1 }, replaceState: (state, title, url) => replaced.push([state, title, url]) }
+      leaveDebugMode()
+      assert.equal(debugMode.on, false)
+      assert.equal(sessionStorage.getItem('strata.debug'), '0')
+      assert.deepEqual(replaced, [[{ z: 1 }, '', '?debug=0#/a/6?m=2']])
+      assert.equal(applyDebugAddress('', '#/a/6'), false) // another screen of the same tab stays off
+      assert.equal(applyDebugAddress('', '#/a/6?debug=1'), true) // an address that asks for it still turns it on
+      // Leaving with no address or history around still turns the flag off.
+      leaveDebugMode()
+      assert.equal(debugMode.on, false)
+      assert.equal(applyDebugAddress('?debug=1', '#/a/6'), true)
+    },
+  )
+  await withGlobals({ location: undefined, history: undefined, window: undefined }, () => {
+    debugMode.on = true
+    leaveDebugMode()
+    assert.equal(debugMode.on, false)
+    assert.equal(debugAddress(true), '?debug=1')
+  })
+})
+
+test('debug-api posts the two debug questions as JSON, leaving absent ids out', async () => {
+  const calls = []
+  await withGlobals(
+    {
+      fetch: async (url, options) => {
+        calls.push([url, options])
+        return reply(200, { view: { id: 1 }, search: null })
+      },
+    },
+    async () => {
+      assert.deepEqual(await debugScreen({ model: 'sale.order', viewType: 'form', viewId: 12, actionId: 7 }), { view: { id: 1 }, search: null })
+      await debugScreen({ model: 'sale.order', viewType: 'list' })
+      await debugScreen({ model: 'res.partner', viewType: 'form', viewId: 0, actionId: 0 })
+      await debugRecord({ model: 'res.partner', id: 42 })
+    },
+  )
+  assert.deepEqual(calls.map((call) => [call[0], call[1].method, JSON.parse(call[1].body)]), [
+    ['/api/debug/screen', 'POST', { model: 'sale.order', view_type: 'form', view_id: 12, action_id: 7 }],
+    ['/api/debug/screen', 'POST', { model: 'sale.order', view_type: 'list' }],
+    ['/api/debug/screen', 'POST', { model: 'res.partner', view_type: 'form' }],
+    ['/api/debug/record', 'POST', { model: 'res.partner', id: 42 }],
+  ])
+  assert.deepEqual(calls[0][1].headers, { Accept: 'application/json', 'Content-Type': 'application/json' })
+})
+
+test('a 403 or 404 is a refusal that answers null, and no other request is tried', async () => {
+  for (const status of [403, 404]) {
+    let count = 0
+    await withGlobals(
+      {
+        fetch: async () => {
+          count += 1
+          return reply(status, { error: { message: 'not for you' } })
+        },
+      },
+      async () => {
+        assert.equal(await debugScreen({ model: 'res.partner', viewType: 'form' }), null)
+        assert.equal(count, 1)
+        assert.equal(await debugRecord({ model: 'res.partner', id: 1 }), null)
+      },
+    )
+    assert.equal(count, 2) // one request for each call and nothing after the refusal
+  }
+})
+
+test('another failure keeps the message the server gave, or says the server cannot be reached', async () => {
+  await withGlobals({ fetch: async () => reply(500, { error: { message: 'It broke.' } }) }, async () => {
+    await assert.rejects(() => debugScreen({ model: 'x', viewType: 'form' }), /It broke\./)
+    await assert.rejects(() => debugRecord({ model: 'x', id: 1 }), /It broke\./)
+  })
+  await withGlobals({ fetch: async () => reply(502, undefined) }, async () => {
+    await assert.rejects(() => debugRecord({ model: 'x', id: 1 }), /The server answered 502/)
+  })
+  await withGlobals(
+    {
+      fetch: async () => {
+        throw new Error('down')
+      },
+    },
+    async () => {
+      await assert.rejects(() => debugScreen({ model: 'x', viewType: 'form' }), /cannot be reached/)
+    },
+  )
+})
+
+test('saveDebugView sends the whole XML and gives the saved view, a 422 with its line, or no answer', async () => {
+  const calls = []
+  const arch = '<form>\n  <field name="nope"/>\n</form>'
+  await withGlobals(
+    {
+      fetch: async (url, options) => {
+        calls.push([url, options])
+        return reply(200, { id: 12, combined: '<form><field name="name"/></form>' })
+      },
+    },
+    async () => {
+      assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: true, combined: '<form><field name="name"/></form>' })
+      assert.deepEqual(await saveDebugView({ id: '13' }), { ok: true, combined: '<form><field name="name"/></form>' })
+    },
+  )
+  assert.deepEqual(calls.map((call) => [call[0], call[1].method, JSON.parse(call[1].body)]), [
+    ['/api/debug/view', 'POST', { id: 12, arch }],
+    ['/api/debug/view', 'POST', { id: 13, arch: '' }],
+  ])
+  assert.deepEqual(calls[0][1].headers, { Accept: 'application/json', 'Content-Type': 'application/json' })
+
+  // A 422 is shown, with the line the server named in the XML that was sent, when it named one.
+  await withGlobals({ fetch: async () => reply(422, { error: { message: 'No field "nope" on res.partner', line: 2 } }) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'No field "nope" on res.partner', line: 2 })
+  })
+  await withGlobals({ fetch: async () => reply(422, { error: { message: 'Nothing matches this XPath' } }) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'Nothing matches this XPath' })
+  })
+  await withGlobals({ fetch: async () => reply(422, { error: { message: 'Bad XML', line: 0 } }) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'Bad XML' })
+  })
+  await withGlobals({ fetch: async () => reply(422, undefined) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'The server answered 422' })
+  })
+
+  // 403 and 404 are the same refusal as the read functions: null, "Not available".
+  for (const status of [403, 404]) {
+    await withGlobals({ fetch: async () => reply(status, { error: { message: 'not for you' } }) }, async () => {
+      assert.equal(await saveDebugView({ id: 12, arch }), null)
+    })
+  }
+
+  // A network failure and any other answer come back as a sentence, with no line to mark.
+  await withGlobals(
+    {
+      fetch: async () => {
+        throw new Error('down')
+      },
+    },
+    async () => {
+      assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'The server cannot be reached. Is "strata serve" running?' })
+    },
+  )
+  await withGlobals({ fetch: async () => reply(500, { error: { message: 'It broke.' } }) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: false, message: 'It broke.' })
+  })
+  // A 200 without a combined view still answers a result with the empty text.
+  await withGlobals({ fetch: async () => reply(200, { id: 12 }) }, async () => {
+    assert.deepEqual(await saveDebugView({ id: 12, arch }), { ok: true, combined: '' })
+  })
+})
+
+test('a view saved in debug mode clears what was read of the views and draws the screens anew', async () => {
+  const asked = []
+  await withGlobals(
+    {
+      fetch: async (url) => {
+        asked.push(url)
+        return reply(200, { model: 't.thing', views: { form: { id: 1, arch: '<form><field name="a"/></form>' } }, fields: [], may: {} })
+      },
+    },
+    async () => {
+      const before = state.epoch
+      const first = await loadViews('t.thing', [[false, 'form']])
+      assert.equal(await loadViews('t.thing', [[false, 'form']]), first) // kept while nothing changed
+      assert.equal(asked.length, 1)
+      viewsChanged()
+      assert.equal(state.epoch, before + 1)
+      const fresh = await loadViews('t.thing', [[false, 'form']])
+      assert.notEqual(fresh, first)
+      assert.equal(asked.length, 2)
+      assert.equal(asked[0], '/api/models/t.thing/get_views')
+    },
+  )
+})
+
+test('a screen describes itself to the bug menu, and only the latest one clears it when it leaves', () => {
+  assert.equal(bugScreen.model, '')
+  assert.equal(recordOnScreen(), null)
+  assert.equal(recordOnScreen({ record: null }), null)
+  assert.deepEqual(recordOnScreen({ record: { keys: 1 } }), { keys: 1 })
+  const live = { id: 7, name: 'Ada' }
+  const first = effectScope()
+  first.run(() =>
+    useDebugScreen({
+      model: 'res.partner',
+      viewType: 'form',
+      viewId: 4,
+      actionId: 9,
+      fields: { name: { type: 'char' } },
+      record: () => live,
+    }),
+  )
+  assert.equal(bugScreen.model, 'res.partner')
+  assert.equal(bugScreen.viewType, 'form')
+  assert.equal(bugScreen.viewId, 4)
+  assert.equal(bugScreen.actionId, 9)
+  assert.deepEqual(bugScreen.fields, { name: { type: 'char' } })
+  assert.equal(recordOnScreen(), live)
+  const second = effectScope()
+  second.run(() => useDebugScreen({ model: 'sale.order', viewType: 'list', viewId: 10, actionId: 11, fields: {} }))
+  assert.equal(bugScreen.model, 'sale.order')
+  assert.equal(recordOnScreen(), null)
+  first.stop()
+  assert.equal(bugScreen.model, 'sale.order') // the screen that left first does not wipe the one now on
+  assert.equal(bugScreen.viewId, 10)
+  second.stop()
+  assert.deepEqual(
+    { model: bugScreen.model, viewType: bugScreen.viewType, viewId: bugScreen.viewId, actionId: bugScreen.actionId, fields: bugScreen.fields, record: bugScreen.record },
+    { model: '', viewType: '', viewId: 0, actionId: 0, fields: {}, record: null },
+  )
+})
+
+test('the fields table lists each field by name as fields_get names its label and relation', () => {
+  const rows = panels.viewFieldRows({
+    partner_id: { label: 'Customer', type: 'many2one', model: 'res.partner', required: true, readonly: false },
+    total: { label: 'Total', type: 'float', computed: true, stored: true, readonly: true },
+    code: { label: 'Code', type: 'char' },
+  })
+  assert.deepEqual(rows, [
+    { name: 'code', string: 'Code', type: 'char', relation: '', required: false, readonly: false, stored: null },
+    { name: 'partner_id', string: 'Customer', type: 'many2one', relation: 'res.partner', required: true, readonly: false, stored: null },
+    { name: 'total', string: 'Total', type: 'float', relation: '', required: false, readonly: true, stored: true },
+  ])
+  // An Odoo-shaped description's string and relation stand when there is no label or model.
+  assert.deepEqual(panels.viewFieldRows({ x: { string: 'Ex', type: 'many2one', relation: 'res.users', required: false, readonly: false, stored: false } }), [
+    { name: 'x', string: 'Ex', type: 'many2one', relation: 'res.users', required: false, readonly: false, stored: false },
+  ])
+  assert.deepEqual(panels.viewFieldRows({}), [])
+  assert.deepEqual(panels.viewFieldRows(null), [])
+  assert.deepEqual(panels.VIEW_FIELD_COLUMNS.map((column) => column.name), ['name', 'string', 'type', 'relation', 'required', 'readonly', 'stored'])
+  assert.deepEqual(panels.VIEW_FIELD_COLUMNS.filter((column) => column.kind === 'yes').map((column) => column.name), ['required', 'readonly', 'stored'])
+})
+
+test('the action, access rights and record rules tables draw the debug answer shapes', () => {
+  assert.deepEqual(
+    panels.actionFieldRows({ res_model: 'sale.order', views: [['form', 'form']], res_id: null, limit: 80, context: { a: 1 } }),
+    [
+      { name: 'context', value: '{"a":1}' },
+      { name: 'limit', value: '80' },
+      { name: 'res_id', value: '' },
+      { name: 'res_model', value: 'sale.order' },
+      { name: 'views', value: '[["form","form"]]' },
+    ],
+  )
+  assert.deepEqual(panels.actionFieldRows(null), [])
+  assert.deepEqual(panels.actionFieldRows({}), [])
+  assert.deepEqual(panels.ACTION_FIELD_COLUMNS.map((column) => column.name), ['name', 'value'])
+
+  const access = [
+    { name: 'Partner', group: 'base.group_user', read: true, write: true, create: true, unlink: false },
+    { name: 'Secret', group: ['base.group_system', 'sale.group'], read: true, write: false },
+  ]
+  assert.deepEqual(panels.accessRightRows(access), [
+    { name: 'Partner', group: 'base.group_user', read: true, write: true, create: true, unlink: false },
+    { name: 'Secret', group: 'base.group_system, sale.group', read: true, write: false, create: false, unlink: false },
+  ])
+  assert.deepEqual(panels.accessRightRows(null), [])
+  assert.deepEqual(panels.accessRightRows([]), [])
+  assert.deepEqual(panels.ACCESS_RIGHT_COLUMNS.map((column) => column.name), ['name', 'group', 'read', 'write', 'create', 'unlink'])
+
+  const rules = [{ name: 'Own records', groups: ['base.group_user'], domain: "[('id', '=', uid)]", read: true, write: false, create: false, unlink: true }]
+  assert.deepEqual(panels.recordRuleRows(rules), [
+    { name: 'Own records', groups: 'base.group_user', domain: "[('id', '=', uid)]", read: true, write: false, create: false, unlink: true },
+  ])
+  assert.deepEqual(panels.recordRuleRows(null), [])
+  assert.deepEqual(panels.RECORD_RULE_COLUMNS.map((column) => column.name), ['name', 'groups', 'domain', 'read', 'write', 'create', 'unlink'])
+
+  const answer = {
+    view: { id: 10, name: 'Form', arch: '<form/>', combined: '<form><x/></form>', inherited: [{ id: 11, name: 'Ext', app: 'sale', arch: '<data/>' }, { id: 12, arch: '<data/>' }] },
+  }
+  assert.deepEqual(panels.inheritedViews(answer), [
+    { id: 11, name: 'Ext', app: 'sale', arch: '<data/>' },
+    { id: 12, name: '', app: '', arch: '<data/>' },
+  ])
+  assert.deepEqual(panels.inheritedViews({ view: { inherited: null } }), [])
+  assert.deepEqual(panels.inheritedViews(null), [])
+})
+
+test('record data draws the form record with the server kept values and metadata laid over it', () => {
+  const form = { id: 3, name: 'Ada', partner_id: { id: 7, name: 'P' }, active: true }
+  assert.deepEqual(panels.servedRecord(form, null), form)
+  assert.deepEqual(panels.servedRecord(null, null), {})
+  const answer = {
+    id: 3,
+    external_id: 'base.user_admin',
+    create_uid: [2, 'Admin'],
+    create_date: '2026-12-17 08:00:00',
+    write_uid: false,
+    write_date: '2026-12-17 09:00:00',
+    values: { name: 'Ada Lovelace', active: false, count: 0 },
+  }
+  const served = panels.servedRecord(form, answer)
+  assert.deepEqual(served, {
+    id: 3,
+    name: 'Ada Lovelace',
+    partner_id: { id: 7, name: 'P' },
+    active: false,
+    count: 0,
+    external_id: 'base.user_admin',
+    create_uid: { id: 2, name: 'Admin' },
+    create_date: '2026-12-17 08:00:00',
+    write_uid: false,
+    write_date: '2026-12-17 09:00:00',
+  })
+  const fields = panels.recordFactFields({
+    id: { type: 'integer' },
+    create_uid: { type: 'many2one', model: 'res.users' },
+    create_date: { type: 'datetime' },
+    write_uid: { type: 'many2one', model: 'res.users' },
+    write_date: { type: 'datetime' },
+    name: { type: 'char' },
+    partner_id: { type: 'many2one', model: 'res.partner' },
+    active: { type: 'boolean' },
+    count: { type: 'integer' },
+  })
+  assert.deepEqual(fields.external_id, { type: 'char' })
+  const rows = recordFacts(served, fields)
+  assert.deepEqual(rows.slice(0, 5).map((row) => [row.name, row.value]), [
+    ['id', '3'],
+    ['create_uid', 'res.users,2'],
+    ['create_date', '"2026-12-17 08:00:00"'],
+    ['write_uid', 'false'],
+    ['write_date', '"2026-12-17 09:00:00"'],
+  ])
+  assert.deepEqual(rows.find((row) => row.name === 'external_id'), { name: 'external_id', type: 'char', value: '"base.user_admin"' })
+  assert.deepEqual(rows.find((row) => row.name === 'name'), { name: 'name', type: 'char', value: '"Ada Lovelace"' })
+  assert.deepEqual(rows.find((row) => row.name === 'active'), { name: 'active', type: 'boolean', value: 'false' })
+  assert.deepEqual(rows.find((row) => row.name === 'partner_id'), { name: 'partner_id', type: 'many2one', value: 'res.partner,7' })
+  assert.deepEqual(panels.recordFactFields({}), { external_id: { type: 'char' } })
+  assert.equal(panels.recordFactFields({ external_id: { type: 'char', label: 'Ext' } }).external_id.label, 'Ext')
+})
+
+// Loads a component's own script block, with its imports pointed at the real files (or a stub),
+// so the tests drive the setup() the browser uses. No template is compiled.
+async function loadComponent(file, stubs = {}) {
+  const found = /<script>([\s\S]*?)<\/script>/.exec(readFileSync(file, 'utf8'))
+  assert.ok(found)
+  const code = found[1].replace(/from '([^']+)'/g, (whole, spec) => {
+    if (spec === 'vue') {
+      return `from '${import.meta.resolve('vue')}'`
+    }
+    return `from '${stubs[spec] || new URL(spec, file).href}'`
+  })
+  return (await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default
+}
+
+const moduleUrl = (code) => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
+const apiStubUrl = moduleUrl(
+  [
+    'export const calls = []',
+    'export let screenAnswer = null',
+    'export let recordAnswer = null',
+    'export let viewAnswer = null',
+    'export function setAnswers(screen, record) { screenAnswer = screen; recordAnswer = record; calls.length = 0 }',
+    'export function setViewAnswer(answer) { viewAnswer = answer }',
+    "export async function debugScreen(query) { calls.push(['screen', query]); if (screenAnswer instanceof Error) throw screenAnswer; return screenAnswer }",
+    "export async function debugRecord(query) { calls.push(['record', query]); if (recordAnswer instanceof Error) throw recordAnswer; return recordAnswer }",
+    "export async function saveDebugView(view) { calls.push(['saveView', view]); if (viewAnswer instanceof Error) throw viewAnswer; return viewAnswer }",
+  ].join('\n'),
+)
+const apiStub = await import(apiStubUrl)
+const stub = (name) => moduleUrl(`export default { name: '${name}' }`)
+const DebugPanel = await loadComponent(new URL('../src/debug/DebugPanel.vue', import.meta.url), {
+  './debug-api.js': apiStubUrl,
+  './DebugTable.vue': stub('DebugTable'),
+  './RecordFacts.vue': stub('RecordFacts'),
+  './ViewTree.vue': stub('ViewTree'),
+  './XmlEditor.vue': stub('XmlEditor'),
+  '../shared/DialogBox.vue': stub('DialogBox'),
+})
+
+// Waits for the panel's immediate load to settle: the stubs' promises and Vue's watchers.
+async function settled() {
+  for (let at = 0; at < 8; at += 1) {
+    await Promise.resolve()
+  }
+  await nextTick()
+}
+
+const panelWith = (entry, screen, admin, events = []) => DebugPanel.setup({ entry, screen, admin }, { emit: (name, ...args) => events.push([name, ...args]) })
+const screenOf = (over = {}) => ({ model: 'res.partner', viewType: 'form', viewId: 10, actionId: 9, fields: {}, record: null, ...over })
+
+test('the panels draw the answer shapes: fields, view trees, inherited views, search view, action and rights', async () => {
+  // View fields and a non-admin's Record data ask nothing: the screen already has the fields and record.
+  apiStub.setAnswers(null, null)
+  const fields = { name: { label: 'Name', type: 'char', required: true, readonly: false }, email: { label: 'Email', type: 'char' }, total: { label: 'Total', type: 'float', stored: true, readonly: true } }
+  const local = panelWith({ key: 'fields', label: 'View fields' }, screenOf({ fields }), false)
+  assert.equal(local.loading.value, false)
+  await settled()
+  assert.equal(apiStub.calls.length, 0)
+  assert.equal(local.refused.value, false)
+  assert.deepEqual(local.fieldsRows.value.map((row) => row.name), ['email', 'name', 'total'])
+  assert.deepEqual(local.fieldsColumns.value.map((column) => column.name), ['name', 'string', 'type', 'relation', 'required', 'readonly', 'stored'])
+  const form = { id: 5, name: 'Ada', total: 3 }
+  const localRecord = panelWith({ key: 'record', label: 'Record data' }, screenOf({ fields, record: form }), false)
+  await settled()
+  assert.equal(apiStub.calls.length, 0)
+  assert.deepEqual(localRecord.factsRecord.value, form)
+  assert.equal(localRecord.factsFields.value.external_id.type, 'char')
+
+  // A Settings person's Record data asks debugRecord once and draws its metadata over the form's record.
+  const kept = { id: 5, external_id: 'base.partner_admin', create_uid: [2, 'Admin'], create_date: '2026-12-17 08:00:00', write_uid: false, write_date: '2026-12-17 09:00:00', values: { name: 'Ada Lovelace' } }
+  apiStub.setAnswers(null, kept)
+  const remoteRecord = panelWith({ key: 'record', label: 'Record data' }, screenOf({ fields, record: form }), true)
+  assert.equal(remoteRecord.loading.value, true)
+  await settled()
+  assert.deepEqual(apiStub.calls, [['record', { model: 'res.partner', id: 5 }]])
+  assert.equal(remoteRecord.loading.value, false)
+  assert.equal(remoteRecord.refused.value, false)
+  assert.equal(remoteRecord.factsRecord.value.name, 'Ada Lovelace')
+  assert.equal(remoteRecord.factsRecord.value.total, 3)
+  assert.equal(remoteRecord.factsRecord.value.external_id, 'base.partner_admin')
+  assert.deepEqual(remoteRecord.factsRecord.value.create_uid, { id: 2, name: 'Admin' })
+
+  const answer = {
+    view: {
+      id: 10,
+      name: 'Partner form',
+      arch: '<form><field name="name"/></form>',
+      combined: '<form><field name="name"/><sheet/></form>',
+      inherited: [{ id: 11, name: 'Partner extension', app: 'sale', arch: '<data><field name="x"/></data>' }],
+    },
+    search: { id: 12, name: 'Partner search', arch: '<search><field name="name"/></search>', combined: '<search><field name="name"/><filter name="f"/></search>' },
+    action: { id: 9, name: 'Partners', res_model: 'res.partner', domain: [] },
+    access: [{ name: 'Partner', group: 'base.group_user', read: true, write: true, create: true, unlink: false }],
+    rules: [{ name: 'Own', groups: ['base.group_user'], domain: "[('id', '=', uid)]", read: true, write: true, create: true, unlink: false }],
+  }
+  for (const key of ['view', 'combined', 'inherited', 'search', 'action', 'access', 'rules']) {
+    apiStub.setAnswers(answer, null)
+    const panel = panelWith({ key, label: key }, screenOf(), true)
+    await settled()
+    assert.deepEqual(apiStub.calls, [['screen', { model: 'res.partner', viewType: 'form', viewId: 10, actionId: 9 }]], key)
+    assert.equal(panel.refused.value, false, key)
+    assert.equal(panel.problem.value, '', key)
+    assert.deepEqual(panel.answer.value, answer, key)
+    if (key === 'inherited') {
+      assert.deepEqual(panel.inherited.value, [{ id: 11, name: 'Partner extension', app: 'sale', arch: '<data><field name="x"/></data>' }])
+    }
+    if (key === 'action') {
+      assert.deepEqual(panel.actionRows.value.map((row) => row.name), ['domain', 'id', 'name', 'res_model'])
+      assert.equal(panel.actionRows.value.find((row) => row.name === 'domain').value, '[]')
+    }
+    if (key === 'access') {
+      assert.deepEqual(panel.accessRows.value, [{ name: 'Partner', group: 'base.group_user', read: true, write: true, create: true, unlink: false }])
+    }
+    if (key === 'rules') {
+      assert.deepEqual(panel.ruleRows.value, [{ name: 'Own', groups: 'base.group_user', domain: "[('id', '=', uid)]", read: true, write: true, create: true, unlink: false }])
+    }
+  }
+})
+
+test('a refusal shows Not available and nothing else, and no other request is tried', async () => {
+  apiStub.setAnswers(null, null)
+  const view = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true)
+  await settled()
+  assert.equal(view.refused.value, true)
+  assert.equal(view.loading.value, false)
+  assert.equal(view.problem.value, '')
+  assert.equal(view.answer.value, null)
+  assert.deepEqual(apiStub.calls, [['screen', { model: 'res.partner', viewType: 'form', viewId: 10, actionId: 9 }]])
+
+  // A refused debugRecord does not fall back to the form record or ask debugScreen.
+  apiStub.setAnswers(null, null)
+  const record = panelWith({ key: 'record', label: 'Record data' }, screenOf({ record: { id: 5, name: 'Ada' } }), true)
+  await settled()
+  assert.equal(record.refused.value, true)
+  assert.deepEqual(apiStub.calls, [['record', { model: 'res.partner', id: 5 }]])
+})
+
+test('a panel reports a failed request in words and keeps what the answer shapes need', async () => {
+  apiStub.setAnswers(new Error('The server cannot be reached.'), null)
+  const failed = panelWith({ key: 'access', label: 'Access rights' }, screenOf(), true)
+  await settled()
+  assert.equal(failed.refused.value, false)
+  assert.equal(failed.problem.value, 'The server cannot be reached.')
+  assert.equal(failed.loading.value, false)
+
+  // An answer with no action (or no view) says so; an empty rights list is an empty table.
+  apiStub.setAnswers({ view: null, search: null, action: null, access: [], rules: [] }, null)
+  const none = panelWith({ key: 'action', label: 'Action' }, screenOf(), true)
+  await settled()
+  assert.equal(none.answer.value.action, null)
+  assert.deepEqual(none.actionRows.value, [])
+  assert.deepEqual(none.accessRows.value, [])
+  assert.deepEqual(none.ruleRows.value, [])
+  assert.deepEqual(none.inherited.value, [])
+})
+
+test('the view as written is edited in the panel: a 422 marks its line, and a saved XML updates the finished view', async () => {
+  const arch = '<form>\n  <field name="name"/>\n</form>'
+  const bad = '<form>\n  <field name="nope"/>\n</form>'
+  const answer = { view: { id: 10, name: 'Partner form', arch, combined: '<form><field name="name"/></form>', inherited: [] } }
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer(null)
+  const events = []
+  const panel = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, events)
+  await settled()
+  assert.equal(panel.editing.value, null)
+  panel.startEdit(10, arch)
+  assert.equal(panel.isEditing(10), true)
+  assert.deepEqual(panel.editing.value, { id: 10, arch, original: arch, problem: null })
+  // One editor at a time: another Edit press neither replaces the draft nor asks anything.
+  panel.startEdit(11, '<data/>')
+  assert.equal(panel.editing.value.id, 10)
+
+  // A 422 keeps the draft and its text, shows its message and line, and leaves the trees alone.
+  apiStub.setViewAnswer({ ok: false, message: 'No field "nope" on res.partner', line: 2 })
+  panel.draftChanged(bad)
+  assert.equal(panel.editing.value.arch, bad)
+  assert.equal(await panel.saveEdit(bad), false)
+  assert.deepEqual(apiStub.calls.at(-1), ['saveView', { id: 10, arch: bad }])
+  assert.equal(panel.editing.value.id, 10)
+  assert.equal(panel.editing.value.arch, bad)
+  assert.deepEqual(panel.editing.value.problem, { message: 'No field "nope" on res.partner', line: 2 })
+  assert.equal(panel.answer.value.view.arch, arch)
+  assert.equal(panel.answer.value.view.combined, '<form><field name="name"/></form>')
+  assert.deepEqual(events, [])
+  apiStub.setViewAnswer({ ok: false, message: 'Nothing matches this XPath' })
+  assert.equal(await panel.saveEdit(), false)
+  assert.deepEqual(panel.editing.value.problem, { message: 'Nothing matches this XPath' })
+
+  // Typing takes the old problem away; saving again sends the text now shown and updates the trees.
+  panel.draftChanged(arch)
+  assert.equal(panel.editing.value.problem, null)
+  apiStub.setViewAnswer({ ok: true, combined: '<form><field name="name"/><sheet/></form>' })
+  assert.equal(await panel.saveEdit(arch), true)
+  assert.deepEqual(apiStub.calls.at(-1), ['saveView', { id: 10, arch }])
+  assert.equal(panel.editing.value, null)
+  assert.equal(panel.answer.value.view.arch, arch)
+  assert.equal(panel.answer.value.view.combined, '<form><field name="name"/><sheet/></form>')
+  assert.deepEqual(events, [['saved', { id: 10, combined: '<form><field name="name"/><sheet/></form>' }]])
+
+  // With no editor open there is nothing to type into or save, and no view id opens no editor.
+  panel.startEdit(0, '<form/>')
+  assert.equal(panel.editing.value, null)
+  assert.equal(await panel.saveEdit(), false)
+  panel.draftChanged('<form/>')
+  assert.equal(panel.editing.value, null)
+})
+
+test('an inherited view is edited too, and its saved XML updates it and the finished view', async () => {
+  const answer = {
+    view: {
+      id: 10,
+      name: 'Partner form',
+      arch: '<form><field name="name"/></form>',
+      combined: '<form><field name="name"/></form>',
+      inherited: [{ id: 11, name: 'Partner extension', app: 'sale', arch: '<data><field name="x"/></data>' }],
+    },
+  }
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer(null)
+  const events = []
+  const panel = panelWith({ key: 'inherited', label: 'Which app changed what' }, screenOf(), true, events)
+  await settled()
+  panel.startEdit(11, answer.view.inherited[0].arch)
+  panel.draftChanged('<data><field name="y"/></data>')
+  apiStub.setViewAnswer({ ok: true, combined: '<form><field name="name"/><field name="y"/></form>' })
+  assert.equal(await panel.saveEdit(), true)
+  assert.deepEqual(apiStub.calls.at(-1), ['saveView', { id: 11, arch: '<data><field name="y"/></data>' }])
+  assert.equal(panel.editing.value, null)
+  assert.equal(panel.inherited.value[0].arch, '<data><field name="y"/></data>')
+  assert.equal(panel.answer.value.view.arch, '<form><field name="name"/></form>')
+  assert.equal(panel.answer.value.view.combined, '<form><field name="name"/><field name="y"/></form>')
+  assert.deepEqual(events, [['saved', { id: 11, combined: '<form><field name="name"/><field name="y"/></form>' }]])
+})
+
+test('a save refused with 403 or 404 turns the panel into Not available and closes the editor', async () => {
+  const answer = { view: { id: 10, name: 'Partner form', arch: '<form/>', combined: '<form/>', inherited: [] } }
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer(null)
+  const events = []
+  const panel = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, events)
+  await settled()
+  panel.startEdit(10, '<form/>')
+  panel.draftChanged('<form><field name="name"/></form>')
+  assert.equal(await panel.saveEdit(), false)
+  assert.equal(panel.refused.value, true)
+  assert.equal(panel.editing.value, null)
+  assert.deepEqual(events, [])
+  assert.deepEqual(apiStub.calls, [['screen', { model: 'res.partner', viewType: 'form', viewId: 10, actionId: 9 }], ['saveView', { id: 10, arch: '<form><field name="name"/></form>' }]])
+})
+
+test('a save that fails unexpectedly keeps the editor open with the message', async () => {
+  const answer = { view: { id: 10, name: 'Partner form', arch: '<form/>', combined: '<form/>', inherited: [] } }
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer(new Error('down'))
+  const panel = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true)
+  await settled()
+  panel.startEdit(10, '<form/>')
+  panel.draftChanged('<form><field name="name"/></form>')
+  assert.equal(await panel.saveEdit(), false)
+  assert.equal(panel.refused.value, false)
+  assert.equal(panel.saving.value, false)
+  assert.deepEqual(panel.editing.value.problem, { message: 'down' })
+  assert.equal(panel.editing.value.arch, '<form><field name="name"/></form>')
+})
+
+test('while a save is on its way the editor, the draft and the panel cannot be closed', async () => {
+  const arch = '<form/>'
+  const answer = { view: { id: 10, name: 'Partner form', arch, combined: arch, inherited: [] } }
+  apiStub.setAnswers(answer, null)
+  let finish
+  apiStub.setViewAnswer(new Promise((resolve) => { finish = resolve }))
+  const events = []
+  const panel = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, events)
+  await settled()
+  panel.startEdit(10, arch)
+  panel.draftChanged('<form><field name="name"/></form>')
+  const saved = panel.saveEdit()
+  assert.equal(panel.saving.value, true)
+  assert.equal(await panel.requestClose(), false)
+  panel.discardEdit()
+  assert.equal(panel.editing.value.id, 10)
+  panel.draftChanged('ignored while saving')
+  assert.equal(panel.editing.value.arch, '<form><field name="name"/></form>')
+  panel.startEdit(11, '<data/>')
+  assert.equal(panel.editing.value.id, 10)
+  finish({ ok: true, combined: '<form><field name="name"/></form>' })
+  assert.equal(await saved, true)
+  assert.equal(panel.saving.value, false)
+  assert.equal(panel.editing.value, null)
+  assert.deepEqual(events, [['saved', { id: 10, combined: '<form><field name="name"/></form>' }]])
+  apiStub.setViewAnswer(null)
+})
+
+test('closing the panel with unsaved XML asks: stay keeps it, save saves and closes, discard closes', async () => {
+  const arch = '<form>\n  <field name="name"/>\n</form>'
+  const draft = '<form>\n  <field name="name"/><sheet/>\n</form>'
+  const answer = { view: { id: 10, name: 'Partner form', arch, combined: arch, inherited: [] } }
+
+  // With nothing open, and with an editor whose text is unchanged, the panel closes without asking.
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer(null)
+  const plain = []
+  const quiet = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, plain)
+  await settled()
+  await quiet.requestClose()
+  assert.deepEqual(plain, [['close']])
+  quiet.startEdit(10, arch)
+  await quiet.requestClose()
+  assert.deepEqual(plain, [['close'], ['close']])
+  assert.equal(unsavedQuestion.answer, null)
+  quiet.discardEdit()
+  assert.equal(quiet.editing.value, null)
+
+  // Changed XML: Stay Here keeps the editor and sends nothing.
+  apiStub.setAnswers(answer, null)
+  const stayed = []
+  const first = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, stayed)
+  await settled()
+  first.startEdit(10, arch)
+  first.draftChanged(draft)
+  const staying = first.requestClose()
+  assert.equal(typeof unsavedQuestion.answer, 'function')
+  answerUnsaved('stay')
+  assert.equal(await staying, false)
+  assert.deepEqual(first.editing.value.arch, draft)
+  assert.deepEqual(stayed, [])
+  assert.equal(apiStub.calls.filter((call) => call[0] === 'saveView').length, 0)
+  // Discard closes without saving.
+  const leaving = first.requestClose()
+  answerUnsaved('discard')
+  assert.equal(await leaving, true)
+  assert.deepEqual(stayed, [['close']])
+
+  // Save from the question: a 422 keeps the panel open with the problem; a taken XML saves then closes.
+  apiStub.setAnswers(answer, null)
+  apiStub.setViewAnswer({ ok: false, message: 'No such field', line: 2 })
+  const savedEvents = []
+  const second = panelWith({ key: 'view', label: 'Edit view: form' }, screenOf(), true, savedEvents)
+  await settled()
+  second.startEdit(10, arch)
+  second.draftChanged(draft)
+  const failed = second.requestClose()
+  answerUnsaved('save')
+  assert.equal(await failed, false)
+  assert.deepEqual(savedEvents, [])
+  assert.deepEqual(second.editing.value.problem, { message: 'No such field', line: 2 })
+  assert.deepEqual(apiStub.calls.at(-1), ['saveView', { id: 10, arch: draft }])
+  apiStub.setViewAnswer({ ok: true, combined: '<form><sheet/></form>' })
+  const worked = second.requestClose()
+  answerUnsaved('save')
+  assert.equal(await worked, true)
+  assert.deepEqual(savedEvents, [['saved', { id: 10, combined: '<form><sheet/></form>' }], ['close']])
+  assert.equal(apiStub.calls.at(-1)[1].arch, draft)
+  assert.equal(second.editing.value, null)
+  assert.equal(unsavedQuestion.answer, null)
+})
+
+test('only debug-api.js asks the debug server, and no debug file writes HTML', () => {
+  const folder = new URL('../src/debug/', import.meta.url)
+  const names = readdirSync(folder).filter((name) => /\.(js|vue)$/.test(name))
+  assert.ok(names.includes('debug-api.js'))
+  for (const name of names) {
+    const source = readFileSync(new URL(name, folder), 'utf8')
+    assert.doesNotMatch(source, /\bv-html\b|\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b/, `${name} writes text, not HTML`)
+    if (name === 'debug-api.js') {
+      assert.equal((source.match(/\bfetch\s*\(/g) || []).length, 1)
+    } else {
+      assert.doesNotMatch(source, /\bfetch\s*\(|\bXMLHttpRequest\b/, `${name} asks the server only through debug-api.js`)
+    }
+  }
+  // The one caller of debug-api.js is the panel that draws its answers.
+  const callers = names.filter((name) => name !== 'debug-api.js' && readFileSync(new URL(name, folder), 'utf8').includes("from './debug-api.js'"))
+  assert.deepEqual(callers, ['DebugPanel.vue'])
+  // The panel edits through the one text editor, which renders the XML as text only.
+  const panelSource = readFileSync(new URL('DebugPanel.vue', folder), 'utf8')
+  assert.match(panelSource, /import XmlEditor from '\.\/XmlEditor\.vue'/)
+  assert.match(panelSource, /<xml-editor :text="editing\.arch" :problem="editing\.problem" :busy="saving" @change="draftChanged" @save="saveEdit" @close="discardEdit"><\/xml-editor>/)
+})
+
+test('the top bar draws the bug button only on, its menu leaves last, and Settings links debug mode', () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const app = read('../src/app/App.vue')
+  assert.match(app, /import BugMenu from '\.\.\/debug\/BugMenu\.vue'/)
+  assert.match(app, /import DebugPanel from '\.\.\/debug\/DebugPanel\.vue'/)
+  assert.match(app, /import \{ debugMode, leaveDebugMode \} from '\.\.\/debug\/debug-mode\.js'/)
+  assert.match(app, /import \{ bugScreen, recordOnScreen \} from '\.\.\/debug\/debug-screen\.js'/)
+  assert.match(app, /<bug-menu v-if="debugMode\.on" :entries="bugMenuEntries" @pick="pickBugEntry"><\/bug-menu>/)
+  assert.match(app, /<debug-panel v-if="debugEntry" :entry="debugEntry" :screen="debugEntry\.screen" :admin="debugEntry\.admin" @close="closeDebugPanel" @saved="viewsChanged"><\/debug-panel>/)
+  assert.match(app, /import \{[^}]*viewsChanged[^}]*\} from '\.\.\/shared\/store\.js'/)
+  // A saved view clears what was read of the views and draws the screens anew, so the screen behind reads its view again.
+  assert.match(read('../src/shared/store.js'), /export function viewsChanged\(\) \{\s*screens\.clear\(\)\s*state\.epoch \+= 1\s*\}/)
+  assert.match(app, /<router-view v-else :key="state\.epoch"><\/router-view>/)
+  assert.match(app, /if \(!debugMode\.on\) \{\s*return \[\]\s*\}/)
+  assert.match(app, /if \(key === 'leave'\) \{\s*leaveDebugMode\(\)\s*return\s*\}/)
+
+  const settings = read('../src/settings/SettingsView.vue')
+  assert.match(settings, /import \{ debugAddress, debugMode \} from '\.\.\/debug\/debug-mode\.js'/)
+  assert.match(settings, /const developerTools = props\.model === 'res\.config\.settings'/)
+  assert.match(settings, /<div v-if="developerTools" class="settings-developer">/)
+  assert.match(settings, /<a class="btn link settings-developer-link" :href="debugAddress\(!debugMode\.on\)">\{\{ debugMode\.on \? t\('Deactivate'\) : t\('Activate the developer tools'\) \}\}<\/a>/)
+
+  // Every screen with a model says what the bug menu needs; the view type is its own kind.
+  const screens = [
+    ['../src/forms/FormView.vue', "viewType: 'form'"],
+    ['../src/lists/ListView.vue', "viewType: props.kind || 'list'"],
+    ['../src/boards/KanbanView.vue', "viewType: props.kind || 'kanban'"],
+    ['../src/charts/PivotView.vue', "viewType: props.kind || 'pivot'"],
+    ['../src/charts/GraphView.vue', "viewType: props.kind || 'graph'"],
+    ['../src/calendar/CalendarView.vue', "viewType: props.kind || 'calendar'"],
+    ['../src/calendar/GanttView.vue', "viewType: props.kind || 'gantt'"],
+    ['../src/chatter/ActivityView.vue', "viewType: props.kind || 'activity'"],
+    ['../src/settings/SettingsView.vue', "viewType: 'form'"],
+  ]
+  for (const [file, type] of screens) {
+    const source = read(file)
+    assert.match(source, /import \{ useDebugScreen \} from '\.\.\/debug\/debug-screen\.js'/, `${file} imports the bug menu's screen description`)
+    assert.match(source, /useDebugScreen\(\{/, `${file} describes itself to the bug menu`)
+    assert.ok(source.includes(type), `${file} tells the bug menu its view type`)
+  }
+  // The form tells the bug menu about the record it holds, and only once it has read it.
+  assert.match(read('../src/forms/FormView.vue'), /record: \(\) => \(form\.id && version\.value && !missing\.value \? \{ \.\.\.form\.values, id: form\.id \} : null\)/)
+  assert.match(read('../src/forms/FormView.vue'), /fields,\s*record: \(\) =>/)
+})
+
+test('the panel template draws every answer shape with the drawn components, as text and trees only', () => {
+  const source = readFileSync(new URL('../src/debug/DebugPanel.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /\bv-html\b|\binnerHTML\b|\bfetch\s*\(|\bXMLHttpRequest\b/)
+  assert.match(source, /import \{ debugRecord, debugScreen, saveDebugView \} from '\.\/debug-api\.js'/)
+  assert.match(source, /<dialog-box :title="entry\.label" wide :busy="saving" @close="requestClose">/)
+  assert.match(source, /<p v-if="refused" class="debug-unavailable">\{\{ t\('Not available'\) \}\}<\/p>/)
+  assert.match(source, /<debug-table :columns="fieldsColumns" :rows="fieldsRows"><\/debug-table>/)
+  assert.match(source, /<record-facts :record="factsRecord" :fields="factsFields"><\/record-facts>/)
+  assert.match(source, /<view-tree :arch="answer\.view\.arch \|\| ''"><\/view-tree>/)
+  assert.match(source, /<view-tree v-if="answer\.view" :arch="answer\.view\.combined \|\| ''"><\/view-tree>/)
+  assert.match(source, /<view-tree :arch="answer\.search\.arch \|\| ''"><\/view-tree>/)
+  assert.match(source, /<view-tree :arch="answer\.search\.combined"><\/view-tree>/)
+  assert.match(source, /<view-tree :arch="one\.arch"><\/view-tree>/)
+  assert.match(source, /\{\{ one\.name \}\} <span class="debug-inherited-app muted">\{\{ one\.app \}\}<\/span>/)
+  assert.match(source, /<debug-table v-if="answer\.action" :columns="actionColumns" :rows="actionRows"><\/debug-table>/)
+  assert.match(source, /<debug-table :columns="accessColumns" :rows="accessRows"><\/debug-table>/)
+  assert.match(source, /<debug-table :columns="ruleColumns" :rows="ruleRows"><\/debug-table>/)
+  // A refused answer is drawn alone: the later branches only show once no refusal or failure is there.
+  assert.ok(source.indexOf('v-if="refused"') < source.indexOf('v-else-if="answer"'))
+  // The tables' own answers come from the panel helpers, never from the template.
+  assert.match(source, /const fieldsRows = computed\(\(\) => viewFieldRows\(props\.screen\.fields\)\)/)
+  assert.match(source, /const actionRows = computed\(\(\) => actionFieldRows\(answer\.value && answer\.value\.action\)\)/)
+  assert.match(source, /const accessRows = computed\(\(\) => accessRightRows\(answer\.value && answer\.value\.access\)\)/)
+  assert.match(source, /const ruleRows = computed\(\(\) => recordRuleRows\(answer\.value && answer\.value\.rules\)\)/)
+  // Both the view as written and every inherited view offer Edit; a view without a record id cannot.
+  assert.match(source, /<h3 class="debug-section-name">\{\{ t\('View as written'\) \}\}<\/h3>/)
+  assert.match(source, /<button v-if="answer\.view\.id" class="btn quiet debug-edit" type="button" @click="startEdit\(answer\.view\.id, answer\.view\.arch \|\| ''\)">\{\{ t\('Edit'\) \}\}<\/button>/)
+  assert.match(source, /<button v-if="one\.id && !editing" class="btn quiet debug-edit" type="button" @click="startEdit\(one\.id, one\.arch\)">\{\{ t\('Edit'\) \}\}<\/button>/)
+  assert.match(source, /<xml-editor :text="editing\.arch" :problem="editing\.problem" :busy="saving" @change="draftChanged" @save="saveEdit" @close="discardEdit"><\/xml-editor>/)
+  // The finished view tree follows both written trees and shows the combined XML.
+  assert.match(source, /<h3 class="debug-inherited-name">\{\{ t\('Finished view'\) \}\}<\/h3>\s*<view-tree :arch="answer\.view\.combined"><\/view-tree>/)
+  // Closing with unsaved XML asks through the shared unsaved-edits question.
+  assert.match(source, /import \{ settleUnsaved \} from '\.\.\/forms\/leaving\.js'/)
+  assert.match(source, /await settleUnsaved\(saveEdit\)/)
+})

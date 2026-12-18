@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Texts for emails, written once and used again: how one is written, with its other languages and an example. -->
+<odoo>
+    <record id="view_mail_template_form" model="ir.ui.view">
+        <field name="name">mail.template.form</field>
+        <field name="model">mail.template</field>
+        <field name="arch" type="xml">
+            <form string="Email Text">
+                <sheet>
+                    <group>
+                        <field name="name" placeholder="Thank you for your order"/>
+                        <field name="model"/>
+                        <field name="active"/>
+                    </group>
+                    <notebook>
+                        <page string="Text" name="text">
+                            <group>
+                                <field name="subject" widget="letter_text"/>
+                                <field name="body" widget="letter_text"/>
+                            </group>
+                            <separator string="As it reads on the latest record"/>
+                            <field name="example" nolabel="1" widget="letter_example"/>
+                        </page>
+                        <page string="In other languages" name="others">
+                            <field name="other_ids">
+                                <list editable="bottom">
+                                    <field name="lang" widget="language"/>
+                                    <field name="subject" widget="letter_text"/>
+                                    <field name="body" widget="letter_text"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="view_mail_template_list" model="ir.ui.view">
+        <field name="name">mail.template.list</field>
+        <field name="model">mail.template</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="model"/>
+            </list>
+        </field>
+    </record>
+    <record id="view_mail_template_other_form" model="ir.ui.view">
+        <field name="name">mail.template.other.form</field>
+        <field name="model">mail.template.other</field>
+        <field name="arch" type="xml">
+            <form string="Email Text">
+                <sheet>
+                    <group>
+                        <field name="template_id" readonly="1"/>
+                        <field name="model" invisible="1"/>
+                        <field name="lang" widget="language"/>
+                        <field name="subject" widget="letter_text"/>
+                        <field name="body" widget="letter_text"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="action_mail_template" model="ir.actions.act_window">
+        <field name="name">Email Texts</field>
+        <field name="res_model">mail.template</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

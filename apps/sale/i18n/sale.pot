@@ -126,7 +126,32 @@ msgstr ""
 
 #: model sale.order
 msgctxt "sale.order,field.partner_id"
-msgid "Partner"
+msgid "Customer"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.date_order"
+msgid "Order Date"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,help.date_order"
+msgid "When the quotation was made."
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.validity_date"
+msgid "Expiration"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,help.validity_date"
+msgid "Until when the customer can accept it."
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.note"
+msgid "Terms and conditions"
 msgstr ""
 
 #: model sale.order
@@ -157,6 +182,11 @@ msgstr ""
 #: model sale.order
 msgctxt "sale.order,field.total_amount"
 msgid "Total Amount"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,field.amount_total"
+msgid "To Pay"
 msgstr ""
 
 #: model sale.order
@@ -212,6 +242,51 @@ msgstr ""
 #: model sale.order
 msgctxt "sale.order,view.Order Lines"
 msgid "Order Lines"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Terms and conditions"
+msgid "Terms and conditions"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Quotation / Order"
+msgid "Quotation / Order"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Quotation"
+msgid "Quotation"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Order"
+msgid "Order"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Date"
+msgid "Date"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Valid until"
+msgid "Valid until"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Description"
+msgid "Description"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Subtotal"
+msgid "Subtotal"
+msgstr ""
+
+#: model sale.order
+msgctxt "sale.order,view.Total"
+msgid "Total"
 msgstr ""
 
 #: model sale.order

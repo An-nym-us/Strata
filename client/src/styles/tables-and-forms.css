@@ -74,6 +74,12 @@
   text-align: center;
 }
 
+/* Tick boxes stay out of sight until they are wanted: on the row the mouse is over, the header's when over the
+   header, and on every row once one is picked. One reached with the keyboard shows too. */
+.grid:not(.picking) :is(.record-row, thead tr):not(:hover) .check input:not(:focus-visible) {
+  opacity: 0;
+}
+
 .record-row {
   cursor: pointer;
 }
@@ -269,9 +275,25 @@
   padding: 4px 8px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  background: var(--paper);
+  background-color: var(--paper);
   color: var(--ink);
   font: inherit;
+}
+
+/* Every drop-down shows the same small chevron, as far in from the right edge as its text is from the left. */
+select,
+select.f-input {
+  appearance: none;
+  padding-right: 28px;
+  background-image: var(--select-arrow);
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 10px 6px;
+}
+
+select:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .f-input:focus,
@@ -356,6 +378,42 @@
 .grid.inner th,
 .grid.inner td {
   padding: 6px 8px;
+}
+
+/* Lists, and lines on a form, read as a table, not as rows of boxes: a cell shows its frame only where one points or types,
+   as a line under it. */
+.grid td :is(input:not([type='checkbox']):not([type='radio']), select, textarea) {
+  border-color: transparent;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  transition: border-color var(--dur-base), background var(--dur-base);
+}
+
+.grid tr:hover td :is(input:not([type='checkbox']):not([type='radio']), select, textarea) {
+  border-bottom-color: var(--line);
+}
+
+.grid td :is(input:not([type='checkbox']):not([type='radio']), select, textarea):focus {
+  border-bottom-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 6%, transparent);
+  outline: none;
+}
+
+.grid.inner tbody tr:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+/* Open and drop: only on the line one points at, or moves to with the keyboard. */
+.grid.inner .line-x > * {
+  opacity: 0;
+  transition: opacity var(--dur-base);
+}
+
+.grid.inner tr:hover .line-x > *,
+.grid.inner tr:focus-within .line-x > *,
+.grid.inner .line-x > :focus-visible {
+  opacity: 1;
 }
 
 .line-x {
@@ -467,45 +525,4 @@
 .tags-add {
   flex: 1;
   min-width: 140px;
-}
-
-@media (max-width: 760px) {
-  .cp {
-    grid-template-columns: 1fr;
-  }
-
-  .cp-right {
-    justify-content: flex-start;
-  }
-
-  .g-outer {
-    grid-template-columns: 1fr;
-  }
-
-  .search {
-    width: 100%;
-  }
-}
-
-/* On a phone the bar keeps to one line: the mark without its word, and light or dark is chosen in Preferences. */
-@media (max-width: 480px) {
-  .bar {
-    gap: 2px;
-  }
-
-  .brand {
-    gap: 0;
-    margin-right: 0;
-    font-size: 0;
-  }
-
-  .bar-theme {
-    display: none;
-  }
-
-  .bar-user > .bar-link,
-  .bar-company > .bar-link {
-    max-width: 76px;
-    padding: 0 4px;
-  }
 }

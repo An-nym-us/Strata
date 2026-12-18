@@ -1,0 +1,1 @@
+{"id":"0123456789abcdef0123456789abcdef","when":1700000000,"type":"Crash","message":"something failed","release":"strata 1.0","system":"Windows 11","frames":[{"module":"strata.exe","offset":4096,"function":"CrashHere"}]}

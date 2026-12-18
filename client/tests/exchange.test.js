@@ -1,11 +1,12 @@
 // Unit tests of export and import as the screens do them: matching columns, reading how a file writes its days and numbers.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { api } = await import('../src/api.js')
-const { badLines, exportable, fieldsOf, forgetFields, importable, matched, pivotRows, putBack, rootOf, samplesOf, usedOf, waysOf } = await import('../src/exchange.js')
+const { api } = await import('../src/server/api.js')
+const { badLines, exportable, fieldsOf, forgetFields, importable, matched, pivotRows, putBack, rootOf, samplesOf, usedOf, waysOf } = await import('../src/shared/exchange.js')
 
 const FIELDS = [
   { name: 'name', label: 'Name', type: 'char' },
@@ -113,4 +114,193 @@ test('the fields of a model are asked for once, until somebody else is at the sc
   await assert.rejects(fieldsOf('b'))
   api.model = async () => ({ fields: [] })
   assert.deepEqual(await fieldsOf('b'), []) // a refusal is not kept
+})
+
+// ---- the export dialog's own state ----------------------------------------------------------------
+
+const dialogFile = new URL('../src/exchange/ExportDialog.vue', import.meta.url)
+const exchangeFile = new URL('../src/shared/exchange.js', import.meta.url)
+const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
+
+// onMounted is captured rather than registered so that a test can run the dialog's start itself.
+const vueStub = dataModule(
+  [
+    `export { computed, reactive, ref, watch, nextTick } from '${import.meta.resolve('vue')}'`,
+    'export const mountedHooks = []',
+    'export const onMounted = (run) => mountedHooks.push(run)',
+    'export const onBeforeUnmount = () => {}',
+  ].join('\n'),
+)
+const vueHooks = await import(vueStub)
+
+// Loads the component's own script block with its imports pointed at the real files (or a stub),
+// so the tests drive the setup() the browser uses. No template is compiled.
+async function loadComponent(file, stubs = {}) {
+  const found = /<script>([\s\S]*?)<\/script>/.exec(readFileSync(file, 'utf8'))
+  assert.ok(found)
+  const code = found[1].replace(/from '([^']+)'/g, (whole, spec) => {
+    if (spec === 'vue') {
+      return `from '${vueStub}'`
+    }
+    return `from '${stubs[spec] || new URL(spec, file).href}'`
+  })
+  return (await import(dataModule(code))).default
+}
+
+// What the dialog asks of the server and of the screen's messages: set anew by each test.
+const dialogHooks = {
+  fieldsOf: async () => [],
+  exportModel: async () => ({}),
+  saveFile: () => {},
+  lookAtJobs: () => {},
+  notify: () => {},
+}
+globalThis.exportDialogTest = dialogHooks
+const ExportDialog = await loadComponent(dialogFile, {
+  '../server/api.js': dataModule('export const api = { model: (...args) => globalThis.exportDialogTest.exportModel(...args) }'),
+  '../shared/exchange.js': dataModule(
+    [
+      `import { exportable } from '${exchangeFile.href}'`,
+      'export { exportable }',
+      'export const fieldsOf = (model) => globalThis.exportDialogTest.fieldsOf(model)',
+      'export const saveFile = (file) => globalThis.exportDialogTest.saveFile(file)',
+    ].join('\n'),
+  ),
+  '../jobs/jobs.js': dataModule('export const EXPORT_AS_JOB = 20000\nexport const lookAtJobs = () => globalThis.exportDialogTest.lookAtJobs()'),
+  '../shared/store.js': dataModule(
+    [
+      'export async function attempt(work) {',
+      '  try {',
+      '    return await work()',
+      '  } catch (problem) {',
+      '    globalThis.exportDialogTest.notify(problem.message || String(problem))',
+      '    return undefined',
+      '  }',
+      '}',
+      'export const notify = (...args) => globalThis.exportDialogTest.notify(...args)',
+    ].join('\n'),
+  ),
+})
+
+const ORDER_FIELDS = [
+  { name: 'amount', label: 'Amount', type: 'float' },
+  { name: 'partner_id', label: 'Customer', type: 'many2one', model: 'res.partner' },
+]
+const PARTNER_FIELDS = [
+  { name: 'name', label: 'Name', type: 'char' },
+  { name: 'city', label: 'City', type: 'char' },
+]
+
+function deferred() {
+  let resolve
+  const promise = new Promise((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function dialogWith(overrides = {}) {
+  vueHooks.mountedHooks.length = 0
+  const events = []
+  const props = { model: 'sale.order', name: 'Sales', what: { domain: [] }, count: 2, start: [], ...overrides }
+  const given = ExportDialog.setup(props, { emit: (...args) => events.push(args) })
+  return {
+    events,
+    given,
+    async mounted() {
+      for (const run of vueHooks.mountedHooks.splice(0)) {
+        await run()
+      }
+    },
+  }
+}
+
+function useDialogHooks(more = {}) {
+  Object.assign(dialogHooks, {
+    fieldsOf: async () => [],
+    exportModel: async () => ({}),
+    saveFile: () => {},
+    lookAtJobs: () => {},
+    notify: () => {},
+    ...more,
+  })
+}
+
+test('export dialog: a double-click loads a line once and leaves it open', async () => {
+  const deeper = deferred()
+  useDialogHooks({ fieldsOf: (model) => (model === 'res.partner' ? deeper.promise : Promise.resolve(ORDER_FIELDS)) })
+  const { given, mounted } = dialogWith()
+  await mounted()
+  const line = given.shown.value.find((one) => one.model === 'res.partner')
+  assert.ok(line)
+  const first = given.toggle(line)
+  const second = given.toggle(line)
+  const wasOpen = line.open
+  deeper.resolve(PARTNER_FIELDS)
+  await Promise.all([first, second])
+  assert.equal(wasOpen, true)
+  assert.equal(line.open, true)
+  assert.equal(given.shown.value.filter((one) => one.path.startsWith('partner_id/')).length, 4)
+  assert.equal(new Set(given.shown.value.map((one) => one.path)).size, given.shown.value.length)
+  await given.toggle(line)
+  assert.equal(line.open, false)
+  assert.equal(given.shown.value.some((one) => one.path.startsWith('partner_id/')), false)
+  assert.equal(given.shown.value.length, 4)
+  await given.toggle(line)
+  assert.equal(line.open, true)
+  assert.equal(given.shown.value.filter((one) => one.path.startsWith('partner_id/')).length, 4)
+})
+
+test('export dialog: a line whose fields did not load closes again and can be opened later', async () => {
+  let failing = true
+  const notes = []
+  useDialogHooks({
+    fieldsOf: (model) => (model === 'res.partner' ? (failing ? Promise.reject(new Error('no')) : Promise.resolve(PARTNER_FIELDS)) : Promise.resolve(ORDER_FIELDS)),
+    notify: (text) => notes.push(text),
+  })
+  const { given, mounted } = dialogWith()
+  await mounted()
+  const line = given.shown.value.find((one) => one.model === 'res.partner')
+  await given.toggle(line)
+  assert.equal(line.open, false)
+  assert.equal(given.shown.value.some((one) => one.path.startsWith('partner_id/')), false)
+  assert.deepEqual(notes, ['no'])
+  failing = false
+  await given.toggle(line)
+  assert.equal(line.open, true)
+  assert.equal(given.shown.value.filter((one) => one.path.startsWith('partner_id/')).length, 4)
+})
+
+test('export dialog: a double-click while an export runs starts one export', async () => {
+  const answer = deferred()
+  let exports = 0
+  let looks = 0
+  const notes = []
+  useDialogHooks({
+    fieldsOf: () => Promise.resolve(ORDER_FIELDS),
+    exportModel: (model, action) => {
+      if (action === 'export') {
+        exports += 1
+        return answer.promise
+      }
+      return Promise.resolve({})
+    },
+    lookAtJobs: () => {
+      looks += 1
+    },
+    notify: (text) => notes.push(text),
+  })
+  const { given, events, mounted } = dialogWith({ count: 20001, start: ['amount'] })
+  await mounted()
+  assert.deepEqual(given.chosen.map((one) => one.path), ['amount'])
+  const first = given.save()
+  const second = given.save()
+  assert.equal(given.busy.value, true)
+  answer.resolve({ later: true })
+  await Promise.all([first, second])
+  assert.equal(exports, 1)
+  assert.equal(looks, 1)
+  assert.equal(given.busy.value, false)
+  assert.deepEqual(events, [['close']])
+  assert.equal(notes.length, 1)
 })

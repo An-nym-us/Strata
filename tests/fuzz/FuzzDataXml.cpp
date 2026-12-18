@@ -2,7 +2,8 @@
 // installing an app loads it, into the harness's database; undone afterwards.
 #include "Fuzz.h"
 
-#include <Core.h>
+#include <mounting/Apps.h>
+#include <records/Environment.h>
 
 STRATA_FUZZ_TARGET(DataXml)
 {

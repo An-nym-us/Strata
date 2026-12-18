@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>b</Name><IsTruncated>true</IsTruncated><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken><Contents><Key>a/b/000000000000</Key><LastModified>2009-10-12T17:50:30.000Z</LastModified><Size>434234</Size></Contents></ListBucketResult>

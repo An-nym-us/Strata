@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Letters that come in: the mailbox they are fetched from, the addresses that make records, and the emails nobody could place. -->
+<odoo>
+    <record id="view_fetchmail_server_form" model="ir.ui.view">
+        <field name="name">fetchmail.server.form</field>
+        <field name="model">fetchmail.server</field>
+        <field name="arch" type="xml">
+            <form string="Mailbox">
+                <header>
+                    <button name="action_sign_in" string="Sign in" type="object" class="oe_highlight" invisible="not provider_id"/>
+                    <button name="test_connection" string="Try it" type="object"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group name="where" string="Server">
+                            <field name="name" placeholder="Our mailbox"/>
+                            <field name="email" placeholder="mail@example.com"/>
+                            <field name="server" placeholder="imap.example.com"/>
+                            <field name="encryption"/>
+                            <field name="port"/>
+                        </group>
+                        <group name="login" string="Login">
+                            <field name="provider_id"/>
+                            <field name="signed_in" invisible="not provider_id"/>
+                            <field name="user" placeholder="mail@example.com"/>
+                            <field name="has_password" invisible="1"/>
+                            <field name="password" invisible="provider_id" widget="password" options="{'kept': 'has_password'}"/>
+                        </group>
+                        <group name="seen" string="How it goes">
+                            <field name="date"/>
+                            <field name="error_message"/>
+                            <field name="note" invisible="not note"/>
+                            <field name="active"/>
+                        </group>
+                        <group name="trust" string="Own certificate">
+                            <field name="certificate"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_fetchmail_server_list" model="ir.ui.view">
+        <field name="name">fetchmail.server.list</field>
+        <field name="model">fetchmail.server</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="email"/>
+                <field name="server"/>
+                <field name="date"/>
+                <field name="error_message" decoration-danger="error_message"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mail_alias_form" model="ir.ui.view">
+        <field name="name">mail.alias.form</field>
+        <field name="model">mail.alias</field>
+        <field name="arch" type="xml">
+            <form string="Email Address">
+                <sheet>
+                    <group>
+                        <field name="alias_name" placeholder="support@example.com"/>
+                        <field name="alias_model"/>
+                        <field name="company_id"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_mail_alias_list" model="ir.ui.view">
+        <field name="name">mail.alias.list</field>
+        <field name="model">mail.alias</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="alias_name"/>
+                <field name="alias_model"/>
+                <field name="company_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mail_received_form" model="ir.ui.view">
+        <field name="name">mail.received.form</field>
+        <field name="model">mail.received</field>
+        <field name="arch" type="xml">
+            <form string="Email to sort" create="0">
+                <header>
+                    <button name="action_place" string="Put it there" type="object" class="oe_highlight" invisible="not target_id or state not in ('unsorted', 'aside')"/>
+                    <button name="action_make" string="Make it" type="object" class="oe_highlight" invisible="not new_kind or state not in ('unsorted', 'aside')"/>
+                    <button name="action_return" string="Send it back" type="object" invisible="state not in ('unsorted', 'aside')" confirm="The sender is told that nobody reads what comes to this address. Go on?"/>
+                    <button name="action_put_aside" string="Put aside" type="object" invisible="state != 'unsorted'"/>
+                    <field name="state" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <h1><field name="subject"/></h1>
+                    <group>
+                        <group name="who">
+                            <field name="from_name"/>
+                            <field name="email_from"/>
+                            <field name="email_to"/>
+                            <field name="create_date" string="Came on"/>
+                        </group>
+                        <group name="where" string="Where it belongs">
+                            <field name="target_id" readonly="state not in ('unsorted', 'aside')"/>
+                            <field name="new_kind" invisible="state not in ('unsorted', 'aside')"/>
+                            <field name="reason" invisible="not reason"/>
+                        </group>
+                    </group>
+                    <field name="body" nolabel="1"/>
+                    <group>
+                        <field name="attachment_ids" invisible="not attachment_ids"/>
+                        <field name="earlier" invisible="not earlier"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_mail_received_list" model="ir.ui.view">
+        <field name="name">mail.received.list</field>
+        <field name="model">mail.received</field>
+        <field name="arch" type="xml">
+            <list create="0">
+                <field name="create_date" string="Came on"/>
+                <field name="from_name"/>
+                <field name="email_from"/>
+                <field name="subject"/>
+                <field name="reason"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mail_received_search" model="ir.ui.view">
+        <field name="name">mail.received.search</field>
+        <field name="model">mail.received</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="subject"/>
+                <field name="email_from"/>
+                <filter name="to_sort" string="To sort" domain="[('state', '=', 'unsorted')]"/>
+                <filter name="aside" string="Put aside" domain="[('state', '=', 'aside')]"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_fetchmail_server" model="ir.actions.act_window">
+        <field name="name">Incoming Mailboxes</field>
+        <field name="res_model">fetchmail.server</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_mail_alias" model="ir.actions.act_window">
+        <field name="name">Email Addresses</field>
+        <field name="res_model">mail.alias</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_mail_received" model="ir.actions.act_window">
+        <field name="name">Emails to Sort</field>
+        <field name="res_model">mail.received</field>
+        <field name="view_mode">list,form</field>
+        <field name="context">{'search_default_to_sort': 1}</field>
+    </record>
+    <menuitem id="menu_mail_received_root" name="Emails to Sort" action="action_mail_received" sequence="90" groups="mail.group_mail_sorter,base.group_system"/>
+</odoo>

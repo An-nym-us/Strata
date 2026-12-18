@@ -41,7 +41,7 @@
 // kinds, and no constructor. One object per thread is reused for every call.
 #pragma once
 
-#include "ModelFields.h"
+#include "sdk/ModelFields.h"
 
 namespace Strata
 {
@@ -283,6 +283,19 @@ namespace Strata
 		STRATA_INLINE Detail::TFieldDecl<FMany2one> Many2one(const char* Name, std::string_view Comodel)
 		{
 			return Detail::TFieldDecl<FMany2one>(this, Name, Declaring ? new FFieldSpec(::Strata::Many2one(Comodel)) : nullptr);
+		}
+		// Files: a picture, one file, any number of them (base/models/ir_attachment.h). The record's rights are the files' rights.
+		STRATA_INLINE Detail::TFieldDecl<FMany2one> Image(const char* Name)
+		{
+			return Detail::TFieldDecl<FMany2one>(this, Name, Declaring ? new FFieldSpec(::Strata::Image()) : nullptr);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FMany2one> File(const char* Name)
+		{
+			return Detail::TFieldDecl<FMany2one>(this, Name, Declaring ? new FFieldSpec(::Strata::File()) : nullptr);
+		}
+		STRATA_INLINE Detail::TFieldDecl<FMany2many> Files(const char* Name)
+		{
+			return Detail::TFieldDecl<FMany2many>(this, Name, Declaring ? new FFieldSpec(::Strata::Files()) : nullptr);
 		}
 		STRATA_INLINE Detail::TFieldDecl<FOne2many> One2many(const char* Name, std::string_view Comodel, std::string_view Inverse = {})
 		{
@@ -527,9 +540,75 @@ namespace Strata
 			{
 				Builder.LogAccess(ModelType::_log_access);
 			}
+			if constexpr (requires { ModelType::_parent_store; })
+			{
+				Builder.ParentStore(ModelType::_parent_store);
+			}
 			if constexpr (requires { ModelType::_inherits; })
 			{ // {parent model, link field}: part of each record is kept on a parent record
 				Builder.Delegate(ModelType::_inherits.first, ModelType::_inherits.second);
+			}
+		}
+
+		// The names in an _inherit that gives several, "mail.thread, portal.mixin", in their order.
+		inline std::vector<std::string_view> NamesIn(std::string_view Inherit)
+		{
+			std::vector<std::string_view> Names;
+			while (!Inherit.empty())
+			{
+				const size_t Comma = Inherit.find(',');
+				std::string_view One = Inherit.substr(0, Comma);
+				Inherit = Comma == std::string_view::npos ? std::string_view() : Inherit.substr(Comma + 1);
+				while (!One.empty() && One.front() == ' ')
+				{
+					One.remove_prefix(1);
+				}
+				while (!One.empty() && One.back() == ' ')
+				{
+					One.remove_suffix(1);
+				}
+				Names.push_back(One);
+			}
+			return Names;
+		}
+
+		// The model a class declares, or the one it adds to, with the models it takes from.
+		template <class ModelType>
+		FModelBuilder BuilderFor(FApp& App)
+		{
+			constexpr bool bNamed = requires { ModelType::_name; };
+			constexpr bool bInherits = requires { ModelType::_inherit; };
+			if constexpr (requires { typename ModelType::FExtends; })
+			{
+				return App.Extend(ModelNameOf<ModelType>());
+			}
+			else if constexpr (bNamed && bInherits)
+			{
+				const std::string_view Name = ModelType::_name;
+				const std::vector<std::string_view> Parents = NamesIn(ModelType::_inherit);
+				// its own name among them: it adds to that model (_inherit = "res.partner, mail.thread")
+				const bool bExtends = std::find(Parents.begin(), Parents.end(), Name) != Parents.end();
+				FModelBuilder Builder = bExtends ? App.Extend(Name) : App.Model(Name);
+				for (const std::string_view Parent : Parents)
+				{
+					if (Parent != Name)
+					{
+						Builder.Inherit(Parent);
+					}
+				}
+				return Builder;
+			}
+			else if constexpr (bNamed)
+			{
+				return App.Model(ModelType::_name);
+			}
+			else if constexpr (bInherits)
+			{
+				return App.Extend(ModelType::_inherit);
+			}
+			else
+			{
+				throw FError("a model class says which model it is with _name, or which one it adds to with _inherit");
 			}
 		}
 
@@ -537,62 +616,7 @@ namespace Strata
 		template <class ModelType>
 		void DeclareModel(FApp& App)
 		{
-			const char* Name = nullptr;
-			const char* Inherit = nullptr;
-			bool bExtends = false;
-			if constexpr (requires { typename ModelType::FExtends; })
-			{
-				Inherit = ModelNameOf<ModelType>();
-				bExtends = true;
-			}
-			else
-			{
-				if constexpr (requires { ModelType::_name; })
-				{
-					Name = ModelType::_name;
-				}
-				if constexpr (requires { ModelType::_inherit; })
-				{
-					Inherit = ModelType::_inherit;
-				}
-				if (!Name && !Inherit)
-				{
-					throw FError("a model class says which model it is with _name, or which one it adds to with _inherit");
-				}
-				bExtends = !Name;
-			}
-			std::vector<std::string_view> Parents;
-			if (Name && Inherit)
-			{ // several parents are written in one text: _inherit = "mail.thread, portal.mixin"
-				std::string_view Rest = Inherit;
-				while (!Rest.empty())
-				{
-					const size_t Comma = Rest.find(',');
-					std::string_view One = Rest.substr(0, Comma);
-					Rest = Comma == std::string_view::npos ? std::string_view() : Rest.substr(Comma + 1);
-					while (!One.empty() && One.front() == ' ')
-					{
-						One.remove_prefix(1);
-					}
-					while (!One.empty() && One.back() == ' ')
-					{
-						One.remove_suffix(1);
-					}
-					if (One == Name)
-					{ // its own name among them: it adds to that model (_inherit = "res.partner, mail.thread")
-						bExtends = true;
-					}
-					else
-					{
-						Parents.push_back(One);
-					}
-				}
-			}
-			FModelBuilder Builder = bExtends ? App.Extend(Name ? Name : Inherit) : App.Model(Name);
-			for (const std::string_view Parent : Parents)
-			{
-				Builder.Inherit(Parent);
-			}
+			FModelBuilder Builder = BuilderFor<ModelType>(App);
 			// A class made with TExtend sees the options of the class it extends: those are not its own.
 			if constexpr (!requires { typename ModelType::FExtends; })
 			{
@@ -655,12 +679,23 @@ namespace Strata
 
 // A method run on the record a form is showing, when the user changes one of
 // the named fields: @api.onchange in Odoo. It sets other fields of the record;
-// nothing is saved until the user saves.
+// nothing is saved until the user saves. It may also warn the person filling in
+// the form: return FVals with title, message and, when it is not a dialog, type
+// "notification"; what it set still applies, and an empty FVals is no warning.
 //
 //   STRATA_ONCHANGE("_onchange_partner", OnchangePartner, "partner_id")
-//   void OnchangePartner_Implementation()
+//   FVals OnchangePartner_Implementation()
 //   {
-//       for (FSaleOrder& Order : *this) { Order.Note = Order.PartnerId->Comment; }
+//       for (FSaleOrder& Order : *this)
+//       {
+//           Order.Note = Order.PartnerId->Comment;
+//           if (Order.AmountTotal > Order.PartnerId->CreditLimit)
+//           {
+//               return Env().Vals({{"title", LOCTEXT("OverLimit", "Credit limit").ToString()},
+//                                  {"message", LOCTEXT("OverLimitText", "This customer is over their credit limit.").ToString()}});
+//           }
+//       }
+//       return Env().Vals();
 //   }
 #define STRATA_ONCHANGE(OdooName, Func, ...)                                                      \
 	::Strata::Detail::FMethodMember Func##Watch = this->DeclareOnchange(OdooName, {__VA_ARGS__}); \

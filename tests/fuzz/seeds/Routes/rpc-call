@@ -1,0 +1,3 @@
+POST /api/rpc
+
+{"jsonrpc": "2.0", "id": 1, "method": "res.partner.search_read", "params": {"domain": [["name", "ilike", "a"]], "fields": ["name"], "limit": 5}}

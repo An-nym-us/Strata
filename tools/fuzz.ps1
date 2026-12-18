@@ -1,5 +1,5 @@
 # Runs the fuzz programs (tests/fuzz): every reader of outside text gets inputs grown from its seeds,
-# under AddressSanitizer, at most 10 seconds and 2 GB per input.
+# under AddressSanitizer, at most 10 seconds and 2 GB per input, of 64 KB at most (a megabyte in a run of hours).
 #
 #   tools\fuzz.ps1 -Seconds 30          every target once for 30 seconds, side by side; fails on a find (test.ps1 -Fuzz)
 #   tools\fuzz.ps1 -Hours 8             keeps them running for hours on 8 threads; a target that finds something starts again
@@ -10,12 +10,16 @@
 # refusal, an input over the caps) is saved to tests/fuzz/finds/<Key>/: git keeps it and strata_tests replays it on
 # every check from then on. What the runs grow is kept in tests/fuzz/corpus/<Key>/, which git ignores. The ids of the
 # programs it started are in <build>-fuzz/fuzz-pids.txt, so a run can be stopped from outside.
+[CmdletBinding()] # an option it does not know is refused, not taken for a run of everything
 param([int]$Seconds = 0, [double]$Hours = 0, [int]$Jobs = 8)
 
 . (Join-Path $PSScriptRoot "studio.ps1")
 if ($Seconds -le 0 -and $Hours -le 0) { Write-Host "usage: tools\fuzz.ps1 -Seconds <n> | -Hours <n> [-Jobs <n>]"; exit 1 }
 $out = "$build-fuzz"
-if (-not (Build $latest $root $out "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=cl -DSTRATA_FUZZ=ON")) {
+# PostgreSQL's client, where it is, for the target that reads its answers (DatabaseAnswers); without it that target is left out.
+$pg = if ($env:STRATA_PG_ROOT) { " `"-DPostgreSQL_ROOT=$($env:STRATA_PG_ROOT -replace '\\', '/')`"" } else { "" }
+if ($env:STRATA_PG_ROOT) { $env:PATH = "$(Join-Path $env:STRATA_PG_ROOT 'bin');$env:PATH" } # its library, for every program then
+if (-not (Build $latest $root $out "-DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=cl -DSTRATA_FUZZ=ON$pg")) {
     Write-Host "error: the fuzz build failed"
     exit 1
 }
@@ -41,7 +45,9 @@ function Start-Target([string]$Key, [int]$For) {
     }
     # A long run leaves the kept finds out: one not fixed yet would stop the target again as it starts (strata_tests replays them).
     $folders = @($corpus, (Join-Path $fuzz "seeds\$Key")) + $(if ($deadline) { @() } else { @($finds) }) | Where-Object { Test-Path $_ }
-    $arguments = @("-max_total_time=$For", "-timeout=10", "-rss_limit_mb=2048", "-malloc_limit_mb=1024", "-max_len=65536", "-print_final_stats=1",
+    # A long run grows inputs up to a megabyte, where what needs size shows (314); a short one keeps to 64 KB, to go far in little time.
+    $longest = if ($deadline) { 1048576 } else { 65536 }
+    $arguments = @("-max_total_time=$For", "-timeout=10", "-rss_limit_mb=2048", "-malloc_limit_mb=1024", "-max_len=$longest", "-print_final_stats=1",
         "`"-artifact_prefix=$($finds -replace '\\', '/')/`"") + ($folders | ForEach-Object { "`"$_`"" })
     $log = Join-Path $out "fuzz-$Key.log"
     $process = Start-Process -FilePath (Join-Path $out "fuzz_$Key.exe") -ArgumentList $arguments -WorkingDirectory $out -NoNewWindow -PassThru -RedirectStandardError $log -RedirectStandardOutput "$log.out"

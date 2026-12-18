@@ -3,5 +3,5 @@
   "version": "1.0",
   "summary": "People and companies",
   "depends": ["mail"],
-  "data": ["security/ir.model.access.csv", "data/res.partner.tag.csv", "views/partner_views.xml"]
+  "data": ["security/ir.model.access.csv", "data/res.partner.tag.csv", "views/partner_views.xml", "views/partner_document_views.xml"]
 }

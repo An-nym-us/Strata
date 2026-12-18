@@ -95,6 +95,7 @@
                     <field name="color" widget="kanban_color_picker"/>
                 </menu>
                 <card>
+                    <field name="displayed_image_id" widget="attachment_image"/>
                     <field name="name" class="card-name"/>
                     <field name="project_id" class="muted" invisible="context.get('default_project_id')"/>
                     <field name="partner_id" class="muted"/>

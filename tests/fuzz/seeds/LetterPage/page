@@ -1,0 +1,1 @@
+<html><head><style>p{}</style><title>x</title></head><body><p>Hello &amp; &#252;ber &nbsp;<b>you</b></p><ul><li>one<li>two</ul><script>alert(1)</script><blockquote>before</blockquote><a href="https://example.com">here</a><!-- note --></body></html>

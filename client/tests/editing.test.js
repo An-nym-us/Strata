@@ -4,11 +4,12 @@ import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { api } = await import('../src/api.js')
-const { changedValues, missingFields, startingValues } = await import('../src/editing.js')
-const { rowEditing } = await import('../src/rowediting.js')
-const { state } = await import('../src/store.js')
-const { listOf, trailOf } = await import('../src/trail.js')
+const { api } = await import('../src/server/api.js')
+const { changedValues, missingFields, reactions, startingValues } = await import('../src/forms/editing.js')
+const { rowEditing } = await import('../src/lists/rowediting.js')
+const { showWarning, state } = await import('../src/shared/store.js')
+const { listOf, trailOf } = await import('../src/shared/trail.js')
+const { parseXml } = await import('../src/views/xml.js')
 
 const fields = {
   name: { name: 'name', label: 'Name', type: 'char', required: true },
@@ -31,6 +32,15 @@ function list() {
       return { records: body.ids.map((id) => structuredClone(table.get(id))) }
     }
     if (action === 'onchange') {
+      if (body.values.name === 'Warned') {
+        return { value: { color: 9, unknown: 1 }, warning: { title: 'Careful', message: 'First\nSecond', type: 'dialog' } }
+      }
+      if (body.values.name === 'Noted') {
+        return { value: { color: 8 }, warning: { title: 'Heads up', message: 'First\nSecond', type: 'notification' } }
+      }
+      if (body.values.name === 'Broken') {
+        throw new Error('no')
+      }
       return { value: body.field === 'name' && body.values.name === 'Red' ? { color: 5, unknown: 1 } : {} }
     }
     asked.push([action, body])
@@ -60,6 +70,42 @@ test('a new record starts with the model values, then those of the action', asyn
   const start = await startingValues('m', fields, names, { default_color: 3, default_nothing: 1 })
   assert.deepEqual(start.own, { name: null, color: 7, code: null, tag_ids: [], line_ids: [] })
   assert.deepEqual(start.values, { ...start.own, color: 3 })
+})
+
+test('reactions keeps only the fields the form shows of the values, and passes the warning on with them', async () => {
+  list()
+  assert.deepEqual(await reactions('m', 0, { name: 'Warned', color: 1 }, fields, names, 'name'), {
+    values: { color: 9 },
+    warning: { title: 'Careful', message: 'First\nSecond', type: 'dialog' },
+  })
+  assert.deepEqual(await reactions('m', 0, { name: 'Plain', color: 1 }, fields, names, 'name'), { values: {}, warning: null })
+  assert.deepEqual(await reactions('m', 0, { name: 'Red', color: 1 }, fields, names, 'name'), { values: { color: 5 }, warning: null })
+  assert.deepEqual(await reactions('m', 0, { name: 'Broken', color: 1 }, fields, names, 'name'), { values: {}, warning: null })
+  // What was typed while the answer was on its way stays.
+  const held = { name: 'Red', color: 1 }
+  const asked = reactions('m', 0, held, fields, names, 'name')
+  held.color = 8
+  assert.deepEqual(await asked, { values: {}, warning: null })
+  // A field that cannot react, or is not of the form, asks nothing.
+  assert.deepEqual(await reactions('m', 0, { name: 'Warned', color: 1, tag_ids: [1] }, fields, names, 'tag_ids'), { values: {}, warning: null })
+  assert.deepEqual(await reactions('m', 0, { name: 'Warned', color: 1 }, fields, names, 'nope'), { values: {}, warning: null })
+})
+
+test('showWarning shows a dialog with one button or a notification, and nothing without a warning', () => {
+  state.message = { kind: 'ok', text: 'kept' }
+  showWarning(null)
+  assert.equal(state.message.text, 'kept')
+  showWarning({ title: 'Look', message: 'One\nTwo', type: 'dialog' })
+  assert.deepEqual([state.question.title, state.question.text, state.question.one], ['Look', 'One\nTwo', true])
+  state.question.reply(false)
+  assert.equal(state.question, null)
+  showWarning({ title: 'Look', message: 'No type' })
+  assert.deepEqual([state.question.title, state.question.text, state.question.one], ['Look', 'No type', true])
+  state.question.reply(false)
+  assert.equal(state.question, null)
+  showWarning({ title: 'Look', message: 'One\nTwo', type: 'notification' })
+  assert.equal(state.message.kind, 'warning')
+  assert.equal(state.message.text, 'Look: One\nTwo')
 })
 
 test('a row is saved with only what changed when the next one is opened', async () => {
@@ -113,6 +159,119 @@ test('new rows follow one another, and one with nothing typed goes again', async
   await editing.next(0)
   assert.equal(editing.row.value.id, 0)
   assert.equal(editing.row.value.values.name, null)
+})
+
+test('a row shows a dialog warning after taking the values the model set with it', async () => {
+  const { editing, records } = list()
+  await editing.edit(records[0])
+  editing.set('name', 'Warned')
+  await editing.react('name')
+  assert.equal(editing.row.value.values.color, 9)
+  assert.deepEqual([state.question.title, state.question.text, state.question.one], ['Careful', 'First\nSecond', true])
+  state.question.reply(false)
+  assert.equal(state.question, null)
+  editing.discard()
+})
+
+test('a row shows a notification warning with its title in the message bar', async () => {
+  const { editing, records } = list()
+  await editing.edit(records[0])
+  editing.set('name', 'Noted')
+  await editing.react('name')
+  assert.equal(editing.row.value.values.color, 8)
+  assert.equal(state.message.kind, 'warning')
+  assert.equal(state.message.text, 'Heads up: First\nSecond')
+  editing.discard()
+})
+
+const viewFields = {
+  name: { name: 'name', label: 'Name', type: 'char' },
+  type: { name: 'type', label: 'Type', type: 'selection', selection: [['contact', 'Contact'], ['company', 'Company'], ['person', 'Person']] },
+  email: { name: 'email', label: 'Email', type: 'char' },
+  code: { name: 'code', label: 'Code', type: 'char', required: true },
+  note: { name: 'note', label: 'Note', type: 'char', required: true },
+  active: { name: 'active', label: 'Active', type: 'boolean' },
+}
+const viewNames = Object.keys(viewFields)
+
+test('a field the view marks required is asked for only while it shows and can be typed in', () => {
+  const arch = parseXml(`<form>
+    <field name="name" required="type == 'contact'" readonly="type == 'company'"/>
+    <field name="type"/>
+  </form>`)
+  assert.deepEqual(missingFields({ name: '', type: 'contact' }, viewFields, viewNames, arch), ['name'])
+  assert.deepEqual(missingFields({ name: null, type: 'contact' }, viewFields, viewNames, arch), ['name'])
+  assert.deepEqual(missingFields({ name: undefined, type: 'contact' }, viewFields, viewNames, arch), ['name'])
+  assert.deepEqual(missingFields({ name: 'Ada', type: 'contact' }, viewFields, viewNames, arch), [])
+  assert.deepEqual(missingFields({ name: '', type: 'company' }, viewFields, viewNames, arch), [])
+  assert.deepEqual(missingFields({ name: '', type: 'person' }, viewFields, viewNames, arch), [])
+})
+
+test('a model-required field is not asked for where the view hides it or a group or page around it', () => {
+  const arch = parseXml(`<form>
+    <field name="type"/>
+    <group invisible="type == 'company'"><field name="name"/></group>
+    <notebook><page name="details" invisible="type == 'contact'"><field name="code"/></page></notebook>
+  </form>`)
+  const requiredFields = { ...viewFields, name: { ...viewFields.name, required: true } }
+  assert.deepEqual(missingFields({ type: 'company', name: '', code: '' }, requiredFields, viewNames, arch), ['code'])
+  assert.deepEqual(missingFields({ type: 'contact', name: '', code: '' }, requiredFields, viewNames, arch), ['name'])
+  assert.deepEqual(missingFields({ type: 'person', name: '', code: '' }, requiredFields, viewNames, arch), ['name', 'code'])
+  assert.deepEqual(missingFields({ type: 'company', name: '', code: 'A' }, requiredFields, viewNames, arch), [])
+  const hiddenColumn = parseXml('<list><field name="note" column_invisible="True"/></list>')
+  assert.deepEqual(missingFields({ note: '' }, viewFields, viewNames, hiddenColumn), [])
+  const shownColumn = parseXml('<list><field name="note"/></list>')
+  assert.deepEqual(missingFields({ note: '' }, viewFields, viewNames, shownColumn), ['note'])
+})
+
+test('an inline row is held to the required and hidden conditions of its list view', async () => {
+  const listArch = parseXml(`<list editable="bottom">
+    <field name="name" required="type == 'contact'"/>
+    <field name="type"/>
+    <field name="code" invisible="type == 'contact'"/>
+    <field name="note" column_invisible="True"/>
+  </list>`)
+  const saved = []
+  const records = []
+  const asked = []
+  const actual = api.model
+  const actualSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = () => 0 // the message bar's timer would keep the test process waiting
+  api.model = async (model, action, body) => {
+    if (action === 'default_get') {
+      return { values: {} }
+    }
+    asked.push([action, body])
+    if (action === 'create') {
+      const id = saved.length + 1
+      saved.push({ id, ...body.values })
+      return { id }
+    }
+    if (action === 'read') {
+      return { records: saved.filter((one) => body.ids.includes(one.id)).map((one) => ({ name: null, type: null, code: null, ...one })) }
+    }
+    return {}
+  }
+  try {
+    const editing = rowEditing({ model: 'm', fields: viewFields, names: ['name', 'type', 'code', 'note'], arch: listArch, defaults: {}, records: () => records, added: (record) => records.push(record), saved: () => {} })
+    await editing.add()
+    editing.set('type', 'contact')
+    state.message = null
+    assert.equal(await editing.leave(), false)
+    assert.equal(state.message.text, 'Fill in: Name')
+    assert.ok(editing.row.value, 'the row stays open')
+    assert.equal(records.length, 0)
+    editing.set('name', 'Ada')
+    assert.equal(await editing.leave(), true)
+    assert.equal(editing.row.value, null)
+    assert.deepEqual(asked.map(([action]) => action), ['create', 'read'])
+    assert.deepEqual(asked[0][1].values, { name: 'Ada', type: 'contact' })
+    assert.equal(records[0].name, 'Ada')
+  } finally {
+    globalThis.setTimeout = actualSetTimeout
+    api.model = actual
+    state.message = null
+  }
 })
 
 test('the records of a list are told from those of another by where it stands', () => {

@@ -6,7 +6,7 @@ msgstr ""
 
 #: app.json
 msgctxt "app.mail,summary"
-msgid "Comments, changes and planned activities on any record"
+msgid "Comments, emails, changes and planned activities on any record"
 msgstr ""
 
 #: Mail.h
@@ -42,6 +42,431 @@ msgstr ""
 #: Mail.h
 msgctxt "Mail,NotYourEntry"
 msgid "That is not in your inbox."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,CameBack"
+msgid "It came back: {0}"
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,TooMany"
+msgid "This address sent a great many emails in a short time. It may be a machine that answers another."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,NoMoreReturns"
+msgid "Nobody here has written to this address. It was not sent back: enough were sent back already, to this address or its domain today, or to everybody within the hour."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,Stranger"
+msgid "Nobody here has written to this address, and there is no mail server to send it back through."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,NoPlace"
+msgid "It answers no email of ours, and the address it was sent to makes no records."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,TooLarge"
+msgid "This email is too large to be fetched. It is still in the mailbox."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,NotPlaced"
+msgid "It could not be put where it belongs: {0}"
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,OnlyInMailbox"
+msgid "An email could not be kept here. It is still in the mailbox. {0}"
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,MadeAnew"
+msgid "The mailbox was made anew on its server. What came just before that may not have been fetched: look into it there."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,MailboxWorks"
+msgid "It works: the mailbox is open to Strata."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,SortedAlready"
+msgid "Somebody has sorted this email already."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,ChooseRecord"
+msgid "Choose the record it belongs to first."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,ChooseKind"
+msgid "Choose what to make of it first."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,NoReturn"
+msgid "It cannot be sent back: there is no mail server to send it through, or its address is none."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,ReturnText"
+msgid "Nobody reads what is sent to this address, so your message was not delivered.\n\nTo reach {0}, answer an email you got from us, or write to the person you know there."
+msgstr ""
+
+#: MailIn.cpp
+msgctxt "Mail,ReturnTitle"
+msgid "Your message was not delivered"
+msgstr ""
+
+#: MailIn.h
+msgctxt "Mail,NoSubject"
+msgid "(no subject)"
+msgstr ""
+
+#: MailIn.h
+msgctxt "Mail,NotWhole"
+msgid "An address is written whole, such as support@example.com."
+msgstr ""
+
+#: MailIn.h
+msgctxt "Mail,RuleToSort"
+msgid "Only the letters nobody could place, and those the user sorted"
+msgstr ""
+
+#: MailJobs.h
+msgctxt "Mail,JobFailed"
+msgid "A background job failed"
+msgstr ""
+
+#: MailNotices.h
+msgctxt "Mail,NoticeTitle"
+msgid "A notice about the server"
+msgstr ""
+
+#: MailNotices.h
+msgctxt "Mail,NoticeBelow"
+msgid "Every notice is on the Settings screen, under Notices."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,MailboxGone"
+msgid "The mailbox it was to go out through is not connected any more."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,NoServer"
+msgid "No mail server is set up that sends for {0}."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,Unsure"
+msgid "It may have arrived, nobody knows: {0}"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,Stopped"
+msgid "It may have arrived, nobody knows: the server stopped while it was being sent."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,TellMention"
+msgid "{0} named you on {1}"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,TellAssigned"
+msgid "{0} gave you {1}"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,TellNotice"
+msgid "A notice about the server, from {0}: {1}"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,TellComment"
+msgid "{0} wrote on {1}"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,OpenRecord"
+msgid "Open"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,WhyTold"
+msgid "You asked to be told by email. You can change that in your preferences."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,InviteTitle"
+msgid "{0} invites you to work with them"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,ResetTitle"
+msgid "Choose a new password"
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,InviteText"
+msgid "Hello {0},\n\nyou can work with {1} in Strata now. Choose a password with the button below, then log in as {2}."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,ResetText"
+msgid "Hello {0},\n\nsomebody asked for a new password for the login {1}. If it was you, choose one with the button below. If it was not, do nothing: your password stays as it is."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,LinkLasts"
+msgid "The button works once, for a day."
+msgstr ""
+
+#: MailOut.cpp
+msgctxt "Mail,ChoosePassword"
+msgid "Choose a password"
+msgstr ""
+
+#: MailOut.h
+msgctxt "Mail,MayHaveArrived"
+msgid "It may have arrived already, so it is not sent again: if it did not, write it anew."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,PermissionShut"
+msgid "The permission {0} gave cannot be used any more: sign in again."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,NotRegistered"
+msgid "Strata is not registered with {0} yet. Whoever looks after the settings does that under Settings, Mail Providers."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,SignInOver"
+msgid "This sign-in is over, or somebody else began it. Begin again."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,SignInFailed"
+msgid "The sign-in did not work. {0}"
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,NoIdentity"
+msgid "The provider did not say which address this permission is for."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,ProviderAway"
+msgid "{0} cannot give the permission now."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,Withdrawn"
+msgid "{0} gives no permission any more: sign in again. It said: {1}"
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,NotItsServer"
+msgid "{0} gave its permission for its own mail server, which its form names. It is not sent to {1}."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,RenewedElsewhere"
+msgid "Another server has just renewed the permission. It is used from the next time on."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,OwnConnected"
+msgid "Connected. What you write to customers goes out from {0}."
+msgstr ""
+
+#: MailPermission.cpp
+msgctxt "Mail,ServerSignedIn"
+msgid "Signed in as {0}. Press \"Try it\" to see whether the mail server agrees."
+msgstr ""
+
+#: MailPermission.h
+msgctxt "Mail,RulePermission"
+msgid "Permissions are used, nobody reads them"
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,SilentCopy"
+msgid "This database is a silent copy: it sends and fetches no mail until an administrator ends that in the Settings."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,NobodySignedIn"
+msgid "Nobody has signed in with the provider yet."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,ServerTrouble"
+msgid "It does not work yet. {0}"
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,ChooseProvider"
+msgid "Choose the provider to sign in with first."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,ServerWorks"
+msgid "It works: the server lets Strata in."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,RuleOwnMailbox"
+msgid "The user's own mailbox"
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,NoAddress"
+msgid "That is not an email address."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,NoProvider"
+msgid "One signs in at this server with a password."
+msgstr ""
+
+#: MailServer.h
+msgctxt "Mail,NotOffered"
+msgid "Own mailboxes can only be connected at the servers an administrator offers for it."
+msgstr ""
+
+#: MailTemplate.h
+msgctxt "Mail,NoField"
+msgid "The text names a field there is not: {0}. Choose fields from the list."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,NoText"
+msgid "This text is not there any more."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,NoteStays"
+msgid "A note is for colleagues only. Write a comment to send it to a customer."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,NoSender"
+msgid "Email is not set up yet: in Settings, give your company a sender address and a mail server."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,GoneOut"
+msgid "It has gone out already."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,NoContact"
+msgid "One of those contacts does not exist, or you may not read it."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,NoEmail"
+msgid "There is no email address for {0}."
+msgstr ""
+
+#: MailWrite.h
+msgctxt "Mail,TooHeavy"
+msgid "The files are too big for an email: 20 MB together at the most."
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.mail_from"
+msgid "Sender address"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.mail_from"
+msgid "Messages to customers come from this address, with the writer's name in front of it: \"Ada Lovelace (Your Company)\"."
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.notice_address"
+msgid "Notices go to"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.notice_address"
+msgid "Where a letter goes whenever there is a new notice to whoever runs the server: a job that failed, a server error, a certificate that ends soon. Empty: only the bell of whoever holds Settings."
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,field.mail_patience"
+msgid "Wait for mail servers"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,help.mail_patience"
+msgid "How many seconds a mail server may take to answer before it counts as not answering."
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.notification_type"
+msgid "Tell me"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.notification_type"
+msgid "Where you hear that somebody named you, wrote on a record you follow, or gave you something."
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.notification_type.inbox"
+msgid "In the inbox here"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,selection.notification_type.email"
+msgid "By email"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,field.signature"
+msgid "Signature"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,help.signature"
+msgid "Stands below what you write to customers."
+msgstr ""
+
+#: model ir.job
+msgctxt "ir.job,field.activity_ids"
+msgid "Activities"
+msgstr ""
+
+#: model ir.job
+msgctxt "ir.job,field.activity_date_deadline"
+msgid "Next Activity"
+msgstr ""
+
+#: model ir.notice
+msgctxt "ir.notice,field.message_ids"
+msgid "Messages"
+msgstr ""
+
+#: model ir.notice
+msgctxt "ir.notice,field.message_follower_ids"
+msgid "Followers"
+msgstr ""
+
+#: model ir.notice
+msgctxt "ir.notice,field.attachment_ids"
+msgid "Files"
 msgstr ""
 
 #: model mail.message
@@ -82,6 +507,26 @@ msgstr ""
 #: model mail.message
 msgctxt "mail.message,field.author_id"
 msgid "Author"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.from_name"
+msgid "Sender"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.email_from"
+msgid "From"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.partner_id"
+msgid "Contact"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.earlier"
+msgid "Earlier letters"
 msgstr ""
 
 #: model mail.message
@@ -132,6 +577,21 @@ msgstr ""
 #: model mail.message
 msgctxt "mail.message,help.tracking"
 msgid "What changed: of each field the reader may see, its old and its new value."
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.attachment_ids"
+msgid "Files"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,field.emails"
+msgid "Sent to"
+msgstr ""
+
+#: model mail.message
+msgctxt "mail.message,help.emails"
+msgid "To whom the message went by email, of those the reader may see, and what became of it."
 msgstr ""
 
 #: model mail.activity.type
@@ -239,6 +699,11 @@ msgctxt "mail.thread,field.message_follower_ids"
 msgid "Followers"
 msgstr ""
 
+#: model mail.thread
+msgctxt "mail.thread,field.attachment_ids"
+msgid "Files"
+msgstr ""
+
 #: model mail.activity.mixin
 msgctxt "mail.activity.mixin,model"
 msgid "Activities"
@@ -300,6 +765,16 @@ msgid "Assigned"
 msgstr ""
 
 #: model mail.notification
+msgctxt "mail.notification,selection.reason.undelivered"
+msgid "Email not delivered"
+msgstr ""
+
+#: model mail.notification
+msgctxt "mail.notification,selection.reason.notice"
+msgid "Notice to the operator"
+msgstr ""
+
+#: model mail.notification
 msgctxt "mail.notification,field.author_id"
 msgid "Author"
 msgstr ""
@@ -307,4 +782,1464 @@ msgstr ""
 #: model mail.notification
 msgctxt "mail.notification,field.is_read"
 msgid "Read"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,model"
+msgid "Mail Provider"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.name"
+msgid "Name"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.client_id"
+msgid "Client ID"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,help.client_id"
+msgid "The name this Strata has with the provider. You get it when you register Strata there."
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.client_secret"
+msgid "Client secret"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,help.client_secret"
+msgid "Kept sealed, and never shown."
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.sealed"
+msgid "Sealed"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.has_secret"
+msgid "Secret kept"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.redirect"
+msgid "Redirect address"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,help.redirect"
+msgid "Give the provider exactly this address when you register Strata there."
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.steps"
+msgid "How to register Strata there"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.authorize_url"
+msgid "Sign-in page"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.token_url"
+msgid "Address for permissions"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.scopes"
+msgid "What is asked for"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.extra"
+msgid "Said to the sign-in page as well"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,help.extra"
+msgid "Such as prompt=consent&access_type=offline"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.smtp_host"
+msgid "Sends through"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.smtp_encryption"
+msgid "Encryption"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,selection.smtp_encryption.ssl"
+msgid "TLS (465)"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,selection.smtp_encryption.starttls"
+msgid "STARTTLS (587)"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.imap_host"
+msgid "Receives from"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,field.certificate"
+msgid "Certificate"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,help.certificate"
+msgid "Only for a server that signs its own certificate: that certificate, as a text that begins with BEGIN CERTIFICATE."
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,model"
+msgid "Permission for a Mailbox"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.provider_id"
+msgid "Provider"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.user_id"
+msgid "User"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.login"
+msgid "Login"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,help.login"
+msgid "The address the provider says it is for."
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.res_model"
+msgid "Res Model"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.res_id"
+msgid "Res"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.asked"
+msgid "Asked"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.verifier"
+msgid "Verifier"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.access"
+msgid "Access"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.until"
+msgid "Until"
+msgstr ""
+
+#: model mail.permission
+msgctxt "mail.permission,field.refresh"
+msgid "Refresh"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,model"
+msgid "Outgoing Mail Server"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,rule.check_port"
+msgid "A port is a number from 1 to 65535."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.name"
+msgid "Name"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_host"
+msgid "Server"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.smtp_host"
+msgid "The name of the mail server, such as smtp.example.com."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_port"
+msgid "Port"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_encryption"
+msgid "Encryption"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.smtp_encryption"
+msgid "Without encryption no password is sent, except to a server on this computer."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,selection.smtp_encryption.ssl"
+msgid "TLS (465)"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,selection.smtp_encryption.starttls"
+msgid "STARTTLS (587)"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,selection.smtp_encryption.none"
+msgid "None"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_user"
+msgid "Login"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.smtp_user"
+msgid "Empty: the server takes letters without a login."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_sealed"
+msgid "Smtp Sealed"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_pass"
+msgid "Password"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.smtp_pass"
+msgid "Kept sealed, and never shown."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.has_password"
+msgid "Password kept"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.provider_id"
+msgid "Sign in with"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.provider_id"
+msgid "Instead of a password: the provider asks whether Strata may use the mailbox, and can be told at any time that it may not."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.permission_id"
+msgid "Permission"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.signed_in"
+msgid "Signed in as"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.smtp_certificate"
+msgid "Certificate"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.smtp_certificate"
+msgid "Only for a server that signs its own certificate: that certificate, as a text that begins with BEGIN CERTIFICATE."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.from_filter"
+msgid "Sends for"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.from_filter"
+msgid "The addresses or the domains this server sends for, with commas between them. Empty: for all."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.for_people"
+msgid "People may connect their own mailbox"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.for_people"
+msgid "Whoever has a mailbox at this server may connect it in their preferences. What they write to customers then goes out from their own address."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.sequence"
+msgid "Priority"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,help.sequence"
+msgid "The first server that sends for an address is taken."
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,field.active"
+msgid "Active"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,model"
+msgid "Own Mailbox"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,rule.mailbox_user"
+msgid "You have connected a mailbox already."
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.user_id"
+msgid "User"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.server_id"
+msgid "Server"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.email"
+msgid "Address"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.login"
+msgid "Login"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.sealed"
+msgid "Sealed"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.permission_id"
+msgid "Permission"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,field.problem"
+msgid "What went wrong"
+msgstr ""
+
+#: model mail.mailbox
+msgctxt "mail.mailbox,help.problem"
+msgid "Why the last letter could not be sent through it."
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,model"
+msgid "Outgoing Email"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.res_model"
+msgid "Model"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.res_id"
+msgid "Record"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.message_id"
+msgid "Message"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.subject"
+msgid "Subject"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.body"
+msgid "Body"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.page"
+msgid "Page"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.message_ref"
+msgid "Name of the letter"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.references"
+msgid "References"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.takes"
+msgid "Takes"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.reason"
+msgid "Reason"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.to_stranger"
+msgid "To Stranger"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.kind"
+msgid "Kind"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.kind.customer"
+msgid "To a customer"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.kind.automatic"
+msgid "To a customer, by itself"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.kind.colleague"
+msgid "To a colleague"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.kind.returned"
+msgid "Sent back"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.kind.password"
+msgid "A link to choose a password"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.author_id"
+msgid "Written by"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.partner_id"
+msgid "Contact"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.user_id"
+msgid "Colleague"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.mailbox_id"
+msgid "Own mailbox"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.own"
+msgid "From the writer's own mailbox"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.from_name"
+msgid "Sender"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.email_from"
+msgid "From"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.reply_to"
+msgid "Answers go to"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.to_name"
+msgid "Name"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.email_to"
+msgid "To"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.state"
+msgid "State"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.state.outgoing"
+msgid "Waiting"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.state.sent"
+msgid "Sent"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,selection.state.exception"
+msgid "Not sent"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.send_at"
+msgid "Goes out"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.tries"
+msgid "Tried"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,field.failure_reason"
+msgid "What went wrong"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,model"
+msgid "Email Text"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.name"
+msgid "Name"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,help.name"
+msgid "What it is called where somebody picks it."
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.model"
+msgid "Used on"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.subject"
+msgid "Subject"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,help.subject"
+msgid "Empty: the name of the record."
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.body"
+msgid "Text"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.active"
+msgid "Active"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.other_ids"
+msgid "In other languages"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,field.example"
+msgid "Example"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,help.example"
+msgid "As it reads on the latest record there is."
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,model"
+msgid "Email Text in another Language"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,rule.template_lang_unique"
+msgid "This text is there in that language already."
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,field.template_id"
+msgid "Template"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,field.model"
+msgid "Used on"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,field.lang"
+msgid "Language"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,field.subject"
+msgid "Subject"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,help.subject"
+msgid "Empty: as in the first language."
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,field.body"
+msgid "Text"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,model"
+msgid "Incoming Mail Server"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,rule.check_port"
+msgid "A port is a number from 1 to 65535."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.name"
+msgid "Name"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.email"
+msgid "Address"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.email"
+msgid "The address of this mailbox. Answers to what goes out are asked to come here as well as to whoever wrote."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.server"
+msgid "Server"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.server"
+msgid "The name of the mail server, such as imap.example.com."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.port"
+msgid "Port"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.encryption"
+msgid "Encryption"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.encryption"
+msgid "Without encryption no password is sent, except to a server on this computer."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,selection.encryption.ssl"
+msgid "TLS (993)"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,selection.encryption.starttls"
+msgid "STARTTLS (143)"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,selection.encryption.none"
+msgid "None"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.user"
+msgid "Login"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.user"
+msgid "The address, for most providers."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.sealed"
+msgid "Sealed"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.password"
+msgid "Password"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.password"
+msgid "Kept sealed, and never shown."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.has_password"
+msgid "Password kept"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.provider_id"
+msgid "Sign in with"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.provider_id"
+msgid "Instead of a password: the provider asks whether Strata may use the mailbox, and can be told at any time that it may not."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.permission_id"
+msgid "Permission"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.signed_in"
+msgid "Signed in as"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.certificate"
+msgid "Certificate"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,help.certificate"
+msgid "Only for a server that signs its own certificate: that certificate, as a text that begins with BEGIN CERTIFICATE."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.priority"
+msgid "Priority"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.active"
+msgid "Active"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.date"
+msgid "Last looked"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.error_message"
+msgid "What went wrong"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.note"
+msgid "Look into it"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.edition"
+msgid "Edition"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,field.next_number"
+msgid "Next Number"
+msgstr ""
+
+#: model mail.alias.mixin
+msgctxt "mail.alias.mixin,model"
+msgid "Made from emails"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,model"
+msgid "Email Address"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,rule.alias_unique"
+msgid "This address makes records already."
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,field.alias_name"
+msgid "Address"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,help.alias_name"
+msgid "Such as support@example.com. Its letters have to reach the mailbox Strata fetches from."
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,field.alias_model"
+msgid "Makes a"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,field.company_id"
+msgid "Company"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,field.alias_defaults"
+msgid "Alias Defaults"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,model"
+msgid "Received Email"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.subject"
+msgid "Subject"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.from_name"
+msgid "Name"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.email_from"
+msgid "From"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.email_to"
+msgid "To"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.body"
+msgid "Text"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.earlier"
+msgid "Earlier letters"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.attachment_ids"
+msgid "Files"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.state"
+msgid "State"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,selection.state.unsorted"
+msgid "To sort"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,selection.state.placed"
+msgid "Put on a record"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,selection.state.returned"
+msgid "Sent back"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,selection.state.ignored"
+msgid "Nothing to do"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,selection.state.aside"
+msgid "Put aside"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.reason"
+msgid "Why it is here"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.automatic"
+msgid "Written by a machine"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.sorter_id"
+msgid "Sorted by"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.target_id"
+msgid "Put it on"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.new_kind"
+msgid "Or make a new"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.message_ref"
+msgid "Message Ref"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.res_model"
+msgid "Res Model"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,field.res_id"
+msgid "Res"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,model"
+msgid "Activity"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.activity_type_id"
+msgid "Activity Type"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.summary"
+msgid "Summary"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.note"
+msgid "Note"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.date_deadline"
+msgid "Due Date"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.user_id"
+msgid "Assigned to"
+msgstr ""
+
+#: model ir.job.activity
+msgctxt "ir.job.activity,field.res_id"
+msgid "Background Job"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,model"
+msgid "Message"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.kind"
+msgid "Kind"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,selection.kind.comment"
+msgid "Comment"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,selection.kind.note"
+msgid "Note"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,selection.kind.change"
+msgid "Change"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,selection.kind.done"
+msgid "Activity done"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.body"
+msgid "Text"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.author_id"
+msgid "Author"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.from_name"
+msgid "Sender"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.email_from"
+msgid "From"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.partner_id"
+msgid "Contact"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.earlier"
+msgid "Earlier letters"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.named"
+msgid "Named"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.mentions"
+msgid "Mentions"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,help.mentions"
+msgid "The people the text names, of those the reader may see: their numbers and names."
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.activity"
+msgid "Activity"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,help.activity"
+msgid "Of an activity that was done: its type, icon, summary and what was said of it."
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.edited_on"
+msgid "Edited on"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.changed_field"
+msgid "Changed field"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.changes"
+msgid "Changes"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.tracking"
+msgid "Changes"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,help.tracking"
+msgid "What changed: of each field the reader may see, its old and its new value."
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.attachment_ids"
+msgid "Files"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.emails"
+msgid "Sent to"
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,help.emails"
+msgid "To whom the message went by email, of those the reader may see, and what became of it."
+msgstr ""
+
+#: model ir.notice.message
+msgctxt "ir.notice.message,field.res_id"
+msgid "Notice to the operator"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Mail Server"
+msgid "Mail Server"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Sign in"
+msgid "Sign in"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Try it"
+msgid "Try it"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Server"
+msgid "Server"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Our mail server"
+msgid "Our mail server"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.smtp.example.com"
+msgid "smtp.example.com"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Login"
+msgid "Login"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.mail@example.com"
+msgid "mail@example.com"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Use"
+msgid "Use"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.example.com"
+msgid "example.com"
+msgstr ""
+
+#: model ir.mail_server
+msgctxt "ir.mail_server,view.Own certificate"
+msgid "Own certificate"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,view.Email"
+msgid "Email"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,view.Try again"
+msgid "Try again"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,view.Waiting"
+msgid "Waiting"
+msgstr ""
+
+#: model mail.mail
+msgctxt "mail.mail,view.Not sent"
+msgid "Not sent"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,view.Mail Provider"
+msgid "Mail Provider"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,view.Strata there"
+msgid "Strata there"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,view.Its servers"
+msgid "Its servers"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,view.How to register"
+msgid "How to register"
+msgstr ""
+
+#: model mail.provider
+msgctxt "mail.provider,view.Addresses"
+msgid "Addresses"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_provider"
+msgid "Mail Providers"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_server"
+msgid "Mail Servers"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_mail"
+msgid "Emails"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Messages"
+msgid "Messages"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Own mailbox"
+msgid "Own mailbox"
+msgstr ""
+
+#: model res.users.settings
+msgctxt "res.users.settings,view.Messages to customers go out from your own address instead of the company's."
+msgid "Messages to customers go out from your own address instead of the company's."
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Mailbox"
+msgid "Mailbox"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Sign in"
+msgid "Sign in"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Try it"
+msgid "Try it"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Server"
+msgid "Server"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Our mailbox"
+msgid "Our mailbox"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.mail@example.com"
+msgid "mail@example.com"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.imap.example.com"
+msgid "imap.example.com"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Login"
+msgid "Login"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.How it goes"
+msgid "How it goes"
+msgstr ""
+
+#: model fetchmail.server
+msgctxt "fetchmail.server,view.Own certificate"
+msgid "Own certificate"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,view.Email Address"
+msgid "Email Address"
+msgstr ""
+
+#: model mail.alias
+msgctxt "mail.alias,view.support@example.com"
+msgid "support@example.com"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Email to sort"
+msgid "Email to sort"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Put it there"
+msgid "Put it there"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Make it"
+msgid "Make it"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Send it back"
+msgid "Send it back"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.The sender is told that nobody reads what comes to this address. Go on?"
+msgid "The sender is told that nobody reads what comes to this address. Go on?"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Put aside"
+msgid "Put aside"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Came on"
+msgid "Came on"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.Where it belongs"
+msgid "Where it belongs"
+msgstr ""
+
+#: model mail.received
+msgctxt "mail.received,view.To sort"
+msgid "To sort"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_fetchmail_server"
+msgid "Incoming Mailboxes"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_alias"
+msgid "Email Addresses"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_received"
+msgid "Emails to Sort"
+msgstr ""
+
+#: model ir.ui.menu
+msgctxt "ir.ui.menu,mail.menu_mail_received_root"
+msgid "Emails to Sort"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,view.Email Text"
+msgid "Email Text"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,view.Thank you for your order"
+msgid "Thank you for your order"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,view.Text"
+msgid "Text"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,view.As it reads on the latest record"
+msgid "As it reads on the latest record"
+msgstr ""
+
+#: model mail.template
+msgctxt "mail.template,view.In other languages"
+msgid "In other languages"
+msgstr ""
+
+#: model mail.template.other
+msgctxt "mail.template.other,view.Email Text"
+msgid "Email Text"
+msgstr ""
+
+#: model ir.actions.act_window
+msgctxt "ir.actions.act_window,mail.action_mail_template"
+msgid "Email Texts"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Email"
+msgid "Email"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.mail@example.com"
+msgid "mail@example.com"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.it@example.com"
+msgid "it@example.com"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Email screens"
+msgid "Email screens"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Mail Servers"
+msgid "Mail Servers"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Emails"
+msgid "Emails"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Incoming Mailboxes"
+msgid "Incoming Mailboxes"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Email Texts"
+msgid "Email Texts"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Email Addresses"
+msgid "Email Addresses"
+msgstr ""
+
+#: model res.config.settings
+msgctxt "res.config.settings,view.Mail Providers"
+msgid "Mail Providers"
 msgstr ""

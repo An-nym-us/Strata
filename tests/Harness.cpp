@@ -1,11 +1,14 @@
 // The tests' own program: lists the tests, runs one of them or all, and says how many checks held.
 #include "Harness.h"
+#include "basics/ChildProcess.h"
+#include "databases/DatabaseServers.h"
+
+#include <memory>
+#include <stdexcept>
 
 using namespace Strata;
 
-#ifdef STRATA_HAVE_POSTGRES
-#	include <libpq-fe.h>
-#endif
+#include <libpq-fe.h>
 #ifdef _WIN32
 #	define WIN32_LEAN_AND_MEAN
 #	define NOMINMAX
@@ -30,8 +33,53 @@ static std::map<std::string, FAreaTests>& Areas()
 }
 FArea::FArea(const char* Name, std::vector<st_entry_fn> Apps, void (*Tests)())
 {
-	Areas()[Name] = {std::move(Apps), Tests};
+	if (!Areas().emplace(Name, FAreaTests{std::move(Apps), Tests}).second)
+	{ // a second of the same name would take the first one's place, and its tests would never run
+		std::fprintf(stderr, "two test areas are called \"%s\"\n", Name);
+		std::abort();
+	}
 }
+// Compares `Now` with tests/snapshots/<Name>.txt, line by line; with STRATA_ACCEPT set, writes it there.
+void CompareSnapshot(const char* Name, const std::string& Now)
+{
+	const std::filesystem::path File = std::filesystem::path(STRATA_SOURCE_DIR) / "tests" / "snapshots" / (std::string(Name) + ".txt");
+	const auto LinesOf = [](std::istream& In)
+	{
+		std::set<std::string> Out;
+		for (std::string Line; std::getline(In, Line);)
+		{
+			Line.erase(std::remove(Line.begin(), Line.end(), '\r'), Line.end());
+			Out.insert(Line);
+		}
+		return Out;
+	};
+	std::istringstream Text(Now);
+	const std::set<std::string> Is = LinesOf(Text);
+	CHECK(Is.size() > 50); // an empty picture agrees with an empty file
+	if (!Core::EnvironmentValue("STRATA_ACCEPT").empty())
+	{
+		std::filesystem::create_directories(File.parent_path());
+		std::ofstream(File, std::ios::binary) << Now;
+		return;
+	}
+	std::ifstream Kept(File);
+	const std::set<std::string> Was = LinesOf(Kept);
+	for (const std::string& Line : Was)
+	{
+		if (!Is.count(Line))
+		{
+			Fail(Name, 0, "no longer so: " + Line);
+		}
+	}
+	for (const std::string& Line : Is)
+	{
+		if (!Was.count(Line))
+		{
+			Fail(Name, 0, "new: " + Line);
+		}
+	}
+}
+
 double Worked()
 {
 #ifdef _WIN32
@@ -85,18 +133,49 @@ static std::string SchemasOf(const std::string& RunName)
 {
 	return "strata_test_" + RunName + "_";
 }
+// Any number of tests work in the database at once, and --tidy only while none does: the tables of tables it writes anew are
+// what they all use, and each would wait for the other (three tests that could not set up their database, 2026-12-17).
+constexpr const char* WithOthers = "SELECT pg_advisory_lock_shared(325)";
+constexpr const char* AloneOrNot = "SELECT pg_try_advisory_lock(325)::int";
+
+// Says in the database that a test works there, for as long as this program runs.
+static void WorkInDatabase()
+{
+	static const std::unique_ptr<PGconn, decltype(&PQfinish)> Connection = []
+	{
+		std::unique_ptr<PGconn, decltype(&PQfinish)> Out(PQconnectdb(GPostgres.c_str()), &PQfinish);
+		PQclear(PQexec(Out.get(), WithOthers));
+		return Out;
+	}();
+}
+
 std::string FreshSchema(const char* Name)
 {
+	WorkInDatabase();
 	static const std::string Given = Core::EnvironmentValue("STRATA_TEST_RUN");
 	static const std::string Stamp = std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-	Schemas().push_back(SchemasOf(Given.empty() ? Stamp : Given) + std::to_string(GNext) + "_" + std::to_string(Schemas().size()) + "_" + Name);
+	// A schema's name has 56 bytes at the most, and how many the run and the count take differs: the test's own word gives way.
+	Schemas().push_back((SchemasOf(Given.empty() ? Stamp : Given) + std::to_string(GNext) + "_" + std::to_string(Schemas().size()) + "_" + Name).substr(0, 56));
 	return "postgres[" + Schemas().back() + "]:" + GPostgres;
 }
+// A schema's name as PostgreSQL itself quotes it: a run's name comes from outside (STRATA_TEST_RUN), and names read back from the
+// database may hold anything.
+static std::string QuotedSchema(PGconn* Connection, const std::string& Schema)
+{
+	char* const Quoted = PQescapeIdentifier(Connection, Schema.c_str(), Schema.size());
+	if (!Quoted)
+	{
+		throw std::runtime_error("the schema name '" + Schema + "' could not be quoted: " + PQerrorMessage(Connection));
+	}
+	std::string Out(Quoted);
+	PQfreemem(Quoted);
+	return Out;
+}
+
 static void DropSchemas()
 {
 	std::string ErrorText;
 	Host::Close(ErrorText); // its connections would hold the tables
-#ifdef STRATA_HAVE_POSTGRES
 	if (Schemas().empty())
 	{
 		return;
@@ -105,16 +184,14 @@ static void DropSchemas()
 	PQclear(PQexec(Connection, "SET client_min_messages = error"));
 	for (const std::string& Schema : Schemas())
 	{
-		PQclear(PQexec(Connection, ("DROP SCHEMA IF EXISTS \"" + Schema + "\" CASCADE").c_str()));
+		PQclear(PQexec(Connection, ("DROP SCHEMA IF EXISTS " + QuotedSchema(Connection, Schema) + " CASCADE").c_str()));
 	}
 	PQfinish(Connection);
-#endif
 }
 
 // Takes up for dropping what a run that was cut off left in the database (--clean): it had no time to do so itself.
-static void FindSchemasOf([[maybe_unused]] const std::string& RunName)
+static void FindSchemasOf(const std::string& RunName)
 {
-#ifdef STRATA_HAVE_POSTGRES
 	const std::string Beginning = SchemasOf(RunName);
 	const char* Values[] = {Beginning.c_str()};
 	PGconn* Connection = PQconnectdb(GPostgres.c_str());
@@ -125,12 +202,36 @@ static void FindSchemasOf([[maybe_unused]] const std::string& RunName)
 	}
 	PQclear(Found);
 	PQfinish(Connection);
-#endif
 }
 
-void DropConnections([[maybe_unused]] const std::string& Storage)
+// PostgreSQL's own tables of tables and columns, which every test's schema adds to and takes from. Their files keep the room
+// the dropped schemas had: past a few hundred megabytes every CREATE TABLE took seconds and tests ran past their limit (325).
+// They are written anew (--tidy), once before a run, and only when they have grown: it locks them for a moment.
+static void TidyCatalog()
 {
-#ifdef STRATA_HAVE_POSTGRES
+	if (GPostgres.empty())
+	{
+		return;
+	}
+	PGconn* Connection = PQconnectdb(GPostgres.c_str());
+	PGresult* Size = PQexec(Connection, "SELECT pg_total_relation_size('pg_catalog.pg_attribute')");
+	const bool bGrown = PQresultStatus(Size) == PGRES_TUPLES_OK && PQntuples(Size) == 1 && std::stoll(PQgetvalue(Size, 0, 0)) > 256LL * 1024 * 1024;
+	PQclear(Size);
+	PGresult* Turn = PQexec(Connection, AloneOrNot);
+	const bool bAlone = PQntuples(Turn) == 1 && PQgetvalue(Turn, 0, 0)[0] == '1';
+	PQclear(Turn);
+	for (const char* Table : {"pg_attribute", "pg_depend", "pg_class", "pg_constraint", "pg_index", "pg_trigger", "pg_type", "pg_attrdef", "pg_sequence"})
+	{
+		if (bGrown && bAlone) // a user that may not do so is told no, and the tests run as they would have
+		{
+			PQclear(PQexec(Connection, ("VACUUM FULL pg_catalog." + std::string(Table)).c_str()));
+		}
+	}
+	PQfinish(Connection);
+}
+
+void DropConnections(const std::string& Storage)
+{
 	const size_t From = Storage.find('['), To = Storage.find(']');
 	if (Storage.rfind("postgres[", 0) != 0 || To == std::string::npos)
 	{
@@ -152,15 +253,13 @@ void DropConnections([[maybe_unused]] const std::string& Storage)
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	PQfinish(Connection);
-#endif
 }
 
 // What PostgreSQL itself says of a table, one text a line, in storage written the way FreshSchema writes it; empty
 // for any other storage. `Question` has the schema as $1 and the table as $2.
-static FStrings AskOfTable([[maybe_unused]] const std::string& Storage, [[maybe_unused]] const std::string& Table, [[maybe_unused]] const char* Question)
+static FStrings AskOfTable(const std::string& Storage, const std::string& Table, const char* Question)
 {
 	FStrings Out;
-#ifdef STRATA_HAVE_POSTGRES
 	const size_t Close = Storage.find("]:");
 	if (Storage.rfind("postgres[", 0) != 0 || Close == std::string::npos)
 	{
@@ -179,7 +278,6 @@ static FStrings AskOfTable([[maybe_unused]] const std::string& Storage, [[maybe_
 		PQclear(Result);
 	}
 	PQfinish(Connection);
-#endif
 	return Out;
 }
 
@@ -195,22 +293,125 @@ FStrings StoredIndexes(const std::string& Storage, const std::string& Table)
 	return AskOfTable(Storage, Table, "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname");
 }
 
-// Runs a statement in storage written the way FreshSchema writes it, as somebody with a database program would.
-void RunByHand([[maybe_unused]] const std::string& Storage, [[maybe_unused]] const std::string& Statement)
+// The names of the btree indexes a table really has over one column, as its index definitions say.
+FStrings StoredIndexNames(const std::string& Storage, const std::string& Table, const std::string& Column)
 {
-#ifdef STRATA_HAVE_POSTGRES
+	FStrings Out;
+	for (const std::string& Definition : StoredIndexes(Storage, Table))
+	{
+		if (Definition.find("USING btree (" + Column + ")") == std::string::npos)
+		{
+			continue;
+		}
+		const size_t Start = Definition.find("INDEX ") + 6;
+		Out.push_back(Definition.substr(Start, Definition.find(" ON ", Start) - Start));
+	}
+	return Out;
+}
+
+// The unique and check rules a table really has, by name.
+FStrings StoredRules(const std::string& Storage, const std::string& Table)
+{
+	return AskOfTable(Storage, Table,
+	                  "SELECT c.conname FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname::text = $1 "
+	                  "AND t.relname::text = $2 AND c.contype IN ('u', 'c') ORDER BY c.conname");
+}
+
+// Runs a statement in storage written the way FreshSchema writes it, as somebody with a database program would.
+void RunByHand(const std::string& Storage, const std::string& Statement)
+{
 	const size_t From = Storage.find('[') + 1;
 	const std::string Schema = Storage.substr(From, Storage.find(']') - From);
 	PGconn* Connection = PQconnectdb(GPostgres.c_str());
-	PGresult* Done = PQexec(Connection, ("SET search_path TO \"" + Schema + "\"; " + Statement).c_str());
+	PGresult* Done = PQexec(Connection, ("SET search_path TO " + QuotedSchema(Connection, Schema) + "; " + Statement).c_str());
 	CHECK(PQresultStatus(Done) == PGRES_COMMAND_OK);
 	PQclear(Done);
 	PQfinish(Connection);
-#endif
+}
+
+// This program as one that another starts (tests/databases): it prints the words it got, then what it reads, and ends when there is
+// nothing more to read; with the last word "stay" it does not end by itself.
+static int SayWords(const FStrings& Words)
+{
+	for (const std::string& Word : Words)
+	{
+		std::cout << "word " << Word << "\n";
+	}
+	std::cout << "found " << Core::EnvironmentValue("STRATA_TEST_WORD") << "\n";
+	const bool bLeaves = !Words.empty() && Words.back() == "leave"; // with the first line it hears, and not well
+	std::string Line;
+	while (std::getline(std::cin, Line))
+	{
+		std::cout << "heard " << Line << std::endl;
+		if (bLeaves)
+		{
+			return 7;
+		}
+	}
+	while (!Words.empty() && Words.back() == "stay")
+	{
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	std::cout << "the end"; // without a line end
+	return 0;
+}
+
+// This program as a database's server behind a front door (tests/databases): it reads the door's secret, says it is ready
+// on `Port` among lines that only look so and point to `Elsewhere`, and ends when nothing more comes.
+static int StandBehindDoor(const std::string& Port, const std::string& Elsewhere)
+{
+	std::string Secret;
+	std::getline(std::cin, Secret);
+	const int Real = std::stoi(Port), Other = std::stoi(Elsewhere);
+	std::cout << Databases::ReadyLine << Other << "\n";                    // as a line written before had it
+	std::cout << Databases::ReadyLineFor("a guess", Other) << "\n";        // without the secret
+	std::cout << Databases::ReadyLineFor(Secret, Real) << " more" << "\n"; // with something after it
+	std::cout << Databases::ReadyLineFor(Secret, 0) << "\n";               // no port
+	std::cout << Databases::ReadyLineFor(Secret, Real) << std::endl;
+	std::cout << Databases::ReadyLineFor(Secret, Other) << std::endl; // a run does not move
+	std::string Line;
+	while (std::getline(std::cin, Line))
+	{
+	}
+	return 0;
+}
+
+// A program that ends on an exception nobody took, on a thread of a test's own for one, says which it was.
+static void SayWhyItEnds() noexcept
+{
+	try
+	{
+		if (const std::exception_ptr Reason = std::current_exception())
+		{
+			std::rethrow_exception(Reason);
+		}
+		std::cout << "  ended by itself, with no exception\n";
+	}
+	catch (const std::exception& Reason)
+	{
+		std::cout << "  ended by an exception nobody took: " << Reason.what() << "\n";
+	}
+	std::cout.flush();
+	std::abort();
 }
 
 int main(int argc, char** argv)
 {
+	Core::KeepRunningWhenReadersLeave();
+	if (argc > 1 && std::string(argv[1]) == "--say-words")
+	{
+		const FStrings Words = Core::WordsOfThisProgram(argc, argv);
+		return SayWords(FStrings(Words.begin() + 2, Words.end()));
+	}
+	if (argc == 4 && std::string(argv[1]) == "--behind-door")
+	{
+		return StandBehindDoor(argv[2], argv[3]);
+	}
+	if (argc == 4 && std::string(argv[1]) == "--crash")
+	{
+		return CrashOnPurpose(argv[2], argv[3]);
+	}
+	std::set_terminate(SayWhyItEnds);
 	std::cout << std::unitbuf; // so a crash does not swallow what was printed before it
 	std::string AppsDir = STRATA_APPS_DIR;
 	GPostgres = Core::EnvironmentValue("STRATA_TEST_POSTGRES"); // libpq connection settings
@@ -228,6 +429,11 @@ int main(int argc, char** argv)
 		else if (Arg == "--list")
 		{
 			GList = true;
+		}
+		else if (Arg == "--tidy")
+		{
+			TidyCatalog();
+			return 0;
 		}
 		else if (Arg == "--clean" && Index + 1 < argc)
 		{

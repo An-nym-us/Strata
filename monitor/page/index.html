@@ -1,0 +1,67 @@
+<!-- Strata monitor page: source tiles and a detail panel whose charts are built by page.js. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strata monitor</title>
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="header-copy">
+      <p class="eyebrow">Strata monitor</p>
+      <h1>Live system overview</h1>
+      <p class="lede">Strata servers push their state. Watched PostgreSQL servers are read directly. History stays in the monitor's own database.</p>
+    </div>
+    <div class="refresh-box">
+      <span class="live-mark" aria-hidden="true"></span>
+      <span id="refresh-status" class="refresh-status" role="status" aria-live="polite">Loading…</span>
+    </div>
+  </header>
+
+  <main>
+    <section aria-labelledby="sources-heading">
+      <div class="section-heading">
+        <h2 id="sources-heading">Sources</h2>
+        <p class="hint">Select a tile to open its recent history. A source stays red when it falls silent, until removed.</p>
+      </div>
+      <div id="source-grid" class="source-grid"></div>
+      <p id="empty-message" class="empty-message">Waiting for the first overview…</p>
+    </section>
+
+    <section id="detail-panel" class="detail-panel" aria-labelledby="detail-title" hidden>
+      <div class="detail-header">
+        <div>
+          <p id="detail-kind" class="eyebrow"></p>
+          <h2 id="detail-title"></h2>
+          <div class="detail-status">
+            <span id="detail-state" class="state-badge"></span>
+            <span id="detail-heard" class="last-heard"></span>
+          </div>
+        </div>
+        <div class="detail-actions">
+          <div id="range-controls" class="range-controls" role="group" aria-label="History range">
+            <button type="button" class="range-button" data-minutes="15" aria-pressed="true">15 min</button>
+            <button type="button" class="range-button" data-minutes="60" aria-pressed="false">1 hour</button>
+            <button type="button" class="range-button" data-minutes="360" aria-pressed="false">6 hours</button>
+            <button type="button" class="range-button" data-minutes="1440" aria-pressed="false">24 hours</button>
+          </div>
+          <button id="remove-source" class="remove-button" type="button">Remove source</button>
+        </div>
+      </div>
+      <p id="detail-summary" class="detail-summary"></p>
+      <div id="charts" class="charts"></div>
+      <section id="detail-extra" class="detail-extra" aria-labelledby="extra-title" hidden>
+        <h3 id="extra-title"></h3>
+        <div id="extra-content" class="extra-content"></div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="page-footer">
+    <p>Strata monitor · refreshes every 5 seconds · lines use one vertical axis per chart</p>
+  </footer>
+</body>
+</html>

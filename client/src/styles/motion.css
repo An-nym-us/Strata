@@ -133,6 +133,11 @@
   transition: background-color var(--dur-fast);
 }
 
+/* Rows a list draws as it is scrolled were shown once already: no second entrance (ListView.vue). */
+.sheet-table.scrolled :is(.record-row, .group-row) {
+  animation: none;
+}
+
 .form-body,
 .tab-page,
 .settings-section,

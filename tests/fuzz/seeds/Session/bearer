@@ -1,0 +1,4 @@
+POST /api/mcp
+Authorization: Bearer stk_0123456789abcdef_0123456789abcdef0123456789abcdef
+
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}

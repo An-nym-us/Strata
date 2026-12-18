@@ -1,0 +1,8 @@
+UID FETCH
+* 1 FETCH (UID 5 RFC822.SIZE 40 BODY[] {40}
+From: a@b
+Subject: x
+
+short
+)
+% OK fetched

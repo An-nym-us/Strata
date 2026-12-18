@@ -1,0 +1,28 @@
+# Strata monitor example configuration. Copy it to monitor.conf, which is ignored by Git, and fill in real values.
+[options]
+http_interface = 127.0.0.1
+http_port = 8790
+silent_after = 30
+keep_days = 30
+db_host = localhost
+db_port = 5432
+db_name = strata_monitor
+db_user = strata_monitor
+db_password = replace-with-the-history-database-password
+
+# One section per PostgreSQL server to watch. The section name is the source name.
+[watch:erp-db]
+host = localhost
+port = 5432
+database = mydb
+user = strata_monitor_reader
+password_file = erp-db-password
+
+# One section per Strata server that reports. key_file holds its key (node hub.mjs --new-key), the same as monitor_key in
+# that server's strata.conf.
+[server:erp-1]
+key_file = erp-1.key
+
+# Who may log in to the page (node hub.mjs --hash-password). Without any, the page is for this computer only.
+# [viewer:ana]
+# password_hash = scrypt$32768$8$1$...

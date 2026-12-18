@@ -7,6 +7,7 @@
 #include "Abi.h"
 
 #include <memory>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -83,21 +84,21 @@ namespace Strata::Host
 
 	// The database. A running program has exactly one, with one set of installed
 	// apps. Open() says where its records are kept:
-	//   "memory"                                  nothing is kept (tests, experiments)
-	//   "memory:<name>"                           kept until the program ends, to close and open again (tests)
 	//   "postgres:host=... dbname=... user=..."   libpq connection settings
 	//   "postgres://user@host/dbname"             or a libpq connection address
 	//   "postgres[schema]:..."                    keep everything in one schema
 	// Opening restores the apps that were installed last time, after the checks
-	// below (CheckApps); with an error among them it is refused. Without Open(),
-	// the first use starts an empty database in memory.
+	// below (CheckApps); with an error among them it is refused. Nothing works
+	// before a database is open. (Tests, and commands that only look at apps, open
+	// "memory": nothing of that is kept, and no server takes it.)
 	bool Open(const std::string& Storage, std::string& ErrorText);
 	bool Close(std::string& ErrorText); // refused while environments are open
 	bool Install(const std::vector<std::string>& Apps, std::string& ErrorText);
 	// Takes an app away with all it keeps: its tables, the columns it added to other apps' tables, and the
 	// records its files brought. There is no way back but a backup. It is all done or, when something fails, nothing.
 	bool Uninstall(const std::string& App, std::string& ErrorText);
-	// What Uninstall would delete: each of the app's own models and how many records it has. Changes nothing.
+	// What Uninstall would delete, each with how many: the records of the app's own models, the values of the fields it
+	// added to models that stay (Model is then "<model>.<field>"), and the files and messages about its records. Changes nothing.
 	struct FDeletedRecords
 	{
 		std::string Model, Description;
@@ -117,9 +118,9 @@ namespace Strata::Host
 	// switch it off (`strata apps check`). Switching an app off keeps out what it was built
 	// against, not its library: that must still be there, current and not older than the database.
 	//
-	// CheckApps lists those problems: for the database in use when Storage is "" (opened
-	// empty in memory on first use, as by every other call), else for the database in
-	// Storage, which must not be open. False only when the database could not be read.
+	// CheckApps lists those problems: for the open database when Storage is "" (refused
+	// when none is), else for the database in Storage, which must not be open. False only
+	// when the database could not be read.
 	bool CheckApps(const std::string& Storage, std::vector<FAppProblem>& Out, std::string& ErrorText);
 	// The same problems for every mounted app, as if all were installed, and every library
 	// that was refused (an Error: installed, it would keep a database shut). No database is read.
@@ -167,6 +168,9 @@ namespace Strata::Host
 	// Deletes the records of transient models (wizards) made more than this many
 	// seconds ago, as Odoo's vacuum does. Returns how many went.
 	int64_t Vacuum(int64_t OlderThanSeconds = 3600);
+	// Writes down a notice for whoever runs the server (ir.notice, Base::NoteForOperator), as the system, in a transaction of
+	// its own. Never throws: what cannot be written down is only in the log.
+	void NoteForOperator(std::string_view Kind, std::string_view Key, std::string_view Text);
 	// The most memory one environment may hold for the records it has read, in
 	// megabytes; 0 is no limit. Work that goes over is stopped with an error that
 	// says to go a batch at a time. Starts from the environment variable STRATA_MEMORY_MB.

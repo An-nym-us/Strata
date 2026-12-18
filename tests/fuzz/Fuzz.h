@@ -47,6 +47,8 @@ namespace Strata::Fuzz
 	// contacts and sale apps and the harness's own app (a model with every kind of field).
 	inline std::string Storage = "memory"; // strata_tests sets the one its tests use: what PostgreSQL gives back is read too
 	void Setup();
+	// Files are kept in a folder of the computer's temporary ones, where nothing else said where.
+	void KeepFiles();
 	// A fresh environment for one input. Whatever it wrote is undone when it goes, so the
 	// store is as the input found it and a find replays the same way.
 	struct FScope
@@ -81,6 +83,14 @@ namespace Strata::Fuzz
 	// The administrator, logged in with a password made for this.
 	inline constexpr const char* Password = "a password for fuzzing";
 	const std::string& AdministratorsCookie();
+
+	// A request written as text: "METHOD /path", then a header a line ("Name: value") up to an empty line, then the body.
+	struct FWrittenRequest
+	{
+		std::string Method, Path, Body;
+		std::vector<std::pair<std::string, std::string>> Headers;
+	};
+	FWrittenRequest ReadRequest(std::string_view Input);
 
 	// Splits an input into parts at a line holding only "====", for targets that take several texts.
 	std::vector<std::string_view> Parts(std::string_view Input, size_t Most);

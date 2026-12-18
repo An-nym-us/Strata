@@ -6,17 +6,17 @@ import { test } from 'node:test'
 
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {} } })
 
-const { dated, inGroup, relativeMoment } = await import('../src/domain.js')
-const { barOf, boardParts, columnsOf, keepBoard, keptBoard, placeAt, takeProgress } = await import('../src/kanban.js')
-const { faceOfValue, setFormats, valueOfFace } = await import('../src/moments.js')
-const { evaluate, holds, written } = await import('../src/pyexpr.js')
-const { markOf } = await import('../src/states.js')
-const { session } = await import('../src/api.js')
-const { bindAction } = await import('../src/store.js')
-const { activeOf, cutTo, depthOfTrail, openedFor, trailOf, wayBack } = await import('../src/trail.js')
-const { searchParts } = await import('../src/views.js')
-const { formatGroup, remaining, weekOf } = await import('../src/words.js')
-const { parseXml } = await import('../src/xml.js')
+const { dated, inGroup, relativeMoment } = await import('../src/shared/domain.js')
+const { barOf, boardParts, columnsOf, keepBoard, keptBoard, placeAt, takeProgress } = await import('../src/boards/kanban.js')
+const { faceOfValue, setFormats, valueOfFace } = await import('../src/server/moments.js')
+const { evaluate, holds, written } = await import('../src/views/pyexpr.js')
+const { markOf } = await import('../src/shared/states.js')
+const { session } = await import('../src/server/api.js')
+const { bindAction } = await import('../src/shared/store.js')
+const { activeOf, cutTo, depthOfTrail, openedFor, trailOf, wayBack } = await import('../src/shared/trail.js')
+const { searchParts } = await import('../src/views/views.js')
+const { formatGroup, remaining, weekOf } = await import('../src/shared/words.js')
+const { parseXml } = await import('../src/views/xml.js')
 
 setFormats({ tz: 'America/Chicago' })
 

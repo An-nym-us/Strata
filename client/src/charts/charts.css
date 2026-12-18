@@ -1,0 +1,335 @@
+/* Charts and pivot tables. */
+
+/* ---- charts and pivot tables ---- */
+.chart-page {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 92px);
+}
+
+.chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.chart-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.chart-tools .btn.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.chart-sheet {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  animation: rise 260ms ease-out backwards;
+}
+
+.chart-draw {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chart-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 320px;
+}
+
+.chart-canvas canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.chart-draw.pie {
+  flex-direction: row;
+  align-items: center;
+}
+
+.chart-draw.pie .chart-canvas {
+  align-self: stretch;
+}
+
+.pie-total {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pie-total strong {
+  font-size: 26px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chart-draw.pie .legend {
+  flex: 0 0 300px;
+  flex-direction: column;
+}
+
+.legend button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 160ms, background 160ms;
+}
+
+.legend button:hover {
+  background: var(--hover);
+}
+
+.legend button.off {
+  opacity: 0.45;
+}
+
+.legend i {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.legend-name {
+  max-width: 260px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legend .num {
+  flex: 1;
+}
+
+.chart-note {
+  margin: 12px 0 0;
+}
+
+.field-menu {
+  position: relative;
+  display: inline-block;
+  font-weight: 400;
+}
+
+.field-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 260px;
+  padding: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+  text-align: left;
+}
+
+.drop-enter-active {
+  animation: drop-in 140ms ease-out;
+}
+
+.field-scroll {
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.field-more {
+  float: right;
+  transition: transform 160ms;
+}
+
+.field-more.open {
+  transform: rotate(90deg);
+}
+
+.field-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 8px 26px;
+}
+
+.field-parts .chip {
+  cursor: pointer;
+}
+
+.pivot-side {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+}
+
+.pivot-scroll {
+  flex: 1;
+  overflow: auto;
+  max-height: calc(100vh - 220px);
+  min-height: 320px;
+}
+
+.pivot {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.pivot th,
+.pivot td {
+  padding: 6px 10px;
+  border-right: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+}
+
+.pivot thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.pivot thead th {
+  background: var(--ground);
+  text-align: left;
+}
+
+.pivot thead th.num {
+  text-align: right;
+}
+
+.pivot-name {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-width: 220px;
+  max-width: 380px;
+  overflow: hidden;
+  background: var(--paper);
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+/* A name being opened by another field shows its list over what is around it. */
+.pivot-name:has(.field-list) {
+  z-index: 5;
+  overflow: visible;
+}
+
+.pivot tbody .pivot-name {
+  padding-left: calc(10px + var(--deep, 0) * 20px);
+}
+
+.pivot td {
+  background: color-mix(in srgb, var(--series-1) calc(var(--shade, 0%) * 0.42), var(--paper));
+  transition: background 260ms;
+}
+
+.pivot .whole,
+.pivot .whole th,
+.pivot .whole td {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.pivot tbody tr:hover td,
+.pivot tbody tr:hover .pivot-name {
+  box-shadow: inset 0 0 0 100px rgba(128, 150, 180, 0.1);
+}
+
+.pivot-open {
+  width: 20px;
+  height: 20px;
+  margin-right: 6px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pivot-open:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.cell-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.cell-link:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.pivot-row-enter-active {
+  animation: rise 220ms ease-out backwards;
+  animation-delay: calc(var(--i, 0) * 1ms);
+}
+
+.pivot-row-move {
+  transition: transform 260ms ease;
+}
+
+.facet.within {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-sheet,
+  .drop-enter-active,
+  .pivot-row-enter-active {
+    animation: none;
+  }
+}

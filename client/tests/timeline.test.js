@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 globalThis.localStorage = { getItem: () => null, setItem: () => {} }
-const { setFormats } = await import('../src/moments.js')
+const { setFormats } = await import('../src/server/moments.js')
 const {
   DAY, dayOfTimes, divisions, faceFrom, firstWeekday, ganttRows, HOUR, inWindow, MINUTE, packLanes, perDay, placeFrom, placeText, pushedBy, rowOf, SCALES, snapped, spanText, stepped, timeParts, timesOf, tintFor, valuesAt, weeksOf, windowName, windowOf,
-} = await import('../src/timeline.js')
-const { parseXml } = await import('../src/xml.js')
-const { listQuery, listState, newWith, startsWith, wayBack, trailOf } = await import('../src/trail.js')
+} = await import('../src/calendar/timeline.js')
+const { parseXml } = await import('../src/views/xml.js')
+const { listQuery, listState, newWith, startsWith, wayBack, trailOf } = await import('../src/shared/trail.js')
 
 const face = (text) => Date.parse(`${text.length > 10 ? text : `${text}T00:00:00`}Z`)
 const day = (number) => new Date(number).toISOString().slice(0, 16)

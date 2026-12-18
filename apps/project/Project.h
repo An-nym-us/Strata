@@ -144,6 +144,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 	                               .Tracking();
 	Strata::FMany2many UserIds = Many2many("user_ids", "res.users").String("Assignees").Tracking().Assigns();
 	Strata::FMany2many TagIds = Many2many("tag_ids", "project.tags").String("Tags");
+	Strata::FMany2one DisplayedImageId = Image("displayed_image_id").String("Cover Image");
 	Strata::FMany2one PartnerId = Many2one("partner_id", "res.partner").String("Customer").CheckCompany();
 	Strata::FReference AboutId = Reference("about_id", {{"res.partner", "Contact"}, {"project.project", "Project"}}).String("About").Tracking().Help("What the task is about: a contact or a project.");
 	Strata::FDatetime PlannedDateBegin = Datetime("planned_date_begin").String("Start Date").Index().Tracking();
@@ -168,12 +169,18 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 	Strata::FRecordRule AllRule = Rule("project_manager_all_project_tasks_rule", LOCTEXT("RuleTaskAll", "Every task of every project"), Strata::FDomain{{"project_id", ST_NE, Strata::FValue()}})
 	                                  .OnFor({"project.group_project_manager"});
 
-	// The columns of one project's board: its stages. A board of many projects has those its
-	// tasks are in, and those of no project: one made there has to stay in sight.
+	// The columns of one project's board: its stages. A board of many projects has every stage of
+	// every project the user may read, once each, in their order; a stage of no project is left to
+	// its tasks.
 	STRATA_METHOD("_read_group_stage_ids", ReadGroupStageIds)
 	Strata::FRecordset ReadGroupStageIds_Implementation(Strata::FDomain Domain)
 	{
-		return Strata::Base::Search(Env()["project.task.type"], Strata::FDomain{{"project_ids", ST_EQ, Domain.Fixed("project_id")}});
+		const Strata::FValue Project = Domain.Fixed("project_id");
+		if (!Project.IsNull())
+		{
+			return Strata::Base::Search(Env()["project.task.type"], Strata::FDomain{{"project_ids", ST_EQ, Project}});
+		}
+		return Strata::Base::Search(Env()["project.task.type"], Strata::FDomain{{"project_ids", ST_NE, Strata::FValue()}});
 	}
 
 	// Odoo's _check_no_cyclic_dependencies and _check_parent_id.
@@ -267,7 +274,7 @@ struct FProjectTask : Strata::TModel<FProjectTask>
 	{
 		const std::vector<st_id> Waited = Sudo().Mapped("dependent_ids").Ids();
 		const bool bDone = Super();
-		SettleOnes(Env()["project.task"].Browse(Waited).Exists());
+		SettleOnes(Env().Sudo()["project.task"].Browse(Waited).Exists());
 		return bDone;
 	}
 

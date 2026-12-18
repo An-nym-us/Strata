@@ -2,3 +2,13 @@ id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_mail_activity_type_user,mail.activity.type user,model_mail_activity_type,base.group_user,1,0,0,0
 access_mail_activity_type_system,mail.activity.type system,model_mail_activity_type,base.group_system,1,1,1,1
 access_mail_notification_user,mail.notification user,model_mail_notification,base.group_user,1,0,0,0
+access_ir_mail_server_system,ir.mail_server system,model_ir_mail_server,base.group_system,1,1,1,1
+access_mail_mailbox_user,mail.mailbox user,model_mail_mailbox,base.group_user,1,0,0,0
+access_mail_mail_system,mail.mail system,model_mail_mail,base.group_system,1,1,0,1
+access_fetchmail_server_system,fetchmail.server system,model_fetchmail_server,base.group_system,1,1,1,1
+access_mail_alias_system,mail.alias system,model_mail_alias,base.group_system,1,1,1,1
+access_mail_received_sorter,mail.received sorter,model_mail_received,mail.group_mail_sorter,1,1,0,0
+access_mail_received_system,mail.received system,model_mail_received,base.group_system,1,1,0,0
+access_mail_provider_system,mail.provider system,model_mail_provider,base.group_system,1,1,1,1
+access_mail_template_system,mail.template system,model_mail_template,base.group_system,1,1,1,1
+access_mail_template_other_system,mail.template.other system,model_mail_template_other,base.group_system,1,1,1,1

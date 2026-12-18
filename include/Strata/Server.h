@@ -19,6 +19,8 @@
 //   GET  /api/session/logins                where one is logged in
 //   POST /api/session/logins/end            {"id": ...}, or {"others": true} for every one but this
 //
+//   POST /api/live                          what is different now on an open screen (README, "Live screens")
+//
 //   GET  /api                               the server and its installed apps
 //   GET  /api/apps                          every mounted app
 //   GET  /api/models                        the models
@@ -54,12 +56,18 @@ namespace Strata::Server
 	{
 		int Status = 200; // 0 from Request(): the server could not be reached, and `Body` says why
 		std::string Body; // JSON
+		// A file, in place of `Body`: its length, and what gives up to `Most` bytes of it from a place on. Read while it is sent.
+		std::function<std::string(uint64_t At, size_t Most)> Read = {};
+		uint64_t Size = 0;
 		FHeaders Headers; // from Handle(): the cookies to set and when to try again; from Request(): everything the server sent
 		std::string Header(const std::string& Name) const;
 	};
 
 	// What the network address a request came from is called among its headers: the server writes it, never the client.
 	inline constexpr const char* RemoteAddress = "Remote-Address";
+	// Sent as "1" with what a window asks by itself, once a minute or when others saved something: nobody did anything, so
+	// the login does not last longer for it.
+	inline constexpr const char* AskedByItself = "Asked-By-Itself";
 	// And among them, whether the request came over an encrypted connection ("1"): the cookies are then marked for such alone.
 	inline constexpr const char* EncryptedConnection = "Encrypted-Connection";
 
@@ -89,6 +97,8 @@ namespace Strata::Server
 	// Searches return at most this many records unless the request sets "limit".
 	inline constexpr unsigned DefaultLimit = 100;
 
+	class IAnswers;
+
 	class FServer
 	{
 	public:
@@ -100,11 +110,15 @@ namespace Strata::Server
 		// Before Start(): connections are encrypted (HTTPS) with this certificate and its key (PEM texts). The server then
 		// answers under the names and addresses the certificate is for, and no other.
 		bool Encrypt(const std::string& Certificate, const std::string& Key, std::string& ErrorText);
-		// Where to look whether there is a newer certificate and key: once an hour (StartJobs), so that one that ends is
+		// Where to look whether there is a newer certificate and key: once an hour (StartJobs), and at once after one was
+		// given on the Settings screen of this server, so that one that ends, or one given on another server, is
 		// replaced while the server runs. `Look` throws when there is nothing usable; the one in use then stays.
 		void RenewCertificateFrom(std::function<std::pair<std::string, std::string>()> Look);
 		// Looks now. True: connections from here on get another certificate than before.
 		bool RenewCertificate();
+		// Before Start(): asks for a certificate with `Ask` a few seconds after the start and then once an hour, on a thread
+		// of its own (asking may take minutes), and takes up at once what it says is new. Stops with the server.
+		void AskForCertificatesWith(std::function<bool()> Ask);
 
 		// Starts answering requests on background threads. Without Encrypt() only addresses of this
 		// computer are accepted ("127.0.0.1", "localhost", "::1"): passwords and records never cross a
@@ -115,8 +129,14 @@ namespace Strata::Server
 		int Port() const;
 		// Before Start(): also serve the web client's built pages (client/dist) at "/".
 		bool ServeClient(const std::string& Folder, std::string& ErrorText);
-		// Runs the scheduled jobs (ir.cron) that are due every so often, and the hourly work. Stops with the server.
-		void StartJobs(int EverySeconds = 60);
+		// Before Start(), for a front door: others answer its requests (src/server/HttpEdge.h).
+		void AnswerWith(std::shared_ptr<IAnswers> Answers);
+		// Before Start(): it answers a front door alone, which says this secret with every request.
+		void StandBehind(const std::string& Secret);
+		// Runs the background jobs (ir.job), this many at the same time, plans those that are scheduled (ir.cron)
+		// every so often, and once an hour does DoHourlyWork(). Stops with the server. Without Start() the
+		// server does nothing else: one of several that share a database.
+		void StartJobs(int Workers = 2, int EverySeconds = 60);
 		// Clears out wizards' records and looks for a newer certificate, now.
 		void DoHourlyWork();
 		void Wait();        // returns once the server has stopped
@@ -126,7 +146,13 @@ namespace Strata::Server
 	private:
 		struct FImpl;
 		std::unique_ptr<FImpl> Impl;
+
+		void KeepAskingForCertificates();
 	};
+
+	// How many seconds a statement a request sends to the database may take before it is stopped and the request refused (as
+	// Odoo's limit_time_real, 120 unless said); 0: as long as it takes. Background jobs have no limit.
+	void LimitRequestTime(int Seconds);
 
 	// A request to a server, for tests and small tools. `Trusted`: the certificate the connection is encrypted with, which
 	// has to be for `Address`; empty for a plain one.

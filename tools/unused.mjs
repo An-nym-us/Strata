@@ -55,7 +55,7 @@ export function unusedInClient() {
   for (const name of classes) {
     const part = /^(.*?)-(?:\d+|(?:enter|leave)(?:-active|-from|-to)|move)$/.exec(name)
     if (!everything.includes(name) && !(part && everything.includes(part[1]))) {
-      said.push(`the styles in client/src/styles: nothing uses .${name}`)
+      said.push(`the styles in client/src: nothing uses .${name}`)
     }
   }
   return said

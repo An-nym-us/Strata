@@ -1,0 +1,23 @@
+From: ada@example.com
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="one"
+
+--one
+Content-Type: multipart/alternative; boundary=two
+
+--two
+Content-Type: text/plain
+
+words
+--two
+Content-Type: text/html
+
+<p>words<br>more</p>
+--two--
+--one
+Content-Type: application/pdf; name*0*=utf-8''a%20; name*1=b.pdf
+Content-Disposition: attachment; filename="a.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQK
+--one--

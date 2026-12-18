@@ -1,0 +1,4 @@
+POST /api/session/passkeys/login
+Origin: https://localhost:8700
+
+{"id": "AAEC_-8", "client_data": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0", "authenticator_data": "SZYN5YgO", "signature": "MEUCIQ"}

@@ -1,0 +1,383 @@
+/* The database manager screen: cards of databases, their moving bars, and the dialogs' forms. */
+
+.databases-page {
+  min-height: 100vh;
+  padding: 32px 16px 56px;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.databases-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: min(1040px, 100%);
+  margin: 0 auto;
+}
+
+.databases-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.databases-heading {
+  min-width: 0;
+}
+
+.databases-heading .title {
+  margin: 0 0 6px;
+  font-size: 24px;
+}
+
+.databases-lead {
+  margin: 0;
+}
+
+.databases-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.databases-problem {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--hover);
+  color: var(--danger);
+}
+
+.databases-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 56px 24px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  text-align: center;
+}
+
+.databases-empty .empty-title {
+  margin: 0;
+}
+
+.databases-empty p {
+  margin: 0 0 6px;
+}
+
+.databases-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.database-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  animation: database-in var(--dur-slow) var(--ease-out) calc(var(--i, 0) * 1ms) backwards;
+  transition: border-color var(--dur-base);
+}
+
+.database-card:hover {
+  border-color: var(--line-strong);
+}
+
+.database-card.ready {
+  border-left: 3px solid var(--ok-bg);
+}
+
+.database-card.working {
+  border-left: 3px solid var(--accent);
+}
+
+.database-card.older {
+  border-left: 3px solid var(--line-strong);
+}
+
+.database-card.broken {
+  border-left: 3px solid var(--danger);
+}
+
+.database-card.busy {
+  border-color: var(--accent);
+}
+
+.database-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.database-title {
+  min-width: 0;
+}
+
+.database-title h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+}
+
+.database-version {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.database-state {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.database-state.ready {
+  border-color: var(--ok-bg);
+  color: var(--ink);
+}
+
+.database-state.working {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.database-state.older {
+  border-color: var(--line-strong);
+  color: var(--ink-soft);
+}
+
+.database-state.broken {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.database-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.database-facts dt {
+  color: var(--ink-soft);
+}
+
+.database-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.database-work {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.database-work-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.database-progress {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line-soft);
+}
+
+.database-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--dur-base) var(--ease-out);
+}
+
+.database-progress.unknown .database-fill {
+  width: 35%;
+  animation: database-slide 1.2s var(--ease-out) infinite alternate;
+}
+
+.database-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.database-form {
+  display: grid;
+  gap: 12px;
+}
+
+.database-form p {
+  margin: 0;
+}
+
+.database-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.database-field > span {
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.database-hint {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.database-problem {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.database-danger {
+  margin: 0;
+  color: var(--danger);
+}
+
+.database-choice {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.database-choice legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.database-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.database-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.database-pick input {
+  accent-color: var(--accent);
+}
+
+.database-file {
+  padding: 4px 6px;
+}
+
+@keyframes database-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes database-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(285%);
+  }
+}
+
+@media (max-width: 640px) {
+  .databases-page {
+    padding: 20px 12px 40px;
+  }
+
+  .databases-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .database-card {
+    animation: none;
+    transition: none;
+  }
+
+  .database-fill {
+    transition: none;
+  }
+
+  .database-progress.unknown .database-fill {
+    width: 100%;
+    animation: none;
+  }
+}
+
+/* Before the master password is given. */
+.databases-entry {
+  display: grid;
+  place-items: center;
+}
+
+.databases-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(420px, 100%);
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  animation: rise 0.35s ease-out both;
+}
+
+.databases-gate .title,
+.databases-gate p {
+  margin: 0;
+}
+
+/* A backup that can be fetched. */
+.databases-ready {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--paper);
+  animation: rise 0.35s ease-out both;
+}

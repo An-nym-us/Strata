@@ -1,0 +1,71 @@
+/* Screens that follow what others save: what is new lights up once, the button for what waits, who else is here, and the newer version of a form. */
+@keyframes lit {
+  0%, 25% { background-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+  100% { background-color: transparent; }
+}
+@keyframes lit-card {
+  0%, 25% { box-shadow: 0 0 0 2px var(--accent), 0 6px 22px color-mix(in srgb, var(--accent) 45%, transparent); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+.record-row.lit > td {
+  animation: lit 2.4s ease-out;
+}
+.card.lit {
+  animation: lit-card 2.4s ease-out;
+}
+/* In the middle above the records, over them: nothing moves when it comes. */
+.btn.news {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  z-index: 6;
+  margin-top: 10px;
+  border-radius: 999px;
+  translate: -50% 0;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+}
+.cp:has(> .news) {
+  position: relative;
+}
+.news-enter-active,
+.news-leave-active {
+  transition: opacity 0.22s, transform 0.3s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.news-enter-from,
+.news-leave-to {
+  opacity: 0;
+  transform: translateY(-12px);
+}
+.newer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+}
+.newer.losing-access {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, var(--paper));
+}
+.faces.others .face {
+  box-shadow: 0 0 0 2px var(--series-3);
+}
+.others-enter-active,
+.others-leave-active {
+  transition: opacity 0.25s, transform 0.3s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.others-enter-from,
+.others-leave-to {
+  opacity: 0;
+  transform: scale(0.4);
+}
+@media (prefers-reduced-motion: reduce) {
+  .record-row.lit > td,
+  .card.lit {
+    animation-timing-function: steps(1);
+  }
+}

@@ -7,7 +7,7 @@
         <field name="inherit_id" ref="project.edit_project"/>
         <field name="arch" type="xml">
             <xpath expr="//header" position="inside">
-                <button name="fill_ten_thousand" string="Add 10,000 Tasks" type="object" confirm="Ten thousand made-up tasks are added to this project."/>
+                <button name="fill_ten_thousand" string="Add 10,000 Tasks" type="object" groups="base.group_system" confirm="Ten thousand made-up tasks are added to this project."/>
             </xpath>
         </field>
     </record>

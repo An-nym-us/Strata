@@ -1,0 +1,45 @@
+// Strata: links that let somebody choose a password: an invitation for someone new, and one for who forgot theirs. Each works
+// once and for a day (the owner, 2026-12-15); a user has one at a time. The mail app sends them when it has a server to.
+#pragma once
+#include "login/Auth.h"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace Strata::Core::Auth
+{
+	// How long a link works, and how long a person waits for the next one asked from the login page.
+	inline constexpr int64_t PasswordLinkSeconds = int64_t{24} * 60 * 60;
+	inline constexpr int64_t ForgotLinkSeconds = int64_t{10} * 60;
+
+	struct FPasswordLink
+	{
+		EResult Result = EResult::Wrong;
+		std::string Why;   // Refused: why not
+		std::string Key;   // the link's key, for whoever asked to pass on; empty when it went out by mail
+		std::string Email; // where it was sent
+		std::string Login; // ChooseWithLink: the login to log in with now
+	};
+
+	// Someone who manages users has a link made for another user, giving their own password again. It goes out by mail
+	// if it can, else its key is in the answer.
+	FPasswordLink MakePasswordLink(const FAsker& By, std::string_view OwnPassword, st_id ToUid);
+	// Whether the login page offers a link to who forgot their password: only when one can go out by mail.
+	bool OffersForgotLinks();
+	// Somebody at the login page forgot the password of this login. It is only written down, whoever it is or is not, and the
+	// server looks at it once it has answered (SendForgotLinks): how long the answer takes tells nobody who has an account.
+	// Kept in memory: after a restart the person asks again. Beyond MostForgotten at a time they are dropped.
+	inline constexpr size_t MostForgotten = 100;
+	void NoteForgotten(std::string_view Login);
+	// Sends the links asked for since the last time.
+	void SendForgotLinks();
+	// Sends a link to the user with this login. Nothing, and nothing to tell, when there is no
+	// such user who can log in, when no mail can go out, or when one went to them within ForgotLinkSeconds: a stranger
+	// cannot fill somebody's mailbox.
+	void SendForgotLink(std::string_view Login);
+	// Chooses a password with a link's key. The link is used up and every login of the user ends; they log in anew, with
+	// their second step if they have one. Wrong: no such link, or it is old. Refused: the password is not acceptable, and
+	// the link still works.
+	FPasswordLink ChooseWithLink(std::string_view Key, std::string_view New);
+} // namespace Strata::Core::Auth

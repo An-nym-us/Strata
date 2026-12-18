@@ -61,6 +61,7 @@
   min-height: 0;
   padding: 14px 16px;
   overflow-y: auto;
+  white-space: pre-line;
 }
 
 .dialog-lead {

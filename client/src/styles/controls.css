@@ -152,12 +152,94 @@
 .sp-item.on {
   font-weight: 600;
   background: no-repeat 8px center / 12px
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 6.5l3 3 6-7' fill='none' stroke='%232dd4bf' stroke-width='2'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M1.5 6.5l3 3 6-7' fill='none' stroke='%23c9772b' stroke-width='2'/%3E%3C/svg%3E");
 }
 
+/* Custom filters and groupings (CustomFilter.vue, RuleGroup.vue): a facet cut to one line, and rules as lines of choices. */
+.facet.custom {
+  max-width: 340px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sp-add {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 4px 4px;
+  color: var(--accent);
+}
+
+.sp-custom-group {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.rule-group {
+  display: grid;
+  gap: 8px;
+}
+
+.rule-group.inner {
+  padding: 10px 12px;
+  border-left: 2px solid var(--accent-soft);
+  background: var(--hover);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.rule-mode select {
+  width: auto;
+}
+
+.rule-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 8px;
+  align-items: start;
+}
+
+.rule-line > .rule-group {
+  grid-column: 1;
+}
+
+.rule-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-field,
+.rule-op {
+  flex: 0 1 220px;
+  min-width: 140px;
+}
+
+.rule-value {
+  flex: 1 1 200px;
+  min-width: 140px;
+}
+
+.rule-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+
+.rule-x {
+  grid-column: 2;
+  grid-row: 1;
+  margin-top: 6px;
+}
+
+.rule-add {
+  display: flex;
+  gap: 8px;
+}
+
+/* A record takes the whole width of the page, as the owner asked (2026-12-16). */
 .form-body {
-  max-width: 1140px;
-  margin: 0 auto;
+  margin: 0;
 }
 
 .empty {
@@ -357,9 +439,43 @@
 .groupby select {
   height: 26px;
   margin-left: 4px;
+  padding: 0 28px 0 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--paper);
+  background-color: var(--paper);
   font: inherit;
   font-size: 13px;
+}
+
+/* A saved search, with its × where it is one's own; the name of the one being saved. */
+.sp-saved {
+  display: flex;
+  align-items: center;
+}
+.sp-saved .sp-item {
+  flex: 1;
+}
+.sp-name {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.sp-name .f-input {
+  flex: 1;
+  min-width: 0;
+}
+.sp-share {
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  cursor: pointer;
+  padding: 0 4px;
+}
+.sp-share:hover {
+  color: var(--accent);
+}
+.share-search {
+  display: grid;
+  gap: 8px;
+  min-width: 380px;
 }

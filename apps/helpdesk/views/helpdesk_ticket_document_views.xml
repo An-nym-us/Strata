@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ticket printed for the customer or the team: what it is about, who asks, who works on it and what was promised. -->
+<odoo>
+    <record id="document_ticket" model="ir.ui.view">
+        <field name="name">helpdesk.ticket.document</field>
+        <field name="model">helpdesk.ticket</field>
+        <field name="arch" type="xml">
+            <document string="Ticket" address="partner_id" lang="partner_id.lang">
+                <title string="Ticket"><field name="ticket_ref"/><field name="name"/></title>
+                <group>
+                    <field name="team_id"/>
+                    <field name="user_id"/>
+                    <field name="priority"/>
+                    <field name="stage_id"/>
+                    <field name="sla_deadline"/>
+                </group>
+                <field name="description"/>
+            </document>
+        </field>
+    </record>
+</odoo>

@@ -1,0 +1,404 @@
+/* Phone and touch rules, in one place. device.js puts `is-phone` on the root for a window 760 pixels wide or less,
+   and `is-touch` for a coarse pointer or no hover. Every phone rule is under `:root.is-phone` and every thumb-target
+   rule under `:root.is-touch`; a different answer to the owner's questions changes device.js and this file only. */
+
+/* ---- phone: the bar ---- */
+/* On a phone the app's menus are a line of their own. */
+:root.is-phone .bar {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 46px;
+  padding: 0 8px;
+}
+
+:root.is-phone .bar-apps,
+:root.is-phone .bar-space,
+:root.is-phone .bar-theme {
+  margin-block: 5px;
+}
+
+:root.is-phone .bar-menu {
+  order: 1;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  height: auto;
+  padding-bottom: 5px;
+}
+
+:root.is-phone .bar-link {
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+:root.is-phone .bar-user > .bar-link,
+:root.is-phone .bar-company > .bar-link {
+  display: block;
+  max-width: 25vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root.is-phone .bar-drop-list {
+  top: 100%;
+}
+
+/* On a phone the bar keeps to one line: the mark without its word, and light or dark is chosen in Preferences. */
+@media (max-width: 480px) {
+  :root.is-phone .bar {
+    gap: 2px;
+  }
+
+  :root.is-phone .brand {
+    gap: 0;
+    margin-right: 0;
+    font-size: 0;
+  }
+
+  :root.is-phone .bar-theme {
+    display: none;
+  }
+
+  :root.is-phone .bar-user > .bar-link,
+  :root.is-phone .bar-company > .bar-link {
+    max-width: 76px;
+    padding: 0 4px;
+  }
+}
+
+/* ---- phone: the control panel, lists and forms ---- */
+:root.is-phone .cp {
+  grid-template-columns: 1fr;
+}
+
+:root.is-phone .cp-right {
+  justify-content: flex-start;
+}
+
+:root.is-phone .g-outer {
+  grid-template-columns: 1fr;
+}
+
+/* On a phone a group is one column: each label is a full line above its own field. */
+:root.is-phone .g-leaf {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root.is-phone .search {
+  width: 100%;
+}
+
+:root.is-phone .access {
+  grid-template-columns: 1fr;
+}
+
+:root.is-phone .api-reference {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root.is-phone .api-reference-model-list {
+  max-height: 240px;
+}
+
+/* ---- phone: home ---- */
+/* The apps are two or three across whatever the phone's width: three at 375, two on the narrowest screens. */
+:root.is-phone .home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 20px 10px;
+  padding: 0 4px;
+}
+
+:root.is-phone .home-app {
+  width: auto;
+  min-width: 0;
+}
+
+/* ---- phone: boards ---- */
+/* One column fills the board; it stays in place and the next one comes in a swipe or an arrow. */
+:root.is-phone .column {
+  flex-basis: 100%;
+  scroll-snap-align: start;
+}
+
+:root.is-phone .board:not(.lifting) {
+  scroll-snap-type: x mandatory;
+}
+
+:root.is-phone .board-page {
+  height: calc(100dvh - 78px - 20px); /* the bar has two lines */
+}
+
+:root.is-phone .board-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+:root.is-phone .board-nav-text {
+  min-width: 54px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* ---- phone: the form's one overflow button ---- */
+:root.is-phone .form-overflow .more-mark {
+  font-size: 20px;
+  line-height: 1;
+}
+
+:root.is-phone .form-overflow .sp-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:root.is-phone .form-overflow .gear-list {
+  right: auto;
+  left: 0;
+  max-width: calc(100vw - 24px);
+}
+
+/* ---- phone: charts and calendars (the existing phone rules, kept here) ---- */
+:root.is-phone .chart-draw.pie {
+  flex-direction: column;
+}
+
+:root.is-phone .chart-draw.pie .legend {
+  flex: none;
+  width: 100%;
+}
+
+:root.is-phone .chart-tools {
+  margin-left: 0;
+}
+
+:root.is-phone .pivot-name {
+  min-width: 140px;
+  max-width: 180px;
+}
+
+:root.is-phone .time-bar .kind.word {
+  padding: 0 7px;
+}
+
+:root.is-phone .time-bar .chart-tools {
+  flex-wrap: wrap;
+}
+
+:root.is-phone .time-bar .kinds {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+:root.is-phone .gantt {
+  grid-template-columns: 110px minmax(560px, 1fr);
+}
+
+:root.is-phone .cal-heads,
+:root.is-phone .cal-tops,
+:root.is-phone .cal-hours {
+  grid-template-columns: 52px repeat(var(--days), minmax(0, 1fr));
+}
+
+:root.is-phone .time-sheet {
+  min-height: 380px;
+}
+
+:root.is-phone .time-page {
+  height: auto;
+  min-height: calc(100dvh - 98px);
+}
+
+/* On a phone the calendar opens as an agenda: dated rows of records, scrolling inside the sheet. */
+:root.is-phone .agenda {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 6px;
+  min-height: 0;
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+:root.is-phone .agenda-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+:root.is-phone .agenda-row:hover {
+  border-color: var(--line-strong);
+}
+
+:root.is-phone .agenda-row .tint-mark {
+  grid-row: 1 / span 2;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+:root.is-phone .agenda-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root.is-phone .agenda-when {
+  font-size: 12.5px;
+}
+
+/* ---- touch: every tappable control has a target of 44 by 44 ---- */
+/* The target is laid invisibly over the drawing, so the drawing keeps its size and the row keeps its height. */
+:root.is-touch :is(button, a[class], .file-tools a) {
+  position: relative;
+}
+
+:root.is-touch :is(button, a[class], .file-tools a)::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  content: '';
+  transform: translate(-50%, -50%);
+}
+
+/* Buttons that are placed by their own screen keep that place. */
+:root.is-touch .home-edit {
+  position: fixed;
+}
+
+/* A finger has no letter key to start the home search: a button above the apps opens the same box. */
+:root.is-touch .home-search-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  min-height: 44px;
+  margin: 0 auto 18px;
+  padding: 0 18px;
+  border: 1px solid rgba(242, 143, 208, 0.45);
+  border-radius: 22px;
+  background: rgba(20, 14, 46, 0.72);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+:root.is-touch :is(.card-more, .cal-count, .cal-more, .rel-clear, .rel-open:not(.inline), .btn.news, .time-event, .viewer-go) {
+  position: absolute;
+}
+
+:root.is-touch .rel-open.inline {
+  position: static;
+}
+
+/* A segmented switch clips what hangs out of it, so its buttons hold the whole 44 themselves. */
+:root.is-touch .kind {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* What is typed in is 44 high; a tick box keeps its mark small inside a 44 square. */
+:root.is-touch :is(select, textarea, input:not([type='checkbox'], [type='radio'], [type='hidden'])) {
+  min-height: 44px;
+}
+
+/* A tick box is drawn at its own size: the cell or label around it is what a finger aims at. */
+:root.is-touch :is(input[type='checkbox'], input[type='radio']) {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+
+/* As phone lists do (Odoo's too): no tick boxes until a long press picks a row, and a long press selects no text. */
+:root.is-touch .grid:not(.picking) .check {
+  display: none;
+}
+
+:root.is-touch .record-row {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+:root.is-touch .grid .check {
+  width: 44px;
+  padding-right: 0;
+  padding-left: 0;
+}
+
+/* A row that is itself pressed is 44 high: a table line, a menu line, a card. */
+:root.is-touch .grid td,
+:root.is-touch .grid th {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+:root.is-touch :is(.sp-item, .bar-drop-item, .company-name, .rel-item, .k-link, .state-item) {
+  min-height: 44px;
+}
+
+:root.is-touch .card {
+  min-height: 44px;
+}
+
+/* Colour swatches make room for the larger squares. */
+:root.is-touch .swatches {
+  grid-template-columns: repeat(6, 44px);
+  gap: 0;
+}
+
+/* The progress bar of a board column is 44 high for the finger and 8 of them are painted. */
+:root.is-touch .column-bar {
+  height: auto;
+  min-height: 44px;
+  align-items: center;
+}
+
+:root.is-touch .bar-part {
+  height: 44px;
+  padding: 18px 0;
+  background-clip: content-box;
+}
+
+/* A menu link cut off with an ellipsis is itself the target, so it grows rather than hanging a target out of its clip. */
+:root.is-touch .bar-user > .bar-link,
+:root.is-touch .bar-company > .bar-link {
+  min-height: 44px;
+  line-height: 44px;
+}
+
+/* No hover is there to reveal what a pointer would: the tools stay in sight. */
+:root.is-touch .column-tools,
+:root.is-touch .card-more,
+:root.is-touch .msg-tools {
+  opacity: 1;
+}
+
+:root.is-touch .grid.inner .line-x > * {
+  opacity: 1;
+}
+
+:root.is-touch .picture-tools {
+  opacity: 1;
+  transform: none;
+}
+
+:root.is-touch .act-cell.none {
+  opacity: 0.5;
+}

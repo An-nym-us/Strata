@@ -25,7 +25,13 @@ extern "C"
 {
 #endif
 
-#define STRATA_ABI_VERSION 15u
+/* What an app library was built for, and the oldest this host still takes. A library built once works with every later
+ * Strata: this file is only ever added to. A new function goes at the end of st_host_api, a new field at the end of
+ * st_app_info, a new value at the end of its enum, and the version goes up by one; every other struct stays as it is.
+ * The check "interface" refuses anything else. The oldest goes up only with a new major release of Strata, announced a
+ * year ahead (README.md, "What stays as it is"). */
+#define STRATA_ABI_VERSION 16u
+#define STRATA_ABI_OLDEST 15u
 
 #if defined(_WIN32)
 #	define STRATA_EXPORT __declspec(dllexport)
@@ -339,6 +345,8 @@ extern "C"
 		ST_EQ_ILIKE,  /* the same, whatever the case of the letters */
 		ST_CHILD_OF,  /* the record (for "id") or the one a link leads to is one of these, or below one through "parent_id" */
 		ST_PARENT_OF, /* ... or above one */
+		ST_ANY,       /* the field leads to other records, and one of them meets the next condition, which names their fields */
+		ST_NOT_ANY,   /* ... and none of them does; a link that leads nowhere has none */
 		/* Terms that combine other conditions instead of comparing a field. They
        come before what they apply to, as Odoo writes domains. */
 		ST_AND = 100,    /* the next two conditions must both hold */
@@ -516,7 +524,8 @@ extern "C"
 		                             uint32_t naggregates, const st_value** cells, uint32_t* rows);
 		/* Calls `fn` with the records a search finds, `batch` at a time in id order. Each
        batch lives in an environment of its own, inside the same transaction, that is
-       let go when `fn` returns: memory stays flat however many records there are. */
+       let go when `fn` returns: memory stays flat however many records there are.
+       When `fn` fails for one batch, what all of them changed is undone and the call fails. */
 		int(STRATA_CALL* for_each_batch)(st_env* env, st_rs model, const st_domain* domain, uint32_t batch,
 		                                 int(STRATA_CALL* fn)(st_env* env, st_rs records, void* user), void* user);
 
@@ -584,7 +593,9 @@ extern "C"
 		int(STRATA_CALL* define)(const st_host_api* api, st_appdef* app); /* 1 = ok */
 	} st_app_info;
 
-/* Fingerprint of the struct layouts above, compared during the handshake. */
+/* Fingerprint of the struct layouts above, compared during the handshake. The highest 16 bits are the size of the
+ * function table the library was built with: the host's own may be longer, the rest has to be the same. */
+#define STRATA_LAYOUT_TABLE_BITS 48
 #define STRATA_LAYOUT_HASH                                                                            \
 	(STRATA_SIZE64(st_value) | (STRATA_SIZE64(st_call) << 8) | (STRATA_SIZE64(st_model) << 16) |      \
 	 (STRATA_SIZE64(st_rs) << 24) | (STRATA_SIZE64(st_cache) << 32) | (STRATA_SIZE64(st_env) << 40) | \

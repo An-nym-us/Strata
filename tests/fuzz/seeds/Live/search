@@ -1,0 +1,2 @@
+search
+{"domain": [["name", "like", "a%"]], "fields": ["name"], "limit": 80, "order": "name desc"}

@@ -2,7 +2,7 @@
 // What it gives back must read again as the same thing.
 #include "Fuzz.h"
 
-#include <Core.h>
+#include <basics/Values.h>
 
 STRATA_FUZZ_TARGET(Json)
 {

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- The providers one signs in at instead of giving a password. The addresses and what is asked for are theirs, as
+         their own pages for developers name them; the client ID and the secret come from registering Strata there. -->
+    <record id="provider_google" model="mail.provider">
+        <field name="name">Google</field>
+        <field name="authorize_url">https://accounts.google.com/o/oauth2/v2/auth</field>
+        <field name="token_url">https://oauth2.googleapis.com/token</field>
+        <field name="scopes">openid email https://mail.google.com/</field>
+        <field name="extra">access_type=offline&amp;prompt=consent</field>
+        <field name="smtp_host">smtp.gmail.com</field>
+        <field name="smtp_encryption">ssl</field>
+        <field name="imap_host">imap.gmail.com</field>
+        <field name="steps">1. Open console.cloud.google.com and make a project.
+2. Under "APIs &amp; Services", enable the Gmail API.
+3. Under "OAuth consent screen", choose Internal if everybody has an address of your own domain, else External, and add the scope https://mail.google.com/.
+4. Under "Credentials", create an OAuth client ID of the kind "Web application", and add the redirect address shown here.
+5. Copy the client ID and the client secret into this form.</field>
+    </record>
+    <record id="provider_microsoft" model="mail.provider">
+        <field name="name">Microsoft</field>
+        <field name="authorize_url">https://login.microsoftonline.com/common/oauth2/v2.0/authorize</field>
+        <field name="token_url">https://login.microsoftonline.com/common/oauth2/v2.0/token</field>
+        <field name="scopes">openid email offline_access https://outlook.office.com/SMTP.Send https://outlook.office.com/IMAP.AccessAsUser.All</field>
+        <field name="extra">prompt=select_account</field>
+        <field name="smtp_host">smtp.office365.com</field>
+        <field name="smtp_encryption">starttls</field>
+        <field name="imap_host">outlook.office365.com</field>
+        <field name="steps">1. Open entra.microsoft.com, App registrations, New registration.
+2. Choose who may sign in. For your own organisation only, write its tenant ID instead of "common" in the two addresses below.
+3. As the redirect address choose the kind "Web" and give the address shown here.
+4. Under "API permissions", add the delegated permissions IMAP.AccessAsUser.All, SMTP.Send, offline_access, openid and email.
+5. Under "Certificates &amp; secrets", make a client secret and copy its value at once: it is shown only once.
+6. Copy the application (client) ID and that value into this form.
+7. In the Exchange admin center, "Authenticated SMTP" has to be on for the mailbox.</field>
+    </record>
+</odoo>

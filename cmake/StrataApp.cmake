@@ -55,11 +55,16 @@ endfunction()
 #   float-equal                   exact comparisons of numbers that were rounded, or set, to be the same
 #   shadow-field                  a model class that changes a field of the one it extends declares it again
 #   missing-noreturn nonportable-system-include-path  advice, not about this code's meaning
+#   missing-field-initializers    {"x", 1} leaves the fields after them at the defaults written in the struct, as C++ means it
+#   missing-designated-field-initializers  {.Name = "x"} leaves the other fields at the defaults written in the struct, as C++20 means it
+#   weak-vtables                  a class whose functions are all in its header has its table in each library that uses it (Linux)
+#   used-but-marked-unused disabled-macro-expansion  how glibc, OpenSSL and ICU write their own functions: snprintf, sk_X509_*, u_*
 function(strata_clang_warnings out)
   set(flags -Weverything)
   foreach(fact c++98-compat c++98-compat-pedantic pre-c++17-compat pre-c++20-compat padded unsafe-buffer-usage global-constructors
           exit-time-destructors unique-object-duplication ctad-maybe-unsupported nrvo switch-default float-equal shadow-field
-          missing-noreturn nonportable-system-include-path unknown-warning-option)
+          missing-noreturn nonportable-system-include-path missing-designated-field-initializers unknown-warning-option weak-vtables missing-field-initializers
+          used-but-marked-unused disabled-macro-expansion)
     list(APPEND flags -Wno-${fact})
   endforeach()
   set(${out} ${flags} PARENT_SCOPE)
@@ -121,7 +126,7 @@ function(strata_target_flags target)
         list(APPEND compile /wd${fact})
       endforeach()
       if(STRATA_ANALYZE)
-        list(APPEND compile /analyze /analyze:external-)
+        list(APPEND compile $<$<COMPILE_LANGUAGE:CXX>:/analyze> $<$<COMPILE_LANGUAGE:CXX>:/analyze:external->) # the C here is third_party's
       endif()
     endif()
     if(STRATA_WARNINGS_AS_ERRORS)
@@ -352,6 +357,23 @@ function(strata_pack_files out dir data texts)
   endif()
 endfunction()
 
+# Writes a font as a source file, eight bytes to a number (a small computer's order, as every one Strata runs on has): the
+# compiler reads it eight times as fast as single bytes. The array is named after the file, with _ for -, and its size beside it.
+function(strata_pack_font from out)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${from}")
+  if(EXISTS "${out}" AND NOT "${from}" IS_NEWER_THAN "${out}")
+    return()
+  endif()
+  get_filename_component(name "${from}" NAME_WE)
+  string(MAKE_C_IDENTIFIER "${name}" name)
+  file(SIZE "${from}" size)
+  file(READ "${from}" hex HEX)
+  math(EXPR missing "(8 - ${size} % 8) % 8")
+  string(REPEAT "00" ${missing} zeros)
+  string(REGEX REPLACE "(..)(..)(..)(..)(..)(..)(..)(..)" "0x\\8\\7\\6\\5\\4\\3\\2\\1,\n" numbers "${hex}${zeros}")
+  file(WRITE "${out}" "// Written by the build (cmake/StrataApp.cmake) from ${name}.ttf.\n#include <cstddef>\n#include <cstdint>\nnamespace Strata::Documents\n{\nextern const uint64_t ${name}[];\nextern const size_t ${name}Size;\nconst uint64_t ${name}[] = {\n${numbers}};\nconst size_t ${name}Size = ${size};\n} // namespace Strata::Documents\n")
+endfunction()
+
 # The fingerprint of an app's interface: its headers, and the interfaces of the apps
 # it depends on that sit beside it (their headers are included through its own).
 function(strata_app_interface dir out)
@@ -466,6 +488,8 @@ function(strata_add_app)
   # An app needs only the SDK headers: it does not link against the host.
   # Other apps' headers (<contacts/Contacts.h>) are found beside this one, and for an app built on its own among Strata's.
   target_include_directories(${target} PRIVATE "${STRATA_SDK_INCLUDE}" "${dir}/.." "${STRATA_SDK_INCLUDE}/../apps")
+  # Connections to other servers (src/wire) are built into an app that needs them (mail), and nothing else of the host is seen.
+  target_include_directories(${target} PRIVATE "${STRATA_SDK_INCLUDE}/../src/wire")
   target_include_directories(${target} SYSTEM PRIVATE "${STRATA_SDK_INCLUDE}/../third_party/nlohmann") # <json.hpp>, for an app that reads or writes JSON
   target_compile_definitions(${target} PRIVATE
     STRATA_APP_NAME="${name}" STRATA_APP_VERSION="${version}"

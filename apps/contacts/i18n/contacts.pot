@@ -90,6 +90,21 @@ msgid "e.g. Ada Lovelace"
 msgstr ""
 
 #: model res.partner
+msgctxt "res.partner,view.Address"
+msgid "Address"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Street and number"
+msgid "Street and number"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Floor, building"
+msgid "Floor, building"
+msgstr ""
+
+#: model res.partner
 msgctxt "res.partner,view.name@example.com"
 msgid "name@example.com"
 msgstr ""
@@ -142,4 +157,19 @@ msgstr ""
 #: model ir.ui.menu
 msgctxt "ir.ui.menu,contacts.menu_partner_tags"
 msgid "Contact Tags"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Contact Card"
+msgid "Contact Card"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Address line 2"
+msgid "Address line 2"
+msgstr ""
+
+#: model res.partner
+msgctxt "res.partner,view.Company"
+msgid "Company"
 msgstr ""

@@ -12,9 +12,16 @@
 #include <Strata/Sdk.h>
 #include <Strata/Server.h>
 
-#include <Auth.h>
-#include <Core.h>
-#include <Crypto.h>
+#include <login/Auth.h>
+#include <access/Access.h>
+#include <settings/Settings.h>
+#include <basics/Text.h>
+#include <basics/Texts.h>
+#include <mounting/Apps.h>
+#include <mounting/Runtime.h>
+#include <models/Tables.h>
+#include <views/Views.h>
+#include <basics/Crypto.h>
 #include <json.hpp>
 
 #include <filesystem>
@@ -50,21 +57,36 @@ struct FArea
 // How many seconds this thread's own code has run, other programs' turns and the system's work left
 // out: a limit on it holds however busy the computer is.
 double Worked();
-// What a limit in seconds is multiplied by: the sanitizers look at every access to memory, and are
+// Whether the address sanitizer is in the build, and what a limit in seconds is multiplied by: the sanitizers look at every access to memory, and are
 // there to find wrong ones, not to say how fast the code is.
 #if defined(__SANITIZE_ADDRESS__)
-inline constexpr double Slower = 10;
+inline constexpr bool bAddressSanitized = true;
 #elif defined(__has_feature)
 #	if __has_feature(address_sanitizer)
-inline constexpr double Slower = 10;
+inline constexpr bool bAddressSanitized = true;
 #	else
-inline constexpr double Slower = 1;
+inline constexpr bool bAddressSanitized = false;
 #	endif
 #else
-inline constexpr double Slower = 1;
+inline constexpr bool bAddressSanitized = false;
 #endif
+inline constexpr double Slower = bAddressSanitized ? 10 : 1;
 // Says why a test does nothing here (it needs PostgreSQL, say); a test that checks nothing fails otherwise.
 void Skip(const char* Why);
+// Whether something comes true that another thread or program does in its own time: asked again for five minutes at the
+// most. A busy computer may take long; only a fault takes that long, so the wait costs nothing when all is well (315).
+inline bool Becomes(const std::function<bool()>& IsSo)
+{
+	const auto Until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+	while (!IsSo() && std::chrono::steady_clock::now() < Until)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return IsSo();
+}
+
+// Arms crash catching into `Folder` and ends as `Kind` says: "fault", "abort", "exception" or "clean" (tests/crashes).
+int CrashOnPurpose(const std::string& Kind, const std::string& Folder);
 
 // Runs one test; `Name` says in a sentence what holds. Only the test this process was started for runs.
 void Run(const char* Name, const std::function<void()>& Body);
@@ -115,12 +137,25 @@ inline std::string Show(const std::vector<std::vector<std::string>>& Rows)
 		if (!(Condition))                         \
 			Fail(__FILE__, __LINE__, #Condition); \
 	} while (0)
+// A value as a test keeps it: a text that is only looked at is copied, since what it looks at may be gone after the line.
+template <typename TValue>
+auto HeldForCheck(TValue&& Value)
+{
+	if constexpr (std::is_same_v<std::decay_t<TValue>, std::string_view>)
+	{
+		return std::string(Value);
+	}
+	else
+	{
+		return std::decay_t<TValue>(std::forward<TValue>(Value));
+	}
+}
 #define CHECK_EQ(Actual, Expected)                                                                                             \
 	do                                                                                                                         \
 	{                                                                                                                          \
 		++GChecks;                                                                                                             \
-		auto ActualValue = (Actual);                                                                                           \
-		decltype(ActualValue) ExpectedValue = (Expected);                                                                      \
+		auto ActualValue = HeldForCheck(Actual);                                                                               \
+		decltype(ActualValue) ExpectedValue((Expected));                                                                       \
 		if (!(ActualValue == ExpectedValue))                                                                                   \
 			Fail(__FILE__, __LINE__, std::string(#Actual) + " is " + Show(ActualValue) + ", expected " + Show(ExpectedValue)); \
 	} while (0)
@@ -181,8 +216,10 @@ inline bool Install(const FStrings& Apps, std::string* Why = nullptr)
 }
 
 // Starts the database over on the given storage, with nothing installed.
+inline std::string GOpened; // the storage Start() opened last, for RunByHand
 inline bool Start(const std::string& Storage)
 {
+	GOpened = Storage;
 	std::string ErrorText;
 	Strata::Host::Close(ErrorText); // it may not be open yet
 	ErrorText.clear();
@@ -205,7 +242,17 @@ std::string FreshSchema(const char* Name);
 // Ends every connection the program has to storage written the way FreshSchema writes it, as a
 // PostgreSQL that restarts does; nothing for any other storage.
 void DropConnections(const std::string& Storage);
+// Compares a text with the one kept in tests/snapshots/<Name>.txt, line by line: lines that are new or gone fail the test.
+// Run to accept what is there now, it is written instead.
+void CompareSnapshot(const char* Name, const std::string& Now);
 // A path under the system's temporary folder that no other run of the tests uses at the same time.
+// One text of an app in French, for this test process only: Strata ships English only (the owner, 2026-12-15),
+// and these tests watch that the language of the work is followed. `Context` is the text's key as `strata gather` writes it.
+inline void AddFrench(const std::string& Context, const std::string& Source, const std::string& Text)
+{
+	Strata::Core::Translations().Add("fr", "msgctxt \"" + Context + "\"\nmsgid \"" + Source + "\"\nmsgstr \"" + Text + "\"\n");
+}
+
 inline std::filesystem::path OwnTempPath(const std::string& Name)
 {
 	return std::filesystem::temp_directory_path() / ("strata_" + Name + "_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -238,6 +285,10 @@ inline void Begin(const FStrings& Apps)
 }
 FStrings StoredColumns(const std::string& Storage, const std::string& Table);
 FStrings StoredIndexes(const std::string& Storage, const std::string& Table);
+// The names of the btree indexes a table really has over one column.
+FStrings StoredIndexNames(const std::string& Storage, const std::string& Table, const std::string& Column);
+// The unique and check rules a table really has, by name.
+FStrings StoredRules(const std::string& Storage, const std::string& Table);
 void RunByHand(const std::string& Storage, const std::string& Statement);
 
 inline FStrings NamesOf(Strata::FRecordset Records)

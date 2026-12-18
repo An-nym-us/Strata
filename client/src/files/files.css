@@ -1,0 +1,633 @@
+/* Files and pictures: the tiles of a record's files, its picture, the viewer over the screen, the camera. */
+
+/* ---- one file, drawn ---- */
+.thumb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: var(--line-soft);
+}
+
+.thumb-page {
+  position: relative;
+  display: grid;
+  place-items: center;
+  background: none;
+  --sheet: #64748b;
+}
+
+.thumb-page.pdf { --sheet: #dc4c43; }
+.thumb-page.text { --sheet: #338ced; }
+.thumb-page.video { --sheet: #a855f7; }
+.thumb-page.sound { --sheet: #0f9f8f; }
+
+.thumb-page svg {
+  height: 100%;
+}
+
+.thumb-page .sheet { fill: color-mix(in srgb, var(--sheet) 30%, var(--paper)); }
+.thumb-page .fold { fill: var(--sheet); }
+.thumb-page .lines { fill: none; stroke: color-mix(in srgb, var(--sheet) 60%, var(--ink)); stroke-width: 2; stroke-linecap: round; opacity: 0.6; }
+.thumb-page .sign { fill: var(--sheet); }
+
+.thumb-page b {
+  position: absolute;
+  bottom: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--sheet);
+  color: #fff;
+  font-size: 8px;
+  line-height: 12px;
+  letter-spacing: 0.02em;
+}
+
+.thumb-page b:empty {
+  display: none;
+}
+
+/* ---- the files of a record ---- */
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-radius: var(--radius);
+  outline: 2px dashed transparent;
+  outline-offset: 4px;
+  transition: outline-color var(--dur-fast), background-color var(--dur-fast);
+}
+
+.files.over {
+  outline-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  width: 226px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  transition: border-color var(--dur-fast), transform var(--dur-base) var(--ease-out), opacity var(--dur-base);
+}
+
+.file:hover {
+  border-color: var(--line-strong);
+}
+
+.file-look {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: zoom-in;
+}
+
+.file-words {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-size {
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.file-tools {
+  display: flex;
+  flex: none;
+  padding-right: 5px;
+}
+
+.file-tools a,
+.file-tools button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 15px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.file-tools a:hover,
+.file-tools button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.file.going {
+  gap: 9px;
+  padding: 7px 0 7px 7px;
+}
+
+.file.bad {
+  border-color: var(--danger);
+}
+
+.file.bad .file-size {
+  color: var(--danger);
+}
+
+.ring {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  transform: rotate(-90deg);
+}
+
+.ring circle {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 4;
+}
+
+.ring .done {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  transition: stroke-dashoffset var(--dur-base) linear;
+}
+
+.waiting .ring .done {
+  animation: breathe 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes breathe {
+  to { opacity: 0.25; }
+}
+
+.file-enter-from {
+  opacity: 0;
+  transform: scale(0.85);
+}
+
+.file-leave-active {
+  position: absolute;
+  opacity: 0;
+  transform: scale(0.85);
+}
+
+.file-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: border-color var(--dur-fast), color var(--dur-fast);
+}
+
+.file-add:hover,
+.file-add:focus-within {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.chatter-files {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 14px;
+}
+
+.chatter-count {
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: 11px;
+}
+
+/* ---- in a list or on a card ---- */
+.fv-picture {
+  display: block;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+.fv-picture.avatar {
+  border-radius: 50%;
+}
+
+.fv-files button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: zoom-in;
+}
+
+.fv-files .thumb {
+  width: 22px;
+  height: 22px;
+}
+
+/* The cover of a card: as wide as the card, above all it says. */
+.card .cover {
+  display: block;
+  order: -1;
+  margin: -10px -12px 8px;
+}
+
+.card .cover .fv-picture {
+  width: 100%;
+  height: 120px;
+  border-radius: 7px 7px 0 0;
+}
+
+.card:hover .cover .fv-picture {
+  filter: brightness(1.06);
+}
+
+.company-logo {
+  height: 20px;
+  max-width: 64px;
+  margin-right: 7px;
+  border-radius: 3px;
+  object-fit: contain;
+  vertical-align: middle;
+}
+
+.bar-user .face {
+  display: inline-grid;
+  margin-right: 7px;
+  border-color: transparent;
+  vertical-align: middle;
+}
+
+img.face {
+  object-fit: cover;
+}
+
+/* ---- the picture of a record ---- */
+.picture {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 12px;
+}
+
+.picture.round,
+.picture.round .picture-look {
+  border-radius: 50%;
+}
+
+.oe_avatar {
+  float: right;
+  margin: 0 0 12px 20px;
+}
+
+.f-wide:has(> .oe_avatar) {
+  display: contents;
+}
+
+.picture-look {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--line-soft);
+  cursor: zoom-in;
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast);
+}
+
+.picture.none .picture-look {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  cursor: pointer;
+}
+
+.picture-look:disabled {
+  cursor: default;
+}
+
+.picture.over .picture-look {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.picture-look img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.picture-look svg {
+  width: 44px;
+}
+
+.lens {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 2.2;
+}
+
+.picture.none:hover .lens {
+  stroke: var(--accent);
+}
+
+.picture .ring {
+  position: absolute;
+  inset: 0;
+  width: 64px;
+  height: 64px;
+  margin: auto;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--paper) 80%, transparent);
+  pointer-events: none;
+}
+
+.picture-tools {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity var(--dur-fast), transform var(--dur-fast);
+}
+
+.picture:hover .picture-tools,
+.picture:focus-within .picture-tools {
+  opacity: 1;
+  transform: none;
+}
+
+.picture-tools button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.picture-tools button:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.picture-problem {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 5;
+  width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.picture-problem button {
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.own-picture {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+/* ---- looking at a file over the screen ---- */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: rgb(6 9 13 / 92%);
+  color: #e6eaf0;
+  outline: none;
+}
+
+.viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+}
+
+.viewer-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-size {
+  color: #9aa5b4;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.viewer-head .btn {
+  border-color: #4a566a;
+  background: #1a2029;
+  color: #e6eaf0;
+  text-decoration: none;
+}
+
+.viewer-ground {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  padding: 0 64px 24px;
+  overflow: auto;
+}
+
+.viewer-picture {
+  max-width: 100%;
+  max-height: calc(100vh - 90px);
+  border-radius: 6px;
+  box-shadow: 0 18px 60px rgb(0 0 0 / 60%);
+  cursor: zoom-in;
+}
+
+.viewer-picture.large {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.viewer-page {
+  width: min(1000px, 100%);
+  height: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.viewer-text {
+  margin: 0;
+  padding: 18px 22px;
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.55 Consolas, 'Cascadia Mono', Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.viewer-none {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+
+.viewer-none .thumb {
+  width: 110px;
+  height: 132px;
+}
+
+.viewer-none .thumb-page b {
+  bottom: 14px;
+  padding: 2px 8px;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.viewer-go {
+  position: absolute;
+  top: 50%;
+  width: 44px;
+  height: 64px;
+  margin-top: -32px;
+  border: 0;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 8%);
+  color: #fff;
+  font-size: 30px;
+  cursor: pointer;
+}
+
+.viewer-go:hover {
+  background: rgb(255 255 255 / 20%);
+}
+
+.viewer-go.before { left: 10px; }
+.viewer-go.next { right: 10px; }
+
+.view-next-enter-active,
+.view-next-leave-active,
+.view-before-enter-active,
+.view-before-leave-active {
+  transition: opacity var(--dur-fast), transform var(--dur-base) var(--ease-out);
+}
+
+.view-next-enter-from,
+.view-before-leave-to {
+  opacity: 0;
+  transform: translateX(40px);
+}
+
+.view-next-leave-to,
+.view-before-enter-from {
+  opacity: 0;
+  transform: translateX(-40px);
+}
+
+/* ---- the camera ---- */
+.camera {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #000;
+}
+
+.camera video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transform: scaleX(-1);
+  transition: opacity var(--dur-slow);
+}
+
+.camera.ready video {
+  opacity: 1;
+}
+
+/* A person on a card: their face beside what is said of them. */
+.card-person {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.card-person > div {
+  min-width: 0;
+}
+
+.card-person .fv-picture {
+  width: 48px;
+  height: 48px;
+  font-size: 17px;
+}
+
+span.fv-picture {
+  display: grid;
+  border: 0;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--dur-base);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}

@@ -1,11 +1,12 @@
 // Measures what the runtime composition costs against plain C++.
+#include "Timing.h"
+
 #include <Strata/Base.h>
 #include <Strata/Host.h>
 #include <Strata/Model.h>
 #include <Strata/Sdk.h>
 
-#include <Crypto.h>
-#include <chrono>
+#include <basics/Crypto.h>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -115,26 +116,171 @@ NOINLINE static std::unique_ptr<FV0> MakeVirtual(int Levels)
 	return std::make_unique<FV0>();
 }
 
+constexpr uint64_t CallCount = 20'000'000;
+
+// Times Body(Count), which makes that many calls, and prints what one took. Each body has the loop itself: a call handed
+// in from outside costs as much again as a method call.
 template <class F>
-static double NsPer(uint64_t Count, F&& Body)
+static void ReportCalls(const char* What, uint64_t Calls, F&& Body)
 {
-	double Best = 1e300;
-	for (int Round = 0; Round < 5; ++Round)
-	{
-		auto StartedAt = std::chrono::steady_clock::now();
-		Body(Count);
-		auto EndedAt = std::chrono::steady_clock::now();
-		double Nanoseconds = std::chrono::duration<double, std::nano>(EndedAt - StartedAt).count() / static_cast<double>(Count);
-		if (Nanoseconds < Best)
-		{
-			Best = Nanoseconds;
-		}
-	}
-	return Best;
+	std::printf("  %-40s %7.2f ns\n", What, NsPer(Calls, Body));
 }
 
-static volatile int64_t GSink;
-static volatile double GFsink;
+// Methods against virtual ones. `BenchEnv` has one implementation of each method, `Env3` three that call one another.
+static void MeasureCalls(FEnv& BenchEnv, FEnv& Env3)
+{
+	FRecordset RecordOfOneClass = Base::Create(BenchEnv["bench.item"], BenchEnv.Vals({{"name", "x"}}));
+	FRecordset RecordOfThreeClasses = Base::Create(Env3["bench.item"], Env3.Vals({{"name", "x"}}));
+	auto VirtualOfOneClass = MakeVirtual(1);
+	auto VirtualOfThreeClasses = MakeVirtual(3);
+	std::printf("method calls (best of 5, %llu calls each)\n", static_cast<unsigned long long>(CallCount));
+	ReportCalls("C++ virtual call", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = VirtualOfOneClass->Bump(Value);
+		}
+		GSink = Value;
+	});
+	ReportCalls("Strata method, one implementation", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = BenchKeys::Bump(RecordOfOneClass, Value);
+		}
+		GSink = Value;
+	});
+	ReportCalls("C++ virtual, 3 levels calling the base", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = VirtualOfThreeClasses->Bump(Value);
+		}
+		GSink = Value;
+	});
+	ReportCalls("Strata method, 3 apps chained by super", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = BenchKeys::Bump(RecordOfThreeClasses, Value);
+		}
+		GSink = Value;
+	});
+}
+
+// The same methods written in model classes, and called by a name known only when it runs.
+static void MeasureOtherCalls(FEnv& BenchEnv, FEnv& Env3)
+{
+	FBenchThing Thing = Cast<FBenchThing>(Base::Create(Env3["bench.thing"], Env3.Vals({{"name", "x"}})));
+	ReportCalls("the same, written as 3 model classes", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = Thing.Bump(Value);
+		}
+		GSink = Value;
+	});
+	FBenchThing Single = Cast<FBenchThing>(Base::Create(BenchEnv["bench.thing"], BenchEnv.Vals({{"name", "x"}})));
+	ReportCalls("model class method, one implementation", CallCount, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = Single.Bump(Value);
+		}
+		GSink = Value;
+	});
+	FRecordset Record = Base::Create(BenchEnv["bench.item"], BenchEnv.Vals({{"name", "x"}}));
+	ReportCalls("Strata call by name (dynamic arguments)", CallCount / 10, [&](uint64_t Count)
+	{
+		int64_t Value = 0;
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			Value = Record.CallDynamic("bench_bump", {FValue(Value)}).AsInt();
+		}
+		GSink = Value;
+	});
+}
+
+static void MeasureFields(FEnv& BenchEnv)
+{
+	const uint32_t RecordCount = 200'000;
+	const double StartedAt = Seconds();
+	std::vector<st_id> Ids;
+	std::vector<double> Plain;
+	for (uint32_t Index = 0; Index < RecordCount; ++Index)
+	{
+		FVals Vals = BenchEnv.Vals();
+		Vals.Set(BenchKeys::Amount, static_cast<double>(Index % 100));
+		Ids.push_back(Base::Create(BenchEnv["bench.item"], Vals).Id());
+		Plain.push_back(static_cast<double>(Index % 100));
+	}
+	const double CreateNs = (Seconds() - StartedAt) * 1e9 / RecordCount;
+	FRecordset All = BenchEnv["bench.item"].Browse(Ids.data(), RecordCount);
+
+	std::printf("\nfield access over %u records\n", RecordCount);
+	std::printf("  create one record (in-memory store)      %7.1f ns\n", CreateNs);
+	double Elapsed = NsPer(RecordCount, [&](uint64_t Count)
+	{
+		double Sum = 0;
+		for (uint32_t Index = 0; Index < Count; ++Index)
+		{
+			Sum += All[Index].Get(BenchKeys::Amount);
+		}
+		GFsink = Sum;
+	});
+	std::printf("  read one field of one record             %7.2f ns\n", Elapsed);
+	FBenchThing Things = Cast<FBenchThing>(BenchEnv["bench.thing"]);
+	for (uint32_t Index = 0; Index < RecordCount; ++Index)
+	{
+		Things.Create({{"amount", static_cast<double>(Index % 100)}});
+	}
+	FBenchThing Found = Things.Search(FDomain{});
+	Elapsed = NsPer(RecordCount, [&](uint64_t)
+	{
+		double Sum = 0;
+		for (FBenchThing& Thing : Found)
+		{
+			Sum += Thing.Amount;
+		}
+		GFsink = Sum;
+	});
+	std::printf("  the same, as  Thing.Amount  in a loop    %7.2f ns\n", Elapsed);
+	Elapsed = NsPer(RecordCount, [&](uint64_t)
+	{ GFsink = All.Sum(BenchKeys::Amount); });
+	std::printf("  sum a field over the recordset, per row  %7.2f ns\n", Elapsed);
+	Elapsed = NsPer(RecordCount, [&](uint64_t Count)
+	{
+		double Sum = 0;
+		const double* Ptr = Plain.data();
+		for (uint32_t Index = 0; Index < Count; ++Index)
+		{
+			Sum += Ptr[Index];
+		}
+		GFsink = Sum;
+	});
+	std::printf("  sum a plain std::vector<double>, per row %7.2f ns\n", Elapsed);
+}
+
+// What a login costs the server: one password checked against its kept text.
+static void MeasurePasswordCheck()
+{
+	const std::string Kept = Core::Crypto::HashPassword("correct horse");
+	bool bReplace = false;
+	const double Elapsed = NsPer(20, [&](uint64_t Count)
+	{
+		for (uint64_t Index = 0; Index < Count; ++Index)
+		{
+			GSink = Core::Crypto::CheckPassword("correct horse", Kept, bReplace);
+		}
+	});
+	std::printf("password check (Argon2id, 64 MiB, 2 passes) %7.1f ms\n", Elapsed / 1e6);
+}
 
 int main()
 {
@@ -160,121 +306,9 @@ int main()
 	}
 	auto EnvOfThreeClasses = Host::NewEnv(); // three implementations chained by super
 	FEnv BenchEnv(EnvOfOneClass.get()), Env3(EnvOfThreeClasses.get());
-	FRecordset RecordOfOneClass = Base::Create(BenchEnv["bench.item"], BenchEnv.Vals({{"name", "x"}}));
-	FRecordset RecordOfThreeClasses = Base::Create(Env3["bench.item"], Env3.Vals({{"name", "x"}}));
-	auto VirtualOfOneClass = MakeVirtual(1);
-	auto VirtualOfThreeClasses = MakeVirtual(3);
-
-	const uint64_t CallCount = 20'000'000;
-	std::printf("method calls (best of 5, %llu calls each)\n", static_cast<unsigned long long>(CallCount));
-	double Elapsed;
-	Elapsed = NsPer(CallCount, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = VirtualOfOneClass->Bump(Value);
-} GSink = Value; });
-	std::printf("  C++ virtual call                         %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(CallCount, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(RecordOfOneClass, Value);
-} GSink = Value; });
-	std::printf("  Strata method, one implementation        %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(CallCount, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = VirtualOfThreeClasses->Bump(Value);
-} GSink = Value; });
-	std::printf("  C++ virtual, 3 levels calling the base   %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(CallCount, [&](uint64_t Count)
-	{ int64_t Value = 0; for (uint64_t Index = 0; Index < Count; ++Index){ Value = BenchKeys::Bump(RecordOfThreeClasses, Value);
-} GSink = Value; });
-	std::printf("  Strata method, 3 apps chained by super   %7.2f ns\n", Elapsed);
-	{
-		FBenchThing Thing = Cast<FBenchThing>(Base::Create(Env3["bench.thing"], Env3.Vals({{"name", "x"}})));
-		Elapsed = NsPer(CallCount, [&](uint64_t Count)
-		{
-			int64_t Value = 0;
-			for (uint64_t Index = 0; Index < Count; ++Index)
-			{
-				Value = Thing.Bump(Value);
-			}
-			GSink = Value;
-		});
-		std::printf("  the same, written as 3 model classes     %7.2f ns\n", Elapsed);
-		FBenchThing Single = Cast<FBenchThing>(Base::Create(BenchEnv["bench.thing"], BenchEnv.Vals({{"name", "x"}})));
-		Elapsed = NsPer(CallCount, [&](uint64_t Count)
-		{
-			int64_t Value = 0;
-			for (uint64_t Index = 0; Index < Count; ++Index)
-			{
-				Value = Single.Bump(Value);
-			}
-			GSink = Value;
-		});
-		std::printf("  model class method, one implementation   %7.2f ns\n", Elapsed);
-	}
-	Elapsed = NsPer(CallCount / 10, [&](uint64_t Count)
-	{
-		int64_t Value = 0;
-		for (uint64_t Index = 0; Index < Count; ++Index)
-		{
-			Value = RecordOfOneClass.CallDynamic("bench_bump", {FValue(Value)}).AsInt();
-		}
-		GSink = Value;
-	});
-	std::printf("  Strata call by name (dynamic arguments)  %7.2f ns\n", Elapsed);
-
-	const uint32_t RecordCount = 200'000;
-	auto StartedAt = std::chrono::steady_clock::now();
-	std::vector<st_id> Ids;
-	std::vector<double> Plain;
-	for (uint32_t Index = 0; Index < RecordCount; ++Index)
-	{
-		FVals Vals = BenchEnv.Vals();
-		Vals.Set(BenchKeys::Amount, static_cast<double>(Index % 100));
-		Ids.push_back(Base::Create(BenchEnv["bench.item"], Vals).Id());
-		Plain.push_back(static_cast<double>(Index % 100));
-	}
-	double CreateNs = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - StartedAt).count() / RecordCount;
-	FRecordset All = BenchEnv["bench.item"].Browse(Ids.data(), RecordCount);
-
-	std::printf("\nfield access over %u records\n", RecordCount);
-	std::printf("  create one record (in-memory store)      %7.1f ns\n", CreateNs);
-	Elapsed = NsPer(RecordCount, [&](uint64_t Count)
-	{ double Sum = 0; for (uint32_t Index = 0; Index < Count; ++Index){ Sum += All[Index].Get(BenchKeys::Amount);
-} GFsink = Sum; });
-	std::printf("  read one field of one record             %7.2f ns\n", Elapsed);
-	{
-		FBenchThing Things = Cast<FBenchThing>(BenchEnv["bench.thing"]);
-		for (uint32_t Index = 0; Index < RecordCount; ++Index)
-		{
-			Things.Create({{"amount", static_cast<double>(Index % 100)}});
-		}
-		FBenchThing Found = Things.Search(FDomain{});
-		Elapsed = NsPer(RecordCount, [&](uint64_t)
-		{
-			double Sum = 0;
-			for (FBenchThing& Thing : Found)
-			{
-				Sum += Thing.Amount;
-			}
-			GFsink = Sum;
-		});
-		std::printf("  the same, as  Thing.Amount  in a loop    %7.2f ns\n", Elapsed);
-	}
-	Elapsed = NsPer(RecordCount, [&](uint64_t)
-	{ GFsink = All.Sum(BenchKeys::Amount); });
-	std::printf("  sum a field over the recordset, per row  %7.2f ns\n", Elapsed);
-	Elapsed = NsPer(RecordCount, [&](uint64_t Count)
-	{ double Sum = 0; const double* Ptr = Plain.data(); for (uint32_t Index = 0; Index < Count; ++Index){ Sum += Ptr[Index];
-} GFsink = Sum; });
-	std::printf("  sum a plain std::vector<double>, per row %7.2f ns\n", Elapsed);
-
-	// What a login costs the server: one password checked against its kept text.
-	const std::string Kept = Core::Crypto::HashPassword("correct horse");
-	bool bReplace = false;
-	Elapsed = NsPer(20, [&](uint64_t Count)
-	{
-		for (uint64_t Index = 0; Index < Count; ++Index)
-		{
-			GSink = Core::Crypto::CheckPassword("correct horse", Kept, bReplace);
-		}
-	});
-	std::printf("password check (Argon2id, 64 MiB, 2 passes) %7.1f ms\n", Elapsed / 1e6);
+	MeasureCalls(BenchEnv, Env3);
+	MeasureOtherCalls(BenchEnv, Env3);
+	MeasureFields(BenchEnv);
+	MeasurePasswordCheck();
 	return 0;
 }

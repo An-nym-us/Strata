@@ -7,10 +7,10 @@
 // It is kept in parts by subject; this header brings them all in, in the order they build on each other.
 #pragma once
 
-#include "SdkText.h"
-#include "SdkDates.h"
-#include "SdkValue.h"
-#include "SdkRecords.h"
-#include "SdkEnv.h"
-#include "SdkBoundary.h"
-#include "SdkDeclare.h"
+#include "sdk/SdkText.h"
+#include "sdk/SdkDates.h"
+#include "sdk/SdkValue.h"
+#include "sdk/SdkRecords.h"
+#include "sdk/SdkEnv.h"
+#include "sdk/SdkBoundary.h"
+#include "sdk/SdkDeclare.h"

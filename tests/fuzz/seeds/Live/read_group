@@ -1,0 +1,2 @@
+read_group
+{"domain": [], "groupby": ["name"], "aggregates": ["__count"]}

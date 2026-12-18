@@ -1,0 +1,4 @@
+POST /api/models/res.partner/read_group
+Content-Type: application/json
+
+{"groupby": ["name", "parent_id"], "aggregates": ["__count", "id:avg"], "grouping_sets": [[], ["name"], ["name", "parent_id"]], "limit": 3}

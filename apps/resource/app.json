@@ -1,0 +1,7 @@
+{
+  "name": "resource",
+  "version": "1.0",
+  "summary": "Working hours and closed days",
+  "depends": [],
+  "data": ["security/ir.model.access.csv", "data/resource_data.xml", "views/resource_views.xml"]
+}

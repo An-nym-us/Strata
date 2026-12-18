@@ -1,0 +1,3 @@
+POST /api/sheets/write
+
+{"name": "things", "rows": [["a", 1], ["b", 2.5]], "format": "xlsx"}

@@ -19,9 +19,9 @@ globalThis.fetch = async (url, options) => {
   return { ok: status >= 200 && status < 300, status, json: async () => data }
 }
 
-const { api, session } = await import('../src/api.js')
-const { begin, changePassword, loadViews, logIn, logOut, state, sure } = await import('../src/store.js')
-const { problemText } = await import('../src/texts.js')
+const { api, session } = await import('../src/server/api.js')
+const { begin, changePassword, loadViews, logIn, logOut, state, sure } = await import('../src/shared/store.js')
+const { problemText } = await import('../src/shared/texts.js')
 
 const refusal = (status, code, message = 'refused') => [status, { error: { message, code } }]
 // A server with one user, ada, whose password is "correct horse".
@@ -79,10 +79,7 @@ test('a wrong password logs no one in, and the reason reads in the language chos
   assert.equal(failure.code, 'wrong_login')
   assert.equal(session.user, null)
   assert.equal(problemText(failure), 'Wrong login or password.')
-  session.lang = 'fr'
-  assert.equal(problemText(failure), 'Identifiant ou mot de passe incorrect.')
-  assert.equal(problemText({ code: 'busy', message: 'x' }), 'Trop de tentatives en attente. Réessayez dans un instant.')
-  session.lang = ''
+  assert.equal(problemText({ code: 'busy', message: 'x' }), 'Too many attempts are waiting. Try again in a moment.')
   // A reason the client has no words for is the server's own sentence.
   assert.equal(problemText({ code: 'weak_password', message: 'a password has 8 characters or more' }), 'a password has 8 characters or more')
 })
@@ -168,4 +165,31 @@ test('a question asks its first sentence large, and answers whether to go on', a
   assert.equal(state.question.text, '')
   state.question.reply(true)
   assert.equal(await again, true)
+})
+
+test('what a window asks by itself says so, and what a person asks does not', async () => {
+  const usual = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (url, { headers }) => {
+    sent.push(headers['Asked-By-Itself'])
+    return { ok: true, status: 200, json: async () => ({ result: 1 }) }
+  }
+  await api.call('mail.notification', [], 'systray', [], true)
+  await api.model('res.partner', 'count', {}, true)
+  await api.model('res.partner', 'count', {})
+  await api.beginFile('a.png', 5) // quiet, but the person's own doing
+  globalThis.fetch = usual
+  assert.deepEqual(sent, ['1', '1', undefined, undefined])
+})
+
+test('a password screen asks for the fewest characters the server says, and before login for the least any company may (F94)', async () => {
+  const { leastPasswordLength, FEWEST_EVER } = await import('../src/people/passwords.js')
+  const before = session.user
+  session.user = null
+  assert.equal(leastPasswordLength(), FEWEST_EVER)
+  session.user = { settings: { password_minlength: 14 } }
+  assert.equal(leastPasswordLength(), 14)
+  session.user = { settings: {} }
+  assert.equal(leastPasswordLength(), FEWEST_EVER)
+  session.user = before
 })

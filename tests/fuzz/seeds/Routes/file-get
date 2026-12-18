@@ -1,0 +1,4 @@
+GET /api/files/1/content
+If-None-Match: "abc"
+Range: bytes=0-4
+

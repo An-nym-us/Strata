@@ -8,13 +8,15 @@
 #include <Strata/Model.h>
 #include <Strata/Server.h>
 
-#include <Core.h>
-#include <PythonText.h>
+#include <records/Environment.h>
+#include <records/Files.h>
+#include <basics/PythonText.h>
 #include <json.hpp>
 #include <pugixml.hpp>
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <mutex>
 
@@ -220,6 +222,14 @@ namespace Strata::Fuzz
 		});
 	}
 
+	void KeepFiles()
+	{
+		if (!Core::FileStore())
+		{
+			Core::SetFileStore(Core::OpenFolderStore((std::filesystem::temp_directory_path() / "strata-fuzz-files").string()));
+		}
+	}
+
 	FScope::FScope()
 		: Handle(Host::NewEnv())
 	{
@@ -261,6 +271,30 @@ namespace Strata::Fuzz
 	FTakenBack::~FTakenBack()
 	{
 		GTakeBack = false;
+	}
+
+	FWrittenRequest ReadRequest(std::string_view Input)
+	{
+		const auto NextLine = [&Input]
+		{
+			const size_t End = std::min(Input.find('\n'), Input.size());
+			const std::string_view Line = Input.substr(0, End);
+			Input.remove_prefix(std::min(End + 1, Input.size()));
+			return Line.ends_with('\r') ? Line.substr(0, Line.size() - 1) : Line;
+		};
+		FWrittenRequest Out;
+		const std::string_view First = NextLine();
+		const size_t Space = std::min(First.find(' '), First.size());
+		Out.Method = First.substr(0, Space);
+		Out.Path = First.substr(std::min(Space + 1, First.size()));
+		for (std::string_view Line = NextLine(); !Line.empty(); Line = NextLine())
+		{
+			const size_t Colon = std::min(Line.find(':'), Line.size());
+			const std::string_view Value = Line.substr(std::min(Colon + 1, Line.size()));
+			Out.Headers.push_back({std::string(Line.substr(0, Colon)), std::string(Value.starts_with(' ') ? Value.substr(1) : Value)});
+		}
+		Out.Body = Input;
+		return Out;
 	}
 
 	std::vector<std::string_view> Parts(std::string_view Input, size_t Most)
@@ -312,10 +346,17 @@ namespace Strata::Fuzz
 } // namespace Strata::Fuzz
 
 #ifdef STRATA_FUZZING
-// What libFuzzer calls before the first input: the time the database takes to be made is none of that input's.
+// What libFuzzer calls before the first input: the time the database takes to be made is none of that input's, and nor is
+// what a target makes once for all of its inputs (a sign-in at a pretend provider takes seconds): the target is run once
+// on nothing first. Nothing is the first input libFuzzer tries anyway, and the replay of the finds tries it in the tests.
 extern "C" int LLVMFuzzerInitialize(int*, char***)
 {
 	Strata::Fuzz::Setup();
+	const auto& All = Strata::Fuzz::Targets();
+	if (All.size() == 1)
+	{
+		Strata::Fuzz::RunOne(All[0], std::string_view());
+	}
 	return 0;
 }
 
