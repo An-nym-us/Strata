@@ -4,6 +4,7 @@
 #include "storage/PostgresConnection.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iostream>
 
 namespace Strata::Core
@@ -11,15 +12,29 @@ namespace Strata::Core
 
 	namespace
 	{
+		std::atomic<int64_t> ConnectionsOpen{0}; // each libpq connection from its making to its PQfinish
+
 		// Connects with `Settings` (key=value pairs or a postgresql:// address), in UTF-8 whatever PGCLIENTENCODING the
 		// computer has: in some encodings a byte of a letter is a quote or a backslash.
 		PGconn* OpenInUtf8(const std::string& Settings)
 		{
 			const char* const Keywords[] = {"dbname", "client_encoding", nullptr};
 			const char* const Values[] = {Settings.c_str(), "UTF8", nullptr};
-			return PQconnectdbParams(Keywords, Values, 1);
+			PGconn* Made = PQconnectdbParams(Keywords, Values, 1);
+			ConnectionsOpen += Made != nullptr; // one that failed is held, and finished, all the same
+			return Made;
 		}
 	} // namespace
+
+	int64_t PostgresConnectionsOpen()
+	{
+		return ConnectionsOpen;
+	}
+
+	void FPostgresConnection::NoteConnectionClosed()
+	{
+		--ConnectionsOpen;
+	}
 
 	FPostgresConnection::FPostgresConnection(const std::string& Settings)
 		: Handle(OpenInUtf8(Settings))

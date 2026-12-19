@@ -16,7 +16,7 @@ namespace
 	std::string IdOf(int Number)
 	{
 		char Tail[12];
-		std::snprintf(Tail, sizeof Tail, "%08x", Number);
+		std::snprintf(Tail, sizeof Tail, "%08x", static_cast<unsigned>(Number));
 		return std::string(24, '0') + Tail;
 	}
 

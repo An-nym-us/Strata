@@ -325,6 +325,19 @@ namespace Strata::Commands
 	}
 
 	// Answers requests and runs jobs on the database that is open. Gives what the command ends with.
+	// Says where this server tells others how it goes: the other servers of its database, and the monitor hub.
+	static void SayWhoIsTold(const Server::FServerSettings& Options, bool bThroughRedis)
+	{
+		if (bThroughRedis)
+		{
+			std::cout << "The servers of this database tell each other through Redis at " << Network::ReadRedisAddress(Options.Redis.Address).Host << "\n";
+		}
+		if (Options.Monitor.IsOn())
+		{
+			std::cout << "Reports go to the monitor hub at " << Server::SplitMonitorAddress(Options.Monitor.Address).Origin << " every 10 seconds\n";
+		}
+	}
+
 	static int AnswerUntilStopped(Server::FServerSettings& Options)
 	{
 		std::string ErrorText;
@@ -358,16 +371,10 @@ namespace Strata::Commands
 		}
 		Server.StartJobs(Options.Jobs);
 		const std::unique_ptr<Server::FCrashSender> Crashed = CatchCrashes(Options);
-		const Server::FMonitorSender Reports(Options.bBehind ? Server::FMonitorPlace{} : Options.Monitor, Options.Files);
+		// The front door sends no report: each database's server does, as <name>.<database>.
+		const Server::FMonitorSender Reports(Server::WithDatabase(Options.Monitor, Options.bBehind ? Options.DatabaseName : ""), Options.Files, Server::ReadMonitorFacts);
 		const std::unique_ptr<Server::FRedisBridge> Others = Server::BridgeThroughRedis(Options.Redis, Options.DatabaseName.empty() ? "strata" : Options.DatabaseName);
-		if (Others)
-		{
-			std::cout << "The servers of this database tell each other through Redis at " << Network::ReadRedisAddress(Options.Redis.Address).Host << "\n";
-		}
-		if (Options.Monitor.IsOn() && !Options.bBehind)
-		{
-			std::cout << "Reports go to the monitor hub at " << Server::SplitMonitorAddress(Options.Monitor.Address).Origin << " every 10 seconds\n";
-		}
+		SayWhoIsTold(Options, Others != nullptr);
 		if (Options.bBehind)
 		{
 			std::cout << Databases::ReadyLineFor(DoorSecret, Server.Port()) << std::endl;

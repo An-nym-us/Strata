@@ -383,7 +383,7 @@ static void WireTests()
 				const auto MakeScreen = [&](const char* Type, const char* Arch)
 				{ return Base::Create(Env["ir.ui.view"], Env.Vals({{"name", "conditions"}, {"model", "res.partner"}, {"type", Type}, {"priority", 99}, {"arch_db", Arch}})).Id(); };
 				Form = MakeScreen("form", R"(<form readonly="revenue"><separator string="revenue" invisible="t_remark"/><field name="credit_limit" context="{'group_by': 'revenue', 'default_revenue': 1, 'search_default_revenue': 1, 'default_name': 'revenue'}"/><field name="name" invisible="not revenue and name != 'revenue'" readonly="5 &gt;revenue" domain="[('id', '=', revenue)]"/><field name="child_ids"><list decoration-danger="parent.revenue or parent.name or revenue"><field name="name" required="parent.revenue"/></list></field></form>)");
-				Search = MakeScreen("search", R"(<search><filter name="a" domain="[('revenue', '>', 5)]"/><filter name="b" domain="[ ('order_ids.name', '=', 'x')]"/><filter name="c" context="{'group_by': 'revenue:month'}"/><filter name="g" context='{"group_by": ["revenue"]}'/><filter name="d" domain="[('name', '=', 'revenue')]"/><filter name="h" domain="[('parent_id.revenue', '>', 5)]"/><filter name="i" domain="[('parent_id.name', '=', 'x')]"/><filter name="e" domain="["/><filter name="f" domain="'"/></search>)");
+				Search = MakeScreen("search", R"(<search><filter name="a" domain="[('revenue', '>', 5)]"/><filter name="b" domain="[ ('order_ids.name', '=', 'x')]"/><filter name="c" context="{'group_by': 'revenue:month'}"/><filter name="g" context='{"group_by": ["revenue"]}'/><filter name="d" domain="[('name', '=', 'revenue')]"/><filter name="h" domain="[('parent_id.revenue', '>', 5)]"/><filter name="i" domain="[('parent_id.name', '=', 'x')]"/><filter name="j" domain="[('name', 'in', ['revenue', 'x'])]"/><filter name="k" context="{'group_by': ['name', 'revenue']}"/><filter name="l" domain="[['revenue', '&gt;', 5]]"/><filter name="e" domain="["/><filter name="f" domain="'"/></search>)");
 				Env.Commit();
 			});
 			const auto Arch = [&](const Server::FHeaders& Who, const char* Type, st_id View)
@@ -396,11 +396,12 @@ static void WireTests()
 			// value of that name is too: which keys name fields only every app knows
 			CHECK(Has(Hers2, "context=\"{'group_by': '', '': 1, '': 1, 'default_name': ''}\""));
 			CHECK(Has(Arch(Sal, "form", Form), "context=\"{'group_by': 'revenue', 'default_revenue': 1, 'search_default_revenue': 1, 'default_name': 'revenue'}\""));
-			for (const char* Name : {"a", "b", "c", "g", "h"}) // h: through a link, on the model it leads to (S22)
+			for (const char* Name : {"a", "b", "c", "g", "h", "k", "l"}) // h: through a link, on the model it leads to (S22); k: any item grouped by
 			{
 				const std::string Named = std::string("name=\"") + Name + "\"";
 				CHECK(!Has(Hers3, Named.c_str()) && Has(His3, Named.c_str()));
 			}
+			CHECK(Has(Hers3, "name=\"j\"") && Has(Hers3, "'revenue', 'x'")); // a value searched for that is a hidden field's name is only a value (F48)
 			CHECK(Has(Hers3, "name=\"d\"") && Has(Hers3, "name=\"e\"") && Has(Hers3, "name=\"f\"") && Has(Hers3, "name=\"i\""));
 		}
 		{ // An archived view, or an archived change of one, stays off whatever the request's context says (S24).

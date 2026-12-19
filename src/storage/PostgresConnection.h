@@ -4,11 +4,15 @@
 
 #include "storage/PostgresQuery.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
 namespace Strata::Core
 {
+
+	// How many connections to PostgreSQL this program holds open now, any database's: what the monitor hub is told.
+	int64_t PostgresConnectionsOpen();
 
 	class FPostgresConnection
 	{
@@ -66,11 +70,13 @@ namespace Strata::Core
 		// What libpq says went wrong.
 		std::string Message() const;
 
+		static void NoteConnectionClosed();
 		struct FCloseConnection
 		{
 			void operator()(PGconn* Open) const
 			{
 				PQfinish(Open);
+				NoteConnectionClosed();
 			}
 		};
 		std::unique_ptr<PGconn, FCloseConnection> Handle;
