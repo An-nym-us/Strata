@@ -68,7 +68,10 @@ jobs:
         shell: pwsh
         run: |
           $data = Join-Path $env:RUNNER_TEMP pg
-          & "$env:PGBIN\initdb.exe" -D $data -U postgres -A trust -E UTF8 --no-locale | Out-Null
+          # Unicode's own capitals and small letters whatever the computer's language (PostgreSQL 17 and later): with
+          # --no-locale only A to Z have them, and a search for CAFÉ does not find Café
+          & "$env:PGBIN\initdb.exe" -D $data -U postgres -A trust -E UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$env:PGBIN\pg_ctl.exe" -D $data -o "-p 54341 -c max_connections=300" -l (Join-Path $env:RUNNER_TEMP pg.log) -w start
           & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -p 54341 -U postgres strata_acme
       - name: tests in memory

@@ -31,6 +31,26 @@ namespace Strata::Core
 		return PQntuples(Found.get()) > 0;
 	}
 
+	std::optional<std::pair<std::string, std::string>> GivenCertificateIn(const std::string& Settings, const std::string& Schema)
+	{
+		// access: the front door's own, for the encrypted connections it accepts; no request's (ir.certificate is Strata's,
+		// written only after the Settings screen's checks, src/server/ServerCertificate.cpp)
+		FPostgresConnection Connection(Settings);
+		const FSql Table = Connection.QuotedName(Schema) + FSql(".ir_certificate");
+		FParams Named;
+		Named.Push(std::string(Table.Text()));
+		if (PQgetisnull(Connection.RunPrepared("SELECT to_regclass($1)", Named, "looking for certificates").get(), 0, 0))
+		{
+			return std::nullopt;
+		}
+		const FQueryResult Found = Connection.RunPrepared(FSql("SELECT certificate, sealed_key FROM ") + Table + FSql(" ORDER BY id DESC LIMIT 1"), FParams(), "reading the certificate given");
+		if (PQntuples(Found.get()) == 0)
+		{
+			return std::nullopt;
+		}
+		return std::pair(std::string(PQgetvalue(Found.get(), 0, 0)), std::string(PQgetvalue(Found.get(), 0, 1)));
+	}
+
 	bool IsDatabaseName(const std::string& Settings, const std::string& Name)
 	{
 		FPostgresConnection Connection(Settings);

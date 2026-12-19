@@ -580,6 +580,17 @@ static void ServerTests()
 		CHECK(Has(Wrong(Connect("sal", "x").Body), "not an email address") && Connect("sal@own.example", "wrong").Status != 200 && Own(World.AsSal)["mailbox"].is_null());
 		CHECK_EQ(Connect(" sal@own.example ", "sal's mail password").Body["result"], true);
 		CHECK_EQ(Connect("sal@own.example", "sal's mail password").Status, 200); // in place of the one before
+		// Signed in as herself, Sal writes as nobody else, not even of the domain the server sends for, until an
+		// administrator names that address (S30); an address the server does not send for is not hers either way.
+		const auto ConnectAs = [&](const char* Address, const char* Login)
+		{ return World.Call(World.AsSal, "mail.mailbox", {}, "connect_mailbox", {Server, Address, Login, "sal's mail password"}); };
+		CHECK(Has(Wrong(ConnectAs("boss@own.example", "sal@own.example").Body), "only for its own login") && Own(World.AsSal)["mailbox"]["email"] == "sal@own.example");
+		CHECK(Has(Wrong(ConnectAs("sal@else.example", "sal@own.example").Body), "only for its own login"));
+		World.Write("ir.mail_server", Server, {{"from_filter", "own.example, Sales@Own.example"}});
+		CHECK(ConnectAs("sales@own.example", "sal@own.example").Body["result"] == true && Own(World.AsSal)["mailbox"]["email"] == "sales@own.example");
+		CHECK(Has(Wrong(ConnectAs("boss@own.example", "sal@own.example").Body), "only for its own login"));
+		CHECK_EQ(ConnectAs("Sal@Own.Example", "sal@own.example").Body["result"], true); // the login's own address, however written
+		CHECK_EQ(Connect("sal@own.example", "sal's mail password").Body["result"], true);
 		CHECK(Own(World.AsSal)["mailbox"]["email"] == "sal@own.example" && Own(World.AsAdmin)["mailbox"].is_null());
 		CHECK_EQ(On(World.AsSam, "mail.mailbox", "search", {{"domain", FJsonDoc::array()}}).Body["records"].size(), 0u);
 		World.SendToBob("from my own");
@@ -606,11 +617,17 @@ static void ServerTests()
 		World.SendToBob("again");
 		World.Deliver();
 		CHECK_EQ(Own(World.AsSal)["mailbox"]["problem"], "");
+		// The server no longer sends for it: what waits does not go out under its address.
+		World.Write("ir.mail_server", Server, {{"from_filter", "else.example"}});
+		World.SendToBob("not sent for");
+		World.Deliver();
+		CHECK(World.Letters()[4].starts_with("exception 1 The mailbox's server does not send for sal@own.example") && Theirs.Taken().size() == 2);
+		World.Write("ir.mail_server", Server, {{"from_filter", "own.example"}});
 		// Disconnected while a letter waits: it does not go out under another address.
 		World.SendToBob("waiting");
 		CHECK_EQ(World.Call(World.AsSal, "mail.mailbox", {}, "disconnect_mailbox").Body["result"], true);
 		World.Deliver();
-		CHECK(World.Letters()[4].starts_with("exception 1 The mailbox it was to go out through") && World.Office.Taken().size() == 1);
+		CHECK(World.Letters()[5].starts_with("exception 1 The mailbox it was to go out through") && World.Office.Taken().size() == 1);
 	});
 
 	Run("email out: files go along with a message that says nothing more, and only those the writer added", []

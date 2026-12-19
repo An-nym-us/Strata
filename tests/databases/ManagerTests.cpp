@@ -490,17 +490,18 @@ namespace
 			Core::MakeDatabase(World.AsUser(), Half);
 			WriteText(World.Own.Path / "filestore" / Half / "x", "half made");
 			// Others that only begin the same are left, database and files: one leads out of the file store (on Windows to
-			// "stranger" beside it), one is too short, one is written in capitals, as MadeUpName never writes.
+			// "stranger ..." beside it), one is too short, one is written in capitals, as MadeUpName never writes.
 			const std::string Hex = Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
 			std::string Capitals = Hex;
 			std::ranges::transform(Capitals, Capitals.begin(), [](unsigned char Letter)
 			{ return static_cast<char>(std::toupper(Letter)); });
-			const std::set<std::string> Strangers{"making /../../stranger", "making " + Hex.substr(1), "making " + Capitals + (Capitals == Hex ? "0" : "")};
+			const std::string Away = "stranger " + Hex.substr(0, 6); // names are the whole server's: one cut-off run leaves its own
+			const std::set<std::string> Strangers{"making /../../" + Away, "making " + Hex.substr(1), "making " + Capitals + (Capitals == Hex ? "0" : "")};
 			for (const std::string& Stranger : Strangers)
 			{
 				Core::MakeDatabase(World.AsUser(), Stranger);
 			}
-			WriteText(World.Own.Path / "stranger" / "x", "not Strata's");
+			WriteText(World.Own.Path / Away / "x", "not Strata's");
 			// No first administrator without a login and a password: the database would keep admin/admin.
 			for (const FJsonDoc& NoOne : {FJsonDoc{{"login", ""}, {"password", "a good one 4711"}}, FJsonDoc{{"login", " \t"}, {"password", "a good one 4711"}}, FJsonDoc{{"login", "boss"}, {"password", ""}}})
 			{
@@ -541,7 +542,7 @@ namespace
 			CHECK(Has(World.Do("create", Short)["problem"].get<std::string>(), "password"));
 			CHECK(!FileSystem::exists(Passing / Old) && !FileSystem::exists(Passing / OldBackup));
 			CHECK(FileSystem::exists(Passing / Recent) && FileSystem::exists(Passing / NotStrata));
-			CHECK(LeftNow() == Strangers && !FileSystem::exists(World.Own.Path / "filestore" / Half) && FileSystem::exists(World.Own.Path / "stranger" / "x"));
+			CHECK(LeftNow() == Strangers && !FileSystem::exists(World.Own.Path / "filestore" / Half) && FileSystem::exists(World.Own.Path / Away / "x"));
 		});
 		Run("database manager: a user that may start programs or reach files on PostgreSQL's computer brings no backup back either", []
 		{

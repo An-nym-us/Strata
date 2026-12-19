@@ -31,6 +31,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -158,6 +159,8 @@ namespace Strata::Server
 	{
 		std::unique_ptr<Core::FServedCertificate> Certificate; // what connections are encrypted with; none: they are not
 		std::function<std::pair<std::string, std::string>()> LookForCertificate;
+		std::function<std::vector<std::tuple<std::string, std::string, std::string>>()> LookForDatabaseCertificates;
+		std::function<std::string(const std::string&)> DatabaseOf;
 		std::unique_ptr<httplib::Server> Http = std::make_unique<httplib::Server>(); // after the certificate: it goes first
 		std::thread Thread;
 		int Port = 0;
@@ -168,6 +171,7 @@ namespace Strata::Server
 		std::string Secret;                      // of the front door it stands behind; empty: none
 		std::function<bool()> AskForCertificate; // none: certificates are not asked for
 		std::thread Asking;
+		bool bLooksHourly = false; // LookForCertificatesHourly()
 		std::mutex AskingLock;
 		std::condition_variable AskingWakes;
 	};
@@ -218,12 +222,24 @@ namespace Strata::Server
 		Impl->LookForCertificate = std::move(Look);
 	}
 
+	void FServer::RenewDatabaseCertificatesFrom(std::function<std::vector<std::tuple<std::string, std::string, std::string>>()> Look,
+	                                            std::function<std::string(const std::string&)> DatabaseOf)
+	{
+		Impl->LookForDatabaseCertificates = std::move(Look);
+		Impl->DatabaseOf = std::move(DatabaseOf);
+	}
+
 	void FServer::AskForCertificatesWith(std::function<bool()> Ask)
 	{
 		Impl->AskForCertificate = std::move(Ask);
 	}
 
-	// Asks for a certificate until the server stops: soon after the start, then once an hour.
+	void FServer::LookForCertificatesHourly()
+	{
+		Impl->bLooksHourly = true;
+	}
+
+	// Asks for a certificate, or only looks for a newer one, until the server stops: soon after the start, then once an hour.
 	void FServer::KeepAskingForCertificates()
 	{
 		std::unique_lock<std::mutex> Held(Impl->AskingLock);
@@ -234,7 +250,11 @@ namespace Strata::Server
 			Held.unlock();
 			TryJob([this](std::string&)
 			{
-				if (Impl->AskForCertificate() && RenewCertificate()) // untested (always so): both say the same once the database holds the new one
+				if (!Impl->AskForCertificate)
+				{
+					LookForNewerCertificate();
+				}
+				else if (Impl->AskForCertificate() && RenewCertificate()) // untested (always so): both say the same once the database holds the new one
 				{
 					std::printf("the certificate given out is in use; its fingerprint (SHA-256) is\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
 				}
@@ -245,6 +265,18 @@ namespace Strata::Server
 
 	bool FServer::RenewCertificate()
 	{
+		if (Impl->LookForDatabaseCertificates && Impl->Certificate)
+		{
+			std::map<std::string, Core::FCertificate> ByDatabase;
+			for (auto& [Database, Certificate, Key] : Impl->LookForDatabaseCertificates())
+			{
+				ByDatabase[Database] = Core::FCertificate{std::move(Certificate), std::move(Key)};
+			}
+			for (const std::string& Problem : Impl->Certificate->TakeForDatabases(ByDatabase, Impl->DatabaseOf))
+			{
+				std::fprintf(stderr, "warning: a certificate given on the Settings screen is not used: %s\n", Problem.c_str());
+			}
+		}
 		if (!Impl->LookForCertificate)
 		{
 			return false;
@@ -301,7 +333,7 @@ namespace Strata::Server
 		Impl->Thread = std::thread([this]
 		{ Impl->Http->listen_after_bind(); });
 		// untested (always so): a server that asks nobody would call nothing five seconds after it starts, and say so
-		if (Impl->AskForCertificate)
+		if (Impl->AskForCertificate || Impl->bLooksHourly)
 		{
 			Impl->Asking = std::thread([this]
 			{ KeepAskingForCertificates(); });
@@ -342,20 +374,21 @@ namespace Strata::Server
 			const FInside Inside;
 			Host::Vacuum(3600); // wizards' records that nobody needs any more
 		});
-		TryJob([this](std::string&) { // a newer one, or one given on the Settings screen of another server of the database
-			if (RenewCertificate())   // untested (always so; never so): it is taken up either way, this only says so
-			{
-				std::printf("the certificate was renewed; its fingerprint (SHA-256) is now:\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
-			}
-		});
-		TryJob([this](std::string&)
+		TryJob([this](std::string&) // a newer one, or one given on the Settings screen of another server of the database
+		{ LookForNewerCertificate(); });
+	}
+
+	void FServer::LookForNewerCertificate()
+	{
+		if (RenewCertificate()) // untested (always so; never so): it is taken up either way, this only says so
 		{
-			// untested: once an hour, which no test waits for; NoteIfCertificateEnds is tested by itself
-			if (Impl->Certificate)
-			{
-				NoteIfCertificateEnds(Impl->Certificate->Certificate()); // untested: as above
-			}
-		});
+			std::printf("the certificate was renewed; its fingerprint (SHA-256) is now:\n  %s\n", Core::CertificateFingerprint(Impl->Certificate->Certificate()).c_str());
+		}
+		// untested: once an hour, which no test waits for; NoteIfCertificateEnds is tested by itself
+		if (Impl->Certificate)
+		{
+			NoteIfCertificateEnds(Impl->Certificate->Certificate()); // untested: as above
+		}
 	}
 
 	void FServer::StartJobs(int Workers, int EverySeconds)

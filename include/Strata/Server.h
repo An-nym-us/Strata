@@ -44,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -117,11 +118,19 @@ namespace Strata::Server
 		// given on the Settings screen of this server, so that one that ends, or one given on another server, is
 		// replaced while the server runs. `Look` throws when there is nothing usable; the one in use then stays.
 		void RenewCertificateFrom(std::function<std::pair<std::string, std::string>()> Look);
+		// For a front door, before Start(): where to look, with the server's own certificate, for those given on the
+		// Settings screens of the databases behind it (database, certificate, key), and which database a name opens.
+		// A connection that asks for a name is shown its database's certificate when that one is made for the name.
+		void RenewDatabaseCertificatesFrom(std::function<std::vector<std::tuple<std::string, std::string, std::string>>()> Look,
+		                                   std::function<std::string(const std::string&)> DatabaseOf);
 		// Looks now. True: connections from here on get another certificate than before.
 		bool RenewCertificate();
 		// Before Start(): asks for a certificate with `Ask` a few seconds after the start and then once an hour, on a thread
 		// of its own (asking may take minutes), and takes up at once what it says is new. Stops with the server.
 		void AskForCertificatesWith(std::function<bool()> Ask);
+		// Before Start(), for a server that runs no jobs (the front door of many databases): looks for a newer certificate a
+		// few seconds after the start and then once an hour, on a thread of its own, and says when the one in use ends soon.
+		void LookForCertificatesHourly();
 
 		// Starts answering requests on background threads. Without Encrypt() only addresses of this
 		// computer are accepted ("127.0.0.1", "localhost", "::1"): passwords and records never cross a
@@ -151,6 +160,7 @@ namespace Strata::Server
 		std::unique_ptr<FImpl> Impl;
 
 		void KeepAskingForCertificates();
+		void LookForNewerCertificate();
 	};
 
 	// How many seconds a statement a request sends to the database may take before it is stopped and the request refused (as

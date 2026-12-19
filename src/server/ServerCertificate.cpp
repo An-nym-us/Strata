@@ -6,6 +6,7 @@
 #include "server/ServerInput.h"
 #include "server/ServerRequest.h"
 #include "server/SessionHeaders.h"
+#include "storage/PostgresDatabases.h"
 #include "Strata/Host.h"
 
 #include <iostream>
@@ -142,6 +143,16 @@ namespace Strata::Server
 		}
 		return Core::FCertificate{std::string(Row.Get("certificate").AsStr()), Core::OpenSecret(KeyPurpose, Row.Sudo().Get("sealed_key").AsStr())};
 	}
+	std::optional<Core::FCertificate> StoredCertificateIn(const std::string& Connection)
+	{
+		std::optional<std::pair<std::string, std::string>> Found = Core::GivenCertificateIn(Connection);
+		if (!Found)
+		{
+			return std::nullopt;
+		}
+		return Core::FCertificate{std::move(Found->first), Core::OpenSecret(KeyPurpose, Found->second)};
+	}
+
 	void NoteIfCertificateEnds(const std::string& Certificate)
 	{
 		if (Core::IsOwnCertificate(Certificate)) // Strata makes a new one of its own in time

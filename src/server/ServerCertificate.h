@@ -27,6 +27,8 @@ namespace Strata::Server
 	// The certificate kept in the database with its key opened, as `Env` may read it; none when there is none. Throws when
 	// the key was sealed by a server with another key file.
 	std::optional<Core::FCertificate> StoredCertificate(const Strata::FEnv& Env);
+	// The same, read by a front door straight from a database it does not open itself (`Connection`: its settings).
+	std::optional<Core::FCertificate> StoredCertificateIn(const std::string& Connection);
 	// Kept in place of the one before, the key sealed: what every server of the database reads, and takes up within the hour.
 	void KeepCertificate(const Strata::FEnv& Env, const Core::FCertificate& Pair);
 } // namespace Strata::Server

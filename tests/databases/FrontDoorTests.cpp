@@ -433,6 +433,25 @@ namespace
 			CHECK_EQ(World.Ask("acme", "GET", "/api/session", "", AtAcme).Status, 200);
 			CHECK_EQ(FJsonDoc(World.Servers->Names()), FJsonDoc(World.Names));
 		});
+
+		Run("front door: the certificate given on a database's Settings screen is read from outside it, the latest one, and nothing where there is none", []
+		{
+			if (!OnPostgres())
+			{
+				CHECK_ERROR("PostgreSQL", Core::GivenCertificateIn("host=127.0.0.1 port=1 dbname=none"));
+				return;
+			}
+			const std::string Schema = "given_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+			const std::string Where = "postgres[" + Schema + "]:" + GPostgres;
+			RunByHand(Where, "CREATE SCHEMA " + Schema);
+			CHECK(!Core::GivenCertificateIn(GPostgres, Schema)); // not Strata's
+			RunByHand(Where, "CREATE TABLE ir_certificate (id serial PRIMARY KEY, certificate text, sealed_key text)");
+			CHECK(!Core::GivenCertificateIn(GPostgres, Schema)); // none given
+			RunByHand(Where, "INSERT INTO ir_certificate (certificate, sealed_key) VALUES ('older', 'sealed older'), ('newer', 'sealed newer')");
+			const auto Found = Core::GivenCertificateIn(GPostgres, Schema);
+			CHECK(Found && Found->first == "newer" && Found->second == "sealed newer");
+			RunByHand(Where, "DROP SCHEMA " + Schema + " CASCADE");
+		});
 	}
 } // namespace
 

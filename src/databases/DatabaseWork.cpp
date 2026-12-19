@@ -226,12 +226,20 @@ namespace Strata::Databases
 		}
 	}
 
-	// review: pg_dump and pg_restore get the password in their environment, never among their words, which others can read.
+	// review: pg_dump and pg_restore get the password in a file of the server's alone, gone when they end, never among their
+	// words, which others can read, nor in their environment, where Windows changes its letters (339).
 	void FDatabaseWork::RunPostgres(const std::string& Program, const std::string& Database, const std::vector<std::string>& Words) const
 	{
 		const Server::FServerSettings& Options = Setup.Options;
 		Core::FEnvironment Environment = {{"PGDATABASE", Database}};
-		for (const auto& [Name, Value] : {std::pair<std::string, std::string>{"PGHOST", Options.DatabaseHost}, {"PGPORT", Options.DatabasePort ? std::to_string(Options.DatabasePort) : ""}, {"PGUSER", Options.DatabaseUser}, {"PGPASSWORD", Options.DatabasePassword}, {"PGSSLMODE", Options.DatabaseEncryption}})
+		const FPassing Secret(Options);
+		if (!Options.DatabasePassword.empty())
+		{ // untested: the test PostgreSQL lets its login in without a password; the line is tested by itself
+			Core::WritePrivateFile(Secret.Folder / "pgpass", PasswordFileLine(Options.DatabasePassword));
+			Environment["PGPASSFILE"] = Core::Utf8Of(Secret.Folder / "pgpass");
+			Environment["PGPASSWORD"] = ""; // one this program was given would come first; libpq reads the file when it is empty
+		}
+		for (const auto& [Name, Value] : {std::pair<std::string, std::string>{"PGHOST", Options.DatabaseHost}, {"PGPORT", Options.DatabasePort ? std::to_string(Options.DatabasePort) : ""}, {"PGUSER", Options.DatabaseUser}, {"PGSSLMODE", Options.DatabaseEncryption}})
 		{
 			if (!Value.empty())
 			{

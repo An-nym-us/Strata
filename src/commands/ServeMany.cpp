@@ -4,6 +4,7 @@
 #include "basics/ChildProcess.h"
 #include "databases/DatabaseNames.h"
 #include "databases/FrontDoor.h"
+#include "server/ServerCertificate.h"
 #include "storage/PostgresDatabases.h"
 #include "Strata/Sdk.h"
 
@@ -100,6 +101,27 @@ namespace Strata::Commands
 			std::cout << "  press Ctrl+C to stop" << std::endl;
 		}
 
+		// The certificates given on the Settings screens of the databases behind the front door (F25), each with its database.
+		std::vector<std::tuple<std::string, std::string, std::string>> GivenOnSettingsScreens(const Server::FServerSettings& Options, const std::vector<std::string>& Names)
+		{
+			std::vector<std::tuple<std::string, std::string, std::string>> Out;
+			for (const std::string& Name : Names)
+			{
+				try
+				{
+					if (std::optional<Core::FCertificate> Found = Server::StoredCertificateIn(Server::ConnectionOf(Options, Name)))
+					{
+						Out.emplace_back(Name, std::move(Found->Certificate), std::move(Found->Key));
+					}
+				}
+				catch (const FError& Problem) // untested: a database being removed at this moment, or a key sealed elsewhere
+				{
+					std::cerr << "warning: the certificate given on the Settings screen of " << Name << " is not used: " << Problem.what() << "\n";
+				}
+			}
+			return Out;
+		}
+
 	} // namespace
 
 	int ServeMany(const FArguments& Args, Server::FServerSettings& Options)
@@ -137,6 +159,11 @@ namespace Strata::Commands
 			std::cerr << Problem.what() << "\n";
 			return 1;
 		}
+		Server.LookForCertificatesHourly(); // it runs no jobs, which would (F106)
+		Server.RenewDatabaseCertificatesFrom([Servers, Options]
+		{ return GivenOnSettingsScreens(Options, Servers->Names()); },
+		                                     [Filter = Options.DatabaseFilter](const std::string& Name)
+		{ return Databases::NameByAddress(Filter, Name); });
 		if ((!Options.Client.empty() && !Server.ServeClient(Options.Client, ErrorText)) || (Options.bEncrypt && !EncryptServer(Server, Options, ErrorText)) || !Server.Start(Options.Address, Options.Port, ErrorText))
 		{
 			std::cerr << ErrorText << "\n";

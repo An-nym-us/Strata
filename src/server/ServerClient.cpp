@@ -16,6 +16,10 @@ namespace Strata::Server
 		{
 			Client.load_ca_cert_store(Trusted.data(), Trusted.size());
 		}
+		if (Address.ends_with(".localhost")) // this computer by any such name (RFC 6761), which not every system looks up
+		{
+			Client.set_direct_hostname_addr_map({{Address, "127.0.0.1"}});
+		}
 		Client.set_connection_timeout(5, 0); // untested: only a server that does not answer at all waits this long, and the usual is longer
 		Client.set_read_timeout(60, 0);      // untested: as above
 		httplib::Headers Sent;

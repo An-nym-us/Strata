@@ -93,7 +93,12 @@ namespace
 				throw Wire::FWireError(Wire::ETrouble::ForGood, LOCTEXT("MailboxGone", "The mailbox it was to go out through is not connected any more.").ToString());
 			}
 			if (!Mailbox.IsEmpty())
-			{
+			{ // what the server's list says now, and the mailbox's own address only
+				const std::string_view From = Mail.Get("email_from").AsStr();
+				if (From != Mailbox.Get("email").AsStr() || !Strata::Cast<FIrMailServer>(Mailbox.Related("server_id")).SendsFor(From))
+				{
+					throw Wire::FWireError(Wire::ETrouble::ForGood, FLocText::Format(LOCTEXT("MailboxNotFor", "The mailbox's server does not send for {0} any more."), From));
+				}
 				return Through("mailbox " + std::to_string(Mailbox.Id()), [&]
 				{ return Mail::FRoute(Mailbox.Related("server_id"), {Mailbox.Get("login").AsStr(), Mailbox.Get("sealed").AsStr(), Mailbox.Related("permission_id")}); });
 			}

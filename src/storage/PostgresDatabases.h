@@ -1,6 +1,8 @@
 // The databases of a PostgreSQL server, seen from outside of them: which there are, which are Strata's, and making, copying and
 // removing one.
 #pragma once
+#include <utility>
+#include <optional>
 
 #include <cstdint>
 #include <memory>
@@ -21,6 +23,9 @@ namespace Strata::Core
 	std::vector<FKeptDatabase> ListDatabases(const std::string& Settings);
 	// Whether Strata keeps its records in the database `Settings` connects to.
 	bool IsStrataDatabase(const std::string& Settings);
+	// The certificate and its sealed key given on the Settings screen of the database `Settings` connects to, as stored
+	// (ir.certificate) in `Schema`; nothing when none was given or Strata keeps no records there.
+	std::optional<std::pair<std::string, std::string>> GivenCertificateIn(const std::string& Settings, const std::string& Schema = "public");
 	// Whether there is a database of this name, whoever it belongs to and whatever its capitals.
 	bool IsDatabaseName(const std::string& Settings, const std::string& Name);
 	// Whether the user of `Settings` can reach beyond its databases, to the computer PostgreSQL runs on: a superuser, one
