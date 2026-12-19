@@ -1,8 +1,12 @@
 // The database manager: who gets to it, and databases made, copied, backed up, brought back and removed.
 #include "databases/ManagerWorld.h"
 #include "basics/Crypto.h"
+#include "server/BucketStore.h"
 #include "server/HttpEdge.h"
 #include "storage/PostgresConnection.h"
+#include "worlds/PretendBucket.h"
+
+#include <format>
 
 using namespace Strata;
 
@@ -19,7 +23,6 @@ FManagedWorld::FManagedWorld(bool bSuperuser)
 	Setup.PatienceSeconds = 600; // however busy the computer is
 	Setup.Words = [this](const std::string& Name)
 	{ return WordsFor("serve", Name, Own.Path, User); };
-	Databases::FWorkSetup Work;
 	for (const auto& [Name, Value] : PostgresParts())
 	{
 		if (Name == "host")
@@ -474,6 +477,105 @@ namespace
 			World.Manager->MoveClockForTests(std::chrono::hours(6));
 			CHECK_EQ(World.Send("localhost", "GET", Made["backup"]["link"], "", {}).Status, 404);
 			CHECK_EQ(Passing(), 0);
+		});
+		Run("database manager: a database removed takes its files in a bucket along, unless another still reads them, which is said", []
+		{
+			if (!OnPostgres())
+			{
+				Skip("databases are PostgreSQL's");
+				return;
+			}
+			FManagedWorld World;
+			Pretend::FBucketHouse House;
+			Databases::FWorkSetup Setup = World.Work;
+			Setup.Options.Bucket = House.Place();
+			// Servers that know the databases made here and serve none: they hold Strata's settings only.
+			FStrings Made;
+			Databases::FServersSetup Serving{StrataProgram(), [](const std::string&)
+			{ return FStrings{"serves nothing"}; }};
+			Databases::FDatabaseServers Servers(Serving, [&]
+			{ return Made; });
+			const Databases::FDatabaseWork Work(Setup, Servers, [](uint64_t, uint64_t) {});
+			const std::string Key(64, 'a');
+			// A database as Strata leaves it: where it says its files are, its name in the bucket marked by it or not, and a file there.
+			const auto Make = [&](const std::string& Name, const std::string& Own, const std::string& Before, const std::string& Home, bool bMarked)
+			{
+				Core::MakeDatabase(World.AsUser(), Name);
+				Made.push_back(Name);
+				Core::FPostgresConnection Connection(Server::ConnectionOf(Setup.Options, Name));
+				Connection.RunStatement("CREATE TABLE public.ir_config_parameter (key text, value text)", "making the settings");
+				Core::FParams Said;
+				for (const std::string& One : {Own, Before, Home})
+				{
+					Said.Push(One);
+				}
+				(void)Connection.RunPrepared("INSERT INTO public.ir_config_parameter VALUES ('database.uuid', $1), ('database.files_before', $2), ('database.files_home', $3)", Said, "saying where the files are");
+				if (bMarked)
+				{
+					House.Set(Own + "/database", {Core::ReadFilesPlace(Server::ConnectionOf(Setup.Options, Name))->Fingerprint, 100});
+				}
+				House.Set(Own + "/" + Key + "/000000000000", {"bytes of " + Name, 100});
+			};
+			const auto Id = [](int Number)
+			{ return std::format("{:036}", Number); };
+			const auto Remove = [&](const std::string& Name)
+			{
+				std::string Said;
+				try
+				{
+					Servers.Refresh();
+					Work.Remove(Name);
+				}
+				catch (const std::exception& Problem)
+				{
+					Said = Problem.what();
+				}
+				std::erase(Made, Name);
+				return Said;
+			};
+			const auto Left = [&](int Number)
+			{ return std::ranges::count_if(House.All(), [&](const auto& One)
+			  { return One.first.starts_with(Id(Number) + "/"); }); };
+			const std::string Lone = World.Before + "lone", Source = World.Before + "source", Unopened = World.Before + "unopened";
+			const std::string Waiting = World.Before + "waiting", Done = World.Before + "done", Copying = World.Before + "copying", Copied = World.Before + "copied";
+			Make(Lone, Id(1), "", "bucket the-bucket", true);
+			const std::string Odd = World.Before + "odd";
+			Make(Odd, "x", "", "", true); // what no database's id is: never asked of the bucket
+			House.Set(Id(1) + "-more/" + Key, {"somebody else's", 100});
+			Make(Source, Id(2), "", "bucket the-bucket", true);
+			Make(Unopened, Id(2), "", "bucket the-bucket", false); // a copy not yet opened: the name it says is the other's
+			Make(Waiting, Id(3), "", "bucket the-bucket", true);
+			Make(Copying, Id(4), Id(9) + "," + Id(3), "bucket the-bucket", true); // it came from Waiting, and was told the files were home
+			Make(Done, Id(5), "", "bucket the-bucket", true);
+			Make(Copied, Id(6), Id(5), "bucket the-bucket " + Id(6), true);
+
+			CHECK_EQ(Remove(Odd), "");
+			CHECK(House.All().contains("x/database"));
+			// Nothing else is there: all of it goes, and nothing of others.
+			const size_t Before = House.All().size();
+			CHECK_EQ(Remove(Lone), "");
+			CHECK(Left(1) == 0 && House.All().size() == Before - 2);
+			// A copy that was not opened yet would lose its files: they are kept, and that is said.
+			const std::string KeptForUnopened = Remove(Source);
+			CHECK(Has(KeptForUnopened, Id(2) + "/") && Has(KeptForUnopened, Unopened) && Left(2) == 2);
+			CHECK_EQ(Remove(Unopened), ""); // the name was never its own: nothing of it is there
+			CHECK_EQ(Left(2), 2);
+			// A copy that has not brought all its files over yet: the same.
+			const std::string KeptForCopying = Remove(Waiting);
+			CHECK(Has(KeptForCopying, Id(3) + "/") && Has(KeptForCopying, Copying) && Left(3) == 2);
+			// One that has: then they go.
+			CHECK_EQ(Remove(Done), "");
+			CHECK(Left(5) == 0 && Left(6) == 2 && Left(4) == 2);
+			CHECK(World.AllOfUser() == (FStrings{Copied, Copying}));
+			// What a server cut off left goes with its files.
+			const std::string Half = "making " + Core::Crypto::Hex(Core::Crypto::RandomBytes(8));
+			Make(Half, Id(7), "", "", true);
+			CHECK_ERROR("no database called", Work.Copy(World.Before + "none", World.Before + "new", true));
+			CHECK(Left(7) == 0 && World.AllOfUser() == (FStrings{Copied, Copying}));
+			House.Refuses = 403;
+			const std::string Away = Remove(Copied);
+			CHECK(Has(Away, "the database is gone") && Has(Away, Id(6) + "/") && Left(6) == 2);
+			CHECK_EQ(House.Unsigned(), 0);
 		});
 		Run("database manager: a superuser of PostgreSQL brings no backup back, and what was left half made is cleared away", []
 		{

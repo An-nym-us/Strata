@@ -70,6 +70,7 @@ struct FManagedWorld
 	std::string User = Before + "owner";
 	FOwnFolder Own{"managed"};
 	bool bNoneWanted = false;
+	Strata::Databases::FWorkSetup Work; // how the manager works
 	std::shared_ptr<Strata::Databases::FDatabaseServers> Servers;
 	std::shared_ptr<Strata::Databases::FDatabaseManager> Manager;
 	Strata::Server::FServer Door;

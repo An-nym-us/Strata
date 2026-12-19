@@ -6,6 +6,7 @@
 
 #include "storage/PostgresColumnTypes.h"
 #include "storage/PostgresConnection.h"
+#include "storage/PostgresDatabases.h"
 #include "storage/PostgresHeldRows.h"
 #include "storage/PostgresRecordIds.h"
 #include "storage/PostgresRules.h"
@@ -502,7 +503,7 @@ namespace Strata::Core
 
 			std::string Fingerprint() override
 			{
-				FQueryResult Result = Statements.RunPrepared("SELECT (SELECT system_identifier FROM pg_control_system())::text || ' ' || (SELECT oid FROM pg_database WHERE datname = current_database())::text || ' ' || current_schema()", FParams{}, "reading what tells the database apart");
+				FQueryResult Result = Statements.RunPrepared(FSql("SELECT ") + FSql(DatabaseFingerprintSql) + FSql("current_schema()"), FParams{}, "reading what tells the database apart");
 				return PQntuples(Result.get()) == 1 ? PQgetvalue(Result.get(), 0, 0) : std::string();
 			}
 

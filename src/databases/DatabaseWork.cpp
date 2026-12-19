@@ -6,6 +6,8 @@
 #include "basics/Secrets.h"
 #include "basics/Text.h"
 #include "databases/DatabaseNames.h"
+#include "records/Files.h"
+#include "server/BucketStore.h"
 #include "server/ServerReply.h"
 #include "storage/PostgresDatabases.h"
 #include "Strata/Sdk.h"
@@ -14,6 +16,7 @@
 #include <cctype>
 #include <exception>
 #include <iostream>
+#include <optional>
 
 namespace Strata::Databases
 {
@@ -95,6 +98,74 @@ namespace Strata::Databases
 				}
 			}
 		}
+
+		// A database's files in the bucket, as read before it goes: the name they are under, what its mark there says when the
+		// name is the database's own, and another database that still reads them (empty: none does).
+		struct FBucketName
+		{
+			std::string Own, Mark, ReadBy;
+		};
+
+		// Whether a database still reads files under the name `Own`: it is its own still (a copy that was not opened yet), or a
+		// name of before whose files it has not all brought over.
+		bool StillReads(const Core::FFilesPlace& Other, const std::string& Own, const std::string& Bucket)
+		{
+			const std::vector<std::string> Before = Core::Split(Other.Before, ',');
+			return Other.Own == Own || (std::ranges::find(Before, Own) != Before.end() && Other.Home != Server::BucketHomeName(Bucket, Other.Own));
+		}
+
+		// What of a database is in the bucket; nothing without a bucket, or when it never had a name there.
+		// speed: a connection to each database of the server, whenever one is removed
+		std::optional<FBucketName> BucketNameOf(const Server::FServerSettings& Options, const std::string& Name)
+		{
+			const std::optional<Core::FFilesPlace> Place = Options.Bucket.Address.empty() ? std::nullopt : Core::ReadFilesPlace(ConnectionOf(Options, Name));
+			if (!Place || !Core::IsDatabaseId(Place->Own))
+			{
+				return std::nullopt;
+			}
+			FBucketName Out{Place->Own, Place->Fingerprint, ""};
+			for (const Core::FKeptDatabase& Other : Core::ListDatabases(ConnectionOf(Options, "postgres")))
+			{
+				const std::optional<Core::FFilesPlace> Theirs = Other.Name == Name ? std::nullopt : Core::ReadFilesPlace(ConnectionOf(Options, Other.Name));
+				if (Theirs && StillReads(*Theirs, Out.Own, Options.Bucket.Bucket))
+				{
+					Out.ReadBy = Other.Name;
+					// untested: without it, only more databases are read
+					break;
+				}
+			}
+			return Out;
+		}
+
+		// Deletes a removed database's files in the bucket, after it went; says what is left of them.
+		// review: only under a name it marked itself, and none that another database of this server still reads; a copy on
+		// another PostgreSQL server that shares the bucket, or a backup without files brought back later, is not seen
+		std::string RemoveBucketName(const Server::FServerSettings& Options, const std::optional<FBucketName>& Name)
+		{
+			if (!Name)
+			{
+				return "";
+			}
+			const std::string Where = Name->Own + "/ in the bucket " + Options.Bucket.Bucket;
+			try
+			{
+				const Server::FBucket Bucket(Options.Bucket);
+				if (!Server::IsNameMarkedBy(Bucket, Name->Own, Name->Mark))
+				{
+					return ""; // another database's: none of this one's files are there
+				}
+				if (!Name->ReadBy.empty())
+				{
+					return "its files are kept under " + Where + ", as the database " + Name->ReadBy + " still reads them: they can be deleted there by hand once its daily clean-up has brought them over";
+				}
+				Server::DeleteDatabaseName(Bucket, Name->Own);
+				return "";
+			}
+			catch (const std::exception& Problem)
+			{
+				return "not all of its files: what is under " + Where + " can be deleted by hand (" + Problem.what() + ")";
+			}
+		}
 	} // namespace
 
 	FileSystem::path FilesOf(const Server::FServerSettings& Options, const std::string& Database)
@@ -152,8 +223,7 @@ namespace Strata::Databases
 			}
 			try
 			{
-				Core::RemoveDatabase(Work.Server(), Name);
-				FileSystem::remove_all(FilesOf(Work.Setup.Options, Name));
+				Work.RemoveUnready(Name);
 			}
 			catch (const std::exception& Problem)
 			{                                                                                                 // untested: the next piece of work clears it away
@@ -210,9 +280,19 @@ namespace Strata::Databases
 		{
 			if (IsMadeUpName(One.Name)) // a name that only looks like one is somebody else's: left as it is
 			{
-				Core::RemoveDatabase(Server(), One.Name);
-				FileSystem::remove_all(FilesOf(Setup.Options, One.Name));
+				RemoveUnready(One.Name);
 			}
+		}
+	}
+
+	void FDatabaseWork::RemoveUnready(const std::string& Name) const
+	{
+		const std::optional<FBucketName> InBucket = BucketNameOf(Setup.Options, Name);
+		Core::RemoveDatabase(Server(), Name);
+		FileSystem::remove_all(FilesOf(Setup.Options, Name));
+		if (const std::string Kept = RemoveBucketName(Setup.Options, InBucket); !Kept.empty()) // untested: the log is for people to read
+		{
+			std::cerr << "strata: a database that was not ready is gone, but " << Kept << "\n";
 		}
 	}
 
@@ -338,17 +418,24 @@ namespace Strata::Databases
 	void FDatabaseWork::Remove(const std::string& Name) const
 	{
 		const Core::FDatabasesLock Lock(Server());
+		std::optional<FBucketName> InBucket;
 		{
 			FDatabaseServers::FPause Pause(Servers, Name, "this database is being removed");
+			InBucket = BucketNameOf(Setup.Options, Name); // what is in the database, read before it goes
 			Core::RemoveDatabase(Server(), Name);
 			Pause.StayPaused();
 			Servers.Refresh();
 		}
 		std::error_code Problem;
 		FileSystem::remove_all(FilesOf(Setup.Options, Name), Problem);
+		const std::string Kept = RemoveBucketName(Setup.Options, InBucket);
 		if (Problem)
 		{
 			throw FError("the database is gone, but not all of its files: " + Core::Utf8Of(FilesOf(Setup.Options, Name)) + " can be deleted by hand"); // untested: a file another program holds open
+		}
+		if (!Kept.empty())
+		{
+			throw FError("the database is gone, but " + Kept);
 		}
 	}
 

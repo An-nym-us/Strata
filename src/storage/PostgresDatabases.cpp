@@ -31,15 +31,24 @@ namespace Strata::Core
 		return PQntuples(Found.get()) > 0;
 	}
 
+	namespace
+	{
+		// Whether a table of Strata's is there, written as QuotedName writes it, with its schema.
+		bool HasTable(FPostgresConnection& Connection, const FSql& Table)
+		{
+			FParams Named;
+			Named.Push(std::string(Table.Text()));
+			return !PQgetisnull(Connection.RunPrepared("SELECT to_regclass($1)", Named, "looking for a table").get(), 0, 0);
+		}
+	} // namespace
+
 	std::optional<std::pair<std::string, std::string>> GivenCertificateIn(const std::string& Settings, const std::string& Schema)
 	{
 		// access: the front door's own, for the encrypted connections it accepts; no request's (ir.certificate is Strata's,
 		// written only after the Settings screen's checks, src/server/ServerCertificate.cpp)
 		FPostgresConnection Connection(Settings);
 		const FSql Table = Connection.QuotedName(Schema) + FSql(".ir_certificate");
-		FParams Named;
-		Named.Push(std::string(Table.Text()));
-		if (PQgetisnull(Connection.RunPrepared("SELECT to_regclass($1)", Named, "looking for certificates").get(), 0, 0))
+		if (!HasTable(Connection, Table))
 		{
 			return std::nullopt;
 		}
@@ -49,6 +58,27 @@ namespace Strata::Core
 			return std::nullopt;
 		}
 		return std::pair(std::string(PQgetvalue(Found.get(), 0, 0)), std::string(PQgetvalue(Found.get(), 0, 1)));
+	}
+
+	std::optional<FFilesPlace> ReadFilesPlace(const std::string& Settings, const std::string& Schema)
+	{
+		// access: the database manager's own, under its lock, when it removes a database: which names in the bucket it may
+		// delete; never a request's, and only these settings of the system's are read
+		FPostgresConnection Connection(Settings);
+		const FSql Table = Connection.QuotedName(Schema) + FSql(".ir_config_parameter");
+		if (!HasTable(Connection, Table))
+		{
+			return std::nullopt;
+		}
+		FParams Named;
+		Named.Push(Schema);
+		const FSql Setting = FSql("(SELECT value FROM ") + Table;
+		const FQueryResult Found = Connection.RunPrepared(FSql("SELECT ") + FSql(DatabaseFingerprintSql) + FSql("$1, ") + Setting + FSql(" WHERE key = 'database.uuid'), ") + Setting +
+		                                                      FSql(" WHERE key = 'database.files_before'), ") + Setting + FSql(" WHERE key = 'database.files_home')"),
+		                                                  Named, "reading where the files are");
+		const auto Text = [&](int Column)
+		{ return std::string(PQgetvalue(Found.get(), 0, Column)); };
+		return FFilesPlace{Text(1), Text(2), Text(3), Text(0)};
 	}
 
 	bool IsDatabaseName(const std::string& Settings, const std::string& Name)

@@ -26,6 +26,19 @@ namespace Strata::Core
 	// The certificate and its sealed key given on the Settings screen of the database `Settings` connects to, as stored
 	// (ir.certificate) in `Schema`; nothing when none was given or Strata keeps no records there.
 	std::optional<std::pair<std::string, std::string>> GivenCertificateIn(const std::string& Settings, const std::string& Schema = "public");
+	// What a database says of where its files are (ir.config_parameter): the name they are under (database.uuid), those it
+	// read them under before (database.files_before), where they all are once brought over (database.files_home), and what
+	// tells the database apart from every other (Store's Fingerprint). Empty texts for what it does not say.
+	struct FFilesPlace
+	{
+		std::string Own, Before, Home, Fingerprint;
+	};
+	// Of the database `Settings` connects to, as stored in `Schema`; nothing when Strata keeps no records there.
+	std::optional<FFilesPlace> ReadFilesPlace(const std::string& Settings, const std::string& Schema = "public");
+	// What tells a database apart, but for its schema's name, which follows: PostgreSQL's numbers for the server and the
+	// database, then a space.
+	inline constexpr const char* DatabaseFingerprintSql = "(SELECT system_identifier FROM pg_catalog.pg_control_system())::text || ' ' || "
+														  "(SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())::text || ' ' || ";
 	// Whether there is a database of this name, whoever it belongs to and whatever its capitals.
 	bool IsDatabaseName(const std::string& Settings, const std::string& Name);
 	// Whether the user of `Settings` can reach beyond its databases, to the computer PostgreSQL runs on: a superuser, one
