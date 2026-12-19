@@ -221,6 +221,10 @@ right   studio.preview: base.group_system allow read
 right   studio.published_revision: base.group_public allow read
 right   studio.published_revision: base.group_system allow read
 right   studio.setting: base.group_system allow read
+right   uom.category: stock.group_stock_manager allow read write create unlink
+right   uom.category: stock.group_stock_user allow read
+right   uom.uom: stock.group_stock_manager allow read write create unlink
+right   uom.uom: stock.group_stock_user allow read
 right   website.asset: base.group_public allow read
 right   website.asset: base.group_system allow read
 right   website.page: base.group_public allow read
@@ -244,6 +248,9 @@ role    project.group_project_user includes [base.group_user] held by []
 role    sale.group_sale_manager includes [sale.group_sale_salesman_all_leads] held by [base.user_admin]
 role    sale.group_sale_salesman includes [base.group_user] held by []
 role    sale.group_sale_salesman_all_leads includes [sale.group_sale_salesman] held by []
+role    stock.group_stock_manager includes [stock.group_stock_user] held by [base.user_admin]
+role    stock.group_stock_user includes [base.group_user] held by []
+role    stock.group_uom includes [] held by []
 rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_comp_rule for [] read write create unlink where [('team_id.company_id', 'in', company_ids)]
 rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_manager_rule for [helpdesk.group_helpdesk_manager] read write create unlink where []
 rule    helpdesk.sla.status: helpdesk.helpdesk_sla_status_visibility_rule for [helpdesk.group_helpdesk_user] read write create unlink where ['|', '|', ('team_id.privacy_visibility', '=', 'internal'), ('team_id.member_ids', '=', user.id), ('user_id', '=', user.id)]
@@ -331,6 +338,12 @@ shown   a part of resource.resource_calendar_form to [base.group_multi_company]
 shown   a part of resource.resource_calendar_list to [base.group_multi_company]
 shown   a part of sale.view_order_form to [base.group_multi_company]
 shown   a part of sale.view_partner_list_sale to [sale.group_sale_salesman]
+shown   a part of stock.view_uom_category_form to [stock.group_uom]
+shown   a part of stock.view_uom_category_list to [stock.group_uom]
+shown   a part of stock.view_uom_category_search to [stock.group_uom]
+shown   a part of stock.view_uom_uom_form to [stock.group_uom]
+shown   a part of stock.view_uom_uom_list to [stock.group_uom]
+shown   a part of stock.view_uom_uom_search to [stock.group_uom]
 shown   base.menu_action_country to [base.group_system]
 shown   base.menu_action_jobs to [base.group_system]
 shown   base.menu_action_notices to [base.group_system]
@@ -347,3 +360,7 @@ shown   project.menu_main_pm to [project.group_project_user]
 shown   project.menu_project_config to [project.group_project_manager]
 shown   resource.menu_resource_calendar to [base.group_system]
 shown   sale.menu_sale_root to [sale.group_sale_salesman]
+shown   stock.menu_stock_configuration to [stock.group_stock_user]
+shown   stock.menu_stock_root to [stock.group_stock_user]
+shown   stock.menu_uom_category to [stock.group_uom]
+shown   stock.menu_uom_uom to [stock.group_uom]

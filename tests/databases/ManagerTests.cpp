@@ -577,6 +577,34 @@ namespace
 			CHECK(Has(Away, "the database is gone") && Has(Away, Id(6) + "/") && Left(6) == 2);
 			CHECK_EQ(House.Unsigned(), 0);
 		});
+		Run("database manager: a database it makes tells \u00c9 from \u00e9 whatever language PostgreSQL was set up with, and a copy keeps its source's (384)", []
+		{
+			if (!OnPostgres())
+			{
+				CHECK_ERROR("PostgreSQL", Core::KnowsUnicodeCapitals("host=127.0.0.1 port=1"));
+				return;
+			}
+			FManagedWorld World;
+			const std::string Made = World.Before + "letters", Copy = World.Before + "lettercopy";
+			Core::MakeDatabase(World.AsUser(), Made);
+			Core::MakeDatabase(World.AsUser(), Copy, Made);
+			CHECK(Core::KnowsUnicodeCapitals(World.AsUser() + " dbname=" + Made));
+			Core::FPostgresConnection Connection(GPostgres);
+			Core::FParams Named;
+			Named.Push(Made);
+			Named.Push(Copy);
+			const Core::FQueryResult Found = Connection.RunPrepared("SELECT current_setting('server_version_num')::int >= 170000, (SELECT string_agg(datlocprovider::text, '' ORDER BY datname) "
+			                                                        "FROM pg_catalog.pg_database WHERE datname IN ($1, $2))",
+			                                                        Named, "reading how the databases tell capitals");
+			const std::string Providers = PQgetvalue(Found.get(), 0, 1);
+			CHECK_EQ(Providers, std::string(PQgetvalue(Found.get(), 0, 0)) == "t" ? std::string("bb") : Providers); // the copy first, by name
+			// One made without a language knows A to Z only, and is said to; a copy of it keeps that, as its server asks.
+			const std::string Plain = World.Before + "plain", PlainCopy = World.Before + "plaincopy";
+			Core::FPostgresConnection AsOwner(World.AsUser());
+			AsOwner.RunStatement("CREATE DATABASE " + AsOwner.QuotedName(Plain) + " ENCODING 'UTF8' LOCALE_PROVIDER libc LOCALE 'C' TEMPLATE template0", "making a database without a language");
+			Core::MakeDatabase(World.AsUser(), PlainCopy, Plain);
+			CHECK(!Core::KnowsUnicodeCapitals(World.AsUser() + " dbname=" + Plain) && !Core::KnowsUnicodeCapitals(World.AsUser() + " dbname=" + PlainCopy));
+		});
 		Run("database manager: a superuser of PostgreSQL brings no backup back, and what was left half made is cleared away", []
 		{
 			if (!OnPostgres())

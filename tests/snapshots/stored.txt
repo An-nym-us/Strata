@@ -1216,6 +1216,23 @@ studio.setting.singleton char, required
 studio.setting.updated_at datetime
 studio.setting.write_date datetime
 studio.setting.write_uid link to res.users, is cleared
+uom.category.create_date datetime
+uom.category.create_uid link to res.users, is cleared
+uom.category.kind selection, required: count, mass, length, volume, area, time, other
+uom.category.name char, required
+uom.category.write_date datetime
+uom.category.write_uid link to res.users, is cleared
+uom.uom keeps the rule uom_uom_factor_positive
+uom.uom keeps the rule uom_uom_rounding_not_negative
+uom.uom.active boolean
+uom.uom.category_id link to uom.category, keeps it from being deleted, required, indexed
+uom.uom.create_date datetime
+uom.uom.create_uid link to res.users, is cleared
+uom.uom.factor float, required
+uom.uom.name char, required
+uom.uom.rounding float
+uom.uom.write_date datetime
+uom.uom.write_uid link to res.users, is cleared
 website keeps the rule website_website_key_once
 website.asset keeps the rule website_asset_website_asset_once
 website.asset.alt char

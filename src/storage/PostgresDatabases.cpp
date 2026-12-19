@@ -110,7 +110,22 @@ namespace Strata::Core
 			Params.Push(Source);
 			(void)Connection.RunPrepared("SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND usename = current_user", Params, "ending the connections to a database");
 		}
-		Connection.RunStatement("CREATE DATABASE " + Connection.QuotedName(Name) + " ENCODING 'UTF8' TEMPLATE " + Connection.QuotedName(Source.empty() ? "template0" : Source), "making a database");
+		FSql Statement = "CREATE DATABASE " + Connection.QuotedName(Name) + " ENCODING 'UTF8' TEMPLATE " + Connection.QuotedName(Source.empty() ? "template0" : Source);
+		// untested (always so): the version, as the tests run on PostgreSQL 17 or later
+		if (Source.empty() && WholeNumber(PQgetvalue(Connection.RunPrepared("SHOW server_version_num", FParams(), "asking the server's version").get(), 0, 0)).value_or(0) >= 170000)
+		{
+			// Unicode's own capitals and small letters, whatever language the server was set up with: with none (C) only A to Z
+			// have them, and a search that ignores capitals misses Café for CAFÉ (problem 384). Sorting stays by code, as Odoo's.
+			// A copy keeps what its source has.
+			Statement += FSql(" LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'");
+		}
+		Connection.RunStatement(Statement, "making a database");
+	}
+
+	bool KnowsUnicodeCapitals(const std::string& Settings)
+	{
+		FPostgresConnection Connection(Settings);
+		return std::string_view(PQgetvalue(Connection.RunPrepared("SELECT lower(U&'\\00C9') = U&'\\00E9'", FParams(), "asking how capitals are told").get(), 0, 0)) == "t";
 	}
 
 	void RemoveDatabase(const std::string& Settings, const std::string& Name)

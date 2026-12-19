@@ -9,6 +9,7 @@
 #include "records/Environment.h"
 #include "records/Files.h"
 #include "server/AcmeRenewal.h"
+#include "storage/PostgresDatabases.h"
 #include "server/MonitorReport.h"
 #include "server/RedisBridge.h"
 #include "server/CrashSending.h"
@@ -41,6 +42,24 @@ namespace Strata::Commands
 			if (Server::FServer* const Server = GServer)
 			{
 				Server->RequestStop();
+			}
+		}
+
+		// A database whose server was set up without a language knows capitals of A to Z only: searches that ignore them miss
+		// the rest, without a word (problem 384). Said, never refused.
+		void SayIfCapitalsAreAtoZOnly(const std::string& Storage)
+		{
+			try
+			{
+				if (!Core::KnowsUnicodeCapitals(Storage))
+				{
+					std::cerr << "warning: this database knows capitals of A to Z only, so searches that ignore capitals miss letters such as "
+								 "\u00c9 and \u00dc; make it with a language, or on PostgreSQL 17 and later with LOCALE_PROVIDER builtin "
+								 "BUILTIN_LOCALE 'C.UTF-8'\n";
+				}
+			}
+			catch (const FError&) // untested: it was opened a moment ago
+			{
 			}
 		}
 
@@ -77,6 +96,7 @@ namespace Strata::Commands
 			{
 				SayProblems(Problems, Folder); // it is open, so what is left are warnings and notes
 			}
+			SayIfCapitalsAreAtoZOnly(Options.Storage);
 			return 0;
 		}
 

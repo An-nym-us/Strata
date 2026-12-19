@@ -22,7 +22,7 @@ static void LibraryTests()
 {
 	Run("libraries that are not valid apps are refused", [&]
 	{
-		CHECK_EQ(GMounted, (FStrings{"contacts", "helpdesk", "loyalty", "mail", "project", "project_demo", "resource", "sale", "studio", "website"}));
+		CHECK_EQ(GMounted, (FStrings{"contacts", "helpdesk", "loyalty", "mail", "project", "project_demo", "resource", "sale", "stock", "studio", "website"}));
 		const size_t Before = Host::Apps().size();
 		std::string ErrorText;
 		CHECK(!Host::LoadApp(STRATA_FIXTURES_DIR "/notanapp" STRATA_LIB_EXT, ErrorText));

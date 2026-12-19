@@ -48,6 +48,8 @@ namespace Strata::Core
 	// Makes an empty database, or one that is a copy of `Source`. Connections to that one are ended first; it refuses when
 	// somebody connects to it again before the copy has begun.
 	void MakeDatabase(const std::string& Settings, const std::string& Name, const std::string& Source = "");
+	// Whether the database tells É from é as Unicode does; a server set up without a language (C) knows A to Z only.
+	bool KnowsUnicodeCapitals(const std::string& Settings);
 	// Removes a database for good, with everything in it. Connections to it are ended.
 	void RemoveDatabase(const std::string& Settings, const std::string& Name);
 	// Gives a database another name. Nobody may be connected to it.
