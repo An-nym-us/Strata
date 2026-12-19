@@ -23,10 +23,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: client/package-lock.json
       - name: client packages
@@ -48,16 +48,22 @@ jobs:
     env:
       STRATA_TEST_POSTGRES: host=127.0.0.1 port=54341 dbname=strata_acme user=postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
-      - uses: ilammy/msvc-dev-cmd@v1
-      - name: configure
+          node-version-file: .node-version
+      - name: configure and build, with Visual Studio's own tools
         shell: pwsh
-        run: cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DPostgreSQL_ROOT=$env:PGROOT"
-      - name: build
-        run: cmake --build build
+        run: |
+          $studio = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Import-Module (Join-Path $studio 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $studio -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DPostgreSQL_ROOT=$env:PGROOT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build
+      - name: libpq where the programs find it
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH $env:PGBIN
       - name: a PostgreSQL of the tests' own
         shell: pwsh
         run: |

@@ -11,7 +11,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const limit = 900_000 // milliseconds one test may take (in the sanitizers' builds, many at a time, a minute's work takes ten)
@@ -29,9 +29,10 @@ export function retryTimeouts(ms, hung = false) {
   }
 }
 
-// The names of the program's tests, in their order: a test's place is the number `--only` takes.
+// The names of the program's tests, in their order: a test's place is the number `--only` takes. The program is started
+// by its whole path, as it runs in its own folder: a path relative to here would be read from there.
 export function listTests(program, args = []) {
-  const run = spawnSync(program, ['--list', ...args], { cwd: dirname(program), encoding: 'utf8' })
+  const run = spawnSync(resolve(program), ['--list', ...args], { cwd: dirname(program), encoding: 'utf8' })
   const lines = (run.stdout || '').split(/\r?\n/).filter(Boolean)
   if (run.status !== 0 || lines.length === 0) {
     throw new Error(`${program} does not say its tests: ${run.error?.message || run.stderr || `exit ${run.status}`}`)
@@ -109,7 +110,7 @@ async function runOnce(program, at, args = [], env = process.env, most = limit) 
       rmSync(place, { force: true })
       done(result)
     }
-    const child = spawn(program, ['--only', String(at), ...args], { cwd: dirname(program), env: { ...env, STRATA_TEST_RUN: name, TMP: folder, TEMP: folder, TMPDIR: folder } })
+    const child = spawn(resolve(program), ['--only', String(at), ...args], { cwd: dirname(program), env: { ...env, STRATA_TEST_RUN: name, TMP: folder, TEMP: folder, TMPDIR: folder } })
     const clock = setTimeout(() => child.kill(), most)
     child.stdout.on('data', (piece) => (out += piece))
     child.stderr.on('data', (piece) => (out += piece))
@@ -123,7 +124,7 @@ async function runOnce(program, at, args = [], env = process.env, most = limit) 
         end(result)
       } else {
         // A program broken on purpose (noticed.mjs) can loop in its clean-up too: it has a minute, then is stopped.
-        const cleaner = spawn(program, ['--clean', name], { cwd: dirname(program), env, stdio: 'ignore' })
+        const cleaner = spawn(resolve(program), ['--clean', name], { cwd: dirname(program), env, stdio: 'ignore' })
         const limit = setTimeout(() => cleaner.kill(), 60000)
         cleaner.on('error', () => end(result)).on('close', () => (clearTimeout(limit), end(result)))
       }
@@ -155,7 +156,7 @@ export async function inParallel(jobs, width) {
 // have grown (325). Once before a run of tests on PostgreSQL.
 export function tidyCatalog(program, env = process.env) {
   if (env.STRATA_TEST_POSTGRES) {
-    spawnSync(program, ['--tidy'], { cwd: dirname(program), env, stdio: 'ignore', timeout: 600_000 })
+    spawnSync(resolve(program), ['--tidy'], { cwd: dirname(program), env, stdio: 'ignore', timeout: 600_000 })
   }
 }
 

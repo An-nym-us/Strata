@@ -7,7 +7,7 @@ waiting.
 
 ## Requirements
 
-- Node.js 22 or newer; no npm packages are needed.
+- Node.js 26 (the project's version, in .node-version); no npm packages are needed.
 - A Strata printing account with no two-factor sign-in and at least one printer whose **Printing account** is that
   account (Settings, Printers).
 - Network access to a Strata server: `https://` anywhere, or plain `http://` only on `localhost`, `127.0.0.1` or

@@ -12,7 +12,7 @@ const { setFormats } = await import('../src/server/moments.js')
 const { parseXml } = await import('../src/views/xml.js')
 const { CHUNK, MOST } = await import('../src/lists/longlist.js')
 
-setFormats({ timezone: 'America/Chicago' })
+setFormats({ tz: 'America/Chicago' })
 
 const listeners = new Map()
 globalThis.window = {

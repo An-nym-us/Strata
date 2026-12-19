@@ -12,7 +12,7 @@ const { setFormats } = await import('../src/server/moments.js')
 const { parseXml } = await import('../src/views/xml.js')
 const { holds } = await import('../src/views/pyexpr.js')
 
-setFormats({ timezone: 'America/Chicago' })
+setFormats({ tz: 'America/Chicago' })
 
 // A window just large enough for the row editing's pointer listener and the widgets' popover.
 const listeners = new Map()

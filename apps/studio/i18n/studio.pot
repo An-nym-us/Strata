@@ -15,6 +15,11 @@ msgid "Studio Setting"
 msgstr ""
 
 #: model studio.setting
+msgctxt "studio.setting,rule.studio_setting_one_row"
+msgid "Studio has one setting row."
+msgstr ""
+
+#: model studio.setting
 msgctxt "studio.setting,field.generation"
 msgid "Generation"
 msgstr ""
@@ -27,6 +32,11 @@ msgstr ""
 #: model studio.setting
 msgctxt "studio.setting,field.updated_at"
 msgid "Updated at"
+msgstr ""
+
+#: model studio.setting
+msgctxt "studio.setting,field.singleton"
+msgid "Singleton"
 msgstr ""
 
 #: model studio.change_set
@@ -297,6 +307,11 @@ msgstr ""
 #: model studio.published_revision
 msgctxt "studio.published_revision,field.generation"
 msgid "Generation"
+msgstr ""
+
+#: model studio.published_revision
+msgctxt "studio.published_revision,field.is_current"
+msgid "Shown now"
 msgstr ""
 
 #: model studio.entity
